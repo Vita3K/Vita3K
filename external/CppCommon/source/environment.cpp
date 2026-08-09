@@ -53,7 +53,7 @@ std::string Environment::OSVersion() {
     }
 
     return "<cygwin>";
-#elif defined(linux) || defined(__linux) || defined(__linux__)
+#elif defined(linux) || defined(__linux) || defined(__linux__) || defined(__FreeBSD__)
     static std::regex pattern("DISTRIB_DESCRIPTION=\"(.*)\"");
 
     std::string line;

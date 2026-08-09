@@ -631,7 +631,7 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
 #ifdef __APPLE__
     const uint64_t err = context->uc_mcontext->__es.__err;
 #else
-    const uint64_t err = context->uc_mcontext.gregs[REG_ERR];
+    const uint64_t err = context->uc_mcontext.mc_err;
 #endif
     const bool is_executing = err & 0x10;
     const bool is_writing = err & 0x2;

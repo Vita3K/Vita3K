@@ -214,7 +214,7 @@ static bool detect_patch_bcn(bool *support_dxt) {
 }
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__FreeBSD__)
 static bool has_instance_extension(const std::vector<vk::ExtensionProperties> &available_extensions, const std::string_view target_name) {
     return std::find_if(available_extensions.begin(), available_extensions.end(), [&](const vk::ExtensionProperties &ext) {
         return std::string_view(ext.extensionName.data()) == target_name;
@@ -977,7 +977,9 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     LOG_INFO("Using the following memory mapping method: {}", mapping_string[static_cast<int>(mapping_method)]);
 
-#if defined(__linux__) && !defined(__ANDROID__) // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
+
+#if defined(__FREEBSD__)
+ // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
     surface_cache.can_mprotect_mapped_memory = mapping_method == MappingMethod::DoubleBuffer
         || std::string_view(physical_device_properties.deviceName).contains("NVIDIA");
 #endif

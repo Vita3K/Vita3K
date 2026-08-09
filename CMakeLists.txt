@@ -20,6 +20,9 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0)
+set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+option(USE_SYSTEM_FFMPEG "Prefer system ffmpeg instead of the prebuild one" OFF)
 
 # workaround for SDL due to cmake bug
 # https://github.com/libsdl-org/SDL/issues/6454
@@ -215,6 +218,8 @@ macro(get_boost)
 					elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 						set(BOOST_TOOLSET "gcc")
 					endif()
+				elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "FreeBSD")
+					set(BOOST_TOOLSET "clang")
 				elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
 					set(BOOST_TOOLSET "clang-darwin")
 					if (ARCHITECTURE STREQUAL "x86_64")
@@ -263,6 +268,7 @@ macro(get_boost)
 endmacro(get_boost)
 
 get_boost()
+find_package(FFmpeg 5.1.2 MODULE)
 
 if(WIN32)
 	add_compile_definitions("_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS" "_CRT_SECURE_NO_WARNINGS" "NOMINMAX")

@@ -28,3 +28,6 @@ if (LINUX)
     find_package(X11 REQUIRED)
     target_link_libraries(app PRIVATE ${X11_LIBRARIES})
 endif()
+
+find_package(X11 REQUIRED)
+target_link_libraries(app PRIVATE ${X11_LIBRARIES})

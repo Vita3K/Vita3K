@@ -41,7 +41,7 @@
 #include <iterator>
 #include <string>
 
-#if defined(__aarch64__) && defined(__APPLE__)
+#if defined(__aarch64__) && defined(__APPLE__) || defined(__FreeBSD__)
 #define stat64 stat
 #endif
 

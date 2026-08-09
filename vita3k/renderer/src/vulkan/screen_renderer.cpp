@@ -29,7 +29,7 @@
 #elif defined(__APPLE__)
 #include <vkutil/native_surface.h>
 #include <vulkan/vulkan_metal.h>
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__FreeBSD__)
 #if defined(HAVE_X11)
 #include <vulkan/vulkan_xlib.h>
 #if defined(VK_USE_PLATFORM_XCB_KHR)

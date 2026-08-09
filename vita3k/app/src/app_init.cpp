@@ -70,7 +70,7 @@
 #include <SDL3/SDL_system.h>
 #endif
 
-#ifdef __linux__
+#ifdef __FreeBSD__
 #include <pwd.h>
 #endif
 
@@ -269,7 +269,7 @@ bool init_paths(Root &root_paths) {
     // On Apple platforms, exe_path is "Contents/Resources/" inside the app bundle.
     // An extra parent_path is apparently needed because of the trailing slash.
     auto portable_path = exe_path.parent_path().parent_path().parent_path().parent_path() / "portable" / "";
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__FreeBSD__)
     fs::path portable_path = "";
     auto APPIMAGE = getenv("APPIMAGE"); // Used in AppImage
     if (APPIMAGE) {
@@ -323,7 +323,7 @@ bool init_paths(Root &root_paths) {
         root_paths.set_cache_path(exe_path / "cache" / "");
         root_paths.set_patch_path(exe_path / "patch" / "");
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
         // XDG Data Dirs.
         char home_path[PATH_MAX] = {};
         auto env_home = getenv("HOME");
@@ -437,7 +437,7 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
 
     // Here any path can be used since they are all the same in windows/macos
     LOG_INFO("Base path: {}", state.static_assets_path);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) || defined(__FreeBSD__)
     LOG_INFO("Static assets path: {}", state.static_assets_path);
     LOG_INFO("Shared path: {}", state.shared_path);
     LOG_INFO("Log path: {}", state.log_path);

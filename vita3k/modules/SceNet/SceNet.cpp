@@ -305,7 +305,7 @@ EXPORT(int, sceNetGetMacAddress, SceNetEtherAddr *addr, int flags) {
         RET_NET_ERRNO(SCE_NET_ERROR_EINVAL);
     else
         memcpy(addr->data, AdapterInfo[0].Address, 6);
-#elif defined(__unix__)
+#elif defined(__unix__) && !defined(__FreeBSD__)
     struct ifreq ifr;
     struct ifconf ifc;
     bool success = false;
