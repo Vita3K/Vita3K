@@ -90,7 +90,7 @@ bool init(MemState &state, const bool use_page_table) {
     // http://man7.org/linux/man-pages/man2/mmap.2.html
     const int prot = PROT_NONE;
     const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    const int fd = 0;
+    const int fd = -1;
     const off_t offset = 0;
     // preferred_address is only a hint for mmap, if it can't use it, the kernel will choose itself the address
     state.memory = Memory(static_cast<uint8_t *>(mmap(preferred_address, TOTAL_MEM_SIZE, prot, flags, fd, offset)), delete_memory);
