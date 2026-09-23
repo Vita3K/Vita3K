@@ -144,6 +144,8 @@ using UniformTypes = std::map<GLuint, GLenum>;
 class GLTextureCache : public TextureCache {
 public:
     GLObjectArray<TextureCacheSize> textures;
+    // staging buffer letting large uploads return before the GPU has consumed the data
+    GLObjectArray<1> upload_pbo;
     std::array<GLenum, TextureCacheSize> targets{};
     // the compressed uploads must use the internal format of the texture
     std::array<GLenum, TextureCacheSize> internal_formats{};
@@ -160,6 +162,9 @@ public:
     void upload_texture_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, uint32_t mip_index, const void *pixels, int face, uint32_t pixels_per_stride) override;
 
     void import_configure_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, bool is_srgb, uint16_t nb_components, uint16_t mipcount, bool swap_rb) override;
+
+private:
+    void upload_uncompressed_through_pbo(GLenum upload_type, uint32_t mip_index, uint32_t width, uint32_t height, GLenum format, GLenum type, const void *pixels, size_t size);
 };
 
 struct GLRenderTarget;
