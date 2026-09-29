@@ -1977,7 +1977,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
     return vert_fin_func;
 }
 
-static spv::Function *make_frag_initialize_function(spv::Builder &b, TranslationState &translate_state) {
+static spv::Function *make_frag_initialize_function(spv::Builder &b, TranslationState &translate_state, bool discard_disabled_side) {
     std::vector<std::vector<spv::Decoration>> decorations;
 
     spv::Block *frag_init_block;
@@ -1995,6 +1995,12 @@ static spv::Function *make_frag_initialize_function(spv::Builder &b, Translation
         const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
         const auto ordinary_depth = b.createCompositeExtract(b.createLoad(translate_state.frag_coord_id, spv::NoPrecision), f32, 2);
         b.createStore(b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth), translate_state.default_frag_depth_id);
+    }
+
+    if (!discard_disabled_side) {
+        b.makeReturn(false);
+        b.setBuildPoint(last_build_point);
+        return frag_init_func;
     }
 
     // Note! We use CCW as Front face, however we invert the coordinates so the front face is actually CW, identical to GXM (GXM also has front-face as CW)
@@ -2152,8 +2158,8 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
 
     if (!translation_state.is_maskupdate) {
         if (program.is_fragment()) {
-            if (!translation_state.is_vulkan)
-                begin_hook_func = make_frag_initialize_function(b, translation_state);
+            if (!translation_state.is_vulkan && (features.discard_disabled_side || translation_state.default_frag_depth_id != spv::NoResult))
+                begin_hook_func = make_frag_initialize_function(b, translation_state, features.discard_disabled_side);
 
             end_hook_func = make_frag_finalize_function(b, parameters, program, utils, features, translation_state);
         } else {

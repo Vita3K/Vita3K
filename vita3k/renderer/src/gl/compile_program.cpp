@@ -648,9 +648,10 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     context.shader_hints.color_format = state.color_surface.colorFormat;
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
-    // the fragment shaders skip the per-pixel mask test until the game updates the mask
+    // the fragment shaders skip the per-pixel tests that may discard until the game needs them
     FeatureState fragment_features = features;
     fragment_features.use_mask_bit = features.use_mask_bit && renderer.mask_used;
+    fragment_features.discard_disabled_side = renderer.side_disable_used;
 
     const bool use_async = renderer.use_async_compilation && !synchronous;
     const bool defer_check = renderer.defer_gl_status_checks && !synchronous;
