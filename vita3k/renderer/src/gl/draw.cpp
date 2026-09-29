@@ -89,6 +89,25 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         return;
     }
 
+    // a background mask of 0 rejects fragments before any mask update draw
+    if (renderer.features.use_mask_bit && (gxm_fragment_program.is_maskupdate || !context.record.depth_stencil_surface.mask) && !renderer.mask_used) {
+        LOG_INFO("The game uses the mask, recompiling shaders with the mask test");
+        renderer.mask_used = true;
+        renderer.shader_version = fmt::format("v{}", shader::CURRENT_VERSION);
+        renderer.fragment_shader_cache.clear();
+        renderer.program_cache.clear();
+        // what is in flight was built without the mask test as well
+        renderer.pending_programs.clear();
+        renderer.worker_programs.clear();
+        renderer.shader_sources[0].clear();
+        renderer.shader_sources[1].clear();
+        {
+            std::lock_guard<std::mutex> guard(renderer.shader_translations_mutex);
+            renderer.shader_translations.clear();
+        }
+        context.last_draw_fragment_program_hash = {};
+    }
+
     // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
     // Keep that path unchanged until depth replacement can preserve its ordering.
     const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
