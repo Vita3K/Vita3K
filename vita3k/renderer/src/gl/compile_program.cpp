@@ -304,12 +304,12 @@ void GLState::shader_translate_thread() {
         // which is also what the vulkan backend already runs on its worker threads.
         bool ok = false;
         if (request->spirv) {
-            request->target->spirv = load_spirv_shader(*request->program, features, false, request->hints, request->maskupdate,
-                shaders_path, shaders_log_path, shader_version + "spv", request->use_shader_cache);
+            request->target->spirv = load_spirv_shader(*request->program, request->features, false, request->hints, request->maskupdate,
+                shaders_path, shaders_log_path, request->shader_version + "spv", request->use_shader_cache);
             ok = !request->target->spirv.empty();
         } else {
-            request->target->glsl = load_glsl_shader(*request->program, features, request->hints, request->maskupdate,
-                shaders_path, shaders_log_path, shader_version, request->use_shader_cache);
+            request->target->glsl = load_glsl_shader(*request->program, request->features, request->hints, request->maskupdate,
+                shaders_path, shaders_log_path, request->shader_version, request->use_shader_cache);
             ok = !request->target->glsl.empty();
         }
 
@@ -325,6 +325,7 @@ void GLState::shader_translate_thread() {
 // to a worker thread, and the GL object is only created here, on the render thread, once the
 // generated source is available.
 static SharedGLObject get_or_translate_shader(GLState &renderer, const SceGxmProgram *program, std::atomic<uint32_t> *refcount,
+    const FeatureState &shader_features, const std::string &version,
     const Sha256Hash &hash, ShaderCache &cache, const GLenum type, const shader::Hints &hints,
     bool shader_cache, bool spirv, bool maskupdate, bool &is_translating) {
     is_translating = false;
@@ -357,6 +358,8 @@ static SharedGLObject get_or_translate_shader(GLState &renderer, const SceGxmPro
             request->maskupdate = maskupdate;
             request->spirv = use_spirv;
             request->use_shader_cache = shader_cache;
+            request->features = shader_features;
+            request->shader_version = version;
             request->hints = hints;
             if (hints.attributes)
                 request->attributes = *hints.attributes;
@@ -421,6 +424,7 @@ static void wait_for_translation(GLState &renderer, const Sha256Hash &hash, bool
 // Same as get_or_translate_shader, but keeps the source for the compile worker instead of
 // creating the GL shader object.
 static std::shared_ptr<const ShaderTranslation> get_translated_source(GLState &renderer, const SceGxmProgram *program, std::atomic<uint32_t> *refcount,
+    const FeatureState &shader_features, const std::string &version,
     const Sha256Hash &hash, const GLenum type, const shader::Hints &hints, bool shader_cache, bool spirv, bool maskupdate, bool &is_translating) {
     is_translating = false;
 
@@ -448,6 +452,8 @@ static std::shared_ptr<const ShaderTranslation> get_translated_source(GLState &r
             request->maskupdate = maskupdate;
             request->spirv = spirv;
             request->use_shader_cache = shader_cache;
+            request->features = shader_features;
+            request->shader_version = version;
             request->hints = hints;
             if (hints.attributes)
                 request->attributes = *hints.attributes;
@@ -642,6 +648,10 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     context.shader_hints.color_format = state.color_surface.colorFormat;
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
+    // the fragment shaders skip the per-pixel mask test until the game updates the mask
+    FeatureState fragment_features = features;
+    fragment_features.use_mask_bit = features.use_mask_bit && renderer.mask_used;
+
     const bool use_async = renderer.use_async_compilation && !synchronous;
     const bool defer_check = renderer.defer_gl_status_checks && !synchronous;
 
@@ -653,9 +663,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         bool frag_translating = false;
         bool vert_translating = false;
 
-        auto frag_source = get_translated_source(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on,
+        auto frag_source = get_translated_source(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on, fragment_features, renderer.shader_version,
             fragment_hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, frag_translating);
-        auto vert_source = get_translated_source(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
+        auto vert_source = get_translated_source(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on, features, renderer.shader_version,
             vertex_hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
@@ -691,11 +701,11 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         bool frag_translating = false;
         bool vert_translating = false;
 
-        fragment_shader = get_or_translate_shader(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on,
+        fragment_shader = get_or_translate_shader(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on, fragment_features, renderer.shader_version,
             fragment_hash, renderer.fragment_shader_cache, GL_FRAGMENT_SHADER, context.shader_hints,
             shader_cache, spirv, maskupdate, frag_translating);
 
-        vertex_shader = get_or_translate_shader(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
+        vertex_shader = get_or_translate_shader(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on, features, renderer.shader_version,
             vertex_hash, renderer.vertex_shader_cache, GL_VERTEX_SHADER, context.shader_hints,
             shader_cache, spirv, false, vert_translating);
 
@@ -711,7 +721,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         wait_for_translation(renderer, fragment_hash, use_spirv);
         wait_for_translation(renderer, vertex_hash, use_spirv);
 
-        fragment_shader = get_or_compile_shader(fragment_program_gxm.program.get(mem), features, fragment_hash, renderer.fragment_shader_cache,
+        fragment_shader = get_or_compile_shader(fragment_program_gxm.program.get(mem), fragment_features, fragment_hash, renderer.fragment_shader_cache,
             GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
 
         vertex_shader = get_or_compile_shader(vertex_program_gxm.program.get(mem), features, vertex_hash, renderer.vertex_shader_cache,

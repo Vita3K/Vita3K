@@ -128,6 +128,10 @@ struct ShaderTranslateRequest {
     bool spirv;
     bool use_shader_cache;
 
+    // The render thread changes these while a worker translates, so the worker gets its own
+    FeatureState features;
+    std::string shader_version;
+
     shader::Hints hints;
     // hints.attributes points here: the vertex program's own vector must not be
     // read from a worker thread.
