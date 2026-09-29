@@ -133,7 +133,15 @@ struct State {
     std::atomic<int> pending_vsync{ -1 };
 
     std::unique_ptr<std::thread> render_thread;
+    // Set by the render loop itself, so that other threads can tell whether they are on it without
+    // reading render_thread, which is assigned after the loop starts
+    std::atomic<std::thread::id> render_thread_id{};
     std::atomic<bool> render_abort{ false };
+    // work that needs the render thread's GL context, requested from other threads
+    std::mutex render_tasks_mutex;
+    std::vector<std::function<void()>> render_tasks;
+    // lets the batch loop hand over to the render loop, which runs the tasks
+    std::atomic<bool> render_tasks_pending{ false };
 
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
