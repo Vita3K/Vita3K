@@ -177,11 +177,13 @@ void AppsListContextMenu::build_multi(const std::vector<const app::AppEntry *> &
                 .arg(apps.size()));
         if (!keep_save_data.has_value())
             return;
+        bool deleted_any = false;
         for (const auto *app : apps) {
-            if (app)
-                app::delete_app(m_emuenv, app->path, *keep_save_data);
+            if (app && app::delete_app(m_emuenv, app->path, *keep_save_data))
+                deleted_any = true;
         }
-        emit refresh_requested();
+        if (deleted_any)
+            emit refresh_requested();
     });
 
     auto *delete_shader_cache = addAction(tr("Delete Shader Caches"));
@@ -509,10 +511,8 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
                "This action cannot be undone.")
                 .arg(QString::fromStdString(app.title),
                     QString::fromStdString(app.title_id)));
-        if (keep_save_data.has_value()) {
-            app::delete_app(m_emuenv, app.path, *keep_save_data);
+        if (keep_save_data.has_value() && app::delete_app(m_emuenv, app.path, *keep_save_data))
             emit refresh_requested();
-        }
     });
 
     if (fs::exists(m_paths.save_data)) {

@@ -56,6 +56,7 @@ struct DisplayState {
 
     std::unique_ptr<std::thread> vblank_thread;
     std::atomic<bool> abort{ false };
+    std::atomic<bool> fullscreen{ false };
     std::atomic<std::uint64_t> vblank_count{ 0 };
     // The UID of the kernel's event pulsed at each vblank, which the display waits wait on and the
     // vblank start callbacks are registered to
@@ -68,7 +69,7 @@ struct DisplayState {
     static constexpr int MAX_VBLANK_RATE = 6000;
     // emulated vblank rate in Hz, 0 follows the refresh rate of the host screen
     std::atomic<int> vblank_rate{ 60 };
-    // refresh rate of the screen the game window is on, only the Qt frontend updates it
+    // refresh rate of the screen the game window is on
     std::atomic<int> host_refresh_rate{ 60 };
     // the rate the vblank thread is running at right now, in Hz
     std::atomic<int> active_vblank_rate{ 60 };

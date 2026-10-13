@@ -678,7 +678,7 @@ bool reset_last_time_app_used(EmuEnvState &emuenv, const std::string &app_path) 
     return save_app_times(emuenv);
 }
 
-void delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool keep_savedata) {
+bool delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool keep_savedata) {
     AppEntry app_entry;
     {
         auto &state = emuenv.app.apps_list;
@@ -687,7 +687,7 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool kee
             [&](const AppEntry &app) { return app.path == app_path; });
         if (it == state.apps.end()) {
             LOG_WARN("'{}' not found in apps list.", app_path);
-            return;
+            return false;
         }
         app_entry = *it;
     }
@@ -758,6 +758,7 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool kee
         LOG_INFO("App successfully deleted '{}' [{}].", app_entry.title_id, app_entry.title);
     } catch (const std::exception &e) {
         LOG_ERROR("Failed to delete '{}' [{}]: {}", app_entry.title_id, app_entry.title, e.what());
+        return false;
     }
 
     {
@@ -776,12 +777,30 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool kee
     }
 
     save_apps_cache(emuenv);
+    return true;
 }
 
 std::vector<AppEntry> get_apps(const EmuEnvState &emuenv) {
     const auto &state = emuenv.app.apps_list;
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.apps;
+}
+
+std::optional<AppEntry> get_app(const EmuEnvState &emuenv, const std::string &app_path) {
+    const auto &state = emuenv.app.apps_list;
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto it = std::ranges::find_if(state.apps, [&](const AppEntry &app) {
+        return app.path == app_path;
+    });
+    if (it == state.apps.end())
+        return std::nullopt;
+    return *it;
+}
+
+void sort_apps(EmuEnvState &emuenv, const std::function<bool(const AppEntry &, const AppEntry &)> &compare) {
+    auto &state = emuenv.app.apps_list;
+    std::lock_guard<std::mutex> lock(state.mutex);
+    std::sort(state.apps.begin(), state.apps.end(), compare);
 }
 
 std::map<std::string, AppTime> get_user_app_times(const EmuEnvState &emuenv) {
