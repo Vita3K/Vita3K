@@ -27,6 +27,8 @@
 #include <util/align.h>
 #include <vkutil/vkutil.h>
 
+#include <mutex>
+
 namespace renderer::vulkan {
 
 // return if this format can be used to read a depth stencil buffer
@@ -80,6 +82,7 @@ void VKTextureCache::cleanup() {
     gxm_texture = nullptr;
     cmd_buffer = nullptr;
     is_texture_transfer_ready = false;
+    TextureCache::cleanup();
 }
 
 void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTexture texture, const Config &config) {
@@ -190,7 +193,9 @@ TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
     staging_buffer->used_so_far = align(staging_buffer->used_so_far, 16);
     // we can keep using the same buffer as before if we are in the same scene and there is enough memory left
     // the 16-byte alignment can put used_so_far past the end
-    const bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && staging_buffer->buffer.size >= static_cast<vk::DeviceSize>(staging_buffer->used_so_far) + size;
+    const bool use_previous_buffer = staging_buffer->buffer.buffer
+        && (current_scene_timestamp == staging_buffer->scene_timestamp)
+        && staging_buffer->buffer.size >= static_cast<vk::DeviceSize>(staging_buffer->used_so_far) + size;
 
     if (!use_previous_buffer) {
         staging_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
@@ -256,7 +261,7 @@ TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
         staging_buffer->waiting_fence = current_fence;
         staging_buffer->used_so_far = 0;
 
-        if (staging_buffer->buffer.size < size) {
+        if (!staging_buffer->buffer.buffer || staging_buffer->buffer.size < size) {
             // we need to create a bigger buffer
             // destroy the previous one if there is, no need to defer destroy it as we know it is no longer being used
             staging_buffer->buffer.destroy();

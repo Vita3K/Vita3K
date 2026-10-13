@@ -142,7 +142,7 @@ struct State {
     uint32_t shaders_count_compiled = 0;
     uint32_t programs_count_pre_compiled = 0;
 
-    bool should_display;
+    std::atomic<bool> should_display{ false };
 
     std::atomic<bool> async_flip_requested{ false };
     std::atomic<int> pending_vsync{ -1 };
@@ -159,6 +159,7 @@ struct State {
     std::vector<std::function<void()>> render_tasks;
     // lets the batch loop hand over to the render loop, which runs the tasks
     std::atomic<bool> render_tasks_pending{ false };
+    std::function<void()> frontend_frame_callback;
 
     // Precompiling first loads the shaders (from the cache or translated again), then compiles them
     enum class PrecompileStage {
@@ -169,6 +170,7 @@ struct State {
 
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
+    std::atomic<bool> precompile_complete{ false };
     int precompile_progress = 0;
     int precompile_total = 0;
     std::string precompile_bg_path;
@@ -211,7 +213,7 @@ struct State {
     void init_overlay_font_dirs();
 
     virtual bool init() = 0;
-    virtual void cleanup() {};
+    virtual void cleanup(bool preserve_frontend = false) {};
     virtual void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) = 0;
 
     virtual TextureCache *get_texture_cache() = 0;
