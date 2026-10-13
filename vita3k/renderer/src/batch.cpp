@@ -331,6 +331,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             loading_ms, current_stage == renderer::State::PrecompileStage::Compiling ? std::chrono::duration<double, std::milli>(precompile_end - stage_start).count() : 0.0);
 
         state.precompile_queue.clear();
+        state.precompile_complete.store(true, std::memory_order_release);
 
         if (progress_overlay) {
             if (!state.set_current()) {
@@ -412,7 +413,10 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         state.render_frame(display, gxm, mem);
         if (state.screenshot_requested.exchange(false) && state.screenshot_callback)
             state.screenshot_callback();
+        if (state.frontend_frame_callback)
+            state.frontend_frame_callback();
         state.swap_window();
+
         state.async_flip_requested.store(false, std::memory_order_relaxed);
 
 #ifdef TRACY_ENABLE
