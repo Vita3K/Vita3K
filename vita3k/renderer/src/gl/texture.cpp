@@ -51,6 +51,7 @@ static void apply_sampler_state(const SceGxmTexture &gxm_texture, const GLenum t
 }
 
 bool GLTextureCache::init(const bool hashless_texture_cache, const fs::path &texture_folder, const std::string_view game_id) {
+    textures.cleanup();
     TextureCache::init(hashless_texture_cache, texture_folder, game_id);
     backend = Backend::OpenGL;
 
@@ -87,20 +88,8 @@ void GLTextureCache::cleanup() {
     textures.cleanup();
     targets.fill(0);
     internal_formats.fill(0);
-    texture_lookup.clear();
-    texture_queue.items.clear();
-    texture_queue.head = nullptr;
-    sampler_lookup.clear();
-    sampler_queue.items.clear();
-    sampler_queue.head = nullptr;
-    available_textures_hash.clear();
-    exported_textures_hash.clear();
-    current_info = nullptr;
-    exporting_texture = false;
-    importing_texture = false;
-    imported_texture_raw_data.clear();
-    imported_texture_decoded = nullptr;
     free_dds_descriptor();
+    TextureCache::cleanup();
 }
 
 void GLTextureCache::select(size_t index, const SceGxmTexture &texture) {
