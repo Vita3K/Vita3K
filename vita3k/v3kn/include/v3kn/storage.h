@@ -20,6 +20,7 @@
 #include <np/trophy/context.h>
 
 #include <atomic>
+#include <cstdint>
 #include <ctime>
 #include <functional>
 #include <map>
@@ -27,6 +28,7 @@
 #include <vector>
 
 struct EmuEnvState;
+struct SfoFile;
 
 struct SaveEntry {
     std::string rel_path;
@@ -38,6 +40,13 @@ struct SaveDataInfo {
     time_t last_uploaded = 0;
     uint64_t total_size = 0;
     std::vector<SaveEntry> files;
+};
+
+struct TrophyGroupProgress {
+    uint32_t total_count = 0;
+    uint32_t unlocked_count = 0;
+    uint32_t progress = 0;
+    std::vector<std::string> unlocked_ids;
 };
 
 struct TrophySync {
@@ -54,6 +63,8 @@ struct TrophyProgressInfo {
     std::map<std::string, uint32_t> progress = {};
     std::map<std::string, std::vector<std::string>> unlocked_ids = {};
     std::map<std::string, std::map<np::trophy::SceNpTrophyGrade, uint32_t>> unlocked_type_count = {};
+    std::map<int32_t, TrophyGroupProgress> groups;
+    uint32_t total_count = 0;
     time_t last_updated;
 };
 
@@ -71,14 +82,23 @@ enum OnlineStorageState {
     ONLINE_STORAGE_COPYING,
 };
 
-bool load_and_compute_trophy_stats(EmuEnvState &emuenv, np::trophy::Context &context, const std::string &np_com_id, TrophyProgressInfo &trophy_progress_info);
+bool load_and_compute_trophy_stats(EmuEnvState &emuenv, np::trophy::Context &context, const std::string &np_com_id,
+    TrophyProgressInfo &trophy_progress_info, std::string *scan_error = nullptr,
+    bool *legacy_progress_migrated = nullptr, bool *progress_missing = nullptr);
 
 namespace v3kn {
 
 struct Error;
+using TrophySyncErrorCallback = std::function<void(const Error &)>;
 
 bool get_savedata_info(EmuEnvState &emuenv, const std::string &titleid, Error &error);
 void download_savedata(EmuEnvState &emuenv, const std::string &titleid, std::function<void(const Error &)> on_error);
 void upload_savedata(EmuEnvState &emuenv, const std::string &titleid, std::function<void(const Error &)> on_error);
+void start_trophy_sync(EmuEnvState &emuenv, std::map<std::string, TrophySync> trophy_progress,
+    std::atomic<float> &sync_progress, std::atomic<bool> &sync_cancel,
+    std::vector<std::string> &sync_downloaded, TrophySyncErrorCallback on_error = {});
+void start_trophy_auto_sync(EmuEnvState &emuenv, TrophySyncErrorCallback on_error = {});
+void add_pending_trophy_sync(EmuEnvState &emuenv, const std::string &np_com_id);
+void sync_game_stitle(EmuEnvState &emuenv, std::string title_id, const SfoFile &sfo);
 
 } // namespace v3kn

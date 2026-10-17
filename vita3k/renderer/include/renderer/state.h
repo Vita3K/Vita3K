@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -80,6 +81,11 @@ struct PerformanceOverlayState {
 };
 
 class TextureCache;
+
+struct ProcessSurfaceState {
+    CpuReadWatch cpu_read_watch;
+    SurfaceWrites surface_writes;
+};
 
 enum struct Filter : int {
     NEAREST = 1 << 0,
@@ -140,8 +146,31 @@ struct State {
     // What the guest sees once the GPU is done
     CompletionQueue completions;
     ReadbackBufferPool readback_buffers;
-    CpuReadWatch cpu_read_watch;
-    SurfaceWrites surface_writes;
+    std::mutex process_surfaces_mutex;
+    std::unordered_map<const MemState *, std::shared_ptr<ProcessSurfaceState>> process_surfaces;
+    std::shared_ptr<ProcessSurfaceState> surface_state(const MemState &mem) {
+        const std::lock_guard lock(process_surfaces_mutex);
+        auto &surfaces = process_surfaces[&mem];
+        if (!surfaces)
+            surfaces = std::make_shared<ProcessSurfaceState>();
+        return surfaces;
+    }
+    std::vector<std::shared_ptr<ProcessSurfaceState>> all_surface_states() {
+        const std::lock_guard lock(process_surfaces_mutex);
+        std::vector<std::shared_ptr<ProcessSurfaceState>> result;
+        result.reserve(process_surfaces.size());
+        for (const auto &[_, surfaces] : process_surfaces)
+            result.push_back(surfaces);
+        return result;
+    }
+    void clear_surface_states() {
+        const std::lock_guard lock(process_surfaces_mutex);
+        process_surfaces.clear();
+    }
+    void clear_surface_state(const MemState &mem) {
+        const std::lock_guard lock(process_surfaces_mutex);
+        process_surfaces.erase(&mem);
+    }
     // Whether the CPU accesses to the surfaces can be seen, by protecting their memory
     bool can_protect_memory = true;
     // Whether queries count the visible pixels. OpenGL ES only tells whether there are any.
@@ -192,7 +221,7 @@ struct State {
     std::atomic<bool> precompile_complete{ false };
     int precompile_progress = 0;
     int precompile_total = 0;
-    std::string precompile_bg_path;
+    std::vector<uint8_t> precompile_bg_data;
 
     // only support disabled by default
     int supported_mapping_methods_mask = 1;
@@ -242,7 +271,7 @@ struct State {
     virtual bool set_current() { return true; }
     virtual void done_current() {}
     // perform a screenshot of the (upscaled) frame to be rendered and return it in a vector in its rgba8 format
-    virtual std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) = 0;
+    virtual std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height, bool include_background) = 0;
     // return a mask of the features which can influence the compiled shaders
     virtual uint32_t get_features_mask() {
         return 0;
@@ -272,8 +301,9 @@ struct State {
     virtual bool map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         return true;
     }
-    virtual void unmap_memory(MemState &mem, Ptr<void> address) {}
+    virtual bool unmap_memory(MemState &mem, Ptr<void> address) { return true; }
 #ifdef __ANDROID__
+    virtual bool support_custom_drivers() { return false; }
     void set_turbo_mode(bool set);
 #endif
 
@@ -286,7 +316,7 @@ struct State {
     // that loaded doesn't have become the background values.
     virtual void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) = 0;
     // Queues the store of the last pixels or samples drawn to surface, outside of its scene
-    virtual void store_surface(const SurfaceDesc &surface) = 0;
+    virtual void store_surface(MemState &mem, const SurfaceDesc &surface) = 0;
     // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
     virtual bool wait_fence(uint64_t fence, bool wait) = 0;
     // The visible samples that a query of a finished scene counted. Then the query can be used again.

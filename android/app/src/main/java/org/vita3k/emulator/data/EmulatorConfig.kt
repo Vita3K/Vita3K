@@ -12,6 +12,7 @@ class EmulatorConfig {
     @JvmField var modulesMode: Int = 0
     @JvmField var lleModules: Array<String> = emptyArray()
     @JvmField var cpuOpt: Boolean = true
+    @JvmField var cpuFastmem: Boolean = true
 
     // GPU
     @JvmField var backendRenderer: String = "Vulkan"
@@ -57,6 +58,7 @@ class EmulatorConfig {
     @JvmField var demoMode: Boolean = false
     @JvmField var sysButton: Int = 1
     @JvmField var sysLang: Int = 1
+    @JvmField var consoleRegion: Int = 0x01
     @JvmField var sysDateFormat: Int = 2
     @JvmField var sysTimeFormat: Int = 0
     @JvmField var imeLangs: Long = 4L
@@ -102,6 +104,7 @@ class EmulatorConfig {
         config.modulesMode = modulesMode
         config.lleModules = lleModules.copyOf()
         config.cpuOpt = cpuOpt
+        config.cpuFastmem = cpuFastmem
         config.backendRenderer = backendRenderer
         config.highAccuracy = highAccuracy
         config.resolutionMultiplier = resolutionMultiplier
@@ -139,6 +142,7 @@ class EmulatorConfig {
         config.demoMode = demoMode
         config.sysButton = sysButton
         config.sysLang = sysLang
+        config.consoleRegion = consoleRegion
         config.sysDateFormat = sysDateFormat
         config.sysTimeFormat = sysTimeFormat
         config.imeLangs = imeLangs
@@ -182,6 +186,7 @@ class EmulatorConfig {
         return modulesMode == other.modulesMode &&
             lleModules.contentEquals(other.lleModules) &&
             cpuOpt == other.cpuOpt &&
+            cpuFastmem == other.cpuFastmem &&
             backendRenderer == other.backendRenderer &&
             highAccuracy == other.highAccuracy &&
             resolutionMultiplier == other.resolutionMultiplier &&
@@ -219,6 +224,7 @@ class EmulatorConfig {
             demoMode == other.demoMode &&
             sysButton == other.sysButton &&
             sysLang == other.sysLang &&
+            consoleRegion == other.consoleRegion &&
             sysDateFormat == other.sysDateFormat &&
             sysTimeFormat == other.sysTimeFormat &&
             imeLangs == other.imeLangs &&
@@ -259,6 +265,7 @@ class EmulatorConfig {
         var result = modulesMode
         result = 31 * result + lleModules.contentHashCode()
         result = 31 * result + cpuOpt.hashCode()
+        result = 31 * result + cpuFastmem.hashCode()
         result = 31 * result + backendRenderer.hashCode()
         result = 31 * result + highAccuracy.hashCode()
         result = 31 * result + resolutionMultiplier.hashCode()
@@ -296,6 +303,7 @@ class EmulatorConfig {
         result = 31 * result + demoMode.hashCode()
         result = 31 * result + sysButton
         result = 31 * result + sysLang
+        result = 31 * result + consoleRegion
         result = 31 * result + sysDateFormat
         result = 31 * result + sysTimeFormat
         result = 31 * result + imeLangs.hashCode()

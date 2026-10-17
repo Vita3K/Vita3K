@@ -19,6 +19,10 @@
 
 #include <gtest/gtest.h>
 
+#include <mem/functions.h>
+#include <mem/state.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -31,6 +35,38 @@ constexpr uint8_t SENTINEL = 0xA5;
 // A value for byte b of pixel index i that differs between nearby pixels and bytes
 uint8_t pattern(uint32_t i, uint32_t b) {
     return static_cast<uint8_t>(i * 7 + b * 31 + (i >> 8) * 13 + 1);
+}
+
+TEST(surface_layout, spans_write_to_noncontiguous_guest_pages) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const Image image{ Type::Swizzled, 256, 256, 256, 4 };
+    const Rect rect{ 0, 0, 129, 173 };
+    const uint32_t size = image.width * image.height * image.bytes_per_pixel;
+    const uint32_t page_size = mem.host_page_size;
+    const Address address = alloc(mem, std::max(size, 2 * page_size), "surface", page_size);
+    ASSERT_NE(address, 0u);
+    std::vector<uint8_t> external_storage(2 * page_size);
+    uint8_t *external = external_storage.data() + (page_size - reinterpret_cast<uintptr_t>(external_storage.data()) % page_size) % page_size;
+    ASSERT_TRUE(add_external_mapping(mem, address + page_size, page_size, external));
+
+    std::vector<uint8_t> expected(size, SENTINEL);
+    ASSERT_TRUE(write_guest_memory(mem, address, expected.data(), size));
+    const std::vector<uint8_t> linear(size, 0x37);
+    std::vector<uint8_t> staged(size, 0);
+    from_linear(image, staged.data(), linear.data(), image.width * image.bytes_per_pixel, rect);
+    from_linear(image, expected.data(), linear.data(), image.width * image.bytes_per_pixel, rect);
+    ASSERT_TRUE(for_each_span(image, rect, [&](uint32_t first, uint32_t count) {
+        const uint32_t offset = first * image.bytes_per_pixel;
+        return write_guest_memory(mem, address + offset, staged.data() + offset, count * image.bytes_per_pixel);
+    }));
+    std::vector<uint8_t> actual(size);
+    ASSERT_TRUE(read_guest_memory(mem, address, actual.data(), size));
+    EXPECT_EQ(actual, expected);
+
+    EXPECT_TRUE(remove_external_mapping(mem, external, page_size));
+    deallocate(mem, address);
+    deinit_mem(mem);
 }
 
 // The bytes a guest image of image takes, with room for the tiles a tiled image rounds up to
@@ -58,6 +94,58 @@ std::vector<uint8_t> patterned_guest(const Image &image) {
 }
 
 } // namespace
+
+TEST(surface_layout, spans_stop_when_a_write_fails) {
+    const Image image{ Type::Tiled, 64, 32, 64, 4 };
+    uint32_t calls = 0;
+    EXPECT_FALSE(for_each_span(image, { 0, 0, 64, 2 }, [&](uint32_t, uint32_t) {
+        return ++calls < 2;
+    }));
+    EXPECT_EQ(calls, 2u);
+}
+
+TEST(surface_layout, spans_reject_out_of_bounds_rectangle) {
+    const Image image{ Type::Swizzled, 32, 64, 32, 4 };
+    bool called = false;
+    EXPECT_FALSE(for_each_span(image, { 30, 0, 4, 1 }, [&](uint32_t, uint32_t) {
+        called = true;
+        return true;
+    }));
+    EXPECT_FALSE(called);
+}
+
+TEST(surface_layout, spans_write_only_the_rectangle) {
+    const Image images[] = {
+        { Type::Linear, 40, 20, 48, 4 },
+        { Type::Tiled, 70, 50, 96, 2 },
+        { Type::Swizzled, 64, 32, 64, 4 },
+        { Type::Swizzled, 32, 64, 32, 2 },
+    };
+    const Rect rects[] = { { 0, 0, 1, 1 }, { 1, 3, 20, 9 }, { 30, 1, 4, 2 }, { 5, 0, 1, 17 } };
+    for (const Image &image : images) {
+        const uint32_t linear_stride = image.width * image.bytes_per_pixel;
+        std::vector<uint8_t> linear(static_cast<size_t>(linear_stride) * image.height, 0x37);
+        for (const Rect &rect : rects) {
+            if (rect.x + rect.width > image.width || rect.y + rect.height > image.height)
+                continue;
+            std::vector<uint8_t> staged(guest_size(image), 0);
+            from_linear(image, staged.data(), linear.data(), linear_stride, rect);
+
+            std::vector<uint8_t> actual = patterned_guest(image);
+            std::vector<uint8_t> expected = actual;
+            from_linear(image, expected.data(), linear.data(), linear_stride, rect);
+            ASSERT_TRUE(for_each_span(image, rect, [&](uint32_t first, uint32_t count) {
+                const size_t offset = static_cast<size_t>(first) * image.bytes_per_pixel;
+                const size_t size = static_cast<size_t>(count) * image.bytes_per_pixel;
+                if (offset + size > actual.size())
+                    return false;
+                std::copy_n(staged.begin() + offset, size, actual.begin() + offset);
+                return true;
+            }));
+            EXPECT_EQ(actual, expected);
+        }
+    }
+}
 
 // 32x32 tiles in rows of stride / 32, as a 96x64 surface with a stride of 128 writes them
 TEST(surface_layout, tiled_index_uses_stride) {

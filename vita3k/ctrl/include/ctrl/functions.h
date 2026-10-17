@@ -35,6 +35,11 @@ bool is_binding_pressed(SDL_Gamepad *gamepad, const ControllerBinding &binding);
 SceCtrlExternalInputMode get_type_of_controller(CtrlState &state, int port);
 // Reads the pad the way sceCtrlPeekBufferPositive does, without a guest call.
 SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port);
-int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext);
+bool ctrl_all_buttons_released(EmuEnvState &emuenv);
+SceUID ctrl_active_process_id(EmuEnvState &emuenv);
+void ctrl_request_active_process_id(EmuEnvState &emuenv, SceUID process_id);
+void update_power_ps_button(EmuEnvState &emuenv, SceUInt32 buttons);
+int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, int count, bool negative, bool is_peek, bool is_v2, bool from_ext, const char *export_name);
 void refresh_controllers(CtrlState &state, EmuEnvState &emuenv);
+void update_keyboard_ps_alt_state(EmuEnvState &emuenv, bool pressed);
 void update_keyboard_state(EmuEnvState &emuenv, const std::function<bool(input::PhysicalKeyCode)> &key_held);

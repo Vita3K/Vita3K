@@ -451,7 +451,7 @@ bool run_initial_setup(EmuEnvState &emuenv, SDL_Window *window) {
     }
 
     const int previous_language = emuenv.cfg.sys_lang;
-    const bool previous_initial_setup = emuenv.cfg.initial_setup;
+    const bool previous_initialize = emuenv.cfg.initialize;
     emuenv.cfg.sys_lang = static_cast<int>(SYSTEM_LANGUAGES[selected_option].id);
     if (previous_language != emuenv.cfg.sys_lang && !app::scan_apps(emuenv)) {
         emuenv.cfg.sys_lang = previous_language;
@@ -459,10 +459,10 @@ bool run_initial_setup(EmuEnvState &emuenv, SDL_Window *window) {
         return false;
     }
 
-    emuenv.cfg.initial_setup = true;
+    emuenv.cfg.initialize = true;
     if (config::serialize_config(emuenv.cfg, emuenv.cfg.config_path) != Success) {
         emuenv.cfg.sys_lang = previous_language;
-        emuenv.cfg.initial_setup = previous_initial_setup;
+        emuenv.cfg.initialize = previous_initialize;
         LOG_ERROR("SDL initial setup could not save the selected system language.");
         return false;
     }

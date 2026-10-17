@@ -23,16 +23,88 @@
  * the content they are accompanying.
  */
 
+#include <io/safe_memory.h>
 #include <packages/sfo.h>
+#include <util/log.h>
 
 #include <boost/algorithm/string/trim.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <fmt/format.h>
+#include <fstream>
 #include <limits>
+#include <stdexcept>
 
 namespace sfo {
+
+uint32_t safe_memory_size(const SfoFile &file) {
+    const auto entry = std::ranges::find_if(file.entries, [](const auto &item) {
+        return item.data.first == "SAFEMEMORY_MODE";
+    });
+    const uint32_t mode = entry != file.entries.end() && entry->entry.data_len >= 4
+            && entry->entry.data_max_len == 4
+        ? entry->raw_word.value_or(0)
+        : 0;
+    return safe_memory::size_for_mode(mode);
+}
+
+static std::optional<pfsmgr::SavedataIdentity> savedata_identity_error(std::string &error, const char *message) {
+    error = message;
+    LOG_ERROR("Cannot read savedata identity: {}", error);
+    return std::nullopt;
+}
+
+std::optional<pfsmgr::SavedataIdentity> read_savedata_identity(const std::filesystem::path &path, std::string &error) {
+    namespace fs = std::filesystem;
+    if (!fs::is_regular_file(fs::symlink_status(path)))
+        return savedata_identity_error(error, "The selected SFO is not a regular file");
+    const auto size = fs::file_size(path);
+    if (size > 1024 * 1024)
+        return savedata_identity_error(error, "The selected SFO is too large");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    std::ifstream input(path, std::ios::binary);
+    if (!input || (!bytes.empty() && !input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()))))
+        return savedata_identity_error(error, "Cannot read the selected SFO");
+    return read_savedata_identity(bytes, error);
+}
+
+std::optional<pfsmgr::SavedataIdentity> read_savedata_identity(const std::vector<uint8_t> &bytes, std::string &error) {
+    error.clear();
+    if (bytes.size() > 1024 * 1024)
+        return savedata_identity_error(error, "The selected SFO is too large");
+    SfoFile file;
+    if (!load(file, bytes))
+        return savedata_identity_error(error, "Invalid SFO file");
+
+    const SfoFile::SfoEntry *params = nullptr;
+    const SfoFile::SfoEntry *category = nullptr;
+    const SfoFile::SfoEntry *account_id = nullptr;
+    for (const auto &entry : file.entries) {
+        auto **selected = entry.data.first == "PARAMS" ? &params
+            : entry.data.first == "CATEGORY"           ? &category
+            : entry.data.first == "ACCOUNT_ID"         ? &account_id
+                                                       : nullptr;
+        if (selected) {
+            if (*selected)
+                return savedata_identity_error(error, "Duplicate savedata SFO field");
+            *selected = &entry;
+        }
+    }
+    if (!category || category->data.second != "sd" || !params
+        || params->entry.data_fmt != SfoDataFormat::UTF8
+        || params->data.second.size() != 1024 || params->entry.data_max_len != 1024
+        || static_cast<uint8_t>(params->data.second[0]) != 1 || !account_id
+        || account_id->entry.data_fmt != SfoDataFormat::UTF8
+        || account_id->data.second.size() != pfsmgr::AccountId{}.size()
+        || account_id->entry.data_max_len != pfsmgr::AccountId{}.size())
+        return savedata_identity_error(error, "The SFO does not contain valid Vita savedata account ID and OpenPSID fields");
+
+    pfsmgr::SavedataIdentity identity{};
+    std::copy_n(params->data.second.begin() + 4, identity.open_psid.size(), identity.open_psid.begin());
+    std::copy(account_id->data.second.begin(), account_id->data.second.end(), identity.account_id.begin());
+    return identity;
+}
 
 bool get_data_by_id(std::string &out_data, SfoFile &file, int id) {
     std::string key;
@@ -165,6 +237,12 @@ bool load(SfoFile &sfile, const std::vector<uint8_t> &content) {
             return false;
 
         const auto data_begin = content.data() + parsed.header.data_table_start + data_offset;
+        if (data_size >= sizeof(uint32_t)) {
+            parsed.entries[i].raw_word = static_cast<uint32_t>(data_begin[0])
+                | (static_cast<uint32_t>(data_begin[1]) << 8)
+                | (static_cast<uint32_t>(data_begin[2]) << 16)
+                | (static_cast<uint32_t>(data_begin[3]) << 24);
+        }
         switch (entry.data_fmt) {
         case SfoDataFormat::UINT32_T:
             if (data_size < sizeof(uint32_t))

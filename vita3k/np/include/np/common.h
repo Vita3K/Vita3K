@@ -21,6 +21,7 @@
 #include <rtc/rtc.h>
 #include <util/types.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -36,8 +37,16 @@ struct SceNpOnlineId {
 };
 static_assert(sizeof(SceNpOnlineId) == 0x14, "SceNpOnlineId is an invalid size");
 
+#define SCE_NP_AVATAR_URL_MAX_LENGTH 127
+struct SceNpAvatarUrl {
+    char data[SCE_NP_AVATAR_URL_MAX_LENGTH];
+    char term;
+};
+static_assert(sizeof(SceNpAvatarUrl) == 0x80, "SceNpAvatarUrl is an invalid size");
+
 struct SceNpIdOptParam {
-    SceUChar8 unknown[4];
+    SceUChar8 domain[2];
+    SceUChar8 country[2];
     char platformType[4];
 };
 static_assert(sizeof(SceNpIdOptParam) == 0x8, "SceNpIdOptParam is an invalid size");
@@ -49,6 +58,29 @@ struct SceNpId {
     SceUChar8 reserved[7];
 };
 static_assert(sizeof(SceNpId) == 0x24, "SceNpId is an invalid size");
+
+constexpr std::uint32_t NP_MANAGER_PANEL_NONE = 0;
+constexpr std::uint32_t NP_MANAGER_PANEL_COLOR = 1;
+constexpr std::uint32_t NP_MANAGER_PANEL_IMAGE = 2;
+
+struct NpCachedMyProfileFile {
+    SceNpId npId;
+    SceNpOnlineId onlineId;
+    SceNpAvatarUrl avatarUrl;
+    SceUInt32 panelBgc;
+    SceUInt32 panelType;
+    SceUChar8 reserved2[4];
+    char panelUrl[128];
+    SceUChar8 reserved3[4];
+};
+static_assert(sizeof(NpCachedMyProfileFile) == 0x148, "NpCachedMyProfileFile is an invalid size");
+static_assert(offsetof(NpCachedMyProfileFile, onlineId) == 0x24);
+static_assert(offsetof(NpCachedMyProfileFile, avatarUrl) == 0x38);
+static_assert(offsetof(NpCachedMyProfileFile, panelBgc) == 0xB8);
+static_assert(offsetof(NpCachedMyProfileFile, panelType) == 0xBC);
+static_assert(offsetof(NpCachedMyProfileFile, reserved2) == 0xC0);
+static_assert(offsetof(NpCachedMyProfileFile, panelUrl) == 0xC4);
+static_assert(offsetof(NpCachedMyProfileFile, reserved3) == 0x144);
 
 struct CommunicationID {
     char data[9];
@@ -96,6 +128,8 @@ enum class NpTrophyError {
     TROPHY_ID_INVALID = 3,
     TROPHY_ALREADY_UNLOCKED = 4,
     TROPHY_PLATINUM_IS_UNBREAKABLE = 5, // Platinum is unbreakable
+    TROPHY_INVALID_TRP = 6,
+    TROPHY_PERSISTENCE_FAILED = 7,
 };
 
 } // namespace np

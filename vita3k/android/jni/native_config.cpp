@@ -25,6 +25,7 @@
 #include <io/state.h>
 #include <kernel/state.h>
 #include <lang/state.h>
+#include <packages/sfo.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <util/android_driver.h>
@@ -44,6 +45,7 @@ struct EmulatorConfigFields {
     jfieldID modulesMode = nullptr;
     jfieldID lleModules = nullptr;
     jfieldID cpuOpt = nullptr;
+    jfieldID cpuFastmem = nullptr;
     jfieldID backendRenderer = nullptr;
     jfieldID highAccuracy = nullptr;
     jfieldID resolutionMultiplier = nullptr;
@@ -81,6 +83,7 @@ struct EmulatorConfigFields {
     jfieldID demoMode = nullptr;
     jfieldID sysButton = nullptr;
     jfieldID sysLang = nullptr;
+    jfieldID consoleRegion = nullptr;
     jfieldID sysDateFormat = nullptr;
     jfieldID sysTimeFormat = nullptr;
     jfieldID imeLangs = nullptr;
@@ -130,6 +133,7 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.modulesMode = env->GetFieldID(fields.cls, "modulesMode", "I");
     fields.lleModules = env->GetFieldID(fields.cls, "lleModules", "[Ljava/lang/String;");
     fields.cpuOpt = env->GetFieldID(fields.cls, "cpuOpt", "Z");
+    fields.cpuFastmem = env->GetFieldID(fields.cls, "cpuFastmem", "Z");
     fields.backendRenderer = env->GetFieldID(fields.cls, "backendRenderer", "Ljava/lang/String;");
     fields.highAccuracy = env->GetFieldID(fields.cls, "highAccuracy", "Z");
     fields.resolutionMultiplier = env->GetFieldID(fields.cls, "resolutionMultiplier", "F");
@@ -167,6 +171,7 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.demoMode = env->GetFieldID(fields.cls, "demoMode", "Z");
     fields.sysButton = env->GetFieldID(fields.cls, "sysButton", "I");
     fields.sysLang = env->GetFieldID(fields.cls, "sysLang", "I");
+    fields.consoleRegion = env->GetFieldID(fields.cls, "consoleRegion", "I");
     fields.sysDateFormat = env->GetFieldID(fields.cls, "sysDateFormat", "I");
     fields.sysTimeFormat = env->GetFieldID(fields.cls, "sysTimeFormat", "I");
     fields.imeLangs = env->GetFieldID(fields.cls, "imeLangs", "J");
@@ -299,6 +304,7 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
         env->DeleteLocalRef(string_class);
     }
     env->SetBooleanField(obj, fields.cpuOpt, current_config.cpu_opt);
+    env->SetBooleanField(obj, fields.cpuFastmem, current_config.cpu_fastmem);
     {
         jstring value = env->NewStringUTF(current_config.backend_renderer.c_str());
         env->SetObjectField(obj, fields.backendRenderer, value);
@@ -372,6 +378,7 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     env->SetBooleanField(obj, fields.demoMode, config.demo_mode);
     env->SetIntField(obj, fields.sysButton, static_cast<jint>(current_config.sys_button));
     env->SetIntField(obj, fields.sysLang, static_cast<jint>(current_config.sys_lang));
+    env->SetIntField(obj, fields.consoleRegion, static_cast<jint>(config.console_region));
     env->SetIntField(obj, fields.sysDateFormat, static_cast<jint>(current_config.sys_date_format));
     env->SetIntField(obj, fields.sysTimeFormat, static_cast<jint>(current_config.sys_time_format));
     {
@@ -440,6 +447,7 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
         }
     }
     current_config.cpu_opt = env->GetBooleanField(obj, fields.cpuOpt) != JNI_FALSE;
+    current_config.cpu_fastmem = env->GetBooleanField(obj, fields.cpuFastmem) != JNI_FALSE;
     {
         auto *value = reinterpret_cast<jstring>(env->GetObjectField(obj, fields.backendRenderer));
         if (value) {
@@ -531,6 +539,7 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     config.demo_mode = env->GetBooleanField(obj, fields.demoMode) != JNI_FALSE;
     current_config.sys_button = static_cast<int>(env->GetIntField(obj, fields.sysButton));
     current_config.sys_lang = static_cast<int>(env->GetIntField(obj, fields.sysLang));
+    config.console_region = static_cast<int>(env->GetIntField(obj, fields.consoleRegion));
     current_config.sys_date_format = static_cast<int>(env->GetIntField(obj, fields.sysDateFormat));
     current_config.sys_time_format = static_cast<int>(env->GetIntField(obj, fields.sysTimeFormat));
     current_config.ime_langs = { static_cast<uint64_t>(env->GetLongField(obj, fields.imeLangs)) };
@@ -652,6 +661,99 @@ Java_org_vita3k_emulator_NativeLib_getCurrentEmulatorPath(JNIEnv *env, jclass) {
 
     const std::string vita_fs_path = emuenv->vita_fs_path.generic_string();
     return env->NewStringUTF(vita_fs_path.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_org_vita3k_emulator_NativeLib_importSavedataIdentity(JNIEnv *env, jclass, jbyteArray sfo_bytes) {
+    auto *emuenv = get_emuenv();
+    auto *controller = get_app_session_controller();
+    if (!emuenv || !controller || !sfo_bytes) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Emulator is not initialized");
+        return;
+    }
+    if (controller->has_active_session()) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Close the running application before importing an OpenPSID");
+        return;
+    }
+
+    try {
+        const auto size = env->GetArrayLength(sfo_bytes);
+        if (size > 1024 * 1024)
+            throw std::runtime_error("The selected SFO is too large");
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        if (size > 0) {
+            env->GetByteArrayRegion(sfo_bytes, 0, size, reinterpret_cast<jbyte *>(bytes.data()));
+            if (env->ExceptionCheck())
+                return;
+        }
+        std::string identity_error;
+        const auto identity = sfo::read_savedata_identity(bytes, identity_error);
+        if (!identity) {
+            env->ThrowNew(env->FindClass("java/lang/RuntimeException"), identity_error.c_str());
+            return;
+        }
+        if (controller->has_active_session()) {
+            env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Close the running application before importing an OpenPSID");
+            return;
+        }
+        if (!app::import_savedata_identity(emuenv->vita_fs_path, emuenv->regmgr, *identity))
+            env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Operation failed; see the emulator log for details");
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot import savedata identity: out of memory");
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Cannot import savedata identity: out of memory");
+    } catch (const std::exception &error) {
+        LOG_ERROR("Cannot import savedata identity: {}", error.what());
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), error.what());
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_org_vita3k_emulator_NativeLib_resetSavedataOpenPsId(JNIEnv *env, jclass) {
+    auto *emuenv = get_emuenv();
+    auto *controller = get_app_session_controller();
+    if (!emuenv || !controller) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Emulator is not initialized");
+        return;
+    }
+    if (controller->has_active_session()) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Close the running application before changing the OpenPSID");
+        return;
+    }
+    try {
+        if (!app::reset_savedata_open_psid(emuenv->vita_fs_path))
+            env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Operation failed; see the emulator log for details");
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot reset savedata OpenPSID: out of memory");
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Cannot reset savedata OpenPSID: out of memory");
+    } catch (const std::exception &error) {
+        LOG_ERROR("Cannot reset savedata OpenPSID: {}", error.what());
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), error.what());
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_org_vita3k_emulator_NativeLib_resetConsoleId(JNIEnv *env, jclass) {
+    auto *emuenv = get_emuenv();
+    auto *controller = get_app_session_controller();
+    if (!emuenv || !controller) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Emulator is not initialized");
+        return;
+    }
+    if (controller->has_active_session()) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Close the running application before changing the Console ID");
+        return;
+    }
+    try {
+        const uint16_t product_sub_code = emuenv->cfg.pstv_mode ? 0x0201 : 0x0014;
+        if (!app::reset_console_id(emuenv->vita_fs_path, console_region_product_code(emuenv->cfg.console_region), product_sub_code))
+            env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Operation failed; see the emulator log for details");
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot reset emulated Console ID: out of memory");
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), "Cannot reset emulated Console ID: out of memory");
+    } catch (const std::exception &error) {
+        LOG_ERROR("Cannot reset emulated Console ID: {}", error.what());
+        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), error.what());
+    }
 }
 
 JNIEXPORT jboolean JNICALL

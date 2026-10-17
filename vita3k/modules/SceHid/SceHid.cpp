@@ -17,6 +17,21 @@
 
 #include <module/module.h>
 
+#include <kernel/state.h>
+#include <kernel/types.h>
+#include <mem/functions.h>
+#include <util/tracy.h>
+
+#include <atomic>
+
+TRACY_MODULE_NAME(SceHid);
+
+constexpr SceInt32 SCE_HID_ERROR_INVALID_PARAM = static_cast<SceInt32>(0x803B0001u);
+
+struct HidKeyboardProcessState {
+    std::atomic<SceInt32> intercept{ 0 };
+};
+
 EXPORT(int, sceHidConsumerControlEnumerate) {
     return UNIMPLEMENTED();
 }
@@ -73,8 +88,26 @@ EXPORT(int, sceHidKeyboardEnumerate) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceHidKeyboardGetIntercept) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceHidKeyboardGetIntercept, Ptr<SceInt32> intercept) {
+    TRACY_FUNC(sceHidKeyboardGetIntercept, intercept);
+    if (!intercept)
+        return RET_ERROR(SCE_HID_ERROR_INVALID_PARAM);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto &mem = caller->cpu->mem;
+    if (!is_valid_addr_len(mem, intercept.address(), sizeof(SceInt32)))
+        return RET_ERROR(SCE_HID_ERROR_INVALID_PARAM);
+    auto *output = intercept.get(mem);
+    if (!output)
+        return RET_ERROR(SCE_HID_ERROR_INVALID_PARAM);
+    auto *store = emuenv.kernel.get_process_object_store(mem);
+    if (!store)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    const auto state = store->get_or_create<HidKeyboardProcessState>();
+    *output = state->intercept.load(std::memory_order_relaxed);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceHidKeyboardPeek) {
@@ -93,8 +126,19 @@ EXPORT(int, sceHidKeyboardRegisterReadHintCallback) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceHidKeyboardSetIntercept) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceHidKeyboardSetIntercept, SceUInt32 enable) {
+    TRACY_FUNC(sceHidKeyboardSetIntercept, enable);
+    if (enable > 1)
+        return RET_ERROR(SCE_HID_ERROR_INVALID_PARAM);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *store = emuenv.kernel.get_process_object_store(caller->cpu->mem);
+    if (!store)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    store->get_or_create<HidKeyboardProcessState>()->intercept.store(static_cast<SceInt32>(enable), std::memory_order_relaxed);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceHidKeyboardUnregisterEnumHintCallback) {

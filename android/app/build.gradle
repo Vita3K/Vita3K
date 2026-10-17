@@ -26,8 +26,8 @@ android {
 		applicationId = "org.vita3k.emulator"
 		minSdk = 28
 		targetSdk = 37
-		versionCode = 21
-		versionName = "0.2.1"
+		versionCode = 26
+		versionName = "0.2.6"
 
 		ndk {
 			abiFilters "arm64-v8a", "x86_64"
@@ -62,8 +62,10 @@ android {
 			}
 			minifyEnabled = false
 			shrinkResources = false
-			applicationIdSuffix = '.debug'
-			signingConfig = signingConfigs.debug
+			if (!hasCiSigning) {
+				applicationIdSuffix = '.debug'
+			}
+			signingConfig = hasCiSigning ? signingConfigs.ci : signingConfigs.debug
 		}
 
 		release {

@@ -1,13 +1,22 @@
 package org.vita3k.emulator;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.input.InputManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -52,9 +61,13 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLDummyEdit;
@@ -82,6 +95,7 @@ public class Emulator extends SDLActivity
     static final int FOLDER_DIALOG_CODE = 546;
     static final int FOLDER_ACCESS_SETTINGS_CODE = 547;
     static final int FOLDER_ACCESS_PERMISSION_CODE = 548;
+    private static final int WIFI_SSID_PERMISSION_REQUEST_CODE = 549;
     public interface ImagePathResultCallback {
         void onResult(String path);
     }
@@ -89,6 +103,7 @@ public class Emulator extends SDLActivity
     private final SavedStateRegistryController savedStateRegistryController =
             SavedStateRegistryController.create(this);
     private final ViewModelStore composeViewModelStore = new ViewModelStore();
+    private final AtomicBoolean wifiSsidPermissionRequestStarted = new AtomicBoolean(false);
     private String currentGameId = "";
     private EmuSurface mSurface;
     private ComposeView imeOverlayView;
@@ -136,7 +151,7 @@ public class Emulator extends SDLActivity
     @Keep
     public void setCurrentGameId(String gameId){
         runOnUiThread(() -> {
-            currentGameId = gameId != null ? gameId : "";
+            currentGameId = overlayGameId(gameId);
             refreshControllerOverlayScope();
             if (sessionViewModel != null) {
                 String runningAppTitle = "";
@@ -228,7 +243,7 @@ public class Emulator extends SDLActivity
         applyImmersiveMode();
         refreshNativeDisplayRotation();
 
-        currentGameId = resolveCurrentTitleId(getIntent());
+        currentGameId = overlayGameId(resolveCurrentTitleId(getIntent()));
         if (isImGuiFrontend())
             return;
 
@@ -258,6 +273,100 @@ public class Emulator extends SDLActivity
             updateControllerConnectionState();
         }
         resumeFromBackgroundIfNeeded();
+    }
+
+    @Keep
+    public byte[] getConnectedWifiSsid() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestWifiSsidLocationPermission();
+            return null;
+        }
+        String ssid = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ConnectivityManager connectivityManager = (ConnectivityManager) getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                Network network = connectivityManager != null ? connectivityManager.getActiveNetwork() : null;
+                NetworkCapabilities capabilities = network != null ? connectivityManager.getNetworkCapabilities(network) : null;
+                if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    && capabilities.getTransportInfo() instanceof WifiInfo) {
+                    ssid = normalizeWifiSsid((WifiInfo) capabilities.getTransportInfo());
+                }
+            }
+            if (ssid == null) {
+                WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                WifiInfo wifiInfo = wifiManager != null ? wifiManager.getConnectionInfo() : null;
+                ssid = normalizeWifiSsid(wifiInfo);
+            }
+        } catch (SecurityException error) {
+            Log.w(TAG, "Cannot read connected Wi-Fi SSID", error);
+        }
+        return ssid != null ? ssid.getBytes(StandardCharsets.UTF_8) : null;
+    }
+
+    private void requestWifiSsidLocationPermission() {
+        if (!wifiSsidPermissionRequestStarted.compareAndSet(false, true))
+            return;
+        runOnUiThread(() -> {
+            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                return;
+            ActivityCompat.requestPermissions(
+                    this,
+                    new String[] { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION },
+                    WIFI_SSID_PERMISSION_REQUEST_CODE);
+        });
+    }
+
+    @Keep
+    public String[] getConnectedWifiNetworkConfig() {
+        try {
+            ConnectivityManager connectivityManager = (ConnectivityManager) getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null)
+                return null;
+            for (Network network : connectivityManager.getAllNetworks()) {
+                NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(network);
+                if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                    continue;
+                LinkProperties linkProperties = connectivityManager.getLinkProperties(network);
+                if (linkProperties == null || linkProperties.getInterfaceName() == null)
+                    continue;
+                String gateway = null;
+                for (RouteInfo route : linkProperties.getRoutes()) {
+                    InetAddress address = route.getGateway();
+                    if (route.isDefaultRoute() && address instanceof Inet4Address && !address.isAnyLocalAddress()) {
+                        gateway = address.getHostAddress();
+                        break;
+                    }
+                }
+                if (gateway == null)
+                    continue;
+                String[] dnsServers = new String[2];
+                for (InetAddress address : linkProperties.getDnsServers()) {
+                    if (address instanceof Inet4Address) {
+                        if (dnsServers[0] == null)
+                            dnsServers[0] = address.getHostAddress();
+                        else if (dnsServers[1] == null)
+                            dnsServers[1] = address.getHostAddress();
+                    }
+                }
+                if (dnsServers[0] != null)
+                    return new String[] { linkProperties.getInterfaceName(), gateway, dnsServers[0], dnsServers[1] };
+            }
+        } catch (SecurityException error) {
+            Log.w(TAG, "Cannot read connected Wi-Fi network configuration", error);
+        }
+        return null;
+    }
+
+    private static String normalizeWifiSsid(WifiInfo wifiInfo) {
+        if (wifiInfo == null)
+            return null;
+        String ssid = wifiInfo.getSSID();
+        if (ssid == null || WifiManager.UNKNOWN_SSID.equals(ssid))
+            return null;
+        if (ssid.length() >= 2 && ssid.charAt(0) == '"' && ssid.charAt(ssid.length() - 1) == '"')
+            ssid = ssid.substring(1, ssid.length() - 1);
+        return ssid.isEmpty() ? null : ssid;
     }
 
     @Override
@@ -999,6 +1108,10 @@ public class Emulator extends SDLActivity
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
         if (requestCode != FOLDER_ACCESS_PERMISSION_CODE) {
+            if (requestCode == WIFI_SSID_PERMISSION_REQUEST_CODE
+                    && ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                Log.i(TAG, "Location access denied; Wi-Fi scan will use the Vita3K fallback SSID");
+            }
             return;
         }
 
@@ -1271,6 +1384,12 @@ public class Emulator extends SDLActivity
     private boolean hasLaunchRequest(Intent intent) {
         return intent != null
                 && (hasRestartParameters(intent) || !resolveCurrentTitleId(intent).isEmpty());
+    }
+
+    private static String overlayGameId(String appPath) {
+        if ("vs0:vsh/shell".equals(appPath))
+            return "NPXS19999";
+        return appPath != null ? appPath : "";
     }
 
     private boolean hasRestartParameters(Intent intent) {

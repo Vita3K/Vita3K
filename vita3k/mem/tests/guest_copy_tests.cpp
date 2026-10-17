@@ -17,6 +17,7 @@
 
 #include <mem/functions.h>
 #include <mem/ptr.h>
+#include <mem/shared_memory.h>
 #include <mem/state.h>
 #include <mem/util.h>
 
@@ -26,6 +27,14 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+// clang-format off
+#include <Windows.h>
+#include <Psapi.h>
+// clang-format on
+#endif
 
 // A two page block with the page after it unmapped
 struct GuestCopyTest : testing::Test {
@@ -42,10 +51,269 @@ struct GuestCopyTest : testing::Test {
         end = block + 2 * GUEST_PAGE_SIZE;
     }
 
+    void TearDown() override {
+        deinit_mem(mem);
+    }
+
     char *host(Address addr) {
         return Ptr<char>(addr).get(mem);
     }
 };
+
+TEST_F(GuestCopyTest, secondary_mspace_reports_empty_after_free) {
+    Address heap = 0;
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::create, 0, block, 2 * GUEST_PAGE_SIZE, 0, heap), GuestMspaceStatus::success);
+    Address result = 0;
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::is_empty, heap, 0, 0, 0, result), GuestMspaceStatus::success);
+    EXPECT_EQ(result, 1u);
+    Address allocation = 0;
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::malloc, heap, 0, 64, 0, allocation), GuestMspaceStatus::success);
+    ASSERT_NE(allocation, 0u);
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::is_empty, heap, 0, 0, 0, result), GuestMspaceStatus::success);
+    EXPECT_EQ(result, 0u);
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::free, heap, allocation, 0, 0, result), GuestMspaceStatus::success);
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::is_empty, heap, 0, 0, 0, result), GuestMspaceStatus::success);
+    EXPECT_EQ(result, 1u);
+    ASSERT_EQ(guest_mspace_op(mem, GuestMspaceOp::destroy, heap, 0, 0, 0, result), GuestMspaceStatus::success);
+}
+
+TEST(MemoryProtection, partial_unprotect_preserves_the_next_external_mapping) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    std::vector<uint8_t> storage(4 * size);
+    uint8_t *const first = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    uint8_t *const second = first + 2 * size;
+    ASSERT_TRUE(add_external_mapping(mem, pages, size, first));
+    ASSERT_TRUE(add_external_mapping(mem, pages + size, size, second));
+
+    int calls = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        ++calls;
+        return true;
+    }));
+    remove_protect(mem, pages, size);
+    *Ptr<uint8_t>(pages).get(mem) = 1;
+    EXPECT_EQ(calls, 0);
+    *Ptr<uint8_t>(pages + size).get(mem) = 2;
+    EXPECT_EQ(calls, 1);
+
+    EXPECT_TRUE(remove_external_mapping(mem, second, size));
+    EXPECT_TRUE(remove_external_mapping(mem, first, size));
+    deallocate(mem, pages);
+    deinit_mem(mem);
+}
+
+TEST(MemoryProtection, writable_external_mapping_changes_alias_generation) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address page = alloc(mem, size, "page", size);
+    std::vector<uint8_t> storage(2 * size);
+    uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    const uint64_t before = writable_memory_alias_generation(mem);
+    ASSERT_TRUE(map_external_memory(mem, page, size, external, {}, true));
+    EXPECT_TRUE(has_writable_memory_alias(mem, page, size));
+    const uint64_t mapped = writable_memory_alias_generation(mem);
+    EXPECT_NE(mapped, before);
+
+    std::vector<uint8_t> overlay_storage(2 * size);
+    uint8_t *const overlay = overlay_storage.data() + (size - reinterpret_cast<uintptr_t>(overlay_storage.data()) % size) % size;
+    ASSERT_TRUE(add_external_mapping(mem, page, size, overlay));
+    EXPECT_FALSE(remove_external_mapping(mem, external, size));
+    EXPECT_TRUE(has_writable_memory_alias(mem, page, size));
+    EXPECT_EQ(writable_memory_alias_generation(mem), mapped);
+    ASSERT_TRUE(remove_external_mapping(mem, overlay, size));
+
+    ASSERT_TRUE(remove_external_mapping(mem, external, size));
+    EXPECT_FALSE(has_writable_memory_alias(mem, page, size));
+    EXPECT_NE(writable_memory_alias_generation(mem), mapped);
+    deallocate(mem, page);
+    deinit_mem(mem);
+}
+
+TEST(MemoryProtection, shared_views_remain_independent_when_one_is_unmapped) {
+    MemState source;
+    MemState client;
+    ASSERT_TRUE(init(source, true));
+    ASSERT_TRUE(init(client, true));
+    const uint32_t size = source.host_page_size;
+    const Address source_page = alloc(source, size, "source", size);
+    const Address client_page = alloc(client, size, "client", size);
+    auto backing = SharedMemory::create(size);
+    ASSERT_TRUE(backing);
+    std::shared_ptr<SharedMemoryView> source_view(backing->map(true));
+    std::shared_ptr<SharedMemoryView> client_view(backing->map(true));
+    ASSERT_TRUE(source_view);
+    ASSERT_TRUE(client_view);
+    ASSERT_TRUE(map_external_memory(source, source_page, size, source_view->data(), source_view, true, true));
+    ASSERT_TRUE(map_external_memory(client, client_page, size, client_view->data(), client_view, true));
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION old_backing{};
+    ASSERT_TRUE(VirtualQuery(source.memory.get() + source_page, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_RESERVE);
+    ASSERT_TRUE(VirtualQuery(client.memory.get() + client_page, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_COMMIT);
+#endif
+
+    std::vector<uint8_t> overlay_storage(2 * size);
+    uint8_t *const overlay = overlay_storage.data() + (size - reinterpret_cast<uintptr_t>(overlay_storage.data()) % size) % size;
+    EXPECT_FALSE(add_external_mapping(source, source_page, size, overlay));
+
+    int calls = 0;
+    ASSERT_TRUE(add_protect(client, client_page, size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        ++calls;
+        return true;
+    }));
+    *Ptr<uint8_t>(source_page).get(source) = 42;
+    EXPECT_EQ(*Ptr<uint8_t>(client_page).get(client), 42);
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(has_writable_memory_alias(client, client_page, size));
+    *Ptr<uint8_t>(client_page).get(client) = 71;
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(*Ptr<uint8_t>(source_page).get(source), 71);
+
+    ASSERT_TRUE(remove_external_mapping(source, source_view->data(), size));
+#ifdef _WIN32
+    ASSERT_TRUE(VirtualQuery(source.memory.get() + source_page, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_COMMIT);
+#endif
+    EXPECT_EQ(*Ptr<uint8_t>(source_page).get(source), 71);
+    ASSERT_TRUE(add_external_mapping(source, source_page, size, overlay));
+    ASSERT_TRUE(remove_external_mapping(source, overlay, size));
+    deallocate(source, source_page);
+    deinit_mem(source);
+    source_view.reset();
+    backing.reset();
+    *Ptr<uint8_t>(client_page).get(client) = 99;
+    EXPECT_EQ(*Ptr<uint8_t>(client_page).get(client), 99);
+    ASSERT_TRUE(remove_external_mapping(client, client_view->data(), size));
+    deallocate(client, client_page);
+    deinit_mem(client);
+}
+
+TEST(MemoryProtection, copy_on_write_views_remain_private_after_protection) {
+    MemState source;
+    MemState client;
+    ASSERT_TRUE(init(source, true));
+    ASSERT_TRUE(init(client, true));
+    const uint32_t page_size = source.host_page_size;
+    const uint32_t size = 2 * page_size;
+    const Address source_address = alloc(source, size, "source", page_size);
+    const Address client_address = alloc(client, size, "client", page_size);
+    ASSERT_NE(source_address, 0u);
+    ASSERT_NE(client_address, 0u);
+    auto backing = SharedMemory::create(size);
+    ASSERT_TRUE(backing);
+    auto initializer = backing->map(true);
+    ASSERT_TRUE(initializer);
+    initializer->data()[0] = 1;
+    initializer->data()[page_size] = 2;
+    initializer.reset();
+    std::shared_ptr<SharedMemoryView> source_view(backing->map(true, true));
+    std::shared_ptr<SharedMemoryView> client_view(backing->map(true, true));
+    ASSERT_TRUE(source_view);
+    ASSERT_TRUE(client_view);
+    ASSERT_TRUE(map_external_memory(source, source_address, size, source_view->data(), source_view, true, true, true));
+    ASSERT_TRUE(map_external_memory(client, client_address, size, client_view->data(), client_view, true, true, true));
+    EXPECT_EQ(*Ptr<uint8_t>(source_address).get(source), 1);
+    EXPECT_EQ(*Ptr<uint8_t>(client_address).get(client), 1);
+    EXPECT_EQ(*Ptr<uint8_t>(source_address + page_size).get(source), 2);
+    EXPECT_EQ(*Ptr<uint8_t>(client_address + page_size).get(client), 2);
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION old_backing{};
+    ASSERT_TRUE(VirtualQuery(source.memory.get() + source_address, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_RESERVE);
+    ASSERT_TRUE(VirtualQuery(client.memory.get() + client_address, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_RESERVE);
+    PSAPI_WORKING_SET_EX_INFORMATION pages[2]{};
+    pages[0].VirtualAddress = Ptr<uint8_t>(source_address + page_size).get(source);
+    pages[1].VirtualAddress = Ptr<uint8_t>(client_address + page_size).get(client);
+    ASSERT_TRUE(K32QueryWorkingSetEx(GetCurrentProcess(), pages, sizeof(pages)));
+    ASSERT_TRUE(pages[0].VirtualAttributes.Valid);
+    ASSERT_TRUE(pages[1].VirtualAttributes.Valid);
+    EXPECT_TRUE(pages[0].VirtualAttributes.Shared);
+    EXPECT_TRUE(pages[1].VirtualAttributes.Shared);
+#endif
+
+    int calls = 0;
+    ASSERT_TRUE(add_protect(client, client_address, page_size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        ++calls;
+        return true;
+    }));
+    *Ptr<uint8_t>(source_address).get(source) = 3;
+    EXPECT_EQ(*Ptr<uint8_t>(client_address).get(client), 1);
+    *Ptr<uint8_t>(client_address).get(client) = 4;
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(*Ptr<uint8_t>(source_address).get(source), 3);
+#ifdef _WIN32
+    pages[0].VirtualAddress = Ptr<uint8_t>(source_address).get(source);
+    pages[1].VirtualAddress = Ptr<uint8_t>(client_address).get(client);
+    ASSERT_TRUE(K32QueryWorkingSetEx(GetCurrentProcess(), pages, sizeof(pages)));
+    ASSERT_TRUE(pages[0].VirtualAttributes.Valid);
+    ASSERT_TRUE(pages[1].VirtualAttributes.Valid);
+    EXPECT_FALSE(pages[0].VirtualAttributes.Shared);
+    EXPECT_FALSE(pages[1].VirtualAttributes.Shared);
+#endif
+    ASSERT_TRUE(add_protect(client, client_address, page_size, MemPerm::None, [](Address, bool) { return true; }));
+    remove_protect(client, client_address, page_size);
+    *Ptr<uint8_t>(client_address).get(client) = 7;
+    EXPECT_EQ(*Ptr<uint8_t>(source_address).get(source), 3);
+
+    ASSERT_TRUE(add_protect(client, client_address + page_size, page_size, MemPerm::None, [](Address, bool) { return true; }));
+    remove_protect(client, client_address + page_size, page_size);
+    *Ptr<uint8_t>(client_address + page_size).get(client) = 5;
+    EXPECT_EQ(*Ptr<uint8_t>(source_address + page_size).get(source), 2);
+    *Ptr<uint8_t>(source_address + page_size).get(source) = 6;
+    EXPECT_EQ(*Ptr<uint8_t>(client_address + page_size).get(client), 5);
+
+    ASSERT_TRUE(add_protect(client, client_address, size, MemPerm::None, [](Address, bool) { return true; }));
+    ASSERT_TRUE(remove_external_mapping(source, source_view->data(), size));
+    ASSERT_TRUE(remove_external_mapping(client, client_view->data(), size));
+#ifdef _WIN32
+    ASSERT_TRUE(VirtualQuery(client.memory.get() + client_address, &old_backing, sizeof(old_backing)));
+    EXPECT_EQ(old_backing.State, MEM_COMMIT);
+#endif
+    EXPECT_EQ(*Ptr<uint8_t>(client_address).get(client), 7);
+    EXPECT_EQ(*Ptr<uint8_t>(client_address + page_size).get(client), 5);
+    deallocate(source, source_address);
+    deallocate(client, client_address);
+    deinit_mem(source);
+    deinit_mem(client);
+}
+
+TEST(MemoryProtection, adjacent_copy_on_write_and_shared_views_keep_their_modes) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address address = alloc(mem, 2 * size, "adjacent views", size);
+    ASSERT_NE(address, 0u);
+    const auto copy_backing = SharedMemory::create(size);
+    const auto shared_backing = SharedMemory::create(size);
+    ASSERT_TRUE(copy_backing);
+    ASSERT_TRUE(shared_backing);
+    std::shared_ptr<SharedMemoryView> private_view(copy_backing->map(true, true));
+    std::shared_ptr<SharedMemoryView> shared_view(shared_backing->map(true));
+    const auto copy_observer = copy_backing->map(true);
+    const auto shared_observer = shared_backing->map(true);
+    ASSERT_TRUE(private_view);
+    ASSERT_TRUE(shared_view);
+    ASSERT_TRUE(copy_observer);
+    ASSERT_TRUE(shared_observer);
+    ASSERT_TRUE(map_external_memory(mem, address, size, private_view->data(), private_view, true, true, true));
+    ASSERT_TRUE(map_external_memory(mem, address + size, size, shared_view->data(), shared_view, true, true));
+    ASSERT_TRUE(add_protect(mem, address, 2 * size, MemPerm::None, [](Address, bool) { return true; }));
+    remove_protect(mem, address, 2 * size);
+    *Ptr<uint8_t>(address).get(mem) = 11;
+    *Ptr<uint8_t>(address + size).get(mem) = 22;
+    EXPECT_EQ(copy_observer->data()[0], 0);
+    EXPECT_EQ(shared_observer->data()[0], 22);
+    ASSERT_TRUE(remove_external_mapping(mem, shared_view->data(), size));
+    ASSERT_TRUE(remove_external_mapping(mem, private_view->data(), size));
+    deallocate(mem, address);
+    deinit_mem(mem);
+}
 
 TEST_F(GuestCopyTest, string_ends_on_the_last_mapped_byte) {
     std::strcpy(host(end - 4), "abc");
@@ -113,6 +381,56 @@ TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
     EXPECT_TRUE(copy_from_guest(mem, &read, pages, sizeof(read)));
     EXPECT_EQ(read, value);
     deallocate(mem, pages);
+}
+
+TEST(MemoryProtection, protection_crosses_into_external_mapping) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    std::vector<uint8_t> storage(2 * size);
+    uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    ASSERT_TRUE(add_external_mapping(mem, pages + size, size, external));
+
+    int calls = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        ++calls;
+        return true;
+    }));
+    *Ptr<uint8_t>(pages + size).get(mem) = 1;
+    EXPECT_EQ(calls, 1);
+    *Ptr<uint8_t>(pages).get(mem) = 2;
+    EXPECT_EQ(calls, 1);
+
+    remove_protect(mem, pages, 2 * size);
+    EXPECT_TRUE(remove_external_mapping(mem, external, size));
+    deallocate(mem, pages);
+    deinit_mem(mem);
+}
+
+TEST(MemoryProtection, protection_crosses_out_of_external_mapping) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    std::vector<uint8_t> storage(2 * size);
+    uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    ASSERT_TRUE(add_external_mapping(mem, pages, size, external));
+
+    int calls = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        ++calls;
+        return true;
+    }));
+    *Ptr<uint8_t>(pages + size).get(mem) = 1;
+    EXPECT_EQ(calls, 1);
+    *Ptr<uint8_t>(pages).get(mem) = 2;
+    EXPECT_EQ(calls, 1);
+
+    remove_protect(mem, pages, 2 * size);
+    EXPECT_TRUE(remove_external_mapping(mem, external, size));
+    deallocate(mem, pages);
+    deinit_mem(mem);
 }
 
 TEST_F(GuestCopyTest, allocation_is_not_mapped_until_asked) {
@@ -459,6 +777,10 @@ struct SplitBackingTest : testing::Test {
         second = block + GUEST_PAGE_SIZE;
         // A table entry is the host base the guest address is added to
         mem.page_table[second / GUEST_PAGE_SIZE] = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(other.data()) - second);
+    }
+
+    void TearDown() override {
+        deinit_mem(mem);
     }
 
     uint8_t *host(Address addr) {

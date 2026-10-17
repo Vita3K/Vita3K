@@ -17,12 +17,35 @@
 
 #include <module/module.h>
 
+#include "../SceSblACMgr/SceSblACMgrForDriver.h"
+
+#include <kernel/state.h>
+#include <mem/functions.h>
 #include <touch/functions.h>
 #include <touch/state.h>
 #include <touch/touch.h>
+#include <util/log.h>
 #include <util/tracy.h>
 
+#include <mutex>
+
 TRACY_MODULE_NAME(SceTouch);
+
+LIBRARY_INIT(SceTouch) {
+    emuenv.kernel.obj_store.create<TouchProcessStateRegistry>();
+}
+
+namespace sce_touch {
+void release_process_state(ObjectStore &obj_store, MemState &mem) {
+    auto *state = obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    const auto process = state->process_states.find(&mem);
+    if (process == state->process_states.end())
+        return;
+    state->processes.erase(process->second);
+    state->process_states.erase(process);
+}
+} // namespace sce_touch
 
 template <>
 std::string to_debug_str<SceTouchSamplingState>(const MemState &mem, SceTouchSamplingState type) {
@@ -35,14 +58,65 @@ std::string to_debug_str<SceTouchSamplingState>(const MemState &mem, SceTouchSam
     return std::to_string(type);
 }
 
-EXPORT(int, sceTouchActivateRegion) {
-    TRACY_FUNC(sceTouchActivateRegion);
-    return UNIMPLEMENTED();
+namespace {
+constexpr SceUInt32 TOUCH_REGION_COUNT = 8;
+
+bool is_valid_touch_region(SceUInt32 port, const TouchRegionRect &rect) {
+    const int min_y = port == SCE_TOUCH_PORT_BACK ? 108 : 0;
+    const int max_y = port == SCE_TOUCH_PORT_BACK ? 889 : 1087;
+    const int right = static_cast<int>(rect.x) + rect.width;
+    const int bottom = static_cast<int>(rect.y) + rect.height;
+    return rect.x >= 0 && rect.y >= min_y && rect.width > 0 && rect.height > 0
+        && right <= 1920 && bottom <= max_y + 1;
 }
 
-EXPORT(int, sceTouchClearRegion) {
-    TRACY_FUNC(sceTouchClearRegion);
-    return UNIMPLEMENTED();
+int touch_get_region(EmuEnvState &emuenv, SceUID thread_id, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, SceUInt32 region_mask, bool is_peek) {
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || !pData || nBufs == 0 || nBufs > MAX_TOUCH_BUFFER_SAVED || (region_mask & 0xFFFFFF00u))
+        return static_cast<int>(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto &mem = caller->cpu->mem;
+    const size_t size = sizeof(SceTouchData) * nBufs;
+    if (!is_valid_addr_len(mem, pData.address(), size))
+        return static_cast<int>(SCE_TOUCH_ERROR_INVALID_ARG);
+    auto *output = pData.get(mem);
+    if (!output)
+        return static_cast<int>(SCE_TOUCH_ERROR_INVALID_ARG);
+    const int result = touch_get(thread_id, emuenv, port, output, nBufs, is_peek, region_mask);
+    return result;
+}
+} // namespace
+
+EXPORT(int, sceTouchActivateRegion, SceUInt32 port, SceUInt32 region, SceUInt32 enable) {
+    TRACY_FUNC(sceTouchActivateRegion, port, region, enable);
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || region >= TOUCH_REGION_COUNT || enable > 1)
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!caller || !pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    state->process_states[&caller->cpu->mem] = *pid;
+    auto &region_state = state->processes[*pid].regions[port][region];
+    region_state.active = enable != 0;
+    return SCE_TOUCH_OK;
+}
+
+EXPORT(int, sceTouchClearRegion, SceUInt32 port, SceUInt32 region) {
+    TRACY_FUNC(sceTouchClearRegion, port, region);
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || region >= TOUCH_REGION_COUNT)
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!caller || !pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    state->process_states[&caller->cpu->mem] = *pid;
+    state->processes[*pid].regions[port][region] = {};
+    return SCE_TOUCH_OK;
 }
 
 EXPORT(int, sceTouchDisableTouchForce, SceUInt32 port) {
@@ -175,7 +249,13 @@ EXPORT(int, sceTouchGetSamplingState, SceUInt32 port, SceTouchSamplingState *pSt
     if (pState == nullptr) {
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
-    *pState = emuenv.touch.touch_mode[port];
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    const auto process = state->processes.find(*pid);
+    *pState = process == state->processes.end() ? SCE_TOUCH_SAMPLING_STATE_STOP : process->second.sampling[port];
     return SCE_TOUCH_OK;
 }
 
@@ -196,7 +276,7 @@ EXPORT(int, sceTouchPeek, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) 
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
 
-    return touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    return touch_get(thread_id, emuenv, port, pData, nBufs, true, 1);
 }
 
 EXPORT(int, sceTouchPeek2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
@@ -211,21 +291,17 @@ EXPORT(int, sceTouchPeek2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs)
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
 
-    return touch_get(thread_id, emuenv, port, pData, nBufs, true);
+    return touch_get(thread_id, emuenv, port, pData, nBufs, true, 1);
 }
 
-EXPORT(int, sceTouchPeekRegion, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs, int region) {
-    TRACY_FUNC(sceTouchPeekRegion, port, pData, nBufs, region);
-    if (region > 0xFF) {
-        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
-    }
-    STUBBED("Ignore region");
-    return CALL_EXPORT(sceTouchPeek, port, pData, nBufs);
+EXPORT(int, sceTouchPeekRegion, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, SceUInt32 region_mask) {
+    TRACY_FUNC(sceTouchPeekRegion, port, pData, nBufs, region_mask);
+    return touch_get_region(emuenv, thread_id, port, pData, nBufs, region_mask, true);
 }
 
-EXPORT(int, sceTouchPeekRegionExt) {
-    TRACY_FUNC(sceTouchPeekRegionExt);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchPeekRegionExt, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, SceUInt32 region_mask) {
+    TRACY_FUNC(sceTouchPeekRegionExt, port, pData, nBufs, region_mask);
+    return touch_get_region(emuenv, thread_id, port, pData, nBufs, region_mask, true);
 }
 
 EXPORT(int, sceTouchRead, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
@@ -240,7 +316,7 @@ EXPORT(int, sceTouchRead, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) 
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
 
-    return touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    return touch_get(thread_id, emuenv, port, pData, nBufs, false, 1);
 }
 
 EXPORT(int, sceTouchRead2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs) {
@@ -255,32 +331,74 @@ EXPORT(int, sceTouchRead2, SceUInt32 port, SceTouchData *pData, SceUInt32 nBufs)
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
 
-    return touch_get(thread_id, emuenv, port, pData, nBufs, false);
+    return touch_get(thread_id, emuenv, port, pData, nBufs, false, 1);
 }
 
-EXPORT(int, sceTouchReadRegion) {
-    TRACY_FUNC(sceTouchReadRegion);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchReadRegion, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, SceUInt32 region_mask) {
+    TRACY_FUNC(sceTouchReadRegion, port, pData, nBufs, region_mask);
+    return touch_get_region(emuenv, thread_id, port, pData, nBufs, region_mask, false);
 }
 
-EXPORT(int, sceTouchReadRegionExt) {
-    TRACY_FUNC(sceTouchReadRegionExt);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchReadRegionExt, SceUInt32 port, Ptr<SceTouchData> pData, SceUInt32 nBufs, SceUInt32 region_mask) {
+    TRACY_FUNC(sceTouchReadRegionExt, port, pData, nBufs, region_mask);
+    return touch_get_region(emuenv, thread_id, port, pData, nBufs, region_mask, false);
 }
 
-EXPORT(int, sceTouchSetProcessPrivilege) {
-    TRACY_FUNC(sceTouchSetProcessPrivilege);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchSetProcessPrivilege, SceUInt32 privilege) {
+    TRACY_FUNC(sceTouchSetProcessPrivilege, privilege);
+    if (CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) != 1)
+        return RET_ERROR(SCE_TOUCH_ERROR_PRIV_REQUIRED);
+
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    state->process_states[&thread->cpu->mem] = *pid;
+    state->processes[*pid].privilege = privilege;
+    return SCE_TOUCH_OK;
 }
 
-EXPORT(int, sceTouchSetRegion) {
-    TRACY_FUNC(sceTouchSetRegion);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchSetRegion, SceUInt32 port, SceUInt32 region, Ptr<TouchRegionRect> pRect, SceUInt32 attr) {
+    TRACY_FUNC(sceTouchSetRegion, port, region, pRect, attr);
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || region >= TOUCH_REGION_COUNT || !pRect)
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!caller || !pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto &mem = caller->cpu->mem;
+    if (!is_valid_addr_len(mem, pRect.address(), sizeof(TouchRegionRect)))
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto *rect = pRect.get(mem);
+    if (!rect || !is_valid_touch_region(port, *rect))
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    state->process_states[&mem] = *pid;
+    auto &region_state = state->processes[*pid].regions[port][region];
+    region_state.rect = *rect;
+    region_state.attr = attr;
+    region_state.active = true;
+    return SCE_TOUCH_OK;
 }
 
-EXPORT(int, sceTouchSetRegionAttr) {
-    TRACY_FUNC(sceTouchSetRegionAttr);
-    return UNIMPLEMENTED();
+EXPORT(int, sceTouchSetRegionAttr, SceUInt32 port, SceUInt32 region, SceUInt32 attr) {
+    TRACY_FUNC(sceTouchSetRegionAttr, port, region, attr);
+    if (port >= SCE_TOUCH_PORT_MAX_NUM || region >= TOUCH_REGION_COUNT)
+        return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!caller || !pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(state->mutex);
+    state->process_states[&caller->cpu->mem] = *pid;
+    state->processes[*pid].regions[port][region].attr = attr;
+    return SCE_TOUCH_OK;
 }
 
 EXPORT(int, sceTouchSetSamplingState, SceUInt32 port, SceTouchSamplingState state) {
@@ -291,7 +409,16 @@ EXPORT(int, sceTouchSetSamplingState, SceUInt32 port, SceTouchSamplingState stat
     if (state != SCE_TOUCH_SAMPLING_STATE_STOP && state != SCE_TOUCH_SAMPLING_STATE_START) {
         return RET_ERROR(SCE_TOUCH_ERROR_INVALID_ARG);
     }
-    emuenv.touch.touch_mode[port] = state;
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *process_state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(process_state->mutex);
+    process_state->process_states[&thread->cpu->mem] = *pid;
+    process_state->processes[*pid].sampling[port] = state;
     return SCE_TOUCH_OK;
 }
 

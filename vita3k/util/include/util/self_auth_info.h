@@ -22,6 +22,9 @@
 #include <cstddef>
 #include <optional>
 
+// The program authority ID of unsafe homebrew, which doesn't run at game level
+inline constexpr uint64_t UNSAFE_HOMEBREW_AUTH_ID = 0x2F00000000000001ULL;
+
 union SceSelfAuthBits {
     SceUInt64 bits[4];
     SceUInt8 bytes[0x20];

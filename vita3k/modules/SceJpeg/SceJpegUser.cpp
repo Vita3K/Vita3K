@@ -19,18 +19,38 @@
 
 #include <codec/state.h>
 #include <codec/types.h>
+#include <cpu/state.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
+
+#include <limits>
+#include <unordered_map>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceJpegUser);
 
-typedef std::shared_ptr<MjpegDecoderState> DecoderPtr;
+struct MJpegProcessDecoder {
+    std::mutex mutex;
+    MjpegDecoderState decoder;
+};
 
 struct MJpegState {
-    bool initialized = false;
-    std::mutex decoderMutex;
-    DecoderPtr decoder;
+    std::mutex mutex;
+    std::unordered_map<const MemState *, std::shared_ptr<MJpegProcessDecoder>> decoders;
 };
+
+LIBRARY_INIT(SceJpeg) {
+    emuenv.kernel.obj_store.create<MJpegState>();
+}
+
+namespace jpeg {
+void release_process_state(ObjectStore &obj_store, MemState &mem) {
+    auto *state = obj_store.get<MJpegState>();
+    const std::lock_guard lock(state->mutex);
+    state->decoders.erase(&mem);
+}
+} // namespace jpeg
 
 struct SceJpegMJpegInitInfo {
     SceSize size;
@@ -161,8 +181,45 @@ static bool is_unsupported_image_size(uint32_t width, uint32_t height) {
     return width < 64 || height < 64 || width > 2032 || height > 1088;
 }
 
-// Common decoder configuration
-static void configure_decoder(MJpegState *state, int decodeMode) {
+static std::shared_ptr<MJpegProcessDecoder> find_jpeg_decoder(KernelState &kernel, const MemState &mem) {
+    auto *state = kernel.obj_store.get<MJpegState>();
+    const std::lock_guard lock(state->mutex);
+    const auto it = state->decoders.find(&mem);
+    return it != state->decoders.end() ? it->second : nullptr;
+}
+
+template <typename T>
+static T *jpeg_guest_buffer(const MemState &mem, Ptr<T> ptr, uint64_t size) {
+    if (!size || size > std::numeric_limits<uint32_t>::max() || !is_valid_addr_len(mem, ptr.address(), static_cast<uint32_t>(size)))
+        return nullptr;
+    if (mem.use_page_table) {
+        const auto first = ptr.address() / STANDARD_PAGE_SIZE;
+        const auto last = (ptr.address() + size - 1) / STANDARD_PAGE_SIZE;
+        for (auto page = first + 1; page <= last; ++page) {
+            if (mem.page_table[page] != mem.page_table[first])
+                return nullptr;
+        }
+    }
+    return ptr.get(mem);
+}
+
+static int jpeg_convert_guest_yuv(MemState &mem, Ptr<const uint8_t> pYCbCr, Ptr<uint8_t> pRGBA,
+    int frame_width, DecoderColorSpace color_space, bool is_bgra, SceJpegPitch (&pitch)[4], const char *export_name) {
+    if (!pitch[0].x || !pitch[0].y || frame_width <= 0 || frame_width > std::numeric_limits<int>::max() / 4 || static_cast<uint32_t>(frame_width) < pitch[0].x)
+        return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_IMAGE_SIZE);
+    uint64_t yuv_size = 0;
+    for (const auto &plane : pitch)
+        yuv_size += uint64_t(plane.x) * plane.y;
+    const uint64_t rgba_size = (uint64_t(frame_width) * (pitch[0].y - 1) + pitch[0].x) * 4;
+    const auto *yuv = jpeg_guest_buffer(mem, pYCbCr, yuv_size);
+    auto *rgba = jpeg_guest_buffer(mem, pRGBA, rgba_size);
+    if (!yuv || !rgba)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_POINTER);
+    convert_yuv_to_rgb(yuv, rgba, frame_width, color_space, is_bgra, pitch);
+    return 0;
+}
+
+static void configure_decoder(MjpegDecoderState &decoder, int decodeMode) {
     SceJpegDHTMode dhtMode = get_DHT_mode(decodeMode);
     SceJpegDownscaleMode downscaleMode = get_downscale_mode(decodeMode);
 
@@ -170,7 +227,7 @@ static void configure_decoder(MJpegState *state, int decodeMode) {
     options.use_standard_decoder = is_standard_decoding(dhtMode);
     options.downscale_ratio = get_downscale_ratio(downscaleMode);
 
-    state->decoder->configure(&options);
+    decoder.configure(&options);
 }
 
 EXPORT(int, sceJpegCreateSplitDecoder) {
@@ -178,7 +235,7 @@ EXPORT(int, sceJpegCreateSplitDecoder) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
+EXPORT(int, sceJpegCsc, Ptr<uint8_t> pRGBA, Ptr<const uint8_t> pYCbCr,
     uint32_t xysize, int iFrameWidth, int colorOption, int sampling) {
     TRACY_FUNC(sceJpegCsc);
 
@@ -204,54 +261,79 @@ EXPORT(int, sceJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     auto colorSpace = convert_color_space_jpeg_to_decoder(static_cast<SceJpegColorSpace>(SCE_JPEG_COLORSPACE_YUV | sampling));
 
     calculate_pitch_info(width, height, 0, colorSpace, false, yuv_pitch);
-    convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, false, yuv_pitch);
-
-    return 0;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    return jpeg_convert_guest_yuv(caller->cpu->mem, pYCbCr, pRGBA, iFrameWidth, colorSpace, false, yuv_pitch, export_name);
 }
 
-EXPORT(int, sceJpegDecodeMJpeg, const unsigned char *pJpeg, SceSize isize, uint8_t *pRGBA, SceSize osize,
-    int decodeMode, void *pTempBuffer, SceSize tempBufferSize, void *pCoefBuffer, SceSize coefBufferSize) {
+EXPORT(int, sceJpegDecodeMJpeg, Ptr<const uint8_t> pJpeg, SceSize isize, Ptr<uint8_t> pRGBA, SceSize osize,
+    int decodeMode, Ptr<void> pTempBuffer, SceSize tempBufferSize, Ptr<void> pCoefBuffer, SceSize coefBufferSize) {
     TRACY_FUNC(sceJpegDecodeMJpeg, pJpeg, isize, pRGBA, osize, decodeMode, pTempBuffer, tempBufferSize, pCoefBuffer, coefBufferSize);
 
-    const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
-    configure_decoder(state, decodeMode);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const auto &mem = caller->cpu->mem;
+    const auto *jpeg = jpeg_guest_buffer(mem, pJpeg, isize);
+    auto *rgba = jpeg_guest_buffer(mem, pRGBA, osize);
+    if (!jpeg || !rgba)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_POINTER);
+    const auto process = find_jpeg_decoder(emuenv.kernel, mem);
+    if (!process)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const std::lock_guard lock(process->mutex);
+    auto &decoder = process->decoder;
+    configure_decoder(decoder, decodeMode);
 
     // the yuv data will always be smaller than the rgba data, so osize is an upper bound
     std::vector<uint8_t> temporary(osize);
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(temporary.data(), &size);
+    if (!decoder.send(jpeg, isize) || !decoder.receive(temporary.data(), &size, temporary.size()))
+        return RET_ERROR(SCE_JPEG_ERROR_DECODE_ERROR);
 
     SceJpegPitch yuv_pitch[4];
-    state->decoder->get_pitch_info(yuv_pitch);
+    decoder.get_pitch_info(yuv_pitch);
 
     if (is_unsupported_image_size(yuv_pitch[0].x, yuv_pitch[0].y)) {
         return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_IMAGE_SIZE);
     }
 
-    convert_yuv_to_rgb(temporary.data(), pRGBA, yuv_pitch[0].x, state->decoder->get_color_space(), false, yuv_pitch);
+    if (uint64_t(yuv_pitch[0].x) * yuv_pitch[0].y * 4 > osize)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_DATA_SIZE);
+    convert_yuv_to_rgb(temporary.data(), rgba, yuv_pitch[0].x, decoder.get_color_space(), false, yuv_pitch);
 
     // Top 16 bits = pitch_width, bottom 16 bits = pitch_height.
     return (yuv_pitch[0].x << 16u) | yuv_pitch[0].y;
 }
 
-EXPORT(int, sceJpegDecodeMJpegYCbCr, const uint8_t *pJpeg, SceSize isize,
-    uint8_t *pYCbCr, SceSize osize, int decodeMode, void *pCoefBuffer, SceSize coefBufferSize) {
+EXPORT(int, sceJpegDecodeMJpegYCbCr, Ptr<const uint8_t> pJpeg, SceSize isize,
+    Ptr<uint8_t> pYCbCr, SceSize osize, int decodeMode, Ptr<void> pCoefBuffer, SceSize coefBufferSize) {
     TRACY_FUNC(sceJpegDecodeMJpegYCbCr, pJpeg, isize, pYCbCr, osize, decodeMode, pCoefBuffer, coefBufferSize);
 
-    const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
-    configure_decoder(state, decodeMode);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const auto &mem = caller->cpu->mem;
+    const auto *jpeg = jpeg_guest_buffer(mem, pJpeg, isize);
+    auto *yuv = jpeg_guest_buffer(mem, pYCbCr, osize);
+    if (!jpeg || !yuv)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_POINTER);
+    const auto process = find_jpeg_decoder(emuenv.kernel, mem);
+    if (!process)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const std::lock_guard lock(process->mutex);
+    auto &decoder = process->decoder;
+    configure_decoder(decoder, decodeMode);
 
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(pYCbCr, &size);
+    if (!decoder.send(jpeg, isize) || !decoder.receive(yuv, &size, osize))
+        return RET_ERROR(SCE_JPEG_ERROR_DECODE_ERROR);
 
     SceJpegPitch yuv_pitch[4];
-    state->decoder->get_pitch_info(yuv_pitch);
+    decoder.get_pitch_info(yuv_pitch);
 
     // Top 16 bits = pitch_width, bottom 16 bits = pitch_height.
     return (yuv_pitch[0].x << 16u) | yuv_pitch[0].y;
@@ -264,13 +346,16 @@ EXPORT(int, sceJpegDeleteSplitDecoder) {
 
 EXPORT(int, sceJpegFinishMJpeg) {
     TRACY_FUNC(sceJpegFinishMJpeg);
-    emuenv.kernel.obj_store.erase<MJpegState>();
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_CANNOT_FINISH);
+    jpeg::release_process_state(emuenv.kernel.obj_store, caller->cpu->mem);
 
     return 0;
 }
 
-EXPORT(int, sceJpegGetOutputInfo, const uint8_t *pJpeg, SceSize isize,
-    SceJpegFormat format, int decodeMode, SceJpegOutputInfo *output) {
+EXPORT(int, sceJpegGetOutputInfo, Ptr<const uint8_t> pJpeg, SceSize isize,
+    SceJpegFormat format, int decodeMode, Ptr<SceJpegOutputInfo> output) {
     /* Note: This implementation matches the basic functionality of PS Vita's sceJpegGetOutputInfo,
      * but with the following limitations:
      * 1. YUV441 is currently not supported due to FFmpeg limitations. While no games are known to use
@@ -281,33 +366,42 @@ EXPORT(int, sceJpegGetOutputInfo, const uint8_t *pJpeg, SceSize isize,
      */
     TRACY_FUNC(sceJpegGetOutputInfo, pJpeg, isize, format, decodeMode, output);
 
-    if (!pJpeg || !output || !isize)
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const auto &mem = caller->cpu->mem;
+    const auto *jpeg = jpeg_guest_buffer(mem, pJpeg, isize);
+    auto *output_info = jpeg_guest_buffer(mem, output, sizeof(SceJpegOutputInfo));
+    if (!jpeg || !output_info)
         return RET_ERROR(SCE_JPEG_ERROR_INVALID_POINTER);
 
     if (format != SCE_JPEG_NO_CSC_OUTPUT && format != SCE_JPEG_PIXEL_RGBA8888 && format != SCE_JPEG_PIXEL_BGRA8888)
         return RET_ERROR(SCE_JPEG_ERROR_INVALID_COLOR_FORMAT);
 
-    const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    std::lock_guard<std::mutex> guard(state->decoderMutex);
-    configure_decoder(state, decodeMode);
+    const auto process = find_jpeg_decoder(emuenv.kernel, mem);
+    if (!process)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    const std::lock_guard lock(process->mutex);
+    auto &decoder = process->decoder;
+    configure_decoder(decoder, decodeMode);
 
     DecoderSize size = {};
 
-    state->decoder->send(pJpeg, isize);
-    state->decoder->receive(nullptr, &size);
+    if (!decoder.send(jpeg, isize) || !decoder.receive(nullptr, &size))
+        return RET_ERROR(SCE_JPEG_ERROR_DECODE_ERROR);
 
-    memset(output, 0, sizeof(SceJpegOutputInfo));
-    output->color_space = convert_color_space_decoder_to_jpeg(state->decoder->get_color_space());
+    *output_info = {};
+    output_info->color_space = convert_color_space_decoder_to_jpeg(decoder.get_color_space());
 
     SceJpegDHTMode dhtMode = get_DHT_mode(decodeMode);
     bool isStandardDecodingMode = is_standard_decoding(dhtMode);
 
     // Check for unsupported color spaces in standard decoding
-    if (isStandardDecodingMode && output->color_space == SCE_JPEG_COLORSPACE_GRAYSCALE) {
+    if (isStandardDecodingMode && output_info->color_space == SCE_JPEG_COLORSPACE_GRAYSCALE) {
         return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_COLORSPACE);
     }
 
-    if (isStandardDecodingMode && (output->color_space != SCE_JPEG_COLORSPACE_YUV420 && output->color_space != SCE_JPEG_COLORSPACE_YUV422)) {
+    if (isStandardDecodingMode && (output_info->color_space != SCE_JPEG_COLORSPACE_YUV420 && output_info->color_space != SCE_JPEG_COLORSPACE_YUV422)) {
         return RET_ERROR(SCE_JPEG_ERROR_UNSUPPORT_SAMPLING);
     }
 
@@ -317,32 +411,32 @@ EXPORT(int, sceJpegGetOutputInfo, const uint8_t *pJpeg, SceSize isize,
     }
 
     // Fill basic output information
-    output->width = size.width;
-    output->height = size.height;
+    output_info->width = size.width;
+    output_info->height = size.height;
     // Should be 0 most of the time but I believe it causes more problems
     // for it to be 0 when it shouldn't than the opposite
-    output->coef_buffer_size = 0x100;
+    output_info->coef_buffer_size = 0x100;
 
-    state->decoder->get_pitch_info(output->pitch);
+    decoder.get_pitch_info(output_info->pitch);
 
     int totalYuvSize = 0;
 
     // Calculate total YUV buffer size
     for (int i = 0; i < 4; i++) {
-        totalYuvSize += output->pitch[i].x * output->pitch[i].y;
+        totalYuvSize += output_info->pitch[i].x * output_info->pitch[i].y;
     }
 
     // Adjust output information based on format
     if (format != SCE_JPEG_NO_CSC_OUTPUT) {
         // Adjust for RGBA or BGRA format
-        output->pitch[0].x *= 4;
-        output->pitch[1] = output->pitch[2] = output->pitch[3] = { 0, 0 };
+        output_info->pitch[0].x *= 4;
+        output_info->pitch[1] = output_info->pitch[2] = output_info->pitch[3] = { 0, 0 };
 
-        output->temp_buffer_size = align(totalYuvSize, 256);
-        output->output_size = align(output->pitch[0].x * output->pitch[0].y, 256);
+        output_info->temp_buffer_size = align(totalYuvSize, 256);
+        output_info->output_size = align(output_info->pitch[0].x * output_info->pitch[0].y, 256);
     } else {
         // No color space conversion
-        output->output_size = align(totalYuvSize, 256);
+        output_info->output_size = align(totalYuvSize, 256);
     }
 
     return 0;
@@ -353,19 +447,27 @@ EXPORT(int, sceJpegInitMJpeg, int maxSplitDecoder) {
     if (maxSplitDecoder > 0)
         STUBBED("Ignoring non-zero maxSplitDecoder parameter");
 
-    emuenv.kernel.obj_store.create<MJpegState>();
-    const auto state = emuenv.kernel.obj_store.get<MJpegState>();
-    state->decoder = std::make_shared<MjpegDecoderState>();
-
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_CANNOT_INIT);
+    auto *state = emuenv.kernel.obj_store.get<MJpegState>();
+    const std::lock_guard lock(state->mutex);
+    state->decoders.insert_or_assign(&caller->cpu->mem, std::make_shared<MJpegProcessDecoder>());
     return 0;
 }
 
-EXPORT(int, sceJpegInitMJpegWithParam, const SceJpegMJpegInitInfo *param) {
+EXPORT(int, sceJpegInitMJpegWithParam, Ptr<const SceJpegMJpegInitInfo> param) {
     TRACY_FUNC(sceJpegInitMJpegWithParam, param);
-    return CALL_EXPORT(sceJpegInitMJpeg, param->maxSplitDecoder);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_CANNOT_INIT);
+    SceJpegMJpegInitInfo info{};
+    if (!read_guest_memory(caller->cpu->mem, param.address(), &info, sizeof(info)))
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_POINTER);
+    return CALL_EXPORT(sceJpegInitMJpeg, info.maxSplitDecoder);
 }
 
-EXPORT(int, sceJpegMJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
+EXPORT(int, sceJpegMJpegCsc, Ptr<uint8_t> pRGBA, Ptr<const uint8_t> pYCbCr,
     uint32_t xysize, int iFrameWidth, int colorOption, int sampling) {
     TRACY_FUNC(sceJpegMJpegCsc, pRGBA, pYCbCr, xysize, iFrameWidth, colorOption, sampling);
 
@@ -388,9 +490,10 @@ EXPORT(int, sceJpegMJpegCsc, uint8_t *pRGBA, const uint8_t *pYCbCr,
     auto colorSpace = convert_color_space_jpeg_to_decoder(static_cast<SceJpegColorSpace>(SCE_JPEG_COLORSPACE_YUV | sampling));
 
     calculate_pitch_info(width, height, 0, colorSpace, true, yuv_pitch);
-    convert_yuv_to_rgb(pYCbCr, pRGBA, iFrameWidth, colorSpace, colorOption == SCE_JPEG_PIXEL_BGRA8888, yuv_pitch);
-
-    return 0;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_JPEG_ERROR_INVALID_STATE);
+    return jpeg_convert_guest_yuv(caller->cpu->mem, pYCbCr, pRGBA, iFrameWidth, colorSpace, colorOption == SCE_JPEG_PIXEL_BGRA8888, yuv_pitch, export_name);
 }
 
 EXPORT(int, sceJpegSplitDecodeMJpeg) {

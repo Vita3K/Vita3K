@@ -59,7 +59,9 @@ bool is_running() {
 
 void run_callbacks() {
     if (is_running()) {
-        discord_state.core->RunCallbacks();
+        const auto result = discord_state.core->RunCallbacks();
+        if (result != discord::Result::Ok)
+            shutdown();
     }
 }
 

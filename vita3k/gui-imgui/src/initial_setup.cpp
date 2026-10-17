@@ -19,11 +19,14 @@
 
 #include <app/functions.h>
 #include <bgm_player/functions.h>
+#include <config/config.h>
 #include <config/functions.h>
 #include <config/state.h>
 #include <dialog/state.h>
 #include <gui-imgui/functions.h>
 #include <host/dialog/filesystem.h>
+#include <regmgr/functions.h>
+#include <util/syscon_nvs.h>
 
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>
@@ -31,6 +34,10 @@
 #endif
 
 namespace gui {
+
+static bool syscon_versions_checked = false;
+static bool syscon_os0_valid = false;
+static bool syscon_sysdata_valid = false;
 
 #ifdef __ANDROID__
 namespace {
@@ -95,6 +102,10 @@ void request_android_storage_access(JNIEnv *env, jobject activity) {
 } // namespace
 #endif
 
+void invalidate_initial_setup_syscon_cache() {
+    syscon_versions_checked = false;
+}
+
 void get_firmware_file(EmuEnvState &emuenv) {
     const std::map<int, std::string> locale_id = {
         { SCE_SYSTEM_PARAM_LANG_JAPANESE, "ja-jp" },
@@ -124,6 +135,7 @@ void get_firmware_file(EmuEnvState &emuenv) {
 
 void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
     enum InitialSetup {
+        SELECT_CONSOLE_REGION,
         SELECT_LANGUAGE,
         SELECT_PREF_PATH,
         INSTALL_FIRMWARE,
@@ -134,7 +146,7 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
 #ifdef __ANDROID__
     static bool has_all_files_access = false;
 #endif
-    static InitialSetup setup = SELECT_LANGUAGE;
+    static InitialSetup setup = SELECT_CONSOLE_REGION;
     static std::string title_str;
 
     const auto &viewport = sdl::get_viewport();
@@ -159,13 +171,12 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
     const auto FW_INSTALLED = fs::exists(FW_PATH) && !fs::is_empty(FW_PATH);
     const auto FW_FONT_PATH{ emuenv.vita_fs_path / "sa0" };
     const auto FW_FONT_INSTALLED = fs::exists(FW_FONT_PATH) && !fs::is_empty(FW_FONT_PATH);
-
     ImGui::PushFont(gui.vita_font[gui.current_font_level]);
     ImGui::SetNextWindowPos(VIEWPORT_POS, ImGuiCond_Always);
     ImGui::SetNextWindowSize(VIEWPORT_SIZE, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
-    ImGui::Begin("##initial_setup", &emuenv.cfg.initial_setup, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin("##initial_setup", &emuenv.cfg.initialize, ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleVar(2);
 
     ImGui::GetBackgroundDrawList()->AddRectFilled(VIEWPORT_POS, ImVec2(VIEWPORT_POS.x + VIEWPORT_SIZE.x, VIEWPORT_POS.y + VIEWPORT_SIZE.y), IM_COL32(194.f, 207.f, 241.f, 255.f), 0.f, ImDrawFlags_RoundCornersAll);
@@ -188,6 +199,37 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
     ImGui::SetCursorPosY(94.f * SCALE.y);
     ImGui::Separator();
     switch (setup) {
+    case SELECT_CONSOLE_REGION: {
+        title_str = "Console Region";
+        ImGui::SetNextWindowPos(ImVec2(VIEWPORT_POS.x + (108.f * SCALE.x), VIEWPORT_POS.y + (126.f * SCALE.y)), ImGuiCond_Always);
+        ImGui::BeginChild("##console_region_list", ImVec2(WINDOW_SIZE.x - (70.f * SCALE.x), WINDOW_SIZE.y - (108.f * SCALE.y)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::Columns(3, nullptr, false);
+        ImGui::SetColumnWidth(0, 0.f);
+        ImGui::SetColumnWidth(1, 32.f * SCALE.x);
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.f, 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_Header, SELECT_COLOR);
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, SELECT_COLOR_HOVERED);
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, SELECT_COLOR_ACTIVE);
+        for (const auto &option : console_region_options) {
+            ImGui::PushID(static_cast<int>(option.region));
+            ImGui::NextColumn();
+            const bool is_current_region = emuenv.cfg.console_region == static_cast<int>(option.region);
+            const char *label = option.label;
+            if (ImGui::Selectable(is_current_region ? "V" : "##console_region_list", false, ImGuiSelectableFlags_SpanAllColumns, ImVec2(WINDOW_SIZE.x, SELECT_SIZE)))
+                emuenv.cfg.console_region = static_cast<int>(option.region);
+            ImGui::NextColumn();
+            ImGui::Selectable(label, false, ImGuiSelectableFlags_None, ImVec2(WINDOW_SIZE.x, SELECT_SIZE));
+            ImGui::Separator();
+            ImGui::NextColumn();
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(3);
+        ImGui::Columns(1);
+        ImGui::ScrollWhenDragging();
+        ImGui::EndChild();
+        break;
+    }
     case SELECT_LANGUAGE:
         title_str = lang["select_language"];
         ImGui::SetNextWindowPos(ImVec2(VIEWPORT_POS.x + (198.f * SCALE.x), VIEWPORT_POS.y + (126.f * SCALE.y)), ImGuiCond_Always);
@@ -271,7 +313,15 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
         }
         break;
 
-    case INSTALL_FIRMWARE:
+    case INSTALL_FIRMWARE: {
+        if (!syscon_versions_checked && (FW_INSTALLED || FW_FONT_INSTALLED)) {
+            uint32_t os0_sw_version{};
+            syscon_os0_valid = static_cast<bool>(syscon_nvs::read_os0_sw_version(emuenv.vita_fs_path, os0_sw_version));
+            uint32_t sysdata_version{};
+            syscon_sysdata_valid = static_cast<bool>(syscon_nvs::read_sysdata_version(emuenv.vita_fs_path, sysdata_version));
+            syscon_versions_checked = true;
+        }
+
         title_str = lang["install_firmware"];
         ImGui::SetCursorPosY((WINDOW_SIZE.y / 2.f) - (ImGui::GetFontSize() * 3.5f));
         TextColoredCentered(GUI_COLOR_TEXT_TITLE, lang["install_highly_recommended"].c_str());
@@ -284,12 +334,18 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
         if (ImGui::Button(welcome["download_firmware"].c_str(), BIG_BUTTON_SIZE))
             get_firmware_file(emuenv);
         ImGui::SameLine(0, 20.f * SCALE.x);
-        ImGui::Text("%s %s", lang["installed"].c_str(), FW_INSTALLED ? "V" : "X");
+        if (FW_INSTALLED && syscon_versions_checked && !syscon_os0_valid)
+            ImGui::TextColored(ImVec4(1.f, 0.35f, 0.1f, 1.f), "%s", lang["reinstall_required"].c_str());
+        else
+            ImGui::Text("%s %s", lang["installed"].c_str(), FW_INSTALLED ? "V" : "X");
         ImGui::Spacing();
-        if (ImGui::Button(lang["download_font_package"].c_str(), BIG_BUTTON_SIZE))
+        if (ImGui::Button(lang["download_sys_firmware"].c_str(), BIG_BUTTON_SIZE))
             open_path("https://bit.ly/48ouDaa");
         ImGui::SameLine(0, 20.f * SCALE.x);
-        ImGui::Text("%s %s", lang["installed"].c_str(), FW_FONT_INSTALLED ? "V" : "X");
+        if (FW_FONT_INSTALLED && syscon_versions_checked && !syscon_sysdata_valid)
+            ImGui::TextColored(ImVec4(1.f, 0.35f, 0.1f, 1.f), "%s", lang["reinstall_required"].c_str());
+        else
+            ImGui::Text("%s %s", lang["installed"].c_str(), FW_FONT_INSTALLED ? "V" : "X");
         ImGui::SetCursorPos(BIG_BUTTON_POS);
         if (ImGui::Button(lang["install_firmware_file"].c_str(), BIG_BUTTON_SIZE))
             gui.file_menu.firmware_install_dialog = true;
@@ -298,6 +354,7 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
             draw_firmware_install_dialog(gui, emuenv);
         }
         break;
+    }
 
     case SELECT_INTERFACE_SETTINGS:
         title_str = lang["select_interface_settings"];
@@ -339,7 +396,17 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
         TextCentered(lang["completed_setup"].c_str());
         ImGui::SetCursorPos(BIG_BUTTON_POS);
         if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), BIG_BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_cross)) {
-            emuenv.cfg.initial_setup = true;
+            if (FW_INSTALLED) {
+                const int region_no = console_region_number(emuenv.cfg.console_region);
+                if (region_no < 0) {
+                    LOG_ERROR("Cannot update /REGISTRY/region_no for invalid console region {}.", emuenv.cfg.console_region);
+                } else if (const SceInt32 registry_error = regmgr::get_key_type_error(emuenv.regmgr, "/REGISTRY", "region_no", REG_TYPE_INT); registry_error < 0) {
+                    LOG_WARN("Cannot apply console region because /REGISTRY/region_no is not ready: 0x{:08X}.", static_cast<uint32_t>(registry_error));
+                } else if (const SceInt32 error = regmgr::set_region_no(emuenv.regmgr, region_no); error < 0) {
+                    LOG_ERROR("Cannot update /REGISTRY/region_no to {}: 0x{:08X}.", region_no, static_cast<uint32_t>(error));
+                }
+            }
+            emuenv.cfg.initialize = true;
             bgm_player::stop_bgm();
             config::serialize_config(emuenv.cfg, emuenv.config_path);
         }
@@ -357,7 +424,7 @@ void draw_initial_setup(GuiState &gui, EmuEnvState &emuenv) {
 
     // Draw Button
     ImGui::SetCursorPos(BUTTON_POS);
-    if ((setup > SELECT_LANGUAGE) && ImGui::Button(lang["back"].c_str(), BUTTON_SIZE) || (setup > SELECT_LANGUAGE) && ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_circle))
+    if ((setup > SELECT_CONSOLE_REGION) && ImGui::Button(lang["back"].c_str(), BUTTON_SIZE) || (setup > SELECT_CONSOLE_REGION) && ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_circle))
         setup = (InitialSetup)(setup - 1);
     ImGui::SetCursorPos(ImVec2(VIEWPORT_SIZE.x - BUTTON_SIZE.x - BUTTON_POS.x, BUTTON_POS.y));
 #ifdef __ANDROID__

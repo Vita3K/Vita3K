@@ -55,6 +55,7 @@ struct MotionState {
     bool has_device_motion_support = false;
     bool is_sampling = false;
     bool gamepad_motion_inverted = false; // invert setting the gamepad gyro bias was learned with
+    int32_t process_owner = -1;
 
     void init();
     void clear_device_motion_support();

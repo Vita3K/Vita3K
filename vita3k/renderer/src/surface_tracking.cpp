@@ -189,7 +189,7 @@ SamplesStart SurfaceWrites::find_samples(const MemState &mem, const DepthStencil
         if (!surface)
             continue;
         const uint32_t size = surface->end() - surface->address;
-        if (!is_valid_addr_len(mem, surface->address, size) || host_run_len(mem, surface->address, size) != size)
+        if (!is_valid_addr_len(mem, surface->address, size))
             return SamplesStart::Background;
     }
     return SamplesStart::Memory;
@@ -625,9 +625,9 @@ void CpuReadWatch::watch_locked(State &state, MemState &mem, Surface &watched) {
         return;
 
     // What the scene drew is still only in the host image. Copy it to guest memory before the CPU uses that memory.
-    const ProtectResolveCallback copy_to_guest = [&state, begin, access = watched.access](Address, bool) {
+    const ProtectResolveCallback copy_to_guest = [&state, &mem, begin, access = watched.access](Address, bool) {
         if (access->waited_for)
-            sync_surface_for_cpu(state, begin);
+            sync_surface_for_cpu_read(state, mem, begin);
     };
 
     watched.scenes = 0;
@@ -704,11 +704,11 @@ void CpuReadWatch::watch(State &state, MemState &mem, const SurfaceDesc &surface
     watch_locked(state, mem, watched);
 }
 
-std::future<void> CpuReadWatch::request_store(Address address) {
+std::future<void> CpuReadWatch::request_store(MemState &mem, Address address) {
     auto done = std::make_shared<std::promise<void>>();
     std::future<void> result = done->get_future();
     const std::lock_guard<std::mutex> lock(mutex);
-    requests.push_back({ address, std::move(done) });
+    requests.push_back({ &mem, address, std::move(done) });
     return result;
 }
 
@@ -800,16 +800,18 @@ void CpuReadWatch::clear() {
 }
 
 void run_cpu_reads(State &state) {
-    for (const CpuReadWatch::StoreRequest &request : state.cpu_read_watch.take_requests()) {
-        if (const std::optional<SurfaceDesc> surface = state.cpu_read_watch.take_skipped(request.address))
-            state.store_surface(*surface);
+    for (const auto &process : state.all_surface_states()) {
+        for (const CpuReadWatch::StoreRequest &request : process->cpu_read_watch.take_requests()) {
+            if (const std::optional<SurfaceDesc> surface = process->cpu_read_watch.take_skipped(request.address))
+                state.store_surface(*request.mem, *surface);
 
-        if (state.completions.overlaps(request.address, request.address + 1)) {
-            state.completions.push(HostWork{ [done = request.done]() {
-                done->set_value();
-            } });
-        } else {
-            request.done->set_value();
+            if (state.completions.overlaps(request.address, request.address + 1)) {
+                state.completions.push(HostWork{ [done = request.done]() {
+                    done->set_value();
+                } });
+            } else {
+                request.done->set_value();
+            }
         }
     }
 }
@@ -818,8 +820,8 @@ std::pair<Address, Address> store_skipped_surfaces(State &state, MemState &mem, 
     // The memory of a surface with a pending read is no longer protected
     run_cpu_reads(state);
     // All of them are taken before the first store, which can end the protection of the others
-    for (const SurfaceDesc &surface : state.cpu_read_watch.take_skipped(mem, begin, end)) {
-        state.store_surface(surface);
+    for (const SurfaceDesc &surface : state.surface_state(mem)->cpu_read_watch.take_skipped(mem, begin, end)) {
+        state.store_surface(mem, surface);
         begin = std::min(begin, surface.address);
         end = std::max(end, surface.end());
     }
@@ -840,20 +842,20 @@ void finish_writes_to(State &state, MemState &mem, Address begin, Address end) {
 void store_overwritten_surfaces(State &state, MemState &mem, const SurfaceDesc &surface) {
     // The memory of a surface with a pending read is no longer protected
     run_cpu_reads(state);
-    for (const SurfaceDesc &overwritten : state.cpu_read_watch.take_overwritten(mem, surface))
-        state.store_surface(overwritten);
+    for (const SurfaceDesc &overwritten : state.surface_state(mem)->cpu_read_watch.take_overwritten(mem, surface))
+        state.store_surface(mem, overwritten);
 }
 
 void store_skipped_samples(State &state, MemState &mem, Address address) {
     // The memory of samples with a pending read is no longer protected
     run_cpu_reads(state);
-    for (const SurfaceDesc &surface : state.cpu_read_watch.take_samples(mem, address))
-        state.store_surface(surface);
+    for (const SurfaceDesc &surface : state.surface_state(mem)->cpu_read_watch.take_samples(mem, address))
+        state.store_surface(mem, surface);
 }
 
 void release_samples(State &state, MemState &mem, Address address, SamplesKind kind) {
     store_skipped_samples(state, mem, address);
-    state.surface_writes.remove_samples(address, kind);
+    state.surface_state(mem)->surface_writes.remove_samples(address, kind);
 }
 
 } // namespace renderer

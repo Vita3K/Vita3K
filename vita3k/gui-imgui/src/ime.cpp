@@ -67,33 +67,17 @@ enum Row {
 };
 
 static void update_str(Ime &ime, const std::u16string &key) {
-    if (ime.str.empty())
-        ime.edit_text.preeditIndex = 0;
-    ime.edit_text.editIndex = ime.edit_text.caretIndex;
-    if (ime.str.length() < ime.param.maxTextLength) {
-        ime.str.insert(ime.edit_text.caretIndex, key);
-        ime.edit_text.caretIndex++;
-    }
+    ime_commit_text(ime, key);
     if (ime.caps_level == YES)
         ime.caps_level = NO;
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
 }
 
 static void update_key(Ime &ime, const std::u16string &key) {
     update_str(ime, key);
-    ime.edit_text.editLengthChange = ime.edit_text.preeditLength += (int32_t)key.length();
-}
-
-static void reset_preedit(Ime &ime) {
-    ime.caretIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditLength = ime.edit_text.editLengthChange = 0;
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
 }
 
 static void update_ponct(Ime &ime, const std::u16string &key) {
     update_str(ime, key);
-    reset_preedit(ime);
 }
 
 static std::map<int, float> lang_keyboard_pos;
@@ -260,6 +244,7 @@ void init_ime_lang(Ime &ime, const SceImeLanguage &lang) {
 static std::map<int, float> key_row_pos = { { FIRST, 11.f }, { SECOND, 69.f }, { THIRD, 127.f } };
 
 void draw_ime(GuiState &gui, Ime &ime, EmuEnvState &emuenv) {
+    const std::lock_guard lock(ime.mutex);
     static bool numeric_pad = false;
     static float scroll_special_current;
     static float scroll_special_max;
@@ -302,29 +287,13 @@ void draw_ime(GuiState &gui, Ime &ime, EmuEnvState &emuenv) {
     ImGui::SetWindowFontScale(RES_SCALE.x);
 
     auto cursor_left = [&] {
-        ime.edit_text.editIndex = ime.edit_text.caretIndex;
-        if (ime.edit_text.caretIndex)
-            --ime.edit_text.caretIndex;
-        if (ime.edit_text.editIndex == ime.edit_text.preeditIndex)
-            reset_preedit(ime);
-        else if (ime.caretIndex) {
-            --ime.caretIndex;
-            ime.events.push_back(SCE_IME_EVENT_UPDATE_CARET);
-        }
+        ime_cursor_left(ime);
         if ((ime.edit_text.caretIndex == 0) && (ime.caps_level == NO))
             ime.caps_level = YES;
     };
 
     auto cursor_right = [&] {
-        ime.edit_text.editIndex = ime.edit_text.caretIndex;
-        if (ime.edit_text.caretIndex < ime.str.length())
-            ++ime.edit_text.caretIndex;
-        if (ime.edit_text.editIndex == (ime.edit_text.preeditIndex + ime.edit_text.preeditLength))
-            reset_preedit(ime);
-        else if (ime.caretIndex < ime.str.length()) {
-            ime.caretIndex++;
-            ime.events.push_back(SCE_IME_EVENT_UPDATE_CARET);
-        }
+        ime_cursor_right(ime);
         if (ime.edit_text.caretIndex && ime.caps_level != LOCK)
             ime.caps_level = NO;
     };
@@ -446,16 +415,7 @@ void draw_ime(GuiState &gui, Ime &ime, EmuEnvState &emuenv) {
     ImGui::PushStyleColor(ImGuiCol_Button, IME_BUTTON_BG);
     ImGui::PushStyleColor(ImGuiCol_Text, GUI_COLOR_TEXT);
     if ((ImGui::Button("Backspace", BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_square)) && ime.edit_text.caretIndex) {
-        ime.str.erase(ime.edit_text.caretIndex - 1, 1);
-        ime.edit_text.editIndex = ime.edit_text.caretIndex;
-        --ime.edit_text.caretIndex;
-        if (ime.edit_text.preeditIndex > ime.edit_text.caretIndex)
-            ime.edit_text.preeditIndex = ime.caretIndex = ime.edit_text.caretIndex;
-        if (ime.edit_text.preeditLength)
-            --ime.edit_text.editLengthChange;
-        if (ime.edit_text.preeditLength)
-            --ime.edit_text.preeditLength;
-        ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
+        ime_backspace(ime);
         if (ime.str.empty() && (ime.caps_level == NO))
             ime.caps_level = YES;
     }
@@ -463,7 +423,7 @@ void draw_ime(GuiState &gui, Ime &ime, EmuEnvState &emuenv) {
     ImGui::PushStyleColor(ImGuiCol_Button, GUI_COLOR_TEXT_BLACK);
     ImGui::SetCursorPos(ImVec2(MARGE_BORDER, LAST_ROW_KEY_POS));
     if (ImGui::Button("V##close", ImVec2(44.f * SCALE.x, KEY_BUTTON_SIZE.y)) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_circle))
-        ime.events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
+        ime.queue_event(SCE_IME_EVENT_PRESS_CLOSE);
     ImGui::PopStyleColor();
     ImGui::SameLine(0, 18.f);
     ImGui::PushStyleColor(ImGuiCol_Button, IME_BUTTON_BG);
@@ -491,7 +451,7 @@ void draw_ime(GuiState &gui, Ime &ime, EmuEnvState &emuenv) {
     ImGui::SetCursorPos(ImVec2(ENTER_BUTTON_POS_X, LAST_ROW_KEY_POS));
     ImGui::PushStyleColor(ImGuiCol_Button, GUI_PROGRESS_BAR);
     if (ImGui::Button(ime.enter_label.c_str(), ENTER_BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_r2))
-        ime.events.push_back(SCE_IME_EVENT_PRESS_ENTER);
+        ime.queue_event(SCE_IME_EVENT_PRESS_ENTER);
     ImGui::PopStyleColor();
 
     ImGui::PopStyleVar();

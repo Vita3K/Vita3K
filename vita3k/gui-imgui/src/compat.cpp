@@ -179,7 +179,7 @@ static bool load_app_compat_db(GuiState &gui, EmuEnvState &emuenv, compat::Compa
     return update_app_compat_db(gui, emuenv, state, cache_path);
 }
 
-void load_and_update_compat_user_apps(GuiState &gui, EmuEnvState &emuenv) {
+void load_and_update_compat_vita_apps(GuiState &gui, EmuEnvState &emuenv) {
     bool expected = false;
     if (!gui.compat_db_update_started.compare_exchange_strong(expected, true))
         return;

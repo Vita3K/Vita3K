@@ -17,6 +17,7 @@
 
 #include <shader/usse_translator.h>
 
+#include <SPIRV/GLSL.std.450.h>
 #include <SPIRV/SpvBuilder.h>
 
 #include <shader/usse_decoder_helpers.h>
@@ -65,7 +66,8 @@ bool USSETranslatorVisitor::vbw(
     inst.opr.src2 = decode_src12(inst.opr.src2, src2_n, src2_bank, src2_ext, false, 7, m_second_program);
     inst.opr.dest = decode_dest(inst.opr.dest, dest_n, dest_bank, dest_ext, false, 7, m_second_program);
 
-    DataType type = bitwise_partial ? DataType::UINT16 : DataType::UINT32;
+    const bool partial_logic = bitwise_partial && (inst.opcode == Opcode::AND || inst.opcode == Opcode::OR || inst.opcode == Opcode::XOR);
+    DataType type = (bitwise_partial && !partial_logic) ? DataType::UINT16 : DataType::UINT32;
     inst.opr.src1.type = type;
     inst.opr.src2.type = type;
     inst.opr.dest.type = type;
@@ -83,7 +85,7 @@ bool USSETranslatorVisitor::vbw(
         value = src2_n | (static_cast<uint32_t>(src2_sel) << 7) | (static_cast<uint32_t>(src2_exth) << 14);
         // rotate left by src2_rot
         if (src2_rot > 0) {
-            if (type == DataType::UINT16) {
+            if (bitwise_partial) {
                 src2_rot &= 15;
                 uint16_t temp = static_cast<uint16_t>(value);
                 temp = (temp << src2_rot) | (temp >> (16 - src2_rot));
@@ -95,13 +97,24 @@ bool USSETranslatorVisitor::vbw(
 
         if (src2_invert)
             value = ~value;
-        if (type == DataType::UINT16)
+        if (bitwise_partial)
             value &= 0xFFFF;
+        if (partial_logic)
+            value |= value << 16;
         src2 = m_b.makeUintConstant(value);
     } else {
         src2 = load(inst.opr.src2, 0b0001, src2_repeat_offset);
 
-        if (src2_rot) {
+        if (src2_rot && partial_logic) {
+            src2_rot &= 15;
+            const uint32_t kept_mask = (0xFFFFu << src2_rot) & 0xFFFFu;
+            const uint32_t wrapped_mask = (1u << src2_rot) - 1u;
+            spv::Id left = m_b.createBinOp(spv::OpShiftLeftLogical, type_ui32, src2, m_b.makeUintConstant(src2_rot));
+            left = m_b.createBinOp(spv::OpBitwiseAnd, type_ui32, left, m_b.makeUintConstant(kept_mask | (kept_mask << 16)));
+            spv::Id right = m_b.createBinOp(spv::OpShiftRightLogical, type_ui32, src2, m_b.makeUintConstant(16 - src2_rot));
+            right = m_b.createBinOp(spv::OpBitwiseAnd, type_ui32, right, m_b.makeUintConstant(wrapped_mask | (wrapped_mask << 16)));
+            src2 = m_b.createBinOp(spv::OpBitwiseOr, type_ui32, left, right);
+        } else if (src2_rot) {
             if (type == DataType::UINT16)
                 src2_rot &= 15;
             const uint32_t right_shift = type == DataType::UINT16 ? (16 - src2_rot) : (32 - src2_rot);
@@ -317,6 +330,14 @@ bool USSETranslatorVisitor::i8mad(
 
     spv::Id result = m_b.createBinOp(spv::OpIMul, m_b.getTypeId(src1_mul), src1_mul, src2_mul);
     result = m_b.createBinOp(src0_neg ? spv::OpISub : spv::OpIAdd, m_b.getTypeId(src1_mul), result, src0_add);
+    if (saturated) {
+        const spv::Id uint_type = m_b.getTypeId(result);
+        const spv::Id int_type = utils::make_vector_or_scalar_type(m_b, m_b.makeIntType(32), m_b.getNumComponents(result));
+        const spv::Id clamped = m_b.createBuiltinCall(int_type, std_builtins, GLSLstd450SClamp,
+            { m_b.createUnaryOp(spv::OpBitcast, int_type, result), utils::make_uniform_vector_from_type(m_b, int_type, 0),
+                utils::make_uniform_vector_from_type(m_b, int_type, 255) });
+        result = m_b.createUnaryOp(spv::OpBitcast, uint_type, clamped);
+    }
 
     store(inst.opr.dest, result, 0b1111, dest_repeat_offset);
 

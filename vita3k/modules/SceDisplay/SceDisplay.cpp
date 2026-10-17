@@ -16,11 +16,15 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceDisplay.h"
+#include "../SceAppMgr/SceAppMgr.h"
 
+#include <appmgr/functions.h>
 #include <display/functions.h>
 #include <display/state.h>
 #include <io/state.h>
+#include <kernel/callback.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <packages/functions.h>
 #include <renderer/state.h>
 #include <util/types.h>
@@ -33,11 +37,34 @@ static SceInt32 display_wait(EmuEnvState &emuenv, SceUID thread_id, SceUInt32 vc
     if (vcount < 1 || vcount > 0xFFFF)
         return SCE_DISPLAY_ERROR_INVALID_VALUE;
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Display wait called by unknown thread {}", thread_id);
+        return static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    }
+    if (!valid_vblank_wait_count(vcount)) {
+        LOG_ERROR("Invalid display wait count {}", vcount);
+        return static_cast<int>(SCE_DISPLAY_ERROR_INVALID_VALUE);
+    }
+    if (is_cb)
+        thread->process_callbacks();
 
     // A wait for the set framebuffer ends vcount - 1 vblanks after the one the framebuffer is shown from
-    const SceInt32 result = is_since_setbuf
-        ? wait_until_vblank(emuenv, *thread, emuenv.display.last_setframe_vblank_count + vcount - 1, is_cb)
-        : wait_vblank_start(emuenv, *thread, vcount, is_cb);
+    SceInt32 result;
+    if (is_since_setbuf) {
+        const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+        if (!pid)
+            return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+        uint64_t last_setframe = 0;
+        {
+            const std::lock_guard lock(emuenv.display.display_info_mutex);
+            const auto last = emuenv.display.setframe_vblank_counts.find(*pid);
+            if (last != emuenv.display.setframe_vblank_counts.end())
+                last_setframe = last->second;
+        }
+        result = wait_until_vblank(emuenv, *thread, last_setframe + vcount - 1, is_cb);
+    } else {
+        result = wait_vblank_start(emuenv, *thread, vcount, is_cb);
+    }
     if (result < 0)
         return result;
 
@@ -82,12 +109,15 @@ EXPORT(SceInt32, _sceDisplayGetMaximumFrameBufResolution, SceInt32 *width, SceIn
     TRACY_FUNC(_sceDisplayGetMaximumFrameBufResolution, width, height);
     if (!width || !height)
         return 0;
-    if (emuenv.cfg.pstv_mode) {
+    if (emuenv.cfg.current_config.pstv_mode) {
         *width = 1920;
         *height = 1088;
     } else {
         // Only these high resolution titles get the 1280 by 725 framebuffer
-        auto &title_id = emuenv.io.title_id;
+        const auto io_context = get_process_io_context(emuenv, thread_id, export_name);
+        if (!io_context)
+            return RET_ERROR(io_context.error());
+        const auto &title_id = io_context->io->title_id;
         bool cond = (title_id == "PCSG80001")
             || (title_id == "PCSG80007")
             || (title_id == "PCSG00318")
@@ -127,7 +157,34 @@ static bool is_display_resolution(EmuEnvState &emuenv, SceUInt32 width, SceUInt3
         return true;
     if (width == 1280 && (height == 725 || height == 736))
         return true;
-    return emuenv.cfg.pstv_mode && height == 1088 && (width == 1440 || width == 1920);
+    return emuenv.cfg.current_config.pstv_mode && height == 1088 && (width == 1440 || width == 1920);
+}
+
+static void notify_frame_buf_callback(EmuEnvState &emuenv, SceUID process_id) {
+    SceUID callback_id = 0;
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        callback_id = emuenv.display.frame_buf_callback;
+        if (callback_id == 0 || !emuenv.display.frame_buf_callback_notified_pids.insert(process_id).second)
+            return;
+    }
+
+    const CallbackRef callback = emuenv.kernel.objects.find<Callback>(callback_id);
+    const ThreadStatePtr owner = callback ? emuenv.kernel.get_thread(callback->thread_id) : nullptr;
+    if (!callback || !owner) {
+        {
+            const std::lock_guard lock(emuenv.display.display_info_mutex);
+            if (emuenv.display.frame_buf_callback == callback_id) {
+                emuenv.display.frame_buf_callback = 0;
+                emuenv.display.frame_buf_callback_notified_pids.clear();
+            }
+        }
+        LOG_WARN("Display framebuffer callback {} could not be notified for process {}", callback_id, process_id);
+        return;
+    }
+
+    owner->notify_callback(*callback, process_id, SCE_UID_INVALID_UID);
+    LOG_TRACE("Display framebuffer callback {} notified for process {}", callback_id, process_id);
 }
 
 EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, SceDisplaySetBufSync sync, uint32_t *pFrameBuf_size) {
@@ -136,6 +193,10 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
         return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_UPDATETIMING);
     if (!pFrameBuf)
         return SCE_DISPLAY_ERROR_OK;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
     if (pFrameBuf->size != sizeof(SceDisplayFrameBuf) && pFrameBuf->size != sizeof(SceDisplayFrameBufExt))
         return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_VALUE);
     // The base must be set and 256 byte aligned
@@ -154,8 +215,12 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
         return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_PITCH);
     // The display takes the physical address of the framebuffer after the other checks, which faults
     // for memory that isn't mapped
-    if (!is_valid_addr_len(emuenv.mem, pFrameBuf->base.address(), pFrameBuf->pitch * pFrameBuf->height * 4))
+    if (!is_valid_addr_len(mem, pFrameBuf->base.address(), pFrameBuf->pitch * pFrameBuf->height * 4))
         return RET_ERROR(SCE_KERNEL_ERROR_VA2PA_FAULT);
+
+    const auto process_id = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!process_id)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
 
     if (sync == SCE_DISPLAY_SETBUF_IMMEDIATE) {
         // we are supposed to swap the displayed buffer in the middle of the frame
@@ -169,8 +234,10 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
     info.pixelformat = pFrameBuf->pixelformat;
     info.image_size.x = pFrameBuf->width;
     info.image_size.y = pFrameBuf->height;
+    info.owner_pid = *process_id;
     set_next_rendered_frame(emuenv, info, sync == SCE_DISPLAY_SETBUF_NEXTFRAME);
-    emuenv.frame_count++;
+    notify_frame_buf_callback(emuenv, *process_id);
+    emuenv.frame_count.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef TRACY_ENABLE
     FrameMarkNamed("SCE frame buffer"); // Tracy - Secondary frame end mark for the emulated frame buffer
@@ -225,6 +292,26 @@ EXPORT(SceInt32, sceDisplayRegisterVblankStartCallback, SceUID uid) {
     return event->register_callback(emuenv.kernel, std::move(callback), SCE_UID_INVALID_UID);
 }
 
+EXPORT(SceInt32, SceDisplayForDriver_6E22990E, SceUID callbackId) {
+    TRACY_FUNC(SceDisplayForDriver_6E22990E, callbackId);
+
+    const CallbackRef callback = emuenv.kernel.objects.find<Callback>(callbackId);
+    if (!callback)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_CALLBACK_ID);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    const ThreadStatePtr owner = emuenv.kernel.get_thread(callback->thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!owner || &caller->cpu->mem != &owner->cpu->mem)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_CALLBACK_ID);
+
+    const std::lock_guard lock(emuenv.display.display_info_mutex);
+    emuenv.display.frame_buf_callback = callbackId;
+    emuenv.display.frame_buf_callback_notified_pids.clear();
+    LOG_TRACE("Display framebuffer callback {} registered by thread {}", callbackId, thread_id);
+    return SCE_KERNEL_OK;
+}
+
 EXPORT(SceInt32, sceDisplayUnregisterVblankStartCallback, SceUID uid) {
     TRACY_FUNC(sceDisplayUnregisterVblankStartCallback, uid);
     // A UID of any class passes, one that names no object does not
@@ -277,4 +364,23 @@ EXPORT(SceInt32, sceDisplayWaitVblankStartMulti, SceUInt vcount) {
 EXPORT(SceInt32, sceDisplayWaitVblankStartMultiCB, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitVblankStartMultiCB, vcount);
     return display_wait(emuenv, thread_id, vcount, false, true);
+}
+
+EXPORT(SceInt32, SceDisplayForDriver_6B198052, SceUInt head, SceUInt setting, SceUInt alpha) {
+    TRACY_FUNC(SceDisplayForDriver_6B198052, head, setting, alpha);
+    if (head > 1)
+        return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_HEAD);
+    if (alpha > 0x100)
+        return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_VALUE);
+    bool changed = false;
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        auto &config = emuenv.display.merge_configs[head];
+        changed = config.setting != setting || config.alpha != alpha;
+        config.setting = setting;
+        config.alpha = alpha;
+    }
+    if (changed)
+        emuenv.renderer->should_display = true;
+    return SCE_DISPLAY_ERROR_OK;
 }

@@ -58,7 +58,7 @@ void draw_lw_mutexes_dialog(GuiState &gui, EmuEnvState &emuenv) {
 
     emuenv.kernel.objects.for_each<LwMutex>([&](LwMutex &mutex) {
         SceKernelLwMutexInfo info;
-        if (mutex.info(emuenv.mem, info) != SCE_KERNEL_OK)
+        if (!mutex.address_space || mutex.info(*mutex.address_space, info) != SCE_KERNEL_OK)
             return;
         ImGui::TextColored(GUI_COLOR_TEXT, "0x%08X       %-32s   %02d        %01d           %02u                 %s",
             mutex.uid,

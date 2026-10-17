@@ -17,28 +17,37 @@
 
 #pragma once
 
+#include <display/types.h>
 #include <kernel/types.h>
 #include <mem/ptr.h>
 #include <util/types.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
-enum SceDisplayPixelFormat {
-    SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 = 0x00000000U,
-    SCE_DISPLAY_PIXELFORMAT_A2B10G10R10 = 0x60800000U
-};
+inline constexpr uint32_t SCE_DISPLAY_PIXELFORMAT_A2B10G10R10 = 0x60800000U;
 
 struct DisplayFrameInfo {
     Ptr<const void> base;
     uint32_t pitch = 0;
     uint32_t pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     SceIVector2 image_size = { 0, 0 };
+    SceUID owner_pid = 0;
+    std::shared_ptr<const std::vector<uint8_t>> software_pixels;
 };
 
 struct KernelState;
+struct DisplayMergeConfig {
+    uint32_t setting = 128;
+    uint32_t alpha = 256;
+};
 
 struct DisplayState {
     // the renderer writes these under display_info_mutex, with the size of the frame they were laid out for
@@ -51,12 +60,27 @@ struct DisplayState {
     SceIVector2 viewport_frame_size = { 0, 0 };
 
     std::mutex display_info_mutex;
-    // The frame sceDisplaySetFrameBuf set last, the one the renderer shows
+    // The primary process's last framebuffer, retained while another process is selected.
+    DisplayFrameInfo sce_frame;
+    std::optional<DisplayFrameInfo> pending_primary_frame;
+    uint64_t pending_primary_frame_vblank = 0;
+    // The frame currently selected for presentation; secondary frames can replace it while active.
     DisplayFrameInfo next_rendered_frame;
+    // Optional software frame composed behind the selected display frame.
+    DisplayFrameInfo background_frame;
+    SceUID active_display_pid = 0;
+    std::unordered_map<SceUID, DisplayFrameInfo> process_frames;
+    std::unordered_map<SceUID, std::array<DisplayFrameInfo, 2>> process_frame_planes;
+    std::unordered_map<SceUID, uint64_t> setframe_vblank_counts;
+    DisplayMergeConfig appmgr_merge_config;
+    std::array<DisplayMergeConfig, 2> merge_configs{};
+    SceUID frame_buf_callback = 0;
+    std::unordered_set<SceUID> frame_buf_callback_notified_pids;
 
     std::unique_ptr<std::thread> vblank_thread;
     std::atomic<bool> abort{ false };
     std::atomic<bool> fullscreen{ false };
+    std::atomic<bool> power_display_off{ false };
     std::atomic<std::uint64_t> vblank_count{ 0 };
     // The UID of the kernel's event pulsed at each vblank, which the display waits wait on and the
     // vblank start callbacks are registered to
@@ -73,9 +97,5 @@ struct DisplayState {
     std::atomic<int> host_refresh_rate{ 60 };
     // the rate the vblank thread is running at right now, in Hz
     std::atomic<int> active_vblank_rate{ 60 };
-    // The vblank the last set framebuffer is shown from, the current one for an immediate set and the
-    // next one for a set for the next frame
-    std::atomic<uint64_t> last_setframe_vblank_count = 0;
-
     void deinit(KernelState &kernel);
 };

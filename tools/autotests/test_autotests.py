@@ -151,6 +151,11 @@ def vita(checkout: Path, logs: Path, renderer: list[str], tmp_path_factory: pyte
     install_log = logs / (f"install-{worker}.log" if worker else "install.log")
     # Installing runs the vpk once, with "list" so it only prints the test names
     if run_vita3k([*renderer, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg=list", str(vpk)], install_log, vita) != 0:
+        print(f"\nVitaAutotests installation log: {install_log}")
+        if install_log.exists():
+            print(install_log.read_text(encoding="utf-8", errors="replace"))
+        else:
+            print("Installation log was not created.")
         raise RuntimeError(f"installing {vpk} failed, see {install_log}")
     return vita
 

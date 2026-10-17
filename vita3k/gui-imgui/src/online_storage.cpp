@@ -65,7 +65,7 @@ void draw_online_storage(GuiState &gui, EmuEnvState &emuenv, app::AppSessionCont
         return;
     const auto &app_titleid = storage_app.title_id;
     const auto &app_title = storage_app.title;
-    const auto &app_icon = gui.app_selector.user_apps_icon[storage_app.app_path];
+    const auto &app_icon = gui.app_selector.vita_apps_icon[storage_app.app_path];
 
     auto &storage_state = emuenv.v3kn.storage_state;
     auto &lang = gui.lang.online_storage;
@@ -110,12 +110,7 @@ void draw_online_storage(GuiState &gui, EmuEnvState &emuenv, app::AppSessionCont
     ImGui::SetCursorPos(ImVec2(10.f * SCALE.x, 10.f * SCALE.y));
     if (ImGui::Button("X", CLOSE_BUTTON_SIZE)) {
         gui.vita_area.online_storage = false;
-        if ((gui.live_area_app_current_open >= 0)
-            && (gui.live_area_app_current_open < gui.live_area_current_open_apps_list.size())
-            && (gui::get_live_area_current_open_apps_list_index(gui, gui.live_area_current_open_apps_list[gui.live_area_app_current_open]) != gui.live_area_current_open_apps_list.end()))
-            gui.vita_area.live_area_screen = true;
-        else
-            gui.vita_area.home_screen = true;
+        gui.vita_area.home_screen = true;
     }
     ImGui::PopStyleVar();
 
@@ -476,7 +471,6 @@ void open_online_storage(GuiState &gui, EmuEnvState &emuenv, const std::string &
         if (v3kn::get_savedata_info(emuenv, titleid, error)) {
             gui.vita_area.online_storage = true;
             gui.vita_area.home_screen = false;
-            gui.vita_area.live_area_screen = false;
         } else if (!error.empty()) {
             InfoMessage info_message;
             info_message.function = "v3kn_storage";

@@ -24,6 +24,7 @@
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
+#include <functional>
 #include <optional>
 #include <set>
 
@@ -31,11 +32,34 @@ namespace renderer {
 struct TextureSource;
 }
 
+struct SwsContext;
+
 namespace renderer::vulkan {
 
+struct VKContext;
 struct VKRenderTarget;
 struct VKState;
 struct Viewport;
+
+class SurfaceSyncWriteScope {
+    inline static thread_local bool active_ = false;
+    bool previous_;
+
+public:
+    SurfaceSyncWriteScope()
+        : previous_(active_) {
+        active_ = true;
+    }
+    ~SurfaceSyncWriteScope() {
+        active_ = previous_;
+    }
+    SurfaceSyncWriteScope(const SurfaceSyncWriteScope &) = delete;
+    SurfaceSyncWriteScope &operator=(const SurfaceSyncWriteScope &) = delete;
+
+    static bool active() {
+        return active_;
+    }
+};
 
 // used for in-shader texture viewport
 struct TextureViewport {
@@ -43,6 +67,20 @@ struct TextureViewport {
     std::pair<float, float> offset = { 0.0f, 0.0f };
 };
 
+enum struct SurfaceTiling {
+    Linear,
+    Swizzled,
+    Tiled
+};
+
+struct SurfaceCacheInfo {
+    vkutil::Image texture;
+    SurfaceTiling tiling;
+    // for d32s8 surfaces, this is the size of the depth part
+    uint32_t total_bytes;
+};
+
+struct ColorSurfaceCacheInfo;
 struct Framebuffer {
     // standard framebuffer, used most of the time
     vk::Framebuffer standard;
@@ -50,7 +88,9 @@ struct Framebuffer {
     vk::Framebuffer shader_interlock;
     // base color image used by the framebuffer
     vkutil::Image *base_image;
+    vk::ImageView storage_color_view;
     vk::Extent2D extent;
+    ColorSurfaceCacheInfo *color_surface = nullptr;
 };
 
 struct CastedTexture {
@@ -78,7 +118,11 @@ struct ColorSurfaceCacheInfo {
     vkutil::Image texture;
     // The pixels in guest memory that the image has, with the component order of the last scene
     SurfaceDesc surface{};
+    MemState *address_space = nullptr;
     uint64_t last_frame_rendered;
+    uint64_t last_scene_rendered = 0;
+    // A full readback has been recorded, but may still be pending on the wait thread.
+    uint64_t written_back_scene = 0;
 
     std::vector<CastedTexture> casted_textures;
     // use a unique_ptr for the following objects as they may not be used
@@ -103,6 +147,32 @@ struct ColorSurfaceCacheInfo {
 
     // only used when upscaling is enabled, to downscale the image first
     std::unique_ptr<vkutil::Image> blit_image;
+
+    // Preserve F16 payload bits that float attachment writes may canonicalize.
+    std::unique_ptr<vkutil::Image> raw_image;
+    bool raw_image_valid = false;
+    bool has_phase_view = false;
+
+    // staging for surfaces whose GPU format differs from the guest memory layout
+    std::unique_ptr<vkutil::Buffer> copy_buffer;
+
+    // pointer shared with the memory trap indicating if this surface sync is needed
+    std::shared_ptr<bool> need_surface_sync;
+
+    // pointer to decoder used for surface sync (if necessary)
+    SwsContext *sws_context = nullptr;
+
+    // do we need some CPU convert/unswizzling part for surface sync
+    bool need_post_surface_sync = false;
+
+    // only for double buffer, do we need to sync the two views?
+    bool need_buffer_sync = false;
+    vk::Rect2D sync_region;
+
+    std::shared_ptr<bool> dirty = std::make_shared<bool>(false);
+
+    ColorSurfaceCacheInfo() = default;
+    ~ColorSurfaceCacheInfo();
 };
 
 // The depth or the stencil of an image, with the component order of a texture
@@ -122,12 +192,17 @@ struct DepthSurfaceView {
     uint32_t delta_row;
 };
 
-struct DepthStencilSurfaceCacheInfo {
-    vkutil::Image texture;
+struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
+    MemState *address_space = nullptr;
     SceGxmDepthStencilSurface surface;
     // The size of the image without the resolution multiplier
     uint32_t guest_width;
     uint32_t guest_height;
+    // stride in samples
+    uint32_t stride_samples;
+    SceGxmMultisampleMode multisample_mode;
+    bool depth_content_stored = true;
+    Address last_scene_color_addr = 0;
 
     // used when reading from this depth stencil in a shader with texture viewport enabled
     std::vector<DepthStencilView> views;
@@ -139,18 +214,34 @@ struct DepthStencilSurfaceCacheInfo {
     std::unique_ptr<vkutil::Image> blit_image;
 };
 
+struct SurfaceAddress {
+    const MemState *address_space;
+    Address address;
+};
+
+struct SurfaceAddressLess {
+    bool operator()(const SurfaceAddress &left, const SurfaceAddress &right) const {
+        if (left.address_space != right.address_space)
+            return std::less<const MemState *>{}(left.address_space, right.address_space);
+        return left.address < right.address;
+    }
+};
+
 // result when looking in the surface cache for a texture
 struct TextureLookupResult {
     vk::ImageView view;
     vkutil::ImageLayout layout;
     vk::Format format;
     bool has_mipmaps = false;
+    bool is_typeless_cast = false;
+    bool cast_phase_hi = false;
 };
 
 // result when trying to retrieve a surface from the surface cache
 struct SurfaceRetrieveResult {
     vk::ImageView view;
     vkutil::Image *base_image;
+    ColorSurfaceCacheInfo *color_surface = nullptr;
 };
 
 class VKSurfaceCache {
@@ -160,16 +251,22 @@ private:
     // only have 64 color surfaces and 64 depth surfaces allocated at most at a given time
     static constexpr uint32_t max_surfaces_allowed = 64;
 
-    std::map<Address, ColorSurfaceCacheInfo *> color_address_lookup;
+    std::map<SurfaceAddress, ColorSurfaceCacheInfo *, SurfaceAddressLess> color_address_lookup;
 
-    std::map<Address, DepthStencilSurfaceCacheInfo *> depth_address_lookup;
-    std::map<Address, DepthStencilSurfaceCacheInfo *> stencil_address_lookup;
+    std::map<SurfaceAddress, DepthStencilSurfaceCacheInfo *, SurfaceAddressLess> depth_address_lookup;
+    std::map<SurfaceAddress, DepthStencilSurfaceCacheInfo *, SurfaceAddressLess> stencil_address_lookup;
 
     // structure allowing to set the lru surface with a good complexity
     lru::Queue<ColorSurfaceCacheInfo> color_surface_queue;
     lru::Queue<DepthStencilSurfaceCacheInfo> ds_surface_queue;
 
     std::map<std::pair<vk::ImageView, vk::ImageView>, Framebuffer> framebuffer_array;
+
+    // used with check_for_surface
+    // contains the addresses of the surfaces that are the target
+    // of a transfer operation from a surface in the GPU in the current frame
+    // use a vector instead of a set because expect it to be always quite small
+    std::map<const MemState *, std::vector<Address>, std::less<const MemState *>> cpu_surfaces_changed;
 
     VKRenderTarget *target = nullptr;
     ColorSurfaceCacheInfo *last_written_surface = nullptr;
@@ -184,16 +281,43 @@ private:
     int32_t written_y0 = INT32_MAX;
     int32_t written_x1 = 0;
     int32_t written_y1 = 0;
+    std::map<const MemState *, ColorSurfaceCacheInfo *, std::less<const MemState *>> last_written_surfaces;
 
+    struct PendingDepthScene {
+        DepthStencilSurfaceCacheInfo *surface = nullptr;
+        bool stores = false;
+        Address color_address = 0;
+    };
+    std::map<const MemState *, PendingDepthScene, std::less<const MemState *>> pending_ds_scenes;
+
+    struct PendingCast {
+        vk::ImageView view;
+        vk::ImageView mip_view;
+        ColorSurfaceCacheInfo *info;
+        std::function<void(vk::CommandBuffer)> record;
+    };
+    std::vector<PendingCast> pending_casts;
+
+    void record_pending_cast(PendingCast &cast, VKContext &context);
+
+    vk::ShaderModule typeless_shader;
+    vk::DescriptorSetLayout typeless_descriptor_layout;
+    vk::PipelineLayout typeless_pipeline_layout;
+    vk::Pipeline typeless_pipeline;
+
+    void ensure_typeless_pipeline();
+    vk::DescriptorSet retrieve_typeless_descriptor();
+    void copy_typeless_scaled(vk::CommandBuffer cmd, const ColorSurfaceCacheInfo &source, const vkutil::Image &source_image, CastedTexture &dest,
+        uint32_t width, uint32_t height, uint32_t data_delta, uint32_t source_bpp, uint32_t dest_bpp);
     // destroy all framebuffers using view as their color or depth-stencil
     void destroy_framebuffers(vk::ImageView view);
 
     // The image of guest size that an upscaled surface is copied through, ready to be written to
-    vkutil::Image &prepare_blit_image(vk::CommandBuffer cmd_buffer, ColorSurfaceCacheInfo &info);
+    vkutil::Image &prepare_blit_image(vk::CommandBuffer cmd_buffer, ColorSurfaceCacheInfo &info, vk::Format format);
     void set_stencil_address(MemState &mem, DepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
     std::unique_ptr<ReadbackBuffer> take_readback_buffer(size_t size);
     // The image with the depth or stencil samples of the surface, null if there is none
-    DepthStencilSurfaceCacheInfo *find_samples(const SurfaceDesc &surface) const;
+    DepthStencilSurfaceCacheInfo *find_samples(MemState &mem, const SurfaceDesc &surface) const;
     // The image of guest size that upscaled samples are copied through, ready to be written to
     vkutil::Image &prepare_samples_blit_image(vk::CommandBuffer cmd_buffer, DepthStencilSurfaceCacheInfo &info);
     // Copies the surface from guest memory to its image, before the draws of the scene. False if it can't.
@@ -203,10 +327,14 @@ private:
     void destroy_casted_textures(ColorSurfaceCacheInfo &info);
     void destroy_surface(ColorSurfaceCacheInfo &info);
     void destroy_surface(DepthStencilSurfaceCacheInfo &info);
+    bool has_newer_overlapping_surface(const ColorSurfaceCacheInfo &surface) const;
+    bool try_upload_guest_content(ColorSurfaceCacheInfo &info, MemState &mem);
+    vk::ImageView create_surface_view(vk::Image image, vk::Format format, vk::ComponentMapping mapping);
+    vk::ImageView retrieve_color_surface_view(ColorSurfaceCacheInfo &info, vk::Format format);
 
     std::map<vk::Format, bool> mipmappable_formats;
     uint32_t get_surface_mip_levels(vk::Format format, uint32_t width, uint32_t height);
-    void generate_mipmaps(vkutil::Image &image, uint32_t mip_levels);
+    void generate_mipmaps(vk::CommandBuffer cmd_buffer, vkutil::Image &image, uint32_t mip_levels);
     vk::ImageView retrieve_depth_stencil_view(vk::Image image, std::vector<DepthStencilView> &views, vk::ImageAspectFlags aspect, vk::ComponentMapping mapping);
     vk::ImageView retrieve_alternate_view(ColorSurfaceCacheInfo &info, vk::Format format, vk::ComponentMapping mapping, uint32_t levels, bool sampled_only);
 
@@ -232,22 +360,27 @@ public:
 
     explicit VKSurfaceCache(VKState &state);
     void cleanup();
+    void cleanup_process(MemState &mem);
 
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
-    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &gxm_texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
+    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(MemState &mem, Address surface, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
-    SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t guest_width, const uint32_t guest_height);
-    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, const SceGxmTexture &texture, TextureViewport *texture_viewport);
+    SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, const VKRenderTarget &render_target, SceGxmDepthStencilSurface *depth_stencil, const uint32_t guest_width, const uint32_t guest_height);
+    bool begin_ds_scene_depth_check(MemState &mem, const SceGxmDepthStencilSurface &depth_stencil, bool this_scene_stores, Address scene_color_addr);
+    void resolve_ds_scene_end(MemState &mem, bool scene_wrote_depth);
+    void perform_pending_casts(VKContext &context, uint16_t vert_texture_count, uint16_t frag_texture_count);
+    void flush_all_pending_casts();
+    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(MemState &mem, const TextureSource &source, const SceGxmTexture &texture, TextureViewport *texture_viewport);
 
-    Framebuffer &retrieve_framebuffer_handle(MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
+    Framebuffer &retrieve_framebuffer_handle(MemState &mem, VKRenderTarget *render_target, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         vk::RenderPass standard_render_pass, vk::RenderPass interlock_render_pass, vk::ImageView &color_view, vk::ImageView &ds_view);
 
     // The store of the last pixels drawn to the surface, nothing if it isn't cached or its format can't be stored
-    std::optional<SurfaceStore> prepare_color_store(const SurfaceDesc &surface);
+    std::optional<SurfaceStore> prepare_color_store(MemState &mem, const SurfaceDesc &surface);
     // Records the copy of the image for the store, after the draws
     void start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store);
     // The same for the depth or stencil samples of the last scene that drew to them
-    std::optional<SurfaceStore> prepare_samples_store(const SurfaceDesc &surface);
+    std::optional<SurfaceStore> prepare_samples_store(MemState &mem, const SurfaceDesc &surface);
     void start_samples_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store);
     // Copies depth and stencil samples from guest memory to the image of surface, before the draws of the scene. The ones
     // that loaded doesn't have become the background values.
@@ -259,14 +392,14 @@ public:
 
     // Return the image along with the viewport to be displayed on the screen
     // Viewport should already have its fields width and height filled
-    vk::ImageView sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport);
+    vk::ImageView sourcing_color_surface_for_presentation(MemState &mem, Ptr<const void> address, uint32_t pitch, Viewport &viewport);
 
     // Dump an rgba8 frame with the given properties to the returned vector
     // if this function fails, the vector will be empty
-    std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch);
+    std::vector<uint32_t> dump_frame(MemState &mem, Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch);
 
-    void set_render_target(VKRenderTarget *new_target) {
-        target = new_target;
+    void clear_surfaces_changed(const MemState &mem) {
+        cpu_surfaces_changed.erase(&mem);
     }
 };
 } // namespace renderer::vulkan

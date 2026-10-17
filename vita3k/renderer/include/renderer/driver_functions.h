@@ -57,6 +57,7 @@ COMMAND(handle_create_render_target);
 COMMAND(handle_destroy_render_target);
 COMMAND(handle_memory_map);
 COMMAND(handle_memory_unmap);
+COMMAND(handle_clear_process_surfaces);
 
 // Scene
 COMMAND(handle_set_context);

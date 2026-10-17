@@ -26,10 +26,13 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 struct MemState;
 
 namespace renderer {
+
+constexpr uint32_t MAX_ROW_PIXELS = 4096;
 
 // A color surface, or the depth or stencil samples of a depth stencil surface, in guest memory
 struct SurfaceDesc {
@@ -86,6 +89,8 @@ struct SurfaceDesc {
 };
 
 SurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
+
+std::optional<std::vector<uint8_t>> read_surface_memory(MemState &mem, const SurfaceDesc &surface);
 // The memory of the depth and stencil samples, none for the ones the surface doesn't have
 std::optional<SurfaceDesc> describe_depth(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
 std::optional<SurfaceDesc> describe_stencil(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);

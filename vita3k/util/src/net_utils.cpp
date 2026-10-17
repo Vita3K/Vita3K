@@ -21,20 +21,42 @@
 #include <curl/curl.h>
 
 #ifdef __ANDROID__
+#include <SDL3/SDL.h>
+#include <jni.h>
 #include <util/fs.h>
 #endif
 
 #ifdef _WIN32
 #include <iphlpapi.h>
+#include <ipifcons.h>
+#include <netlistmgr.h>
+#include <objbase.h>
 #include <winsock2.h>
+#include <wlanapi.h>
+#include <wrl/client.h>
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#if defined(__linux__)
+#if !defined(__ANDROID__)
+#include <linux/wireless.h>
+#endif
+#include <netpacket/packet.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <net/if_dl.h>
+#include <net/if_types.h>
+#endif
 #endif
 
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -44,8 +66,15 @@
 #include <iterator>
 #include <mutex>
 #include <sstream>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace net_utils {
+
+#ifdef __APPLE__
+std::optional<std::string> get_connected_wifi_ssid_macos(const std::string &interface_name);
+#endif
 
 std::string url_encode(const std::string &value) {
     if (value.empty())
@@ -115,8 +144,19 @@ struct DownloadCallbackData {
     const ProgressCallback *callback;
 };
 
+struct DownloadFileData {
+    std::string output_file_path;
+    FILE *file = nullptr;
+};
+
 static size_t write_download_data(void *ptr, size_t size, size_t count, void *stream) {
-    return std::fwrite(ptr, size, count, static_cast<FILE *>(stream));
+    auto &data = *static_cast<DownloadFileData *>(stream);
+    if (!data.file) {
+        data.file = std::fopen(data.output_file_path.c_str(), "ab");
+        if (!data.file)
+            return 0;
+    }
+    return std::fwrite(ptr, size, count, data.file);
 }
 
 static int download_progress_callback(void *user_data, curl_off_t total, curl_off_t current, curl_off_t, curl_off_t) {
@@ -147,6 +187,16 @@ static int download_progress_callback(void *user_data, curl_off_t total, curl_of
     return state->canceled ? 1 : 0;
 }
 
+static void cleanup_failed_download(const std::string &output_file_path, uint64_t bytes_already_downloaded, bool succeeded, long http_code) {
+    if ((http_code != 404) && (succeeded || (bytes_already_downloaded > 0)))
+        return;
+
+    std::error_code error;
+    std::filesystem::remove(output_file_path, error);
+    if (error)
+        LOG_ERROR("Failed to remove incomplete download '{}': {}", output_file_path, error.message());
+}
+
 bool download_file(const std::string &url, const std::string &output_file_path, const ProgressCallback &progress_callback) {
     auto *curl = curl_easy_init();
     if (!curl)
@@ -154,35 +204,34 @@ bool download_file(const std::string &url, const std::string &output_file_path, 
 
     const auto bytes_already_downloaded = std::filesystem::exists(output_file_path) ? std::filesystem::file_size(output_file_path) : 0;
     DownloadCallbackData callback_data{ { get_current_time_ms(), bytes_already_downloaded }, &progress_callback };
+    DownloadFileData file_data{ output_file_path };
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, true);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_download_data);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &file_data);
     curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(bytes_already_downloaded));
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &callback_data);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, download_progress_callback);
 
-    auto *file = std::fopen(output_file_path.c_str(), "ab");
-    if (!file) {
-        curl_easy_cleanup(curl);
-        return false;
-    }
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
     const auto result = perform_verified_request(curl);
     long response_code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
-    std::fclose(file);
+    if (file_data.file)
+        std::fclose(file_data.file);
     curl_easy_cleanup(curl);
-    if (result == CURLE_OK && bytes_already_downloaded > 0 && response_code != 206) {
+    bool succeeded = result == CURLE_OK && (response_code == 200 || response_code == 206);
+    if (succeeded && bytes_already_downloaded > 0 && response_code != 206) {
         LOG_ERROR("Expected HTTP 206 for resumed download, got {}.", response_code);
         std::error_code error;
         std::filesystem::resize_file(output_file_path, bytes_already_downloaded, error);
         if (error)
             LOG_ERROR("Failed to restore partial download size: {}.", error.message());
-        return false;
+        succeeded = false;
     }
-    return result == CURLE_OK && (response_code == 200 || response_code == 206);
+    cleanup_failed_download(output_file_path, bytes_already_downloaded, succeeded, response_code);
+    return succeeded;
 }
 
 // 0 is ok, negative is bad
@@ -589,13 +638,7 @@ WebResponse download_file_ex(const std::string &url, const std::string &output_f
     }
 
     const auto downloaded = std::filesystem::exists(output_file_path) ? std::filesystem::file_size(output_file_path) : 0;
-    auto *file = std::fopen(output_file_path.c_str(), downloaded ? "ab" : "wb");
-    if (!file) {
-        response.curl_res = CURLE_WRITE_ERROR;
-        if (owns_session)
-            cleanup_curl_session(local_session);
-        return response;
-    }
+    DownloadFileData file_data{ output_file_path };
 
     auto *curl = static_cast<CURL *>(session->handle);
     curl_easy_reset(curl);
@@ -604,7 +647,7 @@ WebResponse download_file_ex(const std::string &url, const std::string &output_f
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_download_data);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &file_data);
     curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(downloaded));
     TransferProgressData progress_data{ &progress_callback, get_current_time_ms(), downloaded };
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, progress_callback ? 0L : 1L);
@@ -616,7 +659,8 @@ WebResponse download_file_ex(const std::string &url, const std::string &output_f
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, static_cast<curl_slist *>(session->headers));
     response.curl_res = perform_verified_request(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.http_code);
-    std::fclose(file);
+    if (file_data.file)
+        std::fclose(file_data.file);
     if (owns_session)
         cleanup_curl_session(local_session);
     if (response.curl_res == CURLE_OK && downloaded > 0 && response.http_code != 206) {
@@ -629,6 +673,7 @@ WebResponse download_file_ex(const std::string &url, const std::string &output_f
     }
     if (response.curl_res == CURLE_OK && response.http_code / 100 != 2)
         response.curl_res = CURLE_HTTP_RETURNED_ERROR;
+    cleanup_failed_download(output_file_path, downloaded, response.is_success(), response.http_code);
     return response;
 }
 
@@ -766,6 +811,35 @@ std::vector<AssignedAddr> get_all_assigned_addrs() {
     };
 
 #ifdef _WIN32
+    std::unordered_map<std::string, InterfaceType> adapter_types;
+    ULONG adapter_addresses_size = 0;
+    const DWORD adapter_addresses_result = GetAdaptersAddresses(AF_INET, 0, nullptr, nullptr, &adapter_addresses_size);
+    if (adapter_addresses_result == ERROR_BUFFER_OVERFLOW && adapter_addresses_size > 0) {
+        auto *adapter_addresses = static_cast<IP_ADAPTER_ADDRESSES *>(malloc(adapter_addresses_size));
+        if (!adapter_addresses) {
+            LOG_ERROR("Failed to allocate memory for Windows network adapter types");
+        } else {
+            const DWORD result = GetAdaptersAddresses(AF_INET, 0, nullptr, adapter_addresses, &adapter_addresses_size);
+            if (result == NO_ERROR) {
+                for (auto *adapter = adapter_addresses; adapter; adapter = adapter->Next) {
+                    InterfaceType type = InterfaceType::Other;
+                    if (adapter->IfType == IF_TYPE_IEEE80211)
+                        type = InterfaceType::Wifi;
+                    else if (adapter->IfType == IF_TYPE_ETHERNET_CSMACD)
+                        type = InterfaceType::Ethernet;
+
+                    if (type != InterfaceType::Other && adapter->AdapterName)
+                        adapter_types.emplace(adapter->AdapterName, type);
+                }
+            } else {
+                LOG_WARN("GetAdaptersAddresses failed while classifying interfaces: {}", result);
+            }
+            free(adapter_addresses);
+        }
+    } else if (adapter_addresses_result != NO_ERROR && adapter_addresses_result != ERROR_NO_DATA) {
+        LOG_WARN("GetAdaptersAddresses failed while sizing interface data: {}", adapter_addresses_result);
+    }
+
     PIP_ADAPTER_INFO pAdapterInfo;
     DWORD dwRetVal = 0;
     ULONG ulOutBufLen = sizeof(IP_ADAPTER_INFO);
@@ -784,13 +858,61 @@ std::vector<AssignedAddr> get_all_assigned_addrs() {
         }
     }
     if ((dwRetVal = GetAdaptersInfo(pAdapterInfo, &ulOutBufLen)) == NO_ERROR) {
-        PIP_ADAPTER_INFO pAdapter = pAdapterInfo;
         const std::string noAddress = "0.0.0.0";
+        std::array<std::string, 2> dns_servers{};
+        ULONG fixed_info_length = sizeof(FIXED_INFO);
+        auto *fixed_info = static_cast<FIXED_INFO *>(malloc(fixed_info_length));
+        if (!fixed_info) {
+            LOG_CRITICAL("Error allocating memory needed to call GetNetworkParams");
+        } else {
+            DWORD network_params_result = GetNetworkParams(fixed_info, &fixed_info_length);
+            if (network_params_result == ERROR_BUFFER_OVERFLOW) {
+                free(fixed_info);
+                fixed_info = static_cast<FIXED_INFO *>(malloc(fixed_info_length));
+                if (!fixed_info) {
+                    LOG_CRITICAL("Error allocating memory needed to call GetNetworkParams");
+                    network_params_result = ERROR_NOT_ENOUGH_MEMORY;
+                } else {
+                    network_params_result = GetNetworkParams(fixed_info, &fixed_info_length);
+                }
+            }
+            if (network_params_result == NO_ERROR) {
+                IP_ADDR_STRING *dns = &fixed_info->DnsServerList;
+                for (size_t index = 0; dns && index < dns_servers.size(); dns = dns->Next) {
+                    if (noAddress.compare(dns->IpAddress.String) != 0)
+                        dns_servers[index++] = dns->IpAddress.String;
+                }
+            } else {
+                LOG_WARN("GetNetworkParams failed with error: {}", network_params_result);
+            }
+            free(fixed_info);
+        }
+
+        PIP_ADAPTER_INFO pAdapter = pAdapterInfo;
         while (pAdapter) {
+            std::string gateway;
+            if (noAddress.compare(pAdapter->GatewayList.IpAddress.String) != 0)
+                gateway = pAdapter->GatewayList.IpAddress.String;
+
             IP_ADDR_STRING *pIPAddr = &pAdapter->IpAddressList;
+            MIB_IFROW interface_row{};
+            interface_row.dwIndex = pAdapter->Index;
+            const DWORD interface_result = GetIfEntry(&interface_row);
+            const bool link_up = interface_result == NO_ERROR && interface_row.dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL;
+            if (interface_result != NO_ERROR)
+                LOG_DEBUG("GetIfEntry failed for network adapter {} with error {}", pAdapter->Description, interface_result);
+
+            const auto adapter_type = adapter_types.find(pAdapter->AdapterName);
+            const auto type = adapter_type != adapter_types.end() ? adapter_type->second : InterfaceType::Other;
+            std::array<uint8_t, 6> hardware_address{};
+            const bool has_hardware_address = pAdapter->AddressLength == hardware_address.size();
+            if (has_hardware_address)
+                std::copy_n(pAdapter->Address, hardware_address.size(), hardware_address.begin());
+
             while (pIPAddr) {
                 if (noAddress.compare(pIPAddr->IpAddress.String) != 0)
-                    out_addrs.push_back({ pAdapter->Description, pIPAddr->IpAddress.String, pIPAddr->IpMask.String });
+                    out_addrs.push_back({ pAdapter->Description, pIPAddr->IpAddress.String, pIPAddr->IpMask.String,
+                        gateway, dns_servers, link_up, type, hardware_address, has_hardware_address, pAdapter->AdapterName, pAdapter->Index });
                 pIPAddr = pIPAddr->Next;
             }
             pAdapter = pAdapter->Next;
@@ -803,8 +925,109 @@ std::vector<AssignedAddr> get_all_assigned_addrs() {
     struct ifaddrs *ifAddrStruct = nullptr;
     struct ifaddrs *ifa = nullptr;
     void *tmpAddrPtr = nullptr;
+    std::unordered_map<std::string, InterfaceType> interface_types;
+    std::unordered_map<std::string, std::array<uint8_t, 6>> interface_hardware_addresses;
+
+#ifdef __ANDROID__
+    const auto apply_android_wifi_network_config = [&out_addrs]() {
+        auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+        auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+        if (env && activity) {
+            jclass activity_class = env->GetObjectClass(activity);
+            if (activity_class) {
+                const jmethodID method = env->GetMethodID(activity_class, "getConnectedWifiNetworkConfig", "()[Ljava/lang/String;");
+                if (method && !env->ExceptionCheck()) {
+                    auto config = static_cast<jobjectArray>(env->CallObjectMethod(activity, method));
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        LOG_WARN_ONCE("Android failed to provide connected Wi-Fi network configuration");
+                    } else if (config && env->GetArrayLength(config) >= 4) {
+                        const auto read_string = [&](jsize index) {
+                            auto value = static_cast<jstring>(env->GetObjectArrayElement(config, index));
+                            if (!value)
+                                return std::string{};
+                            const char *utf8 = env->GetStringUTFChars(value, nullptr);
+                            std::string result;
+                            if (utf8) {
+                                result = utf8;
+                                env->ReleaseStringUTFChars(value, utf8);
+                            } else if (env->ExceptionCheck()) {
+                                env->ExceptionClear();
+                                LOG_WARN_ONCE("Failed to read Android Wi-Fi network configuration");
+                            }
+                            env->DeleteLocalRef(value);
+                            return result;
+                        };
+                        const std::string interface_name = read_string(0);
+                        const std::string gateway = read_string(1);
+                        const std::string dns1 = read_string(2);
+                        const std::string dns2 = read_string(3);
+                        bool matched_interface = false;
+                        for (auto &address : out_addrs) {
+                            if (address.type == InterfaceType::Wifi && address.name == interface_name) {
+                                address.gateway = gateway;
+                                address.dns_servers = { dns1, dns2 };
+                                matched_interface = true;
+                            }
+                        }
+                        if (!matched_interface || gateway.empty() || dns1.empty())
+                            LOG_WARN_ONCE("Android Wi-Fi network configuration is incomplete or does not match an assigned interface");
+                    } else {
+                        LOG_WARN_ONCE("Android did not provide a usable connected Wi-Fi network configuration");
+                    }
+                    if (config)
+                        env->DeleteLocalRef(config);
+                } else {
+                    if (env->ExceptionCheck())
+                        env->ExceptionClear();
+                    LOG_WARN_ONCE("Cannot resolve the Android Wi-Fi network configuration provider");
+                }
+                env->DeleteLocalRef(activity_class);
+            } else {
+                LOG_WARN_ONCE("Cannot resolve the Android activity for Wi-Fi network configuration");
+            }
+            env->DeleteLocalRef(activity);
+        } else {
+            LOG_WARN_ONCE("Cannot access Android to retrieve connected Wi-Fi network configuration");
+        }
+    };
+#else
+    const auto apply_android_wifi_network_config = []() {};
+#endif
 
     getifaddrs(&ifAddrStruct);
+
+#if defined(__ANDROID__) || defined(__linux__)
+    for (auto *link_ifa = ifAddrStruct; link_ifa != nullptr; link_ifa = link_ifa->ifa_next) {
+        if (!link_ifa->ifa_addr || link_ifa->ifa_addr->sa_family != AF_PACKET)
+            continue;
+
+        const auto *link_addr = reinterpret_cast<const sockaddr_ll *>(link_ifa->ifa_addr);
+        if (link_addr->sll_halen == 6) {
+            auto &hardware_address = interface_hardware_addresses[link_ifa->ifa_name];
+            std::copy_n(link_addr->sll_addr, hardware_address.size(), hardware_address.begin());
+        }
+    }
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    for (auto *link_ifa = ifAddrStruct; link_ifa != nullptr; link_ifa = link_ifa->ifa_next) {
+        if (!link_ifa->ifa_addr || link_ifa->ifa_addr->sa_family != AF_LINK)
+            continue;
+
+        const auto *link_addr = reinterpret_cast<const sockaddr_dl *>(link_ifa->ifa_addr);
+        if (link_addr->sdl_alen == 6) {
+            auto &hardware_address = interface_hardware_addresses[link_ifa->ifa_name];
+            const auto *link_address_data = reinterpret_cast<const uint8_t *>(LLADDR(link_addr));
+            std::copy_n(link_address_data, hardware_address.size(), hardware_address.begin());
+        }
+#if defined(IFT_IEEE80211)
+        if (link_addr->sdl_type == IFT_IEEE80211)
+            interface_types[link_ifa->ifa_name] = InterfaceType::Wifi;
+#else
+        if (link_addr->sdl_type == IFT_ETHER)
+#endif
+        interface_types[link_ifa->ifa_name] = InterfaceType::Ethernet;
+    }
+#endif
 
     for (ifa = ifAddrStruct; ifa != nullptr; ifa = ifa->ifa_next) {
         if (!ifa->ifa_addr)
@@ -820,33 +1043,466 @@ std::vector<AssignedAddr> get_all_assigned_addrs() {
                 tmpAddrPtr = &((sockaddr_in *)ifa->ifa_addr)->sin_addr;
                 char addressBuffer[INET_ADDRSTRLEN];
                 inet_ntop(AF_INET, tmpAddrPtr, addressBuffer, INET_ADDRSTRLEN);
-                out_addrs.push_back({ ifa->ifa_name, addressBuffer, netMaskAddrStr });
+                const bool link_up = (ifa->ifa_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING);
+                InterfaceType type = InterfaceType::Other;
+#if defined(__ANDROID__) || defined(__linux__)
+                const auto sysfs_interface = std::filesystem::path("/sys/class/net") / ifa->ifa_name;
+                std::error_code error;
+#if defined(__ANDROID__)
+                const bool is_wifi = std::filesystem::exists(sysfs_interface / "wireless", error)
+                    || (ifa->ifa_name && std::string_view(ifa->ifa_name).starts_with("wlan"));
+#elif defined(__linux__)
+                const bool is_wifi = std::filesystem::exists(sysfs_interface / "wireless", error);
+#endif
+                if (is_wifi) {
+                    type = InterfaceType::Wifi;
+                } else {
+                    std::ifstream interface_type_file(sysfs_interface / "type");
+                    unsigned int hardware_type = 0;
+                    if (interface_type_file >> hardware_type && hardware_type == 1)
+                        type = InterfaceType::Ethernet;
+                }
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+                if (const auto it = interface_types.find(ifa->ifa_name); it != interface_types.end())
+                    type = it->second;
+#endif
+                const auto hardware_address = interface_hardware_addresses.find(ifa->ifa_name);
+                const bool has_hardware_address = hardware_address != interface_hardware_addresses.end();
+                const unsigned int interface_index = if_nametoindex(ifa->ifa_name);
+                if (!interface_index)
+                    LOG_WARN("Unable to resolve host network interface index for {}", ifa->ifa_name);
+                out_addrs.push_back({ ifa->ifa_name, addressBuffer, netMaskAddrStr, {}, {}, link_up, type,
+                    has_hardware_address ? hardware_address->second : std::array<uint8_t, 6>{}, has_hardware_address, ifa->ifa_name, interface_index });
             }
     }
+    apply_android_wifi_network_config();
     if (ifAddrStruct != nullptr)
         freeifaddrs(ifAddrStruct);
 #endif
     return ret_addrs();
 }
 
+std::optional<std::array<uint8_t, 6>> get_interface_hardware_address(std::string_view interface_name) {
+#if defined(__linux__)
+    if (interface_name.empty() || interface_name.size() >= IFNAMSIZ)
+        return std::nullopt;
+
+    const int socket_fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (socket_fd < 0)
+        return std::nullopt;
+
+    struct SocketGuard {
+        int fd;
+        ~SocketGuard() {
+            ::close(fd);
+        }
+    } socket_guard{ socket_fd };
+
+    struct ifreq request{};
+    std::copy(interface_name.begin(), interface_name.end(), request.ifr_name);
+    if (::ioctl(socket_fd, SIOCGIFFLAGS, &request) == -1 || (request.ifr_flags & IFF_LOOPBACK))
+        return std::nullopt;
+    if (::ioctl(socket_fd, SIOCGIFHWADDR, &request) == -1)
+        return std::nullopt;
+
+    std::array<uint8_t, 6> hardware_address{};
+    const auto *hardware_address_data = reinterpret_cast<const uint8_t *>(request.ifr_hwaddr.sa_data);
+    std::copy_n(hardware_address_data, hardware_address.size(), hardware_address.begin());
+    return hardware_address;
+#else
+    (void)interface_name;
+    return std::nullopt;
+#endif
+}
+
+bool is_same_host_interface(const AssignedAddr &left, const AssignedAddr &right) {
+    if (!left.adapter_id.empty() || !right.adapter_id.empty())
+        return !left.adapter_id.empty() && left.adapter_id == right.adapter_id;
+    return left.name == right.name;
+}
+
+std::vector<AssignedAddr> get_assigned_addrs_by_type(const std::vector<AssignedAddr> &addresses, InterfaceType type) {
+    std::vector<AssignedAddr> interfaces;
+    std::vector<AssignedAddr> duplicate_names;
+    std::unordered_set<std::string> names;
+    for (const auto &address : addresses) {
+        if (address.type != type)
+            continue;
+        const auto is_same = [&](const AssignedAddr &entry) { return is_same_host_interface(entry, address); };
+        if (std::any_of(interfaces.begin(), interfaces.end(), is_same)
+            || std::any_of(duplicate_names.begin(), duplicate_names.end(), is_same))
+            continue;
+        if (names.insert(address.name).second)
+            interfaces.push_back(address);
+        else
+            duplicate_names.push_back(address);
+    }
+    interfaces.insert(interfaces.end(), duplicate_names.begin(), duplicate_names.end());
+    return interfaces;
+}
+
+std::optional<AssignedAddr> get_selected_assigned_addr(int32_t &outIndex, InterfaceType type) {
+    const auto interfaces = get_assigned_addrs_by_type(get_all_assigned_addrs(), type);
+    const auto is_routable_address = [](const AssignedAddr &address) {
+        return address.name != "localhost" && address.addr != "0.0.0.0" && address.addr.rfind("127.", 0) != 0 && address.addr.rfind("169.254.", 0) != 0;
+    };
+
+    if (outIndex >= 0 && static_cast<size_t>(outIndex) < interfaces.size() && is_routable_address(interfaces[outIndex]))
+        return interfaces[outIndex];
+
+    for (size_t index = 0; index < interfaces.size(); ++index) {
+        if (is_routable_address(interfaces[index])) {
+            if (outIndex != static_cast<int32_t>(index)) {
+                const char *type_name = type == InterfaceType::Wifi ? "Wi-Fi" : "Ethernet";
+                LOG_WARN("Selected {} interface index {} is unavailable; using {} ({}) instead",
+                    type_name, outIndex, interfaces[index].name, interfaces[index].addr);
+                outIndex = static_cast<int32_t>(index);
+            }
+            return interfaces[index];
+        }
+    }
+
+    return std::nullopt;
+}
+
+std::optional<std::string> get_connected_wifi_ssid(const AssignedAddr &address) {
+#ifdef __ANDROID__
+    if (address.type != InterfaceType::Wifi) {
+        LOG_WARN("Cannot retrieve Wi-Fi SSID: selected host interface is not Wi-Fi");
+        return std::nullopt;
+    }
+    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) {
+        LOG_WARN("Cannot access the Android activity to retrieve the connected Wi-Fi SSID");
+        return std::nullopt;
+    }
+    jclass activity_class = env->GetObjectClass(activity);
+    if (!activity_class) {
+        env->DeleteLocalRef(activity);
+        LOG_WARN("Cannot resolve the Android activity class for Wi-Fi SSID retrieval");
+        return std::nullopt;
+    }
+    const jmethodID method = env->GetMethodID(activity_class, "getConnectedWifiSsid", "()[B");
+    if (!method || env->ExceptionCheck()) {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        env->DeleteLocalRef(activity_class);
+        env->DeleteLocalRef(activity);
+        LOG_WARN("Cannot resolve the Android Wi-Fi SSID provider");
+        return std::nullopt;
+    }
+    auto ssid_bytes = static_cast<jbyteArray>(env->CallObjectMethod(activity, method));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        if (ssid_bytes)
+            env->DeleteLocalRef(ssid_bytes);
+        env->DeleteLocalRef(activity_class);
+        env->DeleteLocalRef(activity);
+        LOG_WARN("Android Wi-Fi SSID provider failed");
+        return std::nullopt;
+    }
+    std::optional<std::string> ssid;
+    if (ssid_bytes) {
+        const jsize length = env->GetArrayLength(ssid_bytes);
+        if (length > 0 && length <= 32) {
+            std::string value(static_cast<size_t>(length), '\0');
+            env->GetByteArrayRegion(ssid_bytes, 0, length, reinterpret_cast<jbyte *>(value.data()));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                LOG_WARN("Failed to read connected Wi-Fi SSID bytes from Android");
+            } else {
+                ssid = value;
+            }
+        } else if (length > 32) {
+            LOG_WARN("Android returned a Wi-Fi SSID longer than 32 bytes");
+        }
+        env->DeleteLocalRef(ssid_bytes);
+    }
+    env->DeleteLocalRef(activity_class);
+    env->DeleteLocalRef(activity);
+    if (!ssid)
+        LOG_WARN_ONCE("Android did not provide a connected host Wi-Fi SSID");
+    return ssid;
+#else
+#ifdef _WIN32
+    if (address.type != InterfaceType::Wifi || address.adapter_id.empty()) {
+        LOG_WARN("Cannot retrieve Wi-Fi SSID: selected host interface is not Wi-Fi");
+        return std::nullopt;
+    }
+    const std::wstring adapter_id(address.adapter_id.begin(), address.adapter_id.end());
+    GUID interface_id{};
+    if (CLSIDFromString(adapter_id.c_str(), &interface_id) != S_OK) {
+        LOG_WARN("Cannot parse selected Wi-Fi adapter identifier");
+        return std::nullopt;
+    }
+    DWORD version = 0;
+    HANDLE handle = nullptr;
+    DWORD result = WlanOpenHandle(2, nullptr, &version, &handle);
+    if (result != ERROR_SUCCESS) {
+        LOG_WARN("Cannot open Windows WLAN service: {}", result);
+        return std::nullopt;
+    }
+    DWORD size = 0;
+    WLAN_CONNECTION_ATTRIBUTES *connection = nullptr;
+    result = WlanQueryInterface(handle, &interface_id, wlan_intf_opcode_current_connection, nullptr,
+        &size, reinterpret_cast<void **>(&connection), nullptr);
+    std::optional<std::string> ssid;
+    if (result != ERROR_SUCCESS) {
+        LOG_WARN("Cannot query selected Wi-Fi connection: {}", result);
+    } else if (size >= sizeof(*connection) && connection->isState == wlan_interface_state_connected) {
+        const auto &native_ssid = connection->wlanAssociationAttributes.dot11Ssid;
+        if (native_ssid.uSSIDLength > 0 && native_ssid.uSSIDLength <= sizeof(native_ssid.ucSSID))
+            ssid.emplace(reinterpret_cast<const char *>(native_ssid.ucSSID), native_ssid.uSSIDLength);
+        else
+            LOG_WARN("Selected Wi-Fi connection has an invalid or hidden SSID");
+    } else {
+        LOG_WARN("Selected Wi-Fi adapter is not connected");
+    }
+    if (connection)
+        WlanFreeMemory(connection);
+    WlanCloseHandle(handle, nullptr);
+    return ssid;
+#elif defined(__linux__)
+    if (address.type != InterfaceType::Wifi || address.name.empty() || address.name.size() >= IFNAMSIZ) {
+        LOG_WARN("Cannot retrieve Wi-Fi SSID: selected Linux interface is not usable");
+        return std::nullopt;
+    }
+    const int socket_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (socket_fd < 0) {
+        LOG_WARN("Cannot open Linux socket to query Wi-Fi SSID: {}", errno);
+        return std::nullopt;
+    }
+    iwreq request{};
+    std::copy(address.name.begin(), address.name.end(), request.ifr_name);
+    std::array<char, IW_ESSID_MAX_SIZE> ssid_bytes{};
+    request.u.essid.pointer = ssid_bytes.data();
+    request.u.essid.length = static_cast<uint16_t>(ssid_bytes.size());
+    const int result = ioctl(socket_fd, SIOCGIWESSID, &request);
+    const int query_error = errno;
+    close(socket_fd);
+    if (result < 0) {
+        LOG_WARN("Cannot query Linux Wi-Fi SSID for {}: {}", address.name, query_error);
+        return std::nullopt;
+    }
+    if (request.u.essid.length == 0 || request.u.essid.length > ssid_bytes.size()) {
+        LOG_WARN("Linux returned an invalid or hidden Wi-Fi SSID for {}", address.name);
+        return std::nullopt;
+    }
+    return std::string(ssid_bytes.data(), request.u.essid.length);
+#elif defined(__APPLE__)
+    if (address.type != InterfaceType::Wifi || address.name.empty()) {
+        LOG_WARN("Cannot retrieve Wi-Fi SSID: selected macOS interface is not usable");
+        return std::nullopt;
+    }
+    return get_connected_wifi_ssid_macos(address.name);
+#else
+    (void)address;
+    LOG_WARN("Retrieving the connected host Wi-Fi SSID is not supported on this platform");
+    return std::nullopt;
+#endif
+#endif
+}
+
+static std::optional<std::string> get_connected_ethernet_network_name(const AssignedAddr &address) {
+#ifdef _WIN32
+    const std::wstring adapter_id(address.adapter_id.begin(), address.adapter_id.end());
+    GUID interface_id{};
+    if (adapter_id.empty() || FAILED(CLSIDFromString(adapter_id.c_str(), &interface_id))) {
+        LOG_WARN("Cannot parse selected Ethernet adapter identifier");
+        return std::nullopt;
+    }
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) {
+        LOG_WARN("Cannot initialize COM for Ethernet network name: 0x{:08x}", static_cast<uint32_t>(init));
+        return std::nullopt;
+    }
+    std::optional<std::string> result;
+    {
+        Microsoft::WRL::ComPtr<INetworkListManager> manager;
+        HRESULT hr = CoCreateInstance(__uuidof(NetworkListManager), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&manager));
+        Microsoft::WRL::ComPtr<IEnumNetworkConnections> connections;
+        if (SUCCEEDED(hr))
+            hr = manager->GetNetworkConnections(&connections);
+        if (SUCCEEDED(hr)) {
+            Microsoft::WRL::ComPtr<INetworkConnection> connection;
+            ULONG fetched = 0;
+            while ((hr = connections->Next(1, connection.ReleaseAndGetAddressOf(), &fetched)) == S_OK) {
+                GUID current_id{};
+                hr = connection->GetAdapterId(&current_id);
+                if (FAILED(hr))
+                    break;
+                if (!IsEqualGUID(current_id, interface_id))
+                    continue;
+                VARIANT_BOOL connected = VARIANT_FALSE;
+                hr = connection->get_IsConnected(&connected);
+                if (FAILED(hr) || connected == VARIANT_FALSE)
+                    break;
+                Microsoft::WRL::ComPtr<INetwork> network;
+                hr = connection->GetNetwork(&network);
+                BSTR name = nullptr;
+                if (SUCCEEDED(hr))
+                    hr = network->GetName(&name);
+                if (SUCCEEDED(hr) && name) {
+                    const UINT length = SysStringLen(name);
+                    const int bytes = length <= static_cast<UINT>(std::numeric_limits<int>::max())
+                        ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, static_cast<int>(length), nullptr, 0, nullptr, nullptr)
+                        : 0;
+                    if (bytes > 0 && bytes <= 32) {
+                        std::string converted(static_cast<size_t>(bytes), '\0');
+                        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, static_cast<int>(length), converted.data(), bytes, nullptr, nullptr) == bytes
+                            && converted.find('\0') == std::string::npos)
+                            result = std::move(converted);
+                    }
+                }
+                if (name)
+                    SysFreeString(name);
+                break;
+            }
+        }
+        if (!result)
+            LOG_WARN("Cannot retrieve a connected Ethernet network name suitable for a Wi-Fi SSID (HRESULT 0x{:08x})", static_cast<uint32_t>(hr));
+    }
+    if (SUCCEEDED(init))
+        CoUninitialize();
+    return result;
+#else
+    (void)address;
+    LOG_WARN("Retrieving the connected Ethernet network name is not supported on this platform");
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::string> get_virtual_wifi_ssid(const AssignedAddr &address) {
+    if (!address.link_up)
+        return std::nullopt;
+    std::optional<std::string> name;
+    if (address.type == InterfaceType::Ethernet)
+        name = get_connected_ethernet_network_name(address);
+    else if (address.type == InterfaceType::Wifi)
+        name = get_connected_wifi_ssid(address);
+    else
+        LOG_WARN_ONCE("Host interface type has no network-name provider; using a virtual Wi-Fi name");
+    if (name && !name->empty() && name->size() <= 32 && name->find('\0') == std::string::npos)
+        return name;
+    LOG_WARN_ONCE("Host network name unavailable or unsuitable for a Wi-Fi SSID; using virtual name Vita3K");
+    return "Vita3K";
+}
+
+static std::optional<AssignedAddr> select_host_address_by_type(const std::vector<AssignedAddr> &addresses,
+    int32_t &ethernet_index, int32_t &wifi_index, bool ethernet_mode) {
+    if ((ethernet_mode ? ethernet_index : wifi_index) == NO_NETWORK_INTERFACE)
+        return std::nullopt;
+    const auto select = [&](InterfaceType type, int32_t &index) -> std::optional<AssignedAddr> {
+        const auto interfaces = get_assigned_addrs_by_type(addresses, type);
+        const auto usable = [](const AssignedAddr &address) {
+            return address.link_up && address.name != "localhost" && address.addr != "0.0.0.0"
+                && address.addr.rfind("127.", 0) != 0 && address.addr.rfind("169.254.", 0) != 0;
+        };
+        const auto find_usable = [&](size_t i) -> std::optional<AssignedAddr> {
+            for (const auto &address : addresses) {
+                if (address.type == type && is_same_host_interface(address, interfaces[i]) && usable(address))
+                    return address;
+            }
+            return std::nullopt;
+        };
+        if (index < 0 || static_cast<size_t>(index) >= interfaces.size()) {
+            LOG_WARN_ONCE("Selected host network interface index is unavailable");
+            return std::nullopt;
+        }
+        return find_usable(static_cast<size_t>(index));
+    };
+    return ethernet_mode ? select(InterfaceType::Ethernet, ethernet_index) : select(InterfaceType::Wifi, wifi_index);
+}
+
+std::optional<AssignedAddr> select_internet_host_address(const std::vector<AssignedAddr> &addresses,
+    int32_t &ethernet_index, int32_t &wifi_index, bool ethernet_mode, bool pstv_mode, int32_t dolce_index) {
+    if (!pstv_mode) {
+        if (dolce_index == NO_NETWORK_INTERFACE)
+            return std::nullopt;
+        if (dolce_index < 0 || static_cast<size_t>(dolce_index) >= addresses.size()) {
+            LOG_WARN_ONCE("Selected Dolce host network interface is unavailable");
+            return std::nullopt;
+        }
+        const auto &selected = addresses[static_cast<size_t>(dolce_index)];
+        if (!selected.link_up || selected.name == "localhost" || selected.addr == "0.0.0.0"
+            || selected.addr.rfind("127.", 0) == 0 || selected.addr.rfind("169.254.", 0) == 0) {
+            LOG_WARN_ONCE("Selected Dolce host network interface has no usable connection");
+            return std::nullopt;
+        }
+        return selected;
+    }
+    return select_host_address_by_type(addresses, ethernet_index, wifi_index, ethernet_mode);
+}
+
+std::array<std::optional<AssignedAddr>, 2> get_guest_interface_addresses(const std::vector<AssignedAddr> &addresses,
+    int32_t &ethernet_index, int32_t &wifi_index, bool pstv_mode, int32_t dolce_index) {
+    std::array<std::optional<AssignedAddr>, 2> result{};
+    const auto ethernet = get_assigned_addrs_by_type(addresses, InterfaceType::Ethernet);
+    const auto wifi = get_assigned_addrs_by_type(addresses, InterfaceType::Wifi);
+    const auto disconnected_interface = [&](InterfaceType preferred) -> std::optional<AssignedAddr> {
+        const auto &preferred_addresses = preferred == InterfaceType::Ethernet ? ethernet : wifi;
+        if (preferred_addresses.empty())
+            return std::nullopt;
+        auto address = preferred_addresses.front();
+        address.link_up = false;
+        address.addr = "0.0.0.0";
+        address.netMask = "0.0.0.0";
+        return address;
+    };
+    if (pstv_mode) {
+        if (ethernet_index == NO_NETWORK_INTERFACE)
+            result[0] = disconnected_interface(InterfaceType::Ethernet);
+        else
+            result[0] = select_internet_host_address(addresses, ethernet_index, wifi_index, true);
+        if (wifi_index == NO_NETWORK_INTERFACE)
+            result[1] = disconnected_interface(InterfaceType::Wifi);
+        else
+            result[1] = select_internet_host_address(addresses, ethernet_index, wifi_index, false);
+    } else if (dolce_index == NO_NETWORK_INTERFACE) {
+        result[1] = disconnected_interface(InterfaceType::Wifi);
+    } else {
+        result[1] = select_internet_host_address(addresses, ethernet_index, wifi_index, false, false, dolce_index);
+    }
+    return result;
+}
+
 AssignedAddr get_selected_assigned_addr(int32_t &outIndex) {
     const auto addrs = get_all_assigned_addrs();
-    if (outIndex >= addrs.size()) {
+    const auto is_routable_address = [](const AssignedAddr &address) {
+        return address.name != "localhost" && address.addr != "0.0.0.0" && address.addr.rfind("127.", 0) != 0 && address.addr.rfind("169.254.", 0) != 0;
+    };
+
+    if (outIndex >= 0 && static_cast<size_t>(outIndex) < addrs.size() && is_routable_address(addrs[outIndex]))
+        return addrs[outIndex];
+
+    for (size_t index = 0; index < addrs.size(); ++index) {
+        if (is_routable_address(addrs[index])) {
+            if (outIndex != static_cast<int32_t>(index)) {
+                LOG_WARN("Selected network address index {} is unavailable; using {} ({}) instead",
+                    outIndex, addrs[index].name, addrs[index].addr);
+                outIndex = static_cast<int32_t>(index);
+            }
+            return addrs[index];
+        }
+    }
+
+    if (outIndex < 0 || static_cast<size_t>(outIndex) >= addrs.size()) {
         LOG_ERROR("Invalid index {}, returning first address", outIndex);
         outIndex = 0;
     }
     return addrs[outIndex];
 }
 
-void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr) {
+void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr, uint32_t &netMask) {
     // Initialize the net and broadcast address based on the assigned address and netmask
     const auto addr = get_selected_assigned_addr(outIndex);
-    uint32_t netMask = 0;
     if (inet_pton(AF_INET, addr.addr.c_str(), &netAddr) != 1
         || inet_pton(AF_INET, addr.netMask.c_str(), &netMask) != 1) {
         LOG_ERROR("Invalid IPv4 address or netmask: {} / {}", addr.addr, addr.netMask);
         netAddr = 0;
         broadcastAddr = 0;
+        netMask = 0;
         return;
     }
     broadcastAddr = netAddr | ~netMask;

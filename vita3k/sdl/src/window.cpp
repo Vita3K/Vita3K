@@ -17,6 +17,7 @@
 
 #include <sdl/functions.h>
 
+#include <app/functions.h>
 #include <config/state.h>
 #include <config/version.h>
 #include <display/state.h>
@@ -179,13 +180,15 @@ void set_default_window_title(SDL_Window *window) {
     SDL_SetWindowTitle(window, window_title);
 }
 
-void set_loading_window_title(SDL_Window *window, const EmuEnvState &emuenv) {
+void set_loading_window_title(SDL_Window *window, EmuEnvState &emuenv) {
+    const auto app_identity = app::get_running_app_identity(emuenv);
     const auto title = fmt::format("{} | {} ({}) | Please wait, loading...",
-        window_title, emuenv.current_app_title, emuenv.io.title_id);
+        window_title, app_identity.title_name, app_identity.title_id);
     SDL_SetWindowTitle(window, title.c_str());
 }
 
-void update_runtime_window_title(SDL_Window *window, const EmuEnvState &emuenv) {
+void update_runtime_window_title(SDL_Window *window, EmuEnvState &emuenv) {
+    const auto app_identity = app::get_running_app_identity(emuenv);
     const auto &current_config = emuenv.cfg.current_config;
     const auto anisotropic_filtering = current_config.anisotropic_filtering > 1
         ? fmt::format(" | AF {}x", current_config.anisotropic_filtering)
@@ -193,7 +196,7 @@ void update_runtime_window_title(SDL_Window *window, const EmuEnvState &emuenv) 
     const auto width = emuenv.display.next_rendered_frame.image_size.x * current_config.resolution_multiplier;
     const auto height = emuenv.display.next_rendered_frame.image_size.y * current_config.resolution_multiplier;
     const auto title = fmt::format("{} | {} ({}) | {} | {} FPS ({} ms) | {}x{}{} | {}",
-        window_title, emuenv.current_app_title, emuenv.io.title_id,
+        window_title, app_identity.title_name, app_identity.title_id,
         current_config.backend_renderer,
         emuenv.fps, emuenv.ms_per_frame,
         width, height, anisotropic_filtering, current_config.screen_filter);

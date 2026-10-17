@@ -21,6 +21,19 @@
 
 #include <kernel/types.h>
 
+DECL_EXPORT(int, sceKernelGetProcessId);
+DECL_EXPORT(int, sceKernelThreadMgrProcessCreate, Ptr<void> process);
+DECL_EXPORT(SceInt32, sceKernelGetCallbackCount, SceUID callbackId);
+DECL_EXPORT(SceInt32, _sceKernelGetSystemTime, Ptr<SceKernelSysClock> time);
+DECL_EXPORT(uint64_t, sceKernelGetSystemTimeWide);
+DECL_EXPORT(SceInt32, ksceKernelRegisterCallbackToEvent, SceUID eventId, SceUID callbackId, SceUInt32 notifyId);
+DECL_EXPORT(SceInt32, ksceKernelUnregisterCallbackFromEvent, SceUID eventId, SceUID callbackId);
+DECL_EXPORT(SceInt32, ksceKernelUnregisterCallbackFromEventAll, SceUID eventId);
+DECL_EXPORT(SceInt32, sceKernelClearEvent, SceUID event_id, SceUInt32 clear_pattern);
+DECL_EXPORT(SceInt32, sceKernelClearEventFlag, SceUID evfId, SceUInt32 bitPattern);
+DECL_EXPORT(SceInt32, ksceKernelInitializeFastMutex, Ptr<void> work_area_ptr, Ptr<const char> name_ptr, SceUInt32 attr, Ptr<void> opt_ptr);
+DECL_EXPORT(int, ksceKernelCreateMutex, Ptr<const char> name_ptr, SceUInt attr, int init_count, Ptr<const SceKernelMutexOptParam> opt_param);
+
 struct sceKernelRegisterThreadEventHandlerOpt {
     Ptr<const void> handler;
     Address common;
@@ -88,6 +101,13 @@ DECL_EXPORT(SceInt32, _sceKernelWaitEvent, SceUID event_id, SceUInt32 bit_patter
 DECL_EXPORT(SceInt32, _sceKernelWaitEventCB, SceUID event_id, SceUInt32 bit_pattern, Ptr<SceUInt32> result_pattern, Ptr<const SceKernelWaitEventOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitEventFlag, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<const SceKernelWaitEventFlagOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<const SceKernelWaitEventFlagOpt> opt);
+// The waits behind both the user exports and their syscalls
+SceInt32 wait_event(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUID event_id, SceUInt32 bit_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
+SceInt32 wait_event_flag(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUID evf_id, SceUInt32 bit_pattern, SceUInt32 wait_mode, SceUInt32 *out_bits, SceUInt32 *timeout, bool callbacks);
+namespace threadmgr {
+SceInt32 register_thread_event_handler(EmuEnvState &emuenv, SceUID thread_id, SceUID thread_mask, SceUInt32 mask, Ptr<const void> handler, Address common);
+}
+
 DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEvents, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
 DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
 
@@ -113,6 +133,7 @@ DECL_EXPORT(int, _sceKernelDeleteLwCond, Ptr<SceKernelLwCondWork> workarea);
 DECL_EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt);
 DECL_EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr<const SceKernelMutexOptParam> opt_param);
 DECL_EXPORT(int, _sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_count, Ptr<SceKernelMutexOptParam> opt_param);
+DECL_EXPORT(int, sceKernelDeleteMutex, SceUID mutexid);
 DECL_EXPORT(SceInt32, _sceKernelLockMutexCB, SceUID mutexId, SceInt32 lockCount, Ptr<SceUInt32> pTimeout);
 DECL_EXPORT(SceInt32, _sceKernelLockReadRWLock, SceUID lock_id, Ptr<SceUInt32> timeout);
 DECL_EXPORT(SceInt32, _sceKernelLockReadRWLockCB, SceUID lock_id, Ptr<SceUInt32> timeout);
@@ -166,7 +187,7 @@ DECL_EXPORT(SceInt32, _sceKernelCancelMsgPipe, SceUID msgPipeId, Ptr<SceUInt32> 
 DECL_EXPORT(SceInt32, _sceKernelCancelMutex, SceUID mutexId, SceInt32 newCount, Ptr<SceUInt32> pNumWaitThreads);
 DECL_EXPORT(SceInt32, _sceKernelCancelRWLock, SceUID rwLockId, Ptr<SceUInt32> pNumReadWaitThreads, Ptr<SceUInt32> pNumWriteWaitThreads, SceInt32 flag);
 DECL_EXPORT(SceInt32, _sceKernelCancelTimer, SceUID timerId, Ptr<SceUInt32> pNumWaitThreads);
-DECL_EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, sceKernelRegisterThreadEventHandlerOpt *opt);
+DECL_EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, Ptr<sceKernelRegisterThreadEventHandlerOpt> opt);
 DECL_EXPORT(int, _sceKernelWaitThreadEnd, SceUID thid, Ptr<SceInt32> stat, Ptr<SceUInt32> timeout);
 DECL_EXPORT(int, _sceKernelWaitThreadEndCB, SceUID thid, Ptr<SceInt32> stat, Ptr<SceUInt32> timeout);
 DECL_EXPORT(int, _sceKernelWaitSignal, uint32_t unknown, uint32_t delay, Ptr<SceUInt32> timeout);

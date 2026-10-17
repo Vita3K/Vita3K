@@ -17,6 +17,9 @@
 
 #include <module/module.h>
 
+#include <../SceAppMgr/SceAppMgr.h>
+#include <appmgr/functions.h>
+
 #include <cstring>
 #include <filesystem>
 #include <http/state.h>
@@ -275,14 +278,21 @@ EXPORT(SceInt, sceHttpCreateConnectionWithURL, SceInt tmplId, const char *url, S
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
-    auto ret = getaddrinfo(parsed.hostname.c_str(), port.c_str(), &hints, &result);
+    int ret;
+    {
+        ThreadHostWait host_wait(thread);
+        ret = getaddrinfo(parsed.hostname.c_str(), port.c_str(), &hints, &result);
+    }
     const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> result_guard(result, freeaddrinfo);
     if (ret < 0) {
         if (!emuenv.cfg.http_enable) {
             LOG_WARN("getaddrinfo failed, but http is disabled, asume we still got it");
 
             // Even if we didnt get the ip, we should send the ip obtained callback
-            for (auto &callback : emuenv.netctl.callbacks) {
+            const auto process_network_context = get_process_network_context(emuenv, thread_id, export_name);
+            if (!process_network_context)
+                return RET_ERROR(process_network_context.error());
+            for (auto &callback : process_network_context->netctl->callbacks) {
                 if (callback.pc != 0) {
                     thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_IPOBTAINED, callback.arg });
                 }
@@ -299,7 +309,10 @@ EXPORT(SceInt, sceHttpCreateConnectionWithURL, SceInt tmplId, const char *url, S
     }
 
     // We got the ip, send the IPOPBTAINED callback event
-    for (auto &callback : emuenv.netctl.callbacks) {
+    const auto process_network_context = get_process_network_context(emuenv, thread_id, export_name);
+    if (!process_network_context)
+        return RET_ERROR(process_network_context.error());
+    for (auto &callback : process_network_context->netctl->callbacks) {
         if (callback.pc != 0) {
             thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_IPOBTAINED, callback.arg });
         }
@@ -311,7 +324,10 @@ EXPORT(SceInt, sceHttpCreateConnectionWithURL, SceInt tmplId, const char *url, S
         return connId;
     }
 
-    ret = connect(sockfd, result->ai_addr, result->ai_addrlen);
+    {
+        ThreadHostWait host_wait(thread);
+        ret = connect(sockfd, result->ai_addr, result->ai_addrlen);
+    }
     if (ret < 0) {
         LOG_ERROR("connect({},...) = {}, errno={}({})", sockfd, ret, errno, strerror(errno));
         close_socket();
@@ -601,7 +617,7 @@ EXPORT(SceInt, sceHttpDeleteRequest, SceInt reqId) {
 
     delete[] it->second.res.responseRaw;
     for (auto pointer : it->second.guestPointers) {
-        deallocate(emuenv.mem, pointer.address());
+        deallocate(*pointer.mem, pointer.address.address());
     }
     emuenv.http.requests.erase(it);
 
@@ -644,14 +660,20 @@ EXPORT(SceInt, sceHttpGetAllResponseHeaders, SceInt reqId, Ptr<char> *header, Sc
         return RET_ERROR(SCE_HTTP_ERROR_INVALID_ID);
 
     auto req = emuenv.http.requests.find(reqId);
+    const ThreadStateRef caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
 
     auto headers = net_utils::constructHeaders(req->second.res.headers);
 
     // is alloc name ok?
-    auto h = Ptr<char>(alloc(emuenv.mem, headers.length() + 1, "header")); // Allocate on guest mem
-    memcpy(h.get(emuenv.mem), headers.data(), headers.length() + 1); // Put header data on guest mem
-    req->second.guestPointers.emplace_back(h); // Save the pointer to free it later
-    *header = h; // make header point to the guest address where headers are located
+    auto h = Ptr<char>(alloc(mem, headers.length() + 1, "header"));
+    if (!h)
+        return RET_ERROR(SCE_HTTP_ERROR_OUT_OF_MEMORY);
+    memcpy(h.get(mem), headers.data(), headers.length() + 1);
+    req->second.guestPointers.emplace_back(SceHttpGuestPointer{ Ptr<void>(h.address()), &mem });
+    *header = h.address(); // make header point to the guest address where headers are located
 
     *headerSize = headers.length() + 1;
 
@@ -799,9 +821,17 @@ EXPORT(SceInt, sceHttpParseResponseHeader, Ptr<const char> headers, SceSize head
     if (headersLen == 0)
         return RET_ERROR(SCE_HTTP_ERROR_PARSE_HTTP_NOT_FOUND);
 
+    const ThreadStateRef caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+
     *valueLen = 0; // reset to 0 to check after
 
-    std::string headerStr = std::string(headers.get(emuenv.mem));
+    const char *header_data = headers.get(mem);
+    if (!header_data)
+        return RET_ERROR(SCE_HTTP_ERROR_PARSE_HTTP_INVALID_RESPONSE);
+    std::string headerStr = std::string(header_data);
     HeadersMapType parsedHeaders;
     if (!net_utils::parseHeaders(headerStr, parsedHeaders))
         return RET_ERROR(SCE_HTTP_ERROR_PARSE_HTTP_INVALID_RESPONSE);
@@ -812,10 +842,12 @@ EXPORT(SceInt, sceHttpParseResponseHeader, Ptr<const char> headers, SceSize head
         return RET_ERROR(SCE_HTTP_ERROR_INVALID_VALUE);
 
     // is alloc name ok?
-    auto h = Ptr<char>(alloc(emuenv.mem, foundIt->second.length() + 1, "fieldValue")); // Allocate on guest mem
-    memcpy(h.get(emuenv.mem), foundIt->second.data(), foundIt->second.length() + 1); // Put header data on guest mem
-    emuenv.http.guestPointers.emplace_back(h); // Save the pointer to free it later
-    *fieldValue = h; // make header point to the guest address where headers are located
+    auto h = Ptr<char>(alloc(mem, foundIt->second.length() + 1, "fieldValue"));
+    if (!h)
+        return RET_ERROR(SCE_HTTP_ERROR_OUT_OF_MEMORY);
+    memcpy(h.get(mem), foundIt->second.data(), foundIt->second.length() + 1);
+    emuenv.http.guestPointers.emplace_back(SceHttpGuestPointer{ Ptr<void>(h.address()), &mem });
+    *fieldValue = h.address(); // make header point to the guest address where headers are located
 
     *valueLen = foundIt->second.length() + 1;
 
@@ -832,6 +864,11 @@ EXPORT(SceInt, sceHttpParseStatusLine, const char *statusLine, SceSize lineLen, 
 
     if (httpMajorVer == 0 || httpMinorVer == 0 || responseCode == 0 || reasonPhrase == 0 || phraseLen == 0)
         return RET_ERROR(SCE_HTTP_ERROR_INVALID_VALUE);
+
+    const ThreadStateRef caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
 
     *httpMajorVer = 0;
     *httpMinorVer = 0;
@@ -863,10 +900,12 @@ EXPORT(SceInt, sceHttpParseStatusLine, const char *statusLine, SceSize lineLen, 
     auto statusCodeLine = cleanLine.substr(cleanLine.find(' ') + 1, 3);
     *responseCode = code;
 
-    auto h = Ptr<char>(alloc(emuenv.mem, sizeof(char), "reasonPhrase"));
-    memcpy(h.get(emuenv.mem), reason.data(), reason.length() + 1);
-    emuenv.http.guestPointers.emplace_back(h);
-    *reasonPhrase = h;
+    auto h = Ptr<char>(alloc(mem, reason.length() + 1, "reasonPhrase"));
+    if (!h)
+        return RET_ERROR(SCE_HTTP_ERROR_OUT_OF_MEMORY);
+    memcpy(h.get(mem), reason.data(), reason.length() + 1);
+    emuenv.http.guestPointers.emplace_back(SceHttpGuestPointer{ Ptr<void>(h.address()), &mem });
+    *reasonPhrase = h.address();
 
     *phraseLen = reason.length() + 1;
 
@@ -939,13 +978,19 @@ EXPORT(SceInt, sceHttpRequestGetAllHeaders, SceInt reqId, Ptr<char> *header, Sce
         return RET_ERROR(SCE_HTTP_ERROR_INVALID_ID);
 
     auto req = emuenv.http.requests.find(reqId);
+    const ThreadStateRef caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
 
     auto headers = net_utils::constructHeaders(req->second.headers);
 
-    auto h = Ptr<char>(alloc(emuenv.mem, sizeof(char), "headers"));
-    memcpy(h.get(emuenv.mem), headers.data(), headers.length() + 1);
-    req->second.guestPointers.emplace_back(h);
-    *header = h;
+    auto h = Ptr<char>(alloc(mem, headers.length() + 1, "headers"));
+    if (!h)
+        return RET_ERROR(SCE_HTTP_ERROR_OUT_OF_MEMORY);
+    memcpy(h.get(mem), headers.data(), headers.length() + 1);
+    req->second.guestPointers.emplace_back(SceHttpGuestPointer{ Ptr<void>(h.address()), &mem });
+    *header = h.address();
 
     *headerSize = headers.length() + 1;
 
@@ -1032,10 +1077,13 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
     int reqBytesSent = 0;
     do {
         int bytes = 0;
-        if (conn->second.isSecure)
-            bytes = SSL_write((SSL *)tmpl->second.ssl, req->second.message.c_str() + reqBytesSent, msgLength - reqBytesSent);
-        else
-            bytes = write(conn->second.sockfd, req->second.message.c_str() + reqBytesSent, msgLength - reqBytesSent);
+        {
+            ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+            if (conn->second.isSecure)
+                bytes = SSL_write((SSL *)tmpl->second.ssl, req->second.message.c_str() + reqBytesSent, msgLength - reqBytesSent);
+            else
+                bytes = write(conn->second.sockfd, req->second.message.c_str() + reqBytesSent, msgLength - reqBytesSent);
+        }
 
         if (bytes < 0) {
             LOG_ERROR("ERROR writing GET message to socket");
@@ -1053,10 +1101,13 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
         SceSize dataSent = 0;
         auto dataBytes = 0;
         do {
-            if (conn->second.isSecure)
-                dataBytes = SSL_write((SSL *)tmpl->second.ssl, postData + dataSent, size - dataSent);
-            else
-                dataBytes = write(conn->second.sockfd, postData + dataSent, size - dataSent);
+            {
+                ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+                if (conn->second.isSecure)
+                    dataBytes = SSL_write((SSL *)tmpl->second.ssl, postData + dataSent, size - dataSent);
+                else
+                    dataBytes = write(conn->second.sockfd, postData + dataSent, size - dataSent);
+            }
 
             if (dataBytes < 0) {
                 LOG_ERROR("ERROR writing POST data to socket");
@@ -1085,10 +1136,13 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
     int totalReceived = 0;
     do {
         int bytes = 0;
-        if (conn->second.isSecure)
-            bytes = SSL_read((SSL *)tmpl->second.ssl, resHeaders + totalReceived, resHeadersMaxSize - totalReceived);
-        else
-            bytes = read(conn->second.sockfd, resHeaders + totalReceived, resHeadersMaxSize - totalReceived);
+        {
+            ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+            if (conn->second.isSecure)
+                bytes = SSL_read((SSL *)tmpl->second.ssl, resHeaders + totalReceived, resHeadersMaxSize - totalReceived);
+            else
+                bytes = read(conn->second.sockfd, resHeaders + totalReceived, resHeadersMaxSize - totalReceived);
+        }
         if (bytes < 0) {
             if (bytes == -1) {
                 if (errno == EWOULDBLOCK) {
@@ -1163,10 +1217,13 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
 
     while (remainingToRead != 0) {
         int bytes = 0;
-        if (conn->second.isSecure)
-            bytes = SSL_read((SSL *)tmpl->second.ssl, reqResponse + totalReceived, remainingToRead);
-        else
-            bytes = read(conn->second.sockfd, reqResponse + totalReceived, remainingToRead);
+        {
+            ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+            if (conn->second.isSecure)
+                bytes = SSL_read((SSL *)tmpl->second.ssl, reqResponse + totalReceived, remainingToRead);
+            else
+                bytes = read(conn->second.sockfd, reqResponse + totalReceived, remainingToRead);
+        }
         if (bytes < 0) {
             if (bytes == -1) {
                 if (errno == EWOULDBLOCK) {
@@ -1400,7 +1457,7 @@ EXPORT(SceInt, sceHttpTerm) {
     emuenv.http.requests.clear();
 
     for (auto &pointer : emuenv.http.guestPointers) {
-        deallocate(emuenv.mem, pointer.address());
+        deallocate(*pointer.mem, pointer.address.address());
     }
 
     return 0;
@@ -1454,6 +1511,11 @@ EXPORT(SceInt, sceHttpUriMerge, char *mergedUrl, const char *url, const char *re
 EXPORT(SceInt, sceHttpUriParse, SceHttpUriElement *out, const char *srcUrl, Ptr<void> pool, SceSize *require, SceSize prepare) {
     TRACY_FUNC(sceHttpUriParse, out, srcUrl, pool, require, prepare);
 
+    const ThreadStateRef caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+
     if (!srcUrl)
         return RET_ERROR(SCE_HTTP_ERROR_INVALID_URL);
 
@@ -1495,7 +1557,7 @@ EXPORT(SceInt, sceHttpUriParse, SceHttpUriElement *out, const char *srcUrl, Ptr<
         auto pool_ptr = pool.address();
         const auto set_str_value = [&](Ptr<char> &field, const std::string &value) {
             field = Ptr<char>(pool_ptr);
-            strcpy(field.get(emuenv.mem), value.c_str());
+            strcpy(field.get(mem), value.c_str());
             pool_ptr += value.size() + 1;
         };
         out->opaque = false;

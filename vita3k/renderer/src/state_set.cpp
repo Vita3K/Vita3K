@@ -554,10 +554,17 @@ std::optional<VisibilityQuery> get_visibility_query(const GxmRecordState &record
     const GxmVisibilityTest &test = record.two_sided == SCE_GXM_TWO_SIDED_ENABLED ? record.back_visibility_test : record.front_visibility_test;
     if (!test.enabled || !record.visibility_buffer || record.fragment_program.get(mem)->is_maskupdate)
         return std::nullopt;
-    if (test.index < record.visibility_counters)
-        return VisibilityQuery{ record.visibility_buffer + test.index, test.increment };
-    LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", test.index);
-    return VisibilityQuery{ record.visibility_buffer, test.increment };
+    uint32_t index = test.index;
+    if (index >= record.visibility_counters) {
+        LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", index);
+        index = 0;
+    }
+    const uint64_t address = uint64_t(record.visibility_buffer.address()) + uint64_t(index) * sizeof(uint32_t);
+    if (address + sizeof(uint32_t) > UINT32_MAX) {
+        LOG_ERROR("Visibility counter address exceeds the guest address space");
+        return std::nullopt;
+    }
+    return VisibilityQuery{ Ptr<uint32_t>(static_cast<Address>(address)), test.increment };
 }
 
 COMMAND(handle_set_state) {

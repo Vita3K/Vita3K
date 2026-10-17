@@ -22,16 +22,29 @@
 #include <renderer/vulkan/state.h>
 
 #include <gxm/functions.h>
+#include <mem/functions.h>
+#include <mem/ptr.h>
 #include <renderer/color_store.h>
 #include <renderer/functions.h>
 
 #include <util/log.h>
 
+#include <algorithm>
 #include <numeric>
+
+#ifdef __ANDROID__
+#include <util/android_driver.h>
+#endif
 
 namespace renderer::vulkan {
 
 static constexpr uint32_t QUERIES_PER_POOL = 256;
+
+#ifdef __ANDROID__
+bool VKState::support_custom_drivers() {
+    return android_driver::support_custom_drivers();
+}
+#endif
 
 void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
     VKContext &context = static_cast<VKContext &>(scene_context);
@@ -40,9 +53,10 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const S
 
     std::optional<SurfaceStore> color_store;
     if (store)
-        color_store = surface_cache.prepare_color_store(surface);
+        color_store = surface_cache.prepare_color_store(mem, surface);
     context.stop_recording(true, color_store ? &*color_store : nullptr);
     if (color_store) {
+        color_store->mem = &mem;
         color_store->watch_reads = watch_reads;
         completions.push(std::move(*color_store));
     }
@@ -58,10 +72,11 @@ void VKState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
     surface_cache.load_samples(mem, loaded, surface);
 }
 
-void VKState::store_surface(const SurfaceDesc &surface) {
-    std::optional<SurfaceStore> store = surface.samples ? surface_cache.prepare_samples_store(surface) : surface_cache.prepare_color_store(surface);
+void VKState::store_surface(MemState &mem, const SurfaceDesc &surface) {
+    std::optional<SurfaceStore> store = surface.samples ? surface_cache.prepare_samples_store(mem, surface) : surface_cache.prepare_color_store(mem, surface);
     if (!store)
         return;
+    store->mem = &mem;
     store->watch_reads = disable_surface_sync;
 
     // the scenes that drew to it are submitted, so a command buffer of its own comes after them
@@ -121,7 +136,7 @@ bool VKState::wait_fence(uint64_t fence, bool wait) {
     // the fence is not reset here, it can still be waited for until new_frame() resets it
     const vk::Fence vk_fence(reinterpret_cast<VkFence>(fence));
     // the wait ends from time to time so that the thread sees a shutdown
-    const auto result = device.waitForFences(vk_fence, VK_TRUE, wait ? 100'000'000ULL : 0);
+    const auto result = wait_for_fences(vk_fence, wait ? 100'000'000ULL : 0);
     if (result == vk::Result::eTimeout)
         return false;
     if (result != vk::Result::eSuccess) {
@@ -132,6 +147,10 @@ bool VKState::wait_fence(uint64_t fence, bool wait) {
 }
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
+    context.state.surface_cache.resolve_ds_scene_end(mem, context.scene_wrote_depth);
+    context.scene_wrote_depth = false;
+    context.scene_has_drawn = false;
+    context.scene_macroblock_flushed = false;
     context.render_target = rt;
 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
@@ -158,16 +177,18 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.current_color_format = vk_format;
 
     SceGxmDepthStencilSurface *ds_surface_fin = &context.record.depth_stencil_surface;
+    // Only memoryless depth/stencil surfaces use the transient attachment.
     if (!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data) {
         ds_surface_fin = nullptr;
     }
 
     VKState &state = context.state;
-    state.surface_cache.set_render_target(rt);
     context.scene_color_surface = color_surface_fin;
     context.scene_ds_surface = ds_surface_fin;
-
     context.start_recording();
+
+    if (!color_surface_fin)
+        rt->ensure_color(context.render_cmd);
 
     if (features.use_mask_bit) {
         // the mask is only cleared if the scene uses it
@@ -183,21 +204,38 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
         force_load = false;
         force_store = false;
     }
-    if (context.state.features.support_shader_interlock || features.use_mask_bit)
-        // Preserve depth/stencil when a mask update splits the scene.
+    if (context.state.features.support_shader_interlock || features.use_mask_bit || rt->has_macroblock_sync)
+        // Preserve depth/stencil when a mask update or macroblock sync splits the scene.
         force_store = true;
-    context.current_render_pass = context.state.pipeline_cache.retrieve_render_pass(vk_format, force_load, force_store, color_surface_fin == nullptr);
+    bool depth_load = force_load;
+    if (ds_surface_fin) {
+        const bool game_stores = context.record.depth_stencil_surface.force_store;
+        const bool depth_content_valid = state.surface_cache.begin_ds_scene_depth_check(mem, *ds_surface_fin, game_stores, context.record.color_surface.data.address());
+        const bool can_load_memory = rt->multisample_mode == SCE_GXM_MULTISAMPLE_NONE
+            && !state.disable_surface_sync && state.can_store_samples(true);
+        if (game_stores && !depth_content_valid && !can_load_memory)
+            depth_load = false;
+    }
+    context.initial_depth_load = depth_load;
+    context.current_render_pass = context.state.pipeline_cache.retrieve_render_pass(vk_format, depth_load, force_load, force_store, color_surface_fin == nullptr, false,
+        context.record.color_base_format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16, &context.current_render_pass_has_raw_attachment);
     context.initial_render_pass = context.current_render_pass;
-    context.initial_depth_stencil_clear = force_load ? vk::ImageAspectFlags() : vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil;
+    context.initial_render_pass_has_raw_attachment = context.current_render_pass_has_raw_attachment;
+    context.initial_depth_stencil_clear = depth_load ? vk::ImageAspectFlags() : vk::ImageAspectFlagBits::eDepth;
+    if (!force_load)
+        context.initial_depth_stencil_clear |= vk::ImageAspectFlagBits::eStencil;
     if (context.state.features.support_shader_interlock)
         // also retrieve / create the shader interlock pass
-        context.current_shader_interlock_pass = context.state.pipeline_cache.retrieve_render_pass(vk_format, true, true, color_surface_fin == nullptr, true);
+        context.current_shader_interlock_pass = context.state.pipeline_cache.retrieve_render_pass(vk_format, true, true, true, color_surface_fin == nullptr, true);
 
-    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, color_surface_fin, ds_surface_fin, context.current_render_pass, context.current_shader_interlock_pass, context.current_color_view, context.current_ds_view);
+    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, rt, color_surface_fin, ds_surface_fin, context.current_render_pass, context.current_shader_interlock_pass, context.current_color_view, context.current_ds_view);
     context.current_framebuffer = framebuffer.standard;
     context.current_framebuffer_extent = framebuffer.extent;
     context.current_shader_interlock_framebuffer = framebuffer.shader_interlock;
+    context.current_framebuffer_extent = framebuffer.extent;
     context.current_color_base_image = framebuffer.base_image;
+    context.current_color_surface = framebuffer.color_surface;
+    context.current_color_storage_view = framebuffer.storage_color_view ? framebuffer.storage_color_view : framebuffer.base_image->view;
 
     // make sure we are not keeping any texture from the previous pass
     // (textures can be still bound even though they are not used)
@@ -210,6 +248,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
 
     context.is_first_scene_draw = true;
     context.initialized_macroblocks = 0;
+    context.rendered_area.reset();
     context.last_macroblock_x = ~0;
     context.last_macroblock_y = ~0;
     context.ignore_macroblock = false;
@@ -272,6 +311,8 @@ void VKContext::start_recording() {
     prerender_cmd.begin(begin_info);
 
     is_recording = true;
+    has_recorded_render_pass = false;
+    scene_has_drawn = false;
 
     // set all the dynamic state here
     render_cmd.setViewport(0, viewport);
@@ -294,16 +335,14 @@ static vk::DescriptorSet retrieve_color_descriptor(VKState &state, FrameDescript
         return frame_descriptor.sets[frame_descriptor.descriptors_idx++];
 
     // we have no more frame descriptor available, create a bunch of new one for this specific layout
-    // the type depends on the way we read it
-    std::vector<vk::DescriptorPoolSize> pool_sizes{ { .type = state.features.support_shader_interlock ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eInputAttachment,
-        .descriptorCount = DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING } };
-    if (state.features.use_mask_bit) {
-        if (state.features.support_shader_interlock) {
-            pool_sizes[0].descriptorCount *= 2;
-            pool_sizes.push_back({ vk::DescriptorType::eInputAttachment, DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING });
-        } else
-            pool_sizes.push_back({ vk::DescriptorType::eStorageImage, DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING });
-    }
+    const uint32_t storage_count = uint32_t{ state.features.support_shader_interlock } + uint32_t{ state.features.use_mask_bit } + uint32_t{ state.features.preserve_f16_nan_as_u16 };
+    const uint32_t input_count = uint32_t{ !state.features.support_shader_interlock }
+        + uint32_t{ state.features.use_mask_bit && state.features.support_shader_interlock } + uint32_t{ state.features.preserve_f16_nan_as_u16 };
+    std::vector<vk::DescriptorPoolSize> pool_sizes;
+    if (storage_count)
+        pool_sizes.push_back({ vk::DescriptorType::eStorageImage, storage_count * DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING });
+    if (input_count)
+        pool_sizes.push_back({ vk::DescriptorType::eInputAttachment, input_count * DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING });
 
     vk::DescriptorPoolCreateInfo descriptor_pool_info{
         .maxSets = DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING
@@ -349,7 +388,13 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         const uint16_t macroblock_bit = 1U << (last_macroblock_x + 4 * last_macroblock_y);
         is_first_scene_draw = (initialized_macroblocks & macroblock_bit) == 0;
         const bool first_macroblock = initialized_macroblocks == 0;
-        current_render_pass = first_macroblock ? initial_render_pass : state.pipeline_cache.retrieve_render_pass(current_color_format, true, true, !record.color_surface.data);
+        if (first_macroblock) {
+            current_render_pass = initial_render_pass;
+            current_render_pass_has_raw_attachment = initial_render_pass_has_raw_attachment;
+        } else {
+            current_render_pass = state.pipeline_cache.retrieve_render_pass(current_color_format, true, true, true, !record.color_surface.data, false,
+                record.color_base_format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16, &current_render_pass_has_raw_attachment);
+        }
         if (is_first_scene_draw && !first_macroblock)
             macroblock_clear = initial_depth_stencil_clear;
         initialized_macroblocks |= macroblock_bit;
@@ -383,20 +428,32 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         };
     }
 
+    const vk::Extent2D framebuffer_extent = maskupdate
+        ? vk::Extent2D{ render_target->mask.width, render_target->mask.height }
+        : current_framebuffer_extent;
+    auto &render_area = curr_renderpass_info.renderArea;
+    render_area.offset.x = std::clamp(render_area.offset.x, 0, static_cast<int32_t>(framebuffer_extent.width));
+    render_area.offset.y = std::clamp(render_area.offset.y, 0, static_cast<int32_t>(framebuffer_extent.height));
+    render_area.extent.width = std::min(render_area.extent.width, framebuffer_extent.width - render_area.offset.x);
+    render_area.extent.height = std::min(render_area.extent.height, framebuffer_extent.height - render_area.offset.y);
+
     // only the depth-stencil attachment may be clear if not force loaded
-    std::array<vk::ClearValue, 2> curr_clear_values{};
+    std::array<vk::ClearValue, 3> curr_clear_values{};
     curr_clear_values[1].depthStencil = vk::ClearDepthStencilValue{
         .depth = record.depth_stencil_surface.background_depth,
         .stencil = record.depth_stencil_surface.stencil
     };
+    curr_clear_values[2] = curr_clear_values[1];
     if (!maskupdate)
         curr_renderpass_info.setClearValues(curr_clear_values);
     render_cmd.beginRenderPass(curr_renderpass_info, vk::SubpassContents::eInline);
-    if (macroblock_clear && curr_renderpass_info.renderArea.extent.width && curr_renderpass_info.renderArea.extent.height) {
+    if (macroblock_clear && render_area.extent.width && render_area.extent.height) {
         const vk::ClearAttachment clear{ .aspectMask = macroblock_clear, .clearValue = curr_clear_values[1] };
-        const vk::ClearRect rect{ .rect = curr_renderpass_info.renderArea, .layerCount = 1 };
+        const vk::ClearRect rect{ .rect = render_area, .layerCount = 1 };
         render_cmd.clearAttachments(clear, rect);
     }
+    if (!maskupdate && is_first_scene_draw && !initial_depth_load)
+        scene_wrote_depth = true;
 
     // set the renderpass info ready in case we need to switch between classic and framebuffer fetch usage
     curr_renderpass_info.setClearValues(nullptr);
@@ -405,6 +462,7 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
     refresh_pipeline = true;
     current_pipeline = nullptr;
     in_renderpass = true;
+    has_recorded_render_pass = true;
     in_maskupdate_pass = maskupdate;
 
     if (!create_descriptor_set)
@@ -433,6 +491,21 @@ void VKContext::write_rendertarget_descriptors() {
             .imageLayout = vk::ImageLayout::eGeneral,
         };
         write_descr.setImageInfo(descr_color_info);
+        state.device.updateDescriptorSets(write_descr, {});
+    }
+
+    if (state.features.preserve_f16_nan_as_u16) {
+        const auto raw = current_color_surface ? current_color_surface->raw_image.get() : nullptr;
+        const vk::DescriptorImageInfo raw_info{
+            .imageView = raw ? raw->view : state.default_raw_image.view,
+            .imageLayout = vk::ImageLayout::eGeneral
+        };
+        write_descr.dstBinding = 3;
+        write_descr.descriptorType = vk::DescriptorType::eStorageImage;
+        write_descr.setImageInfo(raw_info);
+        state.device.updateDescriptorSets(write_descr, {});
+        write_descr.dstBinding = 4;
+        write_descr.descriptorType = vk::DescriptorType::eInputAttachment;
         state.device.updateDescriptorSets(write_descr, {});
     }
 
@@ -488,7 +561,7 @@ void VKContext::clear_mask() {
 }
 
 void VKContext::refresh_scene_framebuffers() {
-    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, scene_color_surface, scene_ds_surface,
+    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, render_target, scene_color_surface, scene_ds_surface,
         current_render_pass, current_shader_interlock_pass, current_color_view, current_ds_view);
     current_shader_interlock_framebuffer = framebuffer.shader_interlock;
     current_color_base_image = framebuffer.base_image;
@@ -556,6 +629,7 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
         ignore_macroblock = previous_ignore_macroblock;
     }
 
+    state.surface_cache.flush_all_pending_casts();
     if (in_renderpass)
         stop_render_pass();
 
@@ -584,9 +658,12 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     vk::SubmitInfo submit_info{};
     submit_info.setCommandBuffers(cmdbuffers_to_submit);
 
-    {
+    try {
         std::lock_guard<std::mutex> lock(state.queue_mutex);
         state.general_queue.submit(submit_info, fence);
+    } catch (const vk::DeviceLostError &) {
+        state.report_device_lost("game queue submit");
+        throw;
     }
     cmdbuffers_to_submit.clear();
     state.frame().rendered_fences.push_back(fence);
@@ -609,8 +686,10 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
         // so fallback to the slow path (one scene per draw, can't really do better)
         // TODO: with the feedback loop extension we can do better
         ignore_macroblock = true;
-        // in this case we must load and store the depth stencil each time
-        current_render_pass = state.pipeline_cache.retrieve_render_pass(current_color_format, true, true, !record.color_surface.data);
+        // Preserve the initial load/clear; subsequent draws must load the stored depth/stencil.
+        if (!is_first_scene_draw)
+            current_render_pass = state.pipeline_cache.retrieve_render_pass(current_color_format, true, true, true, !record.color_surface.data, false,
+                record.color_base_format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16, &current_render_pass_has_raw_attachment);
     }
 
     // use the scissor to know in which macroblock we are
@@ -621,6 +700,8 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
         // we changed the current macroblock, restart the renderpass
         last_macroblock_x = curr_macroblock_x;
         last_macroblock_y = curr_macroblock_y;
+        if (scene_has_drawn)
+            scene_macroblock_flushed = true;
 
         if (in_renderpass) {
             if (state.features.use_texture_viewport) {
@@ -712,6 +793,7 @@ void new_frame(VKState &state) {
         frame.frag_descriptors[i].descriptors_idx = 0;
     }
     frame.color_descriptor.descriptors_idx = 0;
+    frame.typeless_descriptor.descriptors_idx = 0;
 
     // deferred destruction of the objects
     frame.destroy_queue.destroy_objects();

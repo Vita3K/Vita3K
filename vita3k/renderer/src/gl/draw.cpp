@@ -211,8 +211,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         && !both_side_fragment_program_disabled && !use_raw_image;
     if (context.record.color_surface.gamma && renderer.surface_cache.support_srgb_decode && surface_format == GL_RGBA8)
         // sRGB textures cannot be used as images (reads return 0), the shader does the conversion then
-        renderer.surface_cache.set_color_surface_srgb(context.record.color_surface.data, !binds_color_image);
-    renderer.surface_cache.refresh_gamma_samplings();
+        renderer.surface_cache.set_color_surface_srgb(mem, context.record.color_surface.data, !binds_color_image);
+    renderer.surface_cache.refresh_gamma_samplings(mem);
 
     if (fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()) {
         GLuint desired_raw_tex = 0;
@@ -369,7 +369,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         && static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->blend_enabled;
     GLuint float_blend_fb = 0;
     if (use_float_blend_fb) {
-        float_blend_fb = renderer.surface_cache.retrieve_float_blend_framebuffer_handle(context.current_color_attachment, context.current_ds_attachment);
+        float_blend_fb = renderer.surface_cache.retrieve_float_blend_framebuffer_handle(mem, context.current_color_attachment, context.current_ds_attachment);
         if (float_blend_fb) {
             glBindFramebuffer(GL_FRAMEBUFFER, float_blend_fb);
             if (features.support_texture_barrier)
@@ -438,7 +438,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         // and must average them decoded
         GLint sampled_texture = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &sampled_texture);
-        const GLuint view = renderer.surface_cache.srgb_view_of(context.current_color_attachment);
+        const GLuint view = renderer.surface_cache.srgb_view_of(mem, context.current_color_attachment);
         generate_surface_mipmaps((view && static_cast<GLuint>(sampled_texture) == view) ? view : context.current_color_attachment, renderer.res_multiplier);
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(sampled_texture));
     }
@@ -462,7 +462,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         } else {
             glActiveTexture(GL_TEXTURE0 + context.self_sampling_indices[0]);
             const float mipmap_res_multiplier = used_mipmap_units ? renderer.res_multiplier : 1.0f;
-            std::uint64_t ping_pong = renderer.surface_cache.retrieve_ping_pong_color_surface_texture_handle(context.record.color_surface.data, mipmap_res_multiplier);
+            std::uint64_t ping_pong = renderer.surface_cache.retrieve_ping_pong_color_surface_texture_handle(mem, context.record.color_surface.data, mipmap_res_multiplier);
             if (ping_pong != 0) {
                 for (std::size_t i = 0; i < context.self_sampling_indices.size(); i++) {
                     glActiveTexture(GL_TEXTURE0 + context.self_sampling_indices[i]);
@@ -523,7 +523,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     context.last_draw_vertex_program_hash = vert_hash;
     context.last_draw_fragment_program_hash = frag_hash;
     if (context.record.color_surface.gamma)
-        renderer.surface_cache.flush_srgb_attachment(context.current_color_attachment);
+        renderer.surface_cache.flush_srgb_attachment(mem, context.current_color_attachment);
 
     context.vertex_stream_ring_buffer.draw_call_done();
     context.index_stream_ring_buffer.draw_call_done();

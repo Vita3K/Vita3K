@@ -72,6 +72,22 @@ If you aren't satisfied with the way the Visual Studio integrates CMake projects
   cmake --build build/windows-vs2022
   ```
 
+### Experimental Npcap ARP backend
+
+The PS Vita OS Shell on Windows uses an internal DHCP exchange for automatic
+IPv4 setup. It shares the selected Windows adapter's address and uses host
+sockets for application traffic. This is not a bridged network: the Shell has
+no separate LAN lease, and its DHCP and address probes do not require Npcap.
+
+The Windows ARP backend loads the [Npcap runtime](https://npcap.com/#download)
+when other ARP sockets are requested. The runtime and driver must be installed
+separately on the machine running Vita3K; they are not bundled with the emulator.
+Building Vita3K does not require the Npcap SDK or a special CMake option.
+
+This backend opens the selected host adapter and can send ARP frames on the
+physical network. It is experimental and does not provide an isolated guest
+network. Installing Npcap is not required for the Shell's DHCP path.
+
 ## macOS (Xcode)
 
 - Install Xcode at App Store.

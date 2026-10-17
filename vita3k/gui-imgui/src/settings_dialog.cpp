@@ -28,14 +28,24 @@
 #include <gui-imgui/functions.h>
 #include <gui-imgui/state.h>
 #include <host/dialog/filesystem.h>
+#include <io/functions.h>
 #include <io/state.h>
+#include <io/vfs.h>
 #include <kernel/state.h>
+#include <np/common.h>
+#include <packages/sfo.h>
+#include <regmgr/functions.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/texture_cache.h>
+#include <vfs/mounts.h>
+#include <vita_shell/functions.h>
 
 #include <emuenv/state.h>
 
+#include <cctype>
+#include <fstream>
+#include <random>
 #include <string>
 #include <util/fs.h>
 #include <util/log.h>
@@ -52,10 +62,13 @@
 
 #include <SDL3/SDL_camera.h>
 #include <algorithm>
+#include <array>
 #include <camera/state.h>
 #include <imgui_internal.h>
 #include <pugixml.hpp>
+#include <string_view>
 #include <util/vector_utils.h>
+#include <vector>
 
 #undef ERROR
 
@@ -248,6 +261,232 @@ std::vector<config::RestartRequiredSetting> get_emulator_restart_required_settin
  * will be set those of the global emulator settings before getting used to set up `emuenv.cfg.current_config`.
  */
 static Config::CurrentConfig config;
+static int shell_modules_mode = ModulesMode::AUTOMATIC;
+static std::vector<std::string> shell_lle_modules;
+static int console_region = static_cast<int>(ConsoleRegion::NorthAmerica);
+static int ethernet_addr, wifi_addr, dolce_addr, adhoc_addr;
+static np::NpCachedMyProfileFile s_cachedMyProfile{};
+static constexpr std::string_view DEFAULT_AVATAR_URL = "http://static-resource.np.community.playstation.net/avatar_s/default/DefaultAvatar_s.png";
+static_assert(DEFAULT_AVATAR_URL.size() < SCE_NP_AVATAR_URL_MAX_LENGTH);
+static std::string myprofile_status;
+static bool myprofile_status_is_error = false;
+
+static bool is_valid_profile_user_id(const std::string &user_id) {
+    return !user_id.empty() && user_id.find_first_not_of("0123456789") == std::string::npos;
+}
+
+static fs::path get_myprofile_path(const EmuEnvState &emuenv) {
+    return emuenv.vita_fs_path / "ur0" / "user" / emuenv.io.user_id / "np" / "myprofile.dat";
+}
+
+static std::string_view profile_text(const char *data, size_t size) {
+    const auto end = std::find(data, data + size, '\0');
+    return { data, static_cast<size_t>(end - data) };
+}
+
+static void ensure_default_avatar_url() {
+    auto &avatar_url = s_cachedMyProfile.avatarUrl;
+    if (avatar_url.data[0] != '\0')
+        return;
+
+    std::copy(DEFAULT_AVATAR_URL.begin(), DEFAULT_AVATAR_URL.end(), avatar_url.data);
+    avatar_url.data[DEFAULT_AVATAR_URL.size()] = '\0';
+    avatar_url.term = '\0';
+}
+
+static void load_myprofile_editor(EmuEnvState &emuenv) {
+    s_cachedMyProfile = {};
+    ensure_default_avatar_url();
+    myprofile_status.clear();
+    myprofile_status_is_error = false;
+
+    if (!is_valid_profile_user_id(emuenv.io.user_id)) {
+        myprofile_status = "Select a user before creating a PSN profile.";
+        myprofile_status_is_error = true;
+        return;
+    }
+
+    const auto path = get_myprofile_path(emuenv);
+    std::error_code error;
+    if (!fs::exists(path, error)) {
+        if (error) {
+            myprofile_status = fmt::format("Cannot check the user's profile file: {}", error.message());
+            myprofile_status_is_error = true;
+            LOG_ERROR("{} ({})", myprofile_status, path);
+        }
+        return;
+    }
+
+    const auto file_size = fs::file_size(path, error);
+    if (error || file_size != sizeof(np::NpCachedMyProfileFile)) {
+        myprofile_status = error ? fmt::format("Cannot read the profile file: {}", error.message()) : "The existing myprofile.dat has an invalid size.";
+        myprofile_status_is_error = true;
+        LOG_ERROR("{} ({})", myprofile_status, path);
+        return;
+    }
+
+    std::ifstream input(path, std::ios::binary);
+    input.read(reinterpret_cast<char *>(&s_cachedMyProfile), sizeof(s_cachedMyProfile));
+    if (!input || input.gcount() != static_cast<std::streamsize>(sizeof(s_cachedMyProfile))) {
+        s_cachedMyProfile = {};
+        ensure_default_avatar_url();
+        myprofile_status = "Cannot read the existing myprofile.dat.";
+        myprofile_status_is_error = true;
+        LOG_ERROR("{} ({})", myprofile_status, path);
+        return;
+    }
+
+    s_cachedMyProfile.onlineId.term = '\0';
+    s_cachedMyProfile.avatarUrl.term = '\0';
+    ensure_default_avatar_url();
+}
+
+static bool is_valid_online_id(std::string_view value) {
+    return value.size() >= 3 && value.size() <= 16
+        && std::ranges::all_of(value, [](unsigned char character) {
+               return (character >= 'A' && character <= 'Z')
+                   || (character >= 'a' && character <= 'z')
+                   || (character >= '0' && character <= '9')
+                   || character == '_' || character == '-';
+           });
+}
+
+static bool is_valid_profile_url(std::string_view value) {
+    if (value.empty())
+        return true;
+    if (value.size() >= 0x80 || (!value.starts_with("http://") && !value.starts_with("https://")))
+        return false;
+    return std::ranges::all_of(value, [](unsigned char character) {
+        return character >= 0x21 && character <= 0x7E;
+    });
+}
+
+static ImVec4 profile_color_to_imvec4(std::uint32_t color) {
+    constexpr float scale = 1.f / 255.f;
+    return ImVec4(
+        static_cast<float>((color >> 24) & 0xFF) * scale,
+        static_cast<float>((color >> 16) & 0xFF) * scale,
+        static_cast<float>((color >> 8) & 0xFF) * scale,
+        static_cast<float>(color & 0xFF) * scale);
+}
+
+static std::uint32_t imvec4_to_profile_color(const ImVec4 &color) {
+    const auto to_byte = [](float channel) {
+        return static_cast<std::uint32_t>(channel * 255.f + 0.5f);
+    };
+    return (to_byte(color.x) << 24)
+        | (to_byte(color.y) << 16)
+        | (to_byte(color.z) << 8)
+        | to_byte(color.w);
+}
+
+static bool save_myprofile(EmuEnvState &emuenv) {
+    ensure_default_avatar_url();
+    const auto online_id = profile_text(reinterpret_cast<const char *>(&s_cachedMyProfile.onlineId), sizeof(s_cachedMyProfile.onlineId.data) + sizeof(s_cachedMyProfile.onlineId.term));
+    const auto avatar_url = profile_text(reinterpret_cast<const char *>(&s_cachedMyProfile.avatarUrl), sizeof(s_cachedMyProfile.avatarUrl));
+    const auto panel_url = profile_text(s_cachedMyProfile.panelUrl, sizeof(s_cachedMyProfile.panelUrl));
+    if (!is_valid_profile_user_id(emuenv.io.user_id)) {
+        myprofile_status = "Select a user before creating a PSN profile.";
+        myprofile_status_is_error = true;
+        return false;
+    }
+    if (!is_valid_online_id(online_id)) {
+        myprofile_status = "Online ID must be 3-16 letters, numbers, underscores, or hyphens.";
+        myprofile_status_is_error = true;
+        return false;
+    }
+    if (!is_valid_profile_url(avatar_url) || !is_valid_profile_url(panel_url)) {
+        myprofile_status = "Avatar and panel links must be ASCII HTTP(S) URLs shorter than 128 bytes.";
+        myprofile_status_is_error = true;
+        return false;
+    }
+
+    std::fill_n(s_cachedMyProfile.npId.handle.data, sizeof(s_cachedMyProfile.npId.handle.data), '\0');
+    std::copy(online_id.begin(), online_id.end(), s_cachedMyProfile.npId.handle.data);
+    s_cachedMyProfile.npId.handle.term = '\0';
+    s_cachedMyProfile.onlineId.term = '\0';
+    s_cachedMyProfile.avatarUrl.term = '\0';
+    s_cachedMyProfile.npId.opt.domain[0] = 'a';
+    s_cachedMyProfile.npId.opt.domain[1] = '1';
+    s_cachedMyProfile.npId.opt.country[0] = 0;
+    s_cachedMyProfile.npId.opt.country[1] = 0;
+    std::copy_n("psp2", sizeof(s_cachedMyProfile.npId.opt.platformType), s_cachedMyProfile.npId.opt.platformType);
+    s_cachedMyProfile.npId.isIdValid = 1;
+
+    auto country = regmgr::get_str_value(emuenv.regmgr, "/CONFIG/NP/", "country");
+    while (!country.empty() && country.back() == '\0')
+        country.pop_back();
+    const bool has_country_code = country.size() >= 2
+        && std::isalpha(static_cast<unsigned char>(country[0]))
+        && std::isalpha(static_cast<unsigned char>(country[1]));
+    if (has_country_code) {
+        s_cachedMyProfile.npId.opt.country[0] = static_cast<SceUChar8>(std::tolower(static_cast<unsigned char>(country[0])));
+        s_cachedMyProfile.npId.opt.country[1] = static_cast<SceUChar8>(std::tolower(static_cast<unsigned char>(country[1])));
+    }
+
+    s_cachedMyProfile.panelType = !panel_url.empty()
+        ? np::NP_MANAGER_PANEL_IMAGE
+        : (s_cachedMyProfile.panelType == np::NP_MANAGER_PANEL_COLOR || s_cachedMyProfile.panelBgc != 0
+                  ? np::NP_MANAGER_PANEL_COLOR
+                  : np::NP_MANAGER_PANEL_NONE);
+
+    const auto path = get_myprofile_path(emuenv);
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    if (error) {
+        myprofile_status = fmt::format("Cannot create the profile directory: {}", error.message());
+        myprofile_status_is_error = true;
+        LOG_ERROR("{} ({})", myprofile_status, path.parent_path());
+        return false;
+    }
+
+    std::random_device random;
+    auto temporary = path;
+    temporary += fmt::format(".{:08x}{:08x}.tmp", random(), random());
+    {
+        auto mode = std::ios::binary;
+#ifdef __cpp_lib_ios_noreplace
+        mode |= std::ios::noreplace;
+#endif
+        std::ofstream output(temporary, mode);
+        if (!output.is_open()) {
+            myprofile_status = "Cannot create a temporary myprofile.dat file.";
+            myprofile_status_is_error = true;
+            LOG_ERROR("{} ({})", myprofile_status, temporary);
+            return false;
+        }
+        output.write(reinterpret_cast<const char *>(&s_cachedMyProfile), sizeof(s_cachedMyProfile));
+        output.close();
+        if (output.fail()) {
+            myprofile_status = "Cannot write the PSN profile.";
+            myprofile_status_is_error = true;
+            LOG_ERROR("{} ({})", myprofile_status, temporary);
+            std::error_code cleanup_error;
+            fs::remove(temporary, cleanup_error);
+            if (cleanup_error)
+                LOG_WARN("Failed to clean up temporary profile file '{}': {}", temporary, cleanup_error.message());
+            return false;
+        }
+    }
+
+    fs::rename(temporary, path, error);
+    if (error) {
+        myprofile_status = fmt::format("Cannot replace myprofile.dat: {}", error.message());
+        myprofile_status_is_error = true;
+        LOG_ERROR("{} ({})", myprofile_status, path);
+        std::error_code cleanup_error;
+        fs::remove(temporary, cleanup_error);
+        if (cleanup_error)
+            LOG_WARN("Failed to clean up temporary profile file '{}': {}", temporary, cleanup_error.message());
+        return false;
+    }
+
+    myprofile_status = has_country_code
+        ? "myprofile.dat saved for the active user."
+        : "myprofile.dat saved with the default a1 prefix; no valid country was found in RegMgr.";
+    myprofile_status_is_error = false;
+    return true;
+}
 
 enum class SettingsDialogSection {
     Core,
@@ -256,6 +495,7 @@ enum class SettingsDialogSection {
     Audio,
     Camera,
     System,
+    Shell,
     Emulator,
     Gui,
     Network,
@@ -264,9 +504,11 @@ enum class SettingsDialogSection {
 
 static SettingsDialogSection current_settings_section = SettingsDialogSection::Core;
 static std::vector<std::pair<std::string, bool>> modules;
+static std::vector<std::pair<std::string, bool>> shell_modules;
 
 void refresh_modules_list(const EmuEnvState &emuenv) {
     modules = config::get_modules_list(emuenv.vita_fs_path, config.lle_modules);
+    shell_modules = config::get_modules_list(emuenv.vita_fs_path, shell_lle_modules);
 }
 
 bool has_available_modules() {
@@ -274,6 +516,11 @@ bool has_available_modules() {
 }
 
 static void reset_emulator(GuiState &gui, EmuEnvState &emuenv) {
+    gui.theme_preview_loader.reset();
+    gui.theme_catalog_loader.reset();
+    gui.themes_package.clear();
+    gui.theme_preview.clear();
+    gui.theme_preview_id.clear();
     gui.configuration_menu.settings_dialog = false;
     gui.vita_area.home_screen = false;
 
@@ -284,8 +531,10 @@ static void reset_emulator(GuiState &gui, EmuEnvState &emuenv) {
     emuenv.io.user_id.clear();
     config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
 
-    // Stop the Background Music
-    bgm_player::stop_bgm();
+    bgm_player::clear_current_bgm();
+    const auto process_identity = emuenv.kernel.get_process_identity(emuenv.mem);
+    vfs::clear_all_mounts(emuenv.io, process_identity ? process_identity->pid : 0);
+    vita_shell::clear_theme();
 
     refresh_modules_list(emuenv);
     get_sys_apps_title(gui, emuenv);
@@ -301,6 +550,8 @@ static void change_emulator_path(GuiState &gui, EmuEnvState &emuenv) {
 
     if (result == host::dialog::filesystem::Result::SUCCESS && emulator_path != emuenv.vita_fs_path) {
         // Refresh the working paths
+        gui.theme_preview_loader.reset();
+        gui.theme_catalog_loader.reset();
         app::switch_emulator_path(emuenv, emulator_path);
 
         // TODO: Move app old to new path
@@ -316,12 +567,54 @@ static void change_emulator_path(GuiState &gui, EmuEnvState &emuenv) {
 static int current_aniso_filter_log, max_aniso_filter_log, audio_backend_idx, current_user_lang;
 static std::vector<std::string> list_user_lang;
 
+static constexpr std::array<std::string_view, 20> firmware_apps_paths = {
+    "vs0:app/NPXS10000", "vs0:app/NPXS10001", "vs0:app/NPXS10002",
+    "vs0:app/NPXS10003", "vs0:app/NPXS10006", "vs0:app/NPXS10008",
+    "vs0:app/NPXS10010", "vs0:app/NPXS10012", "vs0:app/NPXS10013",
+    "vs0:app/NPXS10014", "vs0:app/NPXS10018", "vs0:app/NPXS10021",
+    "vs0:app/NPXS10026", "vs0:app/NPXS10031", "vs0:app/NPXS10072",
+    "vs0:app/NPXS10078", "vs0:app/NPXS10091", "vs0:app/NPXS10094",
+    "vs0:app/NPXS10095", "vs0:app/NPXS10098"
+};
+
+static std::vector<std::pair<std::string, std::string>> fw_apps;
+static std::vector<std::string> current_fw_apps;
+static bool firmware_apps_refresh_pending = false;
+static std::string settings_save_error;
+
+static void get_firmware_apps_title(EmuEnvState &emuenv) {
+    current_fw_apps = emuenv.cfg.firmware_apps;
+    std::erase_if(current_fw_apps, [](const std::string &path) { return path.starts_with("pd0:app/"); });
+    fw_apps.clear();
+    for (const auto app_path : firmware_apps_paths) {
+        vfs::FileBuffer param;
+        sfo::SfoAppInfo app_info;
+        if (vfs::read_app_file(param, emuenv.vita_fs_path, std::string(app_path), "sce_sys/param.sfo")
+            && sfo::get_param_info(app_info, param, emuenv.cfg.sys_lang) && !app_info.app_title.empty())
+            fw_apps.emplace_back(app_path, app_info.app_title);
+    }
+
+    std::sort(fw_apps.begin(), fw_apps.end(), [](const auto &a, const auto &b) {
+        const bool a_selected = vector_utils::contains(current_fw_apps, a.first);
+        const bool b_selected = vector_utils::contains(current_fw_apps, b.first);
+        return a_selected != b_selected ? a_selected : a.second < b.second;
+    });
+}
+
 /** Initialize the dialog draft from the global or app-specific configuration. */
 void init_config(GuiState &gui, EmuEnvState &emuenv, const std::string &app_path) {
     Config config_copy;
     config_copy = emuenv.cfg;
     config::set_current_config(config_copy, emuenv.config_path, app_path);
     config = config_copy.current_config;
+    shell_modules_mode = emuenv.cfg.shell_modules_mode;
+    shell_lle_modules = emuenv.cfg.shell_lle_modules;
+    console_region = emuenv.cfg.console_region;
+    ethernet_addr = emuenv.cfg.ethernet_addr;
+    wifi_addr = emuenv.cfg.wifi_addr;
+    dolce_addr = emuenv.cfg.dolce_addr;
+    adhoc_addr = emuenv.cfg.adhoc_addr;
+    load_myprofile_editor(emuenv);
 
     list_user_lang.clear();
     const auto get_list_user_lang = [&](const fs::path &path) {
@@ -343,6 +636,7 @@ void init_config(GuiState &gui, EmuEnvState &emuenv, const std::string &app_path
 
     current_user_lang = emuenv.cfg.user_lang.empty() ? 0 : (vector_utils::find_index(list_user_lang, emuenv.cfg.user_lang) + 1);
 
+    get_firmware_apps_title(emuenv);
     refresh_modules_list(emuenv);
     current_aniso_filter_log = static_cast<int>(log2f(static_cast<float>(config.anisotropic_filtering)));
     max_aniso_filter_log = static_cast<int>(log2f(static_cast<float>(emuenv.renderer->get_max_anisotropic_filtering())));
@@ -352,25 +646,85 @@ void init_config(GuiState &gui, EmuEnvState &emuenv, const std::string &app_path
     gui.vita_area.information_bar = true;
 }
 
-static app::SettingsCommitResult save_config(GuiState &gui, EmuEnvState &emuenv) {
+static bool save_config(GuiState &gui, EmuEnvState &emuenv, app::SettingsCommitResult &result) {
+    settings_save_error.clear();
+    if (gui.apps_list_scan_running.exchange(true)) {
+        settings_save_error = "The application list is being refreshed. Please try saving again.";
+        return false;
+    }
+    struct ScanGuard {
+        GuiState &gui;
+        ~ScanGuard() { gui.apps_list_scan_running = false; }
+    } scan_guard{ gui };
+
+    const auto previous_fw_apps = emuenv.cfg.firmware_apps;
+    const bool firmware_apps_changed = previous_fw_apps != current_fw_apps;
     Config desired_cfg;
     desired_cfg = emuenv.cfg;
     desired_cfg.current_config = config;
+    desired_cfg.ethernet_addr = ethernet_addr;
+    desired_cfg.wifi_addr = wifi_addr;
+    desired_cfg.dolce_addr = dolce_addr;
 
     const auto scope_app_path = gui.configuration_menu.custom_settings_dialog ? emuenv.app_path : std::string{};
-    if (scope_app_path.empty())
+    if (scope_app_path.empty()) {
         config::copy_current_config_to_global(desired_cfg);
-    const auto result = app::commit_settings(emuenv, desired_cfg, scope_app_path);
-
-#ifdef TRACY_ENABLE
-    if (result.runtime_settings_applied) {
-        for (const auto &module : tracy_module_utils::get_available_module_names())
-            tracy_module_utils::set_tracy_active(module, vector_utils::contains(emuenv.cfg.current_config.tracy_advanced_profiling_modules, module));
+        desired_cfg.shell_modules_mode = shell_modules_mode;
+        desired_cfg.shell_lle_modules = shell_lle_modules;
+        desired_cfg.console_region = console_region;
+        desired_cfg.adhoc_addr = adhoc_addr;
     }
-#endif
 
-    if (!scope_app_path.empty())
-        config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
+    try {
+        const bool had_custom_config = !scope_app_path.empty() && config::has_custom_config(emuenv.config_path, scope_app_path);
+        if (!scope_app_path.empty() && !config::save_custom_config(config, emuenv.config_path, scope_app_path)) {
+            settings_save_error = "Could not save the application settings.";
+            LOG_ERROR("{}", settings_save_error);
+            return false;
+        }
+
+        result = app::commit_settings(emuenv, desired_cfg, scope_app_path);
+#ifdef TRACY_ENABLE
+        if (result.runtime_settings_applied) {
+            for (const auto &module : tracy_module_utils::get_available_module_names())
+                tracy_module_utils::set_tracy_active(module, vector_utils::contains(emuenv.cfg.current_config.tracy_advanced_profiling_modules, module));
+        }
+#endif
+        if (!scope_app_path.empty())
+            result.custom_config_created = !had_custom_config;
+        emuenv.cfg.firmware_apps = current_fw_apps;
+        if (config::serialize_config(emuenv.cfg, emuenv.cfg.config_path) != Success) {
+            emuenv.cfg.firmware_apps = previous_fw_apps;
+            settings_save_error = "Could not save the emulator settings. Some other changes may have been applied.";
+            LOG_ERROR("{}", settings_save_error);
+            return false;
+        }
+    } catch (const std::exception &e) {
+        emuenv.cfg.firmware_apps = previous_fw_apps;
+        settings_save_error = "Could not save the settings. Some changes may have been applied; check the log.";
+        LOG_ERROR("{}: {}", settings_save_error, e.what());
+        return false;
+    }
+
+    firmware_apps_refresh_pending |= firmware_apps_changed;
+    if (firmware_apps_refresh_pending) {
+        try {
+            std::vector<std::string> added_paths;
+            if (!app::update_firmware_apps(emuenv, added_paths)) {
+                settings_save_error = "Settings were saved, but the application list could not be refreshed. Please retry.";
+                LOG_ERROR("{}", settings_save_error);
+                return false;
+            }
+            for (const auto &path : added_paths)
+                init_app_icon(gui, emuenv, path);
+            gui.app_selector.is_app_list_sorted = false;
+            firmware_apps_refresh_pending = false;
+        } catch (const std::exception &e) {
+            settings_save_error = "Settings were saved, but the application list could not be refreshed. Please retry.";
+            LOG_ERROR("{}: {}", settings_save_error, e.what());
+            return false;
+        }
+    }
 
     if (result.runtime_settings_applied && emuenv.renderer) {
         emuenv.renderer->set_stretch_display(emuenv.cfg.current_config.stretch_the_display_area);
@@ -378,7 +732,7 @@ static app::SettingsCommitResult save_config(GuiState &gui, EmuEnvState &emuenv)
     }
 
     bgm_player::set_bgm_volume(emuenv.cfg.bgm_volume);
-    return result;
+    return true;
 }
 
 static std::vector<const char *> cameras_list(2);
@@ -464,7 +818,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
     TextColoredCentered(GUI_COLOR_TEXT_TITLE, (is_custom_config && app ? fmt::format("{}: {} [{}]", settings_str, app->title, fs::path(emuenv.app_path).stem().string()) : settings_str).c_str());
     ImGui::SetCursorPosY(TITLE_BAR_HEIGHT);
     ImGui::Separator();
-    ImGui::SetWindowFontScale(0.85f * RES_SCALE.x);
+    ImGui::SetWindowFontScale(1.f);
 
     const auto BUTTON_SIZE = ImVec2(240.f * SCALE.x, 44.f * SCALE.y);
     const float sidebar_width = 190.f * SCALE.x;
@@ -512,6 +866,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ACTIVE_COLOR);
 
     ImGui::BeginChild("##settings_sections", ImVec2(sidebar_width, CONTENT_HEIGHT), 1, flags);
+    ImGui::SetWindowFontScale(0.85f * RES_SCALE.x);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.f, sidebar_item_spacing));
     draw_settings_section_button(lang.core["title"].c_str(), SettingsDialogSection::Core);
     draw_settings_section_button("CPU", SettingsDialogSection::CPU);
@@ -519,6 +874,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
     draw_settings_section_button(lang.audio["title"].c_str(), SettingsDialogSection::Audio);
     draw_settings_section_button(lang.camera["title"].c_str(), SettingsDialogSection::Camera);
     draw_settings_section_button(lang.system["title"].c_str(), SettingsDialogSection::System);
+    draw_settings_section_button(gui.lang.app_context.shell["title"].c_str(), SettingsDialogSection::Shell);
     draw_settings_section_button(lang.emulator["title"].c_str(), SettingsDialogSection::Emulator);
     draw_settings_section_button(lang.gui["title"].c_str(), SettingsDialogSection::Gui);
     draw_settings_section_button(lang.network["title"].c_str(), SettingsDialogSection::Network);
@@ -530,6 +886,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
     const ImVec2 CONTENT_SIZE = ImVec2(VIEWPORT_SIZE.x - sidebar_width, CONTENT_HEIGHT);
     ImGui::SameLine(0.f, 0.f);
     ImGui::BeginChild("##settings_content", CONTENT_SIZE, 1, flags);
+    ImGui::SetWindowFontScale(0.85f * RES_SCALE.x);
 
     switch (current_settings_section) {
     case SettingsDialogSection::Core: {
@@ -592,6 +949,12 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         ImGui::Spacing();
         ImGui::Checkbox(lang.cpu["cpu_opt"].c_str(), &config.cpu_opt);
         SetTooltipEx(lang.cpu["cpu_opt_description"].c_str());
+        ImGui::Spacing();
+        ImGui::Checkbox(lang.cpu["cpu_fastmem"].c_str(), &config.cpu_fastmem);
+        SetTooltipEx(lang.cpu["cpu_fastmem_description"].c_str());
+        ImGui::Spacing();
+        ImGui::Checkbox(lang.cpu["thread_scheduler"].c_str(), &config.thread_scheduler);
+        SetTooltipEx(lang.cpu["thread_scheduler_description"].c_str());
         break;
     }
     case SettingsDialogSection::GPU: {
@@ -1085,6 +1448,27 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
 
     case SettingsDialogSection::System: {
         ImGui::Spacing();
+        const auto selected_region = std::ranges::find_if(console_region_options, [](const auto &option) {
+            return static_cast<int>(option.region) == console_region;
+        });
+        const std::string region_preview = selected_region == console_region_options.end()
+            ? lang.emulator["console_region_invalid"]
+            : lang.emulator[selected_region->translation_key];
+        ImGui::BeginDisabled(gui.configuration_menu.custom_settings_dialog);
+        if (ImGui::BeginCombo(lang.emulator["console_region"].c_str(), region_preview.c_str())) {
+            for (const auto &option : console_region_options) {
+                const bool is_selected = static_cast<int>(option.region) == console_region;
+                const auto &label = lang.emulator[option.translation_key];
+                if (ImGui::Selectable(label.c_str(), is_selected))
+                    console_region = static_cast<int>(option.region);
+                if (is_selected)
+                    ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        SetTooltipEx(lang.emulator["console_region_description"].c_str());
+        ImGui::Spacing();
         ImGui::TextColored(GUI_COLOR_TEXT, "%s", lang.system["select_enter_button"].c_str());
         SetTooltipEx(lang.system["enter_button_description"].c_str());
         ImGui::RadioButton(lang.system["circle"].c_str(), &config.sys_button, 0);
@@ -1099,10 +1483,344 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         ImGui::Checkbox(lang.system["demo_mode"].c_str(), &emuenv.cfg.demo_mode);
         SetTooltipEx(lang.system["demo_mode_description"].c_str());
 
+        ImGui::Spacing();
+        ImGui::TextColored(GUI_COLOR_TEXT, "%s", "Select Your Preferred Firmware App");
+        ImGui::PushItemWidth(ImGui::GetWindowWidth() * 0.5f);
+        if (ImGui::BeginListBox("##fw_apps_list", { 0.0f, ImGui::GetTextLineHeightWithSpacing() * 8.25f + ImGui::GetStyle().FramePadding.y * 2.0f })) {
+            for (const auto &[path, title] : fw_apps) {
+                const auto it = std::find(current_fw_apps.begin(), current_fw_apps.end(), path);
+                const bool selected = it != current_fw_apps.end();
+                ImGui::PushID(path.c_str());
+                if (ImGui::Selectable(title.c_str(), selected)) {
+                    if (selected)
+                        current_fw_apps.erase(it);
+                    else
+                        current_fw_apps.push_back(path);
+                }
+                ImGui::PopID();
+                ImGui::ScrollWhenDragging();
+            }
+            ImGui::EndListBox();
+        }
+        ImGui::PopItemWidth();
+
+        break;
+    }
+
+    case SettingsDialogSection::Shell: {
+        ImGui::Spacing();
+        ImGui::BeginDisabled(gui.configuration_menu.custom_settings_dialog);
+        ImGui::Checkbox("Boot PS Vita OS on startup", &emuenv.cfg.boot_shell_on_startup);
+        SetTooltipEx("Start directly in the PS Vita OS shell instead of the application selector.");
+        ImGui::Spacing();
+        ImGui::Checkbox(gui.lang.app_context.shell["auto_create_appmeta"].c_str(), &emuenv.cfg.auto_create_appmeta);
+        ImGui::EndDisabled();
+        SetTooltipEx(gui.lang.app_context.shell["auto_create_appmeta_description"].c_str());
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "PSN profile");
+        ImGui::TextWrapped("Saved as ur0:user/<active user>/np/myprofile.dat. The country is read from RegMgr; the PSP2 platform tag is written lowercase.");
+        ImGui::BeginDisabled(gui.configuration_menu.custom_settings_dialog || !is_valid_profile_user_id(emuenv.io.user_id));
+        ImGui::PushItemWidth(400.f * SCALE.x);
+        ImGui::InputText("Online ID", reinterpret_cast<char *>(&s_cachedMyProfile.onlineId), sizeof(s_cachedMyProfile.onlineId.data) + sizeof(s_cachedMyProfile.onlineId.term));
+        ensure_default_avatar_url();
+        ImGui::InputTextWithHint("Avatar URL", "https://...", reinterpret_cast<char *>(&s_cachedMyProfile.avatarUrl), sizeof(s_cachedMyProfile.avatarUrl));
+        ImGui::InputTextWithHint("Panel image URL (optional)", "https://...", s_cachedMyProfile.panelUrl, sizeof(s_cachedMyProfile.panelUrl));
+        auto panel_color = profile_color_to_imvec4(s_cachedMyProfile.panelBgc);
+        if (ImGui::ColorEdit4("Panel color (RGBA)", &panel_color.x))
+            s_cachedMyProfile.panelBgc = imvec4_to_profile_color(panel_color);
+        ImGui::PopItemWidth();
+        if (ImGui::Button("Save PSN profile"))
+            save_myprofile(emuenv);
+        ImGui::EndDisabled();
+        if (!myprofile_status.empty()) {
+            const auto status_color = myprofile_status_is_error
+                ? ImVec4(1.f, 0.35f, 0.35f, 1.f)
+                : GUI_COLOR_TEXT_TITLE;
+            ImGui::TextColored(status_color, "%s", myprofile_status.c_str());
+        }
+
+        if (!gui.configuration_menu.custom_settings_dialog && !shell_modules.empty()) {
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "%s", lang.core["shell_modules_mode"].c_str());
+            ImGui::Spacing();
+            ImGui::RadioButton(lang.core["shell_automatic"].c_str(), &shell_modules_mode, ModulesMode::AUTOMATIC);
+            SetTooltipEx(lang.core["automatic_description"].c_str());
+            ImGui::SameLine();
+            ImGui::RadioButton(lang.core["shell_auto_manual"].c_str(), &shell_modules_mode, ModulesMode::AUTO_MANUAL);
+            SetTooltipEx(lang.core["auto_manual_description"].c_str());
+            ImGui::SameLine();
+            ImGui::RadioButton(lang.core["shell_manual"].c_str(), &shell_modules_mode, ModulesMode::MANUAL);
+            SetTooltipEx(lang.core["manual_description"].c_str());
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "%s", lang.core["shell_modules_list"].c_str());
+            SetTooltipEx(lang.core["shell_select_modules"].c_str());
+            ImGui::Spacing();
+            ImGui::PushItemWidth(260 * SCALE.x);
+            if (ImGui::BeginListBox("##shell_modules_list", { 0.0f, ImGui::GetTextLineHeightWithSpacing() * 8.25f + ImGui::GetStyle().FramePadding.y * 2.0f })) {
+                for (auto &m : shell_modules) {
+                    const auto module = std::find(shell_lle_modules.begin(), shell_lle_modules.end(), m.first);
+                    const bool module_existed = (module != shell_lle_modules.end());
+                    if (!gui.module_search_bar.PassFilter(m.first.c_str()))
+                        continue;
+                    if (ImGui::Selectable(m.first.c_str(), &m.second, shell_modules_mode == ModulesMode::AUTOMATIC ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None)) {
+                        if (module_existed)
+                            shell_lle_modules.erase(module);
+                        else
+                            shell_lle_modules.push_back(m.first);
+                    }
+                    ImGui::ScrollWhenDragging();
+                }
+                ImGui::EndListBox();
+            }
+            ImGui::PopItemWidth();
+            ImGui::Spacing();
+            ImGui::TextColored(GUI_COLOR_TEXT, "%s", lang.core["search_modules"].c_str());
+            gui.module_search_bar.Draw("##shell_module_search_bar", 260 * SCALE.x);
+            ImGui::Spacing();
+            if (ImGui::Button(lang.core["shell_clear_list"].c_str())) {
+                shell_lle_modules.clear();
+                for (auto &m : shell_modules)
+                    m.second = false;
+            }
+            ImGui::SameLine();
+        }
         break;
     }
 
     case SettingsDialogSection::Emulator: {
+        static fs::path identity_import_path;
+        static std::string identity_import_result;
+        static std::string console_id_reset_result;
+        static bool identity_reset = false;
+        static bool account_id_reset = false;
+        bool show_identity_result = false;
+        bool show_console_id_reset_result = false;
+        const auto prepare_identity_popup = [&]() {
+            const float width = std::min(640.f * SCALE.x, VIEWPORT_SIZE.x * 0.9f);
+            ImGui::SetNextWindowPos(ImVec2(VIEWPORT_POS.x + VIEWPORT_SIZE.x / 2.f, VIEWPORT_POS.y + VIEWPORT_SIZE.y / 2.f),
+                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(ImVec2(width, 0.f), ImGuiCond_Always);
+            ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.f), ImVec2(width, VIEWPORT_SIZE.y * 0.9f));
+        };
+        const auto draw_identity_popup_title = [&]() {
+            const auto &title = lang.emulator[account_id_reset ? "reset_account_id" : identity_reset ? "reset_savedata_identity"
+                                                                                                     : "import_savedata_identity"];
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float title_width = ImGui::CalcTextSize(title.c_str()).x;
+            if (title_width < available)
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - title_width) / 2.f);
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "%s", title.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+        };
+        ImGui::Spacing();
+        const auto identity_buttons_start = ImGui::GetCursorPosX();
+        const auto identity_buttons_width = ImGui::GetContentRegionAvail().x;
+        if (ImGui::Button(lang.emulator["import_savedata_identity"].c_str())) {
+            identity_reset = false;
+            account_id_reset = false;
+            if (!emuenv.io.app_path.empty()) {
+                identity_import_result = lang.emulator["import_savedata_identity_running"];
+                ImGui::OpenPopup("##identity_import_result");
+            } else {
+                const auto result = host::dialog::filesystem::open_file(identity_import_path, { { "Savedata SFO", { "sfo" } } });
+                if (result == host::dialog::filesystem::Result::SUCCESS)
+                    ImGui::OpenPopup("##identity_import_confirm");
+                else if (result == host::dialog::filesystem::Result::ERROR) {
+                    identity_import_result = host::dialog::filesystem::get_error();
+                    LOG_ERROR("Cannot select savedata SFO: {}", identity_import_result);
+                    ImGui::OpenPopup("##identity_import_result");
+                }
+            }
+        }
+        const auto reset_button_width = ImGui::CalcTextSize(lang.emulator["reset_savedata_identity"].c_str()).x + ImGui::GetStyle().FramePadding.x * 2.f;
+        if (ImGui::GetCursorPosX() - identity_buttons_start + ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x + reset_button_width <= identity_buttons_width)
+            ImGui::SameLine();
+        if (ImGui::Button(lang.emulator["reset_savedata_identity"].c_str())) {
+            identity_reset = true;
+            account_id_reset = false;
+            if (!emuenv.io.app_path.empty()) {
+                identity_import_result = lang.emulator["identity_change_running"];
+                ImGui::OpenPopup("##identity_import_result");
+            } else {
+                ImGui::OpenPopup("##identity_import_confirm");
+            }
+        }
+        ImGui::Spacing();
+        if (ImGui::Button(lang.emulator["reset_account_id"].c_str())) {
+            identity_reset = false;
+            account_id_reset = true;
+            if (!emuenv.io.app_path.empty()) {
+                identity_import_result = lang.emulator["identity_change_running"];
+                ImGui::OpenPopup("##identity_import_result");
+            } else {
+                ImGui::OpenPopup("##identity_import_confirm");
+            }
+        }
+        ImGui::Spacing();
+        if (ImGui::Button(lang.emulator["reset_console_id"].c_str())) {
+            if (!emuenv.io.app_path.empty()) {
+                console_id_reset_result = lang.emulator["console_id_change_running"];
+                ImGui::OpenPopup("##console_id_reset_result");
+            } else {
+                ImGui::OpenPopup("##console_id_reset_confirm");
+            }
+        }
+        prepare_identity_popup();
+        constexpr auto identity_popup_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::BeginPopupModal("##identity_import_confirm", nullptr, identity_popup_flags)) {
+            draw_identity_popup_title();
+            const auto &confirm_text = lang.emulator[account_id_reset ? "reset_account_id_confirm" : identity_reset ? "reset_savedata_identity_confirm"
+                                                                                                                    : "import_savedata_identity_confirm"];
+            ImGui::TextWrapped("%s", confirm_text.c_str());
+            ImGui::Spacing();
+            const auto &style = ImGui::GetStyle();
+            const auto &import_label = lang.emulator[account_id_reset ? "reset_account_id_action" : identity_reset ? "reset_savedata_identity_action"
+                                                                                                                   : "import_savedata_identity_action"];
+            const auto &cancel_label = lang.emulator["import_savedata_identity_cancel"];
+            const float import_width = std::max(100.f * SCALE.x, ImGui::CalcTextSize(import_label.c_str()).x + style.FramePadding.x * 2.f);
+            const float cancel_width = std::max(100.f * SCALE.x, ImGui::CalcTextSize(cancel_label.c_str()).x + style.FramePadding.x * 2.f);
+            const float available = ImGui::GetContentRegionAvail().x;
+            const bool same_line = import_width + style.ItemSpacing.x + cancel_width <= available;
+            const float buttons_width = same_line ? import_width + style.ItemSpacing.x + cancel_width : import_width;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (available - buttons_width) / 2.f));
+            if (ImGui::Button(import_label.c_str(), ImVec2(std::min(import_width, available), 0.f))) {
+                try {
+                    if (!emuenv.io.app_path.empty()) {
+                        identity_import_result = lang.emulator["identity_change_running"];
+                    } else if (account_id_reset) {
+                        if (app::reset_account_id(emuenv.regmgr))
+                            identity_import_result = lang.emulator["reset_account_id_success"];
+                        else
+                            identity_import_result = lang.emulator["identity_change_failed"];
+                    } else if (identity_reset) {
+                        if (app::reset_savedata_open_psid(emuenv.vita_fs_path))
+                            identity_import_result = lang.emulator["reset_savedata_identity_success"];
+                        else
+                            identity_import_result = lang.emulator["identity_change_failed"];
+                    } else {
+                        std::string identity_error;
+                        const auto identity = sfo::read_savedata_identity(identity_import_path, identity_error);
+                        if (identity) {
+                            if (app::import_savedata_identity(emuenv.vita_fs_path, emuenv.regmgr, *identity))
+                                identity_import_result = lang.emulator["import_savedata_identity_success"];
+                            else
+                                identity_import_result = lang.emulator["identity_change_failed"];
+                        } else {
+                            identity_import_result = identity_error;
+                        }
+                    }
+                } catch (const std::runtime_error &error) {
+                    LOG_ERROR("Cannot change savedata identity: {}", error.what());
+                    identity_import_result = lang.emulator["identity_change_failed"];
+                } catch (const std::bad_alloc &) {
+                    identity_import_result = lang.emulator["identity_change_memory"];
+                    LOG_ERROR("{}", identity_import_result);
+                }
+                ImGui::CloseCurrentPopup();
+                show_identity_result = true;
+            }
+            if (same_line)
+                ImGui::SameLine();
+            else
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (available - cancel_width) / 2.f));
+            if (ImGui::Button(cancel_label.c_str(), ImVec2(std::min(cancel_width, available), 0.f)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (show_identity_result)
+            ImGui::OpenPopup("##identity_import_result");
+        prepare_identity_popup();
+        if (ImGui::BeginPopupModal("##identity_import_result", nullptr, identity_popup_flags)) {
+            draw_identity_popup_title();
+            ImGui::TextWrapped("%s", identity_import_result.c_str());
+            ImGui::Spacing();
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float button_width = std::min(available, std::max(100.f * SCALE.x, ImGui::CalcTextSize(common["close"].c_str()).x + ImGui::GetStyle().FramePadding.x * 2.f));
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - button_width) / 2.f);
+            if (ImGui::Button(common["close"].c_str(), ImVec2(button_width, 0.f)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        prepare_identity_popup();
+        if (ImGui::BeginPopupModal("##console_id_reset_confirm", nullptr, identity_popup_flags)) {
+            const auto &title = lang.emulator["reset_console_id"];
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float title_width = ImGui::CalcTextSize(title.c_str()).x;
+            if (title_width < available)
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - title_width) / 2.f);
+            ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "%s", title.c_str());
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", lang.emulator["console_id_reset_confirm"].c_str());
+            ImGui::Spacing();
+            const auto &style = ImGui::GetStyle();
+            const auto &action_label = lang.emulator["console_id_reset_action"];
+            const auto &cancel_label = lang.emulator["import_savedata_identity_cancel"];
+            const float action_width = std::max(100.f * SCALE.x, ImGui::CalcTextSize(action_label.c_str()).x + style.FramePadding.x * 2.f);
+            const float cancel_width = std::max(100.f * SCALE.x, ImGui::CalcTextSize(cancel_label.c_str()).x + style.FramePadding.x * 2.f);
+            const float available_width = ImGui::GetContentRegionAvail().x;
+            const bool same_line = action_width + style.ItemSpacing.x + cancel_width <= available_width;
+            const float buttons_width = same_line ? action_width + style.ItemSpacing.x + cancel_width : action_width;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (available_width - buttons_width) / 2.f));
+            if (ImGui::Button(action_label.c_str(), ImVec2(std::min(action_width, available_width), 0.f))) {
+                try {
+                    if (!emuenv.io.app_path.empty()) {
+                        console_id_reset_result = lang.emulator["console_id_change_running"];
+                    } else if (app::reset_console_id(emuenv.vita_fs_path, console_region_product_code(console_region),
+                                   emuenv.cfg.pstv_mode ? 0x0201 : 0x0014)) {
+                        console_id_reset_result = lang.emulator["console_id_reset_success"];
+                    } else {
+                        console_id_reset_result = lang.emulator["identity_change_failed"];
+                    }
+                } catch (const std::bad_alloc &) {
+                    console_id_reset_result = lang.emulator["console_id_reset_memory"];
+                    LOG_ERROR("{}", console_id_reset_result);
+                }
+                ImGui::CloseCurrentPopup();
+                show_console_id_reset_result = true;
+            }
+            if (same_line)
+                ImGui::SameLine();
+            else
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (available_width - cancel_width) / 2.f));
+            if (ImGui::Button(cancel_label.c_str(), ImVec2(std::min(cancel_width, available_width), 0.f)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (show_console_id_reset_result)
+            ImGui::OpenPopup("##console_id_reset_result");
+        prepare_identity_popup();
+        if (ImGui::BeginPopupModal("##console_id_reset_result", nullptr, identity_popup_flags)) {
+            const auto &title = lang.emulator["reset_console_id"];
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float title_width = ImGui::CalcTextSize(title.c_str()).x;
+            if (title_width < available)
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - title_width) / 2.f);
+            ImGui::TextColored(GUI_COLOR_TEXT_TITLE, "%s", title.c_str());
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", console_id_reset_result.c_str());
+            ImGui::Spacing();
+            const float available_width = ImGui::GetContentRegionAvail().x;
+            const float button_width = std::min(available_width, std::max(100.f * SCALE.x, ImGui::CalcTextSize(common["close"].c_str()).x + ImGui::GetStyle().FramePadding.x * 2.f));
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available_width - button_width) / 2.f);
+            if (ImGui::Button(common["close"].c_str(), ImVec2(button_width, 0.f)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
 #ifndef __ANDROID__
         ImGui::Spacing();
         ImGui::Checkbox(lang.emulator["boot_apps_full_screen"].c_str(), &emuenv.cfg.boot_apps_full_screen);
@@ -1133,13 +1851,18 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         ImGui::Checkbox(lang.emulator["log_compat_warn"].c_str(), &emuenv.cfg.log_compat_warn);
         SetTooltipEx(lang.emulator["log_compat_warn_description"].c_str());
         ImGui::Spacing();
-
-        // Update check mode
-        const char *UPDATE_CHECK_MODES[] = { "Don't Check", "Check" };
-        int update_check_mode = emuenv.cfg.check_for_updates_mode == UPDATE_STARTUP_OFF ? 0 : 1;
-        if (ImGui::Combo(lang.emulator["check_for_updates"].c_str(), &update_check_mode, UPDATE_CHECK_MODES, IM_ARRAYSIZE(UPDATE_CHECK_MODES))) {
-            emuenv.cfg.check_for_updates_mode = update_check_mode == 0 ? UPDATE_STARTUP_OFF : UPDATE_STARTUP_PROMPT;
-            emuenv.cfg.check_for_updates = update_check_mode != 0;
+        const char *LIST_UPDATE_MODES[] = {
+            lang.emulator["update_mode_off"].c_str(),
+            lang.emulator["update_mode_prompt"].c_str(),
+            lang.emulator["update_mode_background"].c_str(),
+            lang.emulator["update_mode_auto"].c_str()
+        };
+        int update_check_mode = emuenv.cfg.check_for_updates_mode;
+        if (update_check_mode < static_cast<int>(UPDATE_STARTUP_OFF) || update_check_mode > static_cast<int>(UPDATE_STARTUP_AUTO))
+            update_check_mode = static_cast<int>(UPDATE_STARTUP_PROMPT);
+        if (ImGui::Combo(lang.emulator["check_for_updates"].c_str(), &update_check_mode, LIST_UPDATE_MODES, IM_ARRAYSIZE(LIST_UPDATE_MODES))) {
+            emuenv.cfg.check_for_updates_mode = update_check_mode;
+            emuenv.cfg.check_for_updates = update_check_mode != static_cast<int>(UPDATE_STARTUP_OFF);
         }
         SetTooltipEx(lang.emulator["check_for_updates_description"].c_str());
 
@@ -1178,6 +1901,8 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
             ImGui::SameLine();
             if (ImGui::Button(lang.emulator["reset_emu_path"].c_str())) {
                 if (emuenv.default_path != emuenv.vita_fs_path) {
+                    gui.theme_preview_loader.reset();
+                    gui.theme_catalog_loader.reset();
                     app::switch_emulator_path(emuenv, emuenv.default_path);
 
                     // Refresh the working paths
@@ -1279,7 +2004,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
             SetTooltipEx(lang.gui["asia_font_support_description"].c_str());
         } else {
             ImGui::TextColored(GUI_COLOR_TEXT, "%s", firmware_font["no_font_exist"].c_str());
-            if (ImGui::Button(gui.lang.welcome["download_firmware_font_package"].c_str()))
+            if (ImGui::Button(gui.lang.welcome["download_sys_firmware"].c_str()))
                 open_path("https://bit.ly/2P2rb0r");
             SetTooltipEx(lang.gui["firmware_font_package_description"].c_str());
         }
@@ -1291,16 +2016,14 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         ImGui::TextColored(GUI_COLOR_TEXT, "%s %s", lang.gui["current_theme_content_id"].c_str(), user.theme_id.c_str());
         if (user.theme_id != "default") {
             ImGui::Spacing();
-            if (ImGui::Button(lang.gui["reset_default_theme"].c_str())) {
+            if (ImGui::Button(lang.gui["reset_default_theme"].c_str()) && apply_theme(gui, emuenv, "default")) {
                 user.theme_id = "default";
-                user.use_theme_bg = false;
-                if (init_theme(gui, emuenv, "default"))
-                    user.use_theme_bg = true;
+                user.use_theme_bg = !gui.theme_backgrounds.empty();
                 user.start_path.clear();
                 user.start_type = "default";
                 app::save_user(emuenv, emuenv.io.user_id);
                 init_theme_start_background(gui, emuenv, "default");
-                init_apps_icon(gui, emuenv, gui.app_selector.sys_apps);
+                init_apps_icon(gui, emuenv, gui.app_selector.emu_apps);
             }
             ImGui::SameLine();
         }
@@ -1355,14 +2078,92 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         ImGui::Checkbox(lang.network["psn_signed_in"].c_str(), &config.psn_signed_in);
         SetTooltipEx(lang.network["psn_signed_in_description"].c_str());
 
+        const auto addrs = net_utils::get_all_assigned_addrs();
+        const auto ethernet_interfaces = net_utils::get_assigned_addrs_by_type(addrs, net_utils::InterfaceType::Ethernet);
+        const auto wifi_interfaces = net_utils::get_assigned_addrs_by_type(addrs, net_utils::InterfaceType::Wifi);
+        const auto draw_interface_combo = [](const char *label,
+                                              const char *none_text,
+                                              const char *unavailable_text,
+                                              const std::vector<net_utils::AssignedAddr> &interfaces,
+                                              int &selected_index) {
+            const float combo_width = std::max(1.0f,
+                ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::PushItemWidth(combo_width);
+            if (selected_index < net_utils::NO_NETWORK_INTERFACE)
+                selected_index = net_utils::NO_NETWORK_INTERFACE;
+            std::vector<std::string> labels;
+            std::vector<const char *> items;
+            labels.reserve(interfaces.size());
+            items.reserve(interfaces.size() + 2);
+            items.push_back(none_text);
+            for (const auto &interface : interfaces) {
+                const bool duplicate_name = std::count_if(interfaces.begin(), interfaces.end(), [&](const auto &entry) {
+                    return entry.name == interface.name;
+                }) > 1;
+                if (duplicate_name)
+                    labels.push_back(fmt::format("{} ({}) [{}]", interface.addr, interface.name,
+                        interface.adapter_id.empty() ? std::to_string(interface.interface_index) : interface.adapter_id));
+                else
+                    labels.push_back(fmt::format("{} ({})", interface.addr, interface.name));
+                items.push_back(labels.back().c_str());
+            }
+            int combo_index = selected_index == net_utils::NO_NETWORK_INTERFACE ? 0 : selected_index + 1;
+            if (selected_index >= static_cast<int>(interfaces.size())) {
+                labels.push_back(fmt::format("{} ({})", unavailable_text, selected_index));
+                items.push_back(labels.back().c_str());
+                combo_index = static_cast<int>(items.size()) - 1;
+            }
+            if (ImGui::Combo(label, &combo_index, items.data(), static_cast<int>(items.size())))
+                selected_index = combo_index - 1;
+            ImGui::PopItemWidth();
+        };
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        TextColoredCentered(GUI_COLOR_TEXT_MENUBAR, lang.network["host_interfaces"].c_str());
+        if (config.pstv_mode) {
+            draw_interface_combo(lang.network["ethernet"].c_str(),
+                lang.network["none"].c_str(), lang.network["unavailable_interface"].c_str(), ethernet_interfaces, ethernet_addr);
+            SetTooltipEx(lang.network["interface_selection_description"].c_str());
+            draw_interface_combo(lang.network["wifi"].c_str(),
+                lang.network["none"].c_str(), lang.network["unavailable_interface"].c_str(), wifi_interfaces, wifi_addr);
+        } else {
+            std::vector<std::string> labels;
+            if (dolce_addr < net_utils::NO_NETWORK_INTERFACE)
+                dolce_addr = net_utils::NO_NETWORK_INTERFACE;
+            std::vector<const char *> items{ lang.network["none"].c_str() };
+            std::vector<int> indices{ net_utils::NO_NETWORK_INTERFACE };
+            labels.reserve(addrs.size() + 1);
+            items.reserve(addrs.size() + 3);
+            indices.reserve(addrs.size() + 3);
+            for (size_t i = 0; i < addrs.size(); ++i) {
+                const auto &addr = addrs[i];
+                if (addr.name == "localhost" && addr.addr == "127.0.0.1")
+                    continue;
+                labels.push_back(fmt::format("{} ({})", addr.addr, addr.name));
+                items.push_back(labels.back().c_str());
+                indices.push_back(static_cast<int>(i));
+            }
+            auto selected = std::find(indices.begin(), indices.end(), dolce_addr);
+            if (selected == indices.end() && dolce_addr >= 0) {
+                LOG_WARN("Invalid adhoc address index {}, selecting the first address", adhoc_addr);
+                dolce_addr = 0;
+            }
+            int combo_index = selected == indices.end() ? 0 : static_cast<int>(selected - indices.begin());
+            if (ImGui::Combo(lang.network["host_interface"].c_str(), &combo_index, items.data(), static_cast<int>(items.size())))
+                dolce_addr = indices[combo_index];
+        }
+        SetTooltipEx(lang.network["interface_selection_description"].c_str());
+
         // Adhoc
+        ImGui::BeginDisabled(is_custom_config);
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
         TextColoredCentered(GUI_COLOR_TEXT_MENUBAR, "Adhoc");
         ImGui::Spacing();
 
-        const auto addrs = net_utils::get_all_assigned_addrs();
         std::vector<std::string> addrsStrings;
         std::vector<const char *> addrsSelect;
         std::vector<const char *> nMaskSelect;
@@ -1376,20 +2177,21 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
             nMaskSelect.emplace_back(addr.netMask.c_str());
         }
 
-        if (emuenv.cfg.adhoc_addr >= addrs.size()) {
-            emuenv.cfg.adhoc_addr = 0;
-            LOG_WARN("Invalid adhoc address index {}, resetting to 0", emuenv.cfg.adhoc_addr);
-            save_config(gui, emuenv);
+        if (!addrs.empty()) {
+            if (adhoc_addr < 0 || static_cast<size_t>(adhoc_addr) >= addrs.size()) {
+                LOG_WARN("Invalid adhoc address index {}, selecting the first address", adhoc_addr);
+                adhoc_addr = 0;
+            }
+            ImGui::PushItemWidth(ImGui::CalcTextSize(addrsStrings[adhoc_addr].c_str()).x + (30.f * SCALE.x));
+            ImGui::Combo(lang.network["ip_address"].c_str(), &adhoc_addr, addrsSelect.data(), static_cast<int>(addrsSelect.size()));
+            SetTooltipEx(lang.network["ip_address_description"].c_str());
+
+            ImGui::BeginDisabled();
+            ImGui::Combo(lang.network["subnet_mask"].c_str(), &adhoc_addr, nMaskSelect.data(), static_cast<int>(nMaskSelect.size()));
+            ImGui::EndDisabled();
+            ImGui::PopItemWidth();
         }
-
-        ImGui::PushItemWidth(ImGui::CalcTextSize(addrsStrings[emuenv.cfg.adhoc_addr].c_str()).x + (30.f * SCALE.x));
-        ImGui::Combo(lang.network["ip_address"].c_str(), &emuenv.cfg.adhoc_addr, addrsSelect.data(), static_cast<int>(addrsSelect.size()));
-        SetTooltipEx(lang.network["ip_address_description"].c_str());
-
-        ImGui::BeginDisabled();
-        ImGui::Combo(lang.network["subnet_mask"].c_str(), &emuenv.cfg.adhoc_addr, nMaskSelect.data(), static_cast<int>(nMaskSelect.size()));
         ImGui::EndDisabled();
-        ImGui::PopItemWidth();
 
         // HTTP
         ImGui::Spacing();
@@ -1436,6 +2238,7 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
         if (emuenv.backend_renderer == renderer::Backend::Vulkan) {
             ImGui::Spacing();
             ImGui::Checkbox(lang.debug["validation_layer"].c_str(), &config.validation_layer);
+            ImGui::SameLine();
             SetTooltipEx(lang.debug["validation_layer_description"].c_str());
         }
         ImGui::Spacing();
@@ -1586,18 +2389,28 @@ void draw_settings_dialog(GuiState &gui, EmuEnvState &emuenv) {
             button_label = lang.main_window["save_apply"].c_str();
     }
     if (ImGui::Button(button_label, BUTTON_SIZE)) {
-        const auto result = save_config(gui, emuenv);
-        if (result.affected_running_game && !result.restart_required_settings.empty())
-            app::request_in_process_launch(emuenv, AppLaunchRequest{
-                                                       .app_path = emuenv.io.app_path,
-                                                       .self_path = emuenv.self_path,
-                                                       .argv = emuenv.cfg.app_args.empty() ? std::vector<std::string>{} : std::vector<std::string>{ emuenv.cfg.app_args },
-                                                       .reason = AppLaunchReason::LoadExec,
-                                                   });
+        app::SettingsCommitResult result;
+        if (save_config(gui, emuenv, result)) {
+            if (result.affected_running_game && !result.restart_required_settings.empty())
+                app::request_in_process_launch(emuenv, AppLaunchRequest{
+                                                           .app_path = emuenv.io.app_path,
+                                                           .self_path = emuenv.self_path,
+                                                           .argv = emuenv.cfg.app_args.empty() ? std::vector<std::string>{} : std::vector<std::string>{ emuenv.cfg.app_args },
+                                                           .reason = AppLaunchReason::LoadExec,
+                                                       });
 
-        close_settings_dialog();
+            close_settings_dialog();
+        } else {
+            ImGui::OpenPopup("##settings_save_error");
+        }
     }
     SetTooltipEx(lang.main_window["keep_changes"].c_str());
+    if (ImGui::BeginPopupModal("##settings_save_error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("%s", settings_save_error.c_str());
+        if (ImGui::Button(common["close"].c_str()))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleColor(8);
     ImGui::PopStyleVar(3);
 
