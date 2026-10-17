@@ -15,40 +15,33 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include "SceAppMgrUser.h"
+#include "../SceAppMgr/SceAppMgr.h"
 
+#include <appmgr/functions.h>
+#include <config/config.h>
 #include <emuenv/app_util.h>
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/io.h>
+#include <io/vfs.h>
+#include <kernel/state.h>
+#include <mem/functions.h>
 #include <packages/functions.h>
+#include <packages/sfo.h>
 
 #include <modules/module_parent.h>
 #include <util/find.h>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <type_traits>
+
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceAppMgrUser);
-
-struct SceAppMgrSaveDataDataDelete {
-    int size;
-    unsigned int slotId;
-    Ptr<SceAppUtilSaveDataSlotParam> slotParam;
-    uint8_t reserved[32];
-    Ptr<SceAppUtilSaveDataDataSaveItem> files;
-    int fileNum;
-    SceAppUtilMountPoint *mountPoint;
-};
-
-struct SceAppMgrSaveDataData {
-    int size;
-    unsigned int slotId;
-    Ptr<SceAppUtilSaveDataSlotParam> slotParam;
-    uint8_t reserved[32];
-    Ptr<SceAppUtilSaveDataDataSaveItem> files;
-    int fileNum;
-    SceAppUtilMountPoint *mountPoint;
-    unsigned int *requiredSizeKiB;
-};
 
 EXPORT(SceInt32, _sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(_sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
@@ -75,42 +68,14 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppDataMount, int mountId, char *mountPoint) {
-    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint);
-    STUBBED("Using strcpy");
-    switch (mountId) {
-    case 0x64: // photo0:
-        strcpy(mountPoint, "ux0:picture");
-        break;
-    case 0x65: // psnfriend
-        fmt::format_to(mountPoint, "ur0:user/{}/psnfriend{}", emuenv.io.user_id, '\0');
-        break;
-    case 0x66: // psnmsg
-        fmt::format_to(mountPoint, "ur0:user/{}/psnmsg{}", emuenv.io.user_id, '\0');
-        break;
-    case 0x67: // near
-        fmt::format_to(mountPoint, "ur0:user/{}/near{}", emuenv.io.user_id, '\0');
-        break;
-    case 0x69: // music0:
-        strcpy(mountPoint, "ux0:music");
-        break;
-    case 0x6C: // calendar
-        strcpy(mountPoint, "ux0:calendar");
-        break;
-    case 0x6D: // video0:
-        strcpy(mountPoint, "ux0:video");
-        break;
-    default:
-        LOG_WARN("Unknown mountId {}", log_hex(mountId));
-        break;
-    }
-
-    return 0;
+EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrAppDataMount, mountId, mountPoint);
 }
 
-EXPORT(int, sceAppMgrAppDataMountById) {
-    TRACY_FUNC(sceAppMgrAppDataMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrAppDataMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrAppDataMountById, mountId, id.address(), mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrAppDataMountById, mountId, id, mountPoint);
 }
 
 EXPORT(int, sceAppMgrAppMount) {
@@ -118,15 +83,14 @@ EXPORT(int, sceAppMgrAppMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppParamGetInt) {
-    TRACY_FUNC(sceAppMgrAppParamGetInt);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, Ptr<SceInt32> value) {
+    TRACY_FUNC(sceAppMgrAppParamGetInt, pid, param, value);
+    return appmgr_get_app_param_int(emuenv, thread_id, pid, param, value, export_name);
 }
 
-EXPORT(SceInt32, sceAppMgrAppParamGetString, int pid, int param, char *string, SceSize length) {
+EXPORT(SceInt32, sceAppMgrAppParamGetString, int pid, int param, Ptr<char> string, SceSize length) {
     TRACY_FUNC(sceAppMgrAppParamGetString, pid, param, string, length);
-    sceAppMgrAppParamGetStringOptParam opt{ length, 0, 0, 0 };
-    return CALL_EXPORT(_sceAppMgrAppParamGetString, pid, param, string, &opt);
+    return appmgr_get_app_param_string(emuenv, thread_id, pid, param, string, length, export_name);
 }
 
 EXPORT(int, sceAppMgrAppParamSetString) {
@@ -149,14 +113,14 @@ EXPORT(int, sceAppMgrCaptureFrameBufDMACByAppId) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrCaptureFrameBufIFTUByAppId) {
-    TRACY_FUNC(sceAppMgrCaptureFrameBufIFTUByAppId);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrCaptureFrameBufIFTUByAppId, SceInt32 app_id, Ptr<const void> frame_buf) {
+    TRACY_FUNC(sceAppMgrCaptureFrameBufIFTUByAppId, app_id, frame_buf.address());
+    return CALL_EXPORT(_sceAppMgrCaptureFrameBufIFTUByAppId, app_id, frame_buf);
 }
 
-EXPORT(int, sceAppMgrCheckRifGD) {
-    TRACY_FUNC(sceAppMgrCheckRifGD);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrCheckRifGD, Ptr<const char> path, Ptr<void> info) {
+    TRACY_FUNC(sceAppMgrCheckRifGD, path.address(), info.address());
+    return CALL_EXPORT(_sceAppMgrCheckRifGD, path, info);
 }
 
 EXPORT(int, sceAppMgrContentInstallPeriodStart) {
@@ -169,31 +133,29 @@ EXPORT(int, sceAppMgrContentInstallPeriodStop) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrConvertVs0UserDrivePath, char *source_path, char *dest_path, int dest_len) {
-    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path, dest_len);
-    STUBBED("Using strncpy");
-    strncpy(dest_path, source_path, dest_len);
-    return 0;
+EXPORT(int, sceAppMgrConvertVs0UserDrivePath, Ptr<const char> source_path, Ptr<char> dest_path, int dest_len) {
+    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path.address(), dest_path.address(), dest_len);
+    return appmgr_convert_vs0_user_drive_path(emuenv, thread_id, source_path, dest_path, dest_len);
 }
 
-EXPORT(int, sceAppMgrDeclareShellProcess2) {
-    TRACY_FUNC(sceAppMgrDeclareShellProcess2);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDeclareShellProcess2, Ptr<const char> app_name) {
+    TRACY_FUNC(sceAppMgrDeclareShellProcess2, app_name.address());
+    return CALL_EXPORT(_sceAppMgrDeclareShellProcess2, app_name);
 }
 
-EXPORT(int, sceAppMgrDestroyAppByName) {
-    TRACY_FUNC(sceAppMgrDestroyAppByName);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDestroyAppByName, Ptr<const char> appName) {
+    TRACY_FUNC(sceAppMgrDestroyAppByName, appName.address());
+    return CALL_EXPORT(_sceAppMgrDestroyAppByName, appName);
 }
 
-EXPORT(int, sceAppMgrDrmClose) {
-    TRACY_FUNC(sceAppMgrDrmClose);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDrmClose, const SceAppMgrDrmOpenParam *param) {
+    TRACY_FUNC(sceAppMgrDrmClose, param);
+    return CALL_EXPORT(_sceAppMgrDrmClose, param);
 }
 
-EXPORT(int, sceAppMgrDrmOpen) {
-    TRACY_FUNC(sceAppMgrDrmOpen);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDrmOpen, const SceAppMgrDrmOpenParam *param) {
+    TRACY_FUNC(sceAppMgrDrmOpen, param);
+    return CALL_EXPORT(_sceAppMgrDrmOpen, param);
 }
 
 EXPORT(int, sceAppMgrForceUmount) {
@@ -201,9 +163,9 @@ EXPORT(int, sceAppMgrForceUmount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGameDataMount) {
-    TRACY_FUNC(sceAppMgrGameDataMount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGameDataMount, Ptr<const char> source, Ptr<const char> patch, Ptr<const void> license, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrGameDataMount, source.address(), patch.address(), license.address(), mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrGameDataMount, source, patch, license, mountPoint);
 }
 
 EXPORT(int, sceAppMgrGetAppInfo) {
@@ -211,12 +173,12 @@ EXPORT(int, sceAppMgrGetAppInfo) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetAppMgrState) {
-    TRACY_FUNC(sceAppMgrGetAppMgrState);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceAppMgrGetAppMgrState, Ptr<void> state) {
+    TRACY_FUNC(sceAppMgrGetAppMgrState, state.address());
+    return CALL_EXPORT(_sceAppMgrGetAppMgrState, state);
 }
 
-EXPORT(SceInt32, sceAppMgrGetAppParam, char *param) {
+EXPORT(SceInt32, sceAppMgrGetAppParam, Ptr<char> param) {
     TRACY_FUNC(sceAppMgrGetAppParam, param);
     return CALL_EXPORT(_sceAppMgrGetAppParam, param);
 }
@@ -231,10 +193,9 @@ EXPORT(int, sceAppMgrGetBootParam) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetBudgetInfo) {
-    TRACY_FUNC(sceAppMgrGetBudgetInfo);
-    STUBBED("not system mode");
-    return -1;
+EXPORT(SceInt32, sceAppMgrGetBudgetInfo, Ptr<SceKernelBudgetInfo> info) {
+    TRACY_FUNC(sceAppMgrGetBudgetInfo, info);
+    return CALL_EXPORT(_sceAppMgrGetBudgetInfo, info);
 }
 
 EXPORT(int, sceAppMgrGetCoredumpStateForShell) {
@@ -247,35 +208,14 @@ EXPORT(int, sceAppMgrGetCurrentBgmState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetCurrentBgmState2) {
-    TRACY_FUNC(sceAppMgrGetCurrentBgmState2);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetCurrentBgmState2, AppMgrBgmState *state) {
+    TRACY_FUNC(sceAppMgrGetCurrentBgmState2, state);
+    return CALL_EXPORT(_sceAppMgrGetCurrentBgmState2, state);
 }
 
 EXPORT(int, sceAppMgrGetDevInfo, const char *dev, uint64_t *max_size, uint64_t *free_size) {
     TRACY_FUNC(sceAppMgrGetDevInfo, dev, max_size, free_size);
-    if (dev == nullptr) {
-        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
-    }
-
-    auto device = device::get_device(dev);
-    if (device == VitaIoDevice::_INVALID) {
-        LOG_ERROR("Cannot find device for path: {}", dev);
-        return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
-    }
-
-    fs::path dev_path = boost::describe::enum_to_string(device, "");
-    fs::path path = emuenv.vita_fs_path / dev_path;
-    fs::space_info space = fs::space(path);
-
-    // TODO: Use free or available?
-    // free = free space available on the whole partition
-    // available = free space available to a non-privileged process
-    // Using available in case the drive is nearly full and the game tries to write since available will always be smaller
-    *free_size = space.available;
-    *max_size = space.capacity;
-
-    return 0;
+    return appmgr_get_device_info(emuenv, dev, max_size, free_size);
 }
 
 EXPORT(int, sceAppMgrGetFgAppInfo) {
@@ -313,16 +253,14 @@ EXPORT(int, sceAppMgrGetPfsDrive) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetPidListForShell) {
-    TRACY_FUNC(sceAppMgrGetPidListForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetPidListForShell, Ptr<SceUID> pid_list, SceUInt32 count) {
+    TRACY_FUNC(sceAppMgrGetPidListForShell, pid_list, count);
+    return appmgr_get_pid_list_for_shell(emuenv, thread_id, pid_list, count);
 }
 
-EXPORT(int, sceAppMgrGetRawPath, char *path, char *resolved_path, int resolved_path_size) {
+EXPORT(int, sceAppMgrGetRawPath, Ptr<const char> path, Ptr<char> resolved_path, int resolved_path_size) {
     TRACY_FUNC(sceAppMgrGetRawPath, resolved_path, path, resolved_path_size);
-    STUBBED("Using strncpy");
-    strncpy(resolved_path, path, resolved_path_size);
-    return 0;
+    return appmgr_get_raw_path(emuenv, thread_id, path, resolved_path, resolved_path_size, export_name);
 }
 
 EXPORT(int, sceAppMgrGetRawPathOfApp0ByAppIdForShell) {
@@ -335,19 +273,19 @@ EXPORT(int, sceAppMgrGetRawPathOfApp0ByPidForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetRecommendedScreenOrientation) {
-    TRACY_FUNC(sceAppMgrGetRecommendedScreenOrientation);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetRecommendedScreenOrientation, Ptr<SceUInt32> orientation) {
+    TRACY_FUNC(sceAppMgrGetRecommendedScreenOrientation, orientation.address());
+    return appmgr_get_recommended_screen_orientation(emuenv, thread_id, orientation);
 }
 
-EXPORT(int, sceAppMgrGetRunningAppIdListForShell) {
-    TRACY_FUNC(sceAppMgrGetRunningAppIdListForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetRunningAppIdListForShell, Ptr<SceInt32> app_ids, SceUInt32 count) {
+    TRACY_FUNC(sceAppMgrGetRunningAppIdListForShell, app_ids, count);
+    return appmgr_get_running_app_id_list(emuenv, thread_id, app_ids, count);
 }
 
-EXPORT(int, sceAppMgrGetSaveDataInfo) {
-    TRACY_FUNC(sceAppMgrGetSaveDataInfo);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetSaveDataInfo, Ptr<const char> path, Ptr<char> title_id, SceInt32 force_mount, SceInt32 option) {
+    TRACY_FUNC(sceAppMgrGetSaveDataInfo, path, title_id, force_mount, option);
+    return appmgr_get_save_data_info(emuenv, thread_id, export_name);
 }
 
 EXPORT(int, sceAppMgrGetSaveDataInfoForSpecialExport) {
@@ -355,19 +293,19 @@ EXPORT(int, sceAppMgrGetSaveDataInfoForSpecialExport) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetStatusByAppId) {
-    TRACY_FUNC(sceAppMgrGetStatusByAppId);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetStatusByAppId, int id, Ptr<SceAppMgrAppStatus> appStatus) {
+    TRACY_FUNC(sceAppMgrGetStatusByAppId, id, appStatus.address());
+    return appmgr_get_status_by_app_id(emuenv, thread_id, id, appStatus, export_name);
 }
 
-EXPORT(int, sceAppMgrGetStatusById) {
-    TRACY_FUNC(sceAppMgrGetStatusById);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetStatusById, int id, SceAppMgrAppStatus *appStatus) {
+    TRACY_FUNC(sceAppMgrGetStatusById, id, appStatus);
+    return appmgr_get_status_by_id(emuenv, id, appStatus, export_name);
 }
 
-EXPORT(int, sceAppMgrGetStatusByName) {
-    TRACY_FUNC(sceAppMgrGetStatusByName);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetStatusByName, Ptr<const char> appName, Ptr<SceAppMgrAppStatus> appStatus) {
+    TRACY_FUNC(sceAppMgrGetStatusByName, appName.address(), appStatus.address());
+    return appmgr_get_status_by_name(emuenv, thread_id, appName, appStatus, export_name);
 }
 
 EXPORT(int, sceAppMgrGetSystemDataFilePlayReady) {
@@ -375,12 +313,9 @@ EXPORT(int, sceAppMgrGetSystemDataFilePlayReady) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetUserDirPath, int partition_id, char *userDirPath, SceSize path_maxlen) {
+EXPORT(int, sceAppMgrGetUserDirPath, int partition_id, Ptr<char> userDirPath, SceSize path_maxlen) {
     TRACY_FUNC(sceAppMgrGetUserDirPath, partition_id, userDirPath, path_maxlen);
-    STUBBED("Using strncpy");
-    const auto partition = partition_id == 1 ? "ur0:" : "ux0:";
-    fmt::format_to_n(userDirPath, path_maxlen, "{}user/{}{}", partition, emuenv.io.user_id, '\0');
-    return 0;
+    return appmgr_get_user_dir_path(emuenv, thread_id, partition_id, userDirPath, path_maxlen, export_name);
 }
 
 EXPORT(int, sceAppMgrGetUserDirPathById) {
@@ -413,14 +348,18 @@ EXPORT(int, sceAppMgrIsCameraActive) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrLaunchAppByName) {
-    TRACY_FUNC(sceAppMgrLaunchAppByName);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByName, int flags, Ptr<const char> name, Ptr<const char> param) {
+    LOG_INFO("sceAppMgrLaunchAppByName entered: flags {}, name {}, param {}",
+        log_hex(flags), log_hex(name.address()), log_hex(param.address()));
+    TRACY_FUNC(sceAppMgrLaunchAppByName, flags, name.address(), param.address());
+    const int result = CALL_EXPORT(_sceAppMgrLaunchAppByName, flags, name, param);
+    LOG_INFO("sceAppMgrLaunchAppByName returned {}", log_hex(result));
+    return result;
 }
 
-EXPORT(int, sceAppMgrLaunchAppByName2) {
-    TRACY_FUNC(sceAppMgrLaunchAppByName2);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByName2, Ptr<const char> name, Ptr<const char> param, Ptr<const void> option) {
+    TRACY_FUNC(sceAppMgrLaunchAppByName2, name, param, option.address());
+    return CALL_EXPORT(_sceAppMgrLaunchAppByName2, name, param, option);
 }
 
 EXPORT(int, sceAppMgrLaunchAppByName2ForShell) {
@@ -428,29 +367,42 @@ EXPORT(int, sceAppMgrLaunchAppByName2ForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrLaunchAppByName2ndStage) {
-    TRACY_FUNC(sceAppMgrLaunchAppByName2ndStage);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByName2ndStage, SceInt32 app_id, Ptr<const char> path,
+    SceUInt32 budget_size, SceUInt32 process_attr, Ptr<const void> option) {
+    TRACY_FUNC(sceAppMgrLaunchAppByName2ndStage, app_id, path, budget_size, process_attr, option);
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto arguments = alloc_block(thread->cpu->mem, sizeof(AppMgrLaunchAppByName2ndStageArgs), "AppMgr_launch_by_name_args");
+    if (!arguments)
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    const AppMgrLaunchAppByName2ndStageArgs launch_args{ process_attr, option, {} };
+    if (!write_guest_memory(thread->cpu->mem, arguments.get(), &launch_args, sizeof(launch_args)))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    return CALL_EXPORT(_sceAppMgrLaunchAppByName2ndStage, app_id, path, budget_size,
+        arguments.get_ptr<const AppMgrLaunchAppByName2ndStageArgs>());
 }
 
-EXPORT(int, sceAppMgrLaunchAppByNameForShell) {
-    TRACY_FUNC(sceAppMgrLaunchAppByNameForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByNameForShell, int flags, Ptr<const char> name, Ptr<const char> param) {
+    TRACY_FUNC(sceAppMgrLaunchAppByNameForShell, flags, name, param);
+    return CALL_EXPORT(_sceAppMgrLaunchAppByNameForShell, flags, name, param, Ptr<void>{});
 }
 
-EXPORT(int, sceAppMgrLaunchAppByPath4) {
-    TRACY_FUNC(sceAppMgrLaunchAppByPath4);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByPath4, Ptr<const char> path, Ptr<const char> title_id,
+    SceUInt32 budget_size, Ptr<const char> param, SceUInt32 process_attr, Ptr<const void> option) {
+    TRACY_FUNC(sceAppMgrLaunchAppByPath4, path, title_id, budget_size, param, process_attr, option);
+    return appmgr_launch_app_by_path(emuenv, thread_id, path, title_id, budget_size, param,
+        process_attr, option, export_name);
 }
 
-EXPORT(int, sceAppMgrLaunchAppByUri) {
-    TRACY_FUNC(sceAppMgrLaunchAppByUri);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByUri, SceUInt32 flags, Ptr<const char> uri) {
+    TRACY_FUNC(sceAppMgrLaunchAppByUri, flags, uri.address());
+    return CALL_EXPORT(_sceAppMgrLaunchAppByUri, flags, uri);
 }
 
-EXPORT(int, sceAppMgrLaunchAppByUri2) {
-    TRACY_FUNC(sceAppMgrLaunchAppByUri2);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppByUri2, Ptr<const char> uri, Ptr<const void> option) {
+    TRACY_FUNC(sceAppMgrLaunchAppByUri2, uri.address(), option.address());
+    return CALL_EXPORT(_sceAppMgrLaunchAppByUri2, uri, option);
 }
 
 EXPORT(int, sceAppMgrLaunchVideoStreamingApp) {
@@ -458,7 +410,8 @@ EXPORT(int, sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+EXPORT(SceInt32, sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[],
+    Ptr<const SceAppMgrLoadExecOptParam> optParam) {
     TRACY_FUNC(sceAppMgrLoadExec, appPath, argv, optParam);
     return CALL_EXPORT(_sceAppMgrLoadExec, appPath, argv, optParam);
 }
@@ -483,14 +436,14 @@ EXPORT(SceInt32, sceAppMgrMmsMount, SceInt32 id, char *mount_point) {
     return CALL_EXPORT(_sceAppMgrMmsMount, id, mount_point);
 }
 
-EXPORT(int, sceAppMgrOverwriteLaunchParamForShell) {
-    TRACY_FUNC(sceAppMgrOverwriteLaunchParamForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrOverwriteLaunchParamForShell, SceInt32 app_id, Ptr<const char> param) {
+    TRACY_FUNC(sceAppMgrOverwriteLaunchParamForShell, app_id, param);
+    return appmgr_overwrite_launch_param_for_shell(emuenv, thread_id, app_id, param);
 }
 
-EXPORT(int, sceAppMgrPeekLaunchParamForShell) {
-    TRACY_FUNC(sceAppMgrPeekLaunchParamForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrPeekLaunchParamForShell, SceInt32 app_id, Ptr<char> output) {
+    TRACY_FUNC(sceAppMgrPeekLaunchParamForShell, app_id, output);
+    return appmgr_peek_launch_param_for_shell(emuenv, thread_id, app_id, output);
 }
 
 EXPORT(int, sceAppMgrPhotoMount) {
@@ -518,28 +471,24 @@ EXPORT(int, sceAppMgrPspSaveDataRootMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrReceiveEvent) {
-    TRACY_FUNC(sceAppMgrReceiveEvent);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrReceiveEvent, Ptr<SceAppMgrEvent> event) {
+    TRACY_FUNC(sceAppMgrReceiveEvent, event.address());
+    return CALL_EXPORT(_sceAppMgrReceiveEvent, event);
 }
 
-EXPORT(int, sceAppMgrReceiveEventNum, SceUInt32 *eventNum) {
-    TRACY_FUNC(sceAppMgrReceiveEventNum, eventNum);
-
-    // Vita3K does not yet manage events
-    *eventNum = 0;
-
-    return STUBBED("Set eventNum to 0");
+EXPORT(int, sceAppMgrReceiveEventNum, Ptr<SceUInt32> eventNum) {
+    TRACY_FUNC(sceAppMgrReceiveEventNum, eventNum.address());
+    return CALL_EXPORT(_sceAppMgrReceiveEventNum, eventNum);
 }
 
-EXPORT(int, sceAppMgrReceiveNotificationRequestForShell) {
-    TRACY_FUNC(sceAppMgrReceiveNotificationRequestForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrReceiveNotificationRequestForShell, Ptr<SceAppMgrNotificationRequest> request) {
+    TRACY_FUNC(sceAppMgrReceiveNotificationRequestForShell, request.address());
+    return CALL_EXPORT(_sceAppMgrReceiveNotificationRequestForShell, request);
 }
 
-EXPORT(int, sceAppMgrReceiveShellEvent) {
-    TRACY_FUNC(sceAppMgrReceiveShellEvent);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrReceiveShellEvent, Ptr<SceAppMgrShellEvent> event) {
+    TRACY_FUNC(sceAppMgrReceiveShellEvent, event);
+    return CALL_EXPORT(_sceAppMgrReceiveShellEvent, event);
 }
 
 EXPORT(int, sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
@@ -555,15 +504,32 @@ EXPORT(int, sceAppMgrSaveDataAddMount) {
 
 EXPORT(int, sceAppMgrSaveDataDataRemove, Ptr<SceAppMgrSaveDataDataDelete> data) {
     TRACY_FUNC(sceAppMgrSaveDataDataRemove, data);
-    for (int i = 0; i < data.get(emuenv.mem)->fileNum; i++) {
-        const auto file = fs::path(construct_savedata0_path(data.get(emuenv.mem)->files.get(emuenv.mem)[i].dataPath.get(emuenv.mem)));
-        if (fs::is_regular_file(file)) {
-            remove_file(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name);
-        } else
-            remove_dir(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name);
-    }
-
-    return 0;
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    auto &mem = context->thread->cpu->mem;
+    if (!data || !is_valid_addr_len(mem, data.address(), sizeof(SceAppMgrSaveDataDataDelete)))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    auto *data_ptr = data.get(mem);
+    if (data_ptr->size != sizeof(*data_ptr) || (data_ptr->file_count && !data_ptr->files)
+        || (data_ptr->slot_id != UINT32_MAX && data_ptr->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const uint64_t files_size = uint64_t(data_ptr->file_count) * sizeof(SceAppUtilSaveDataRemoveItem);
+    if (files_size > std::numeric_limits<uint32_t>::max()
+        || uint64_t(data_ptr->files.address()) + files_size > uint64_t(std::numeric_limits<Address>::max()) + 1
+        || (data_ptr->file_count && !is_valid_addr_len(mem, data_ptr->files.address(), static_cast<uint32_t>(files_size))))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    auto *files = data_ptr->files.get(mem);
+    if (data_ptr->file_count && !files)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    SceAppUtilSaveDataFileSlot slot{};
+    slot.id = data_ptr->slot_id;
+    slot.slotParam = data_ptr->slot_param;
+    const auto result = execute_savedata_data_remove(emuenv, mem, *context->io, data_ptr->slot_id == UINT32_MAX ? nullptr : &slot,
+        files, data_ptr->file_count, &data_ptr->mount_point, export_name);
+    if (result == static_cast<int>(SCE_APPUTIL_ERROR_PARAMETER))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_INVALID_PARAMETER);
+    return result != 0 ? RET_ERROR(result) : 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataDataRemove2) {
@@ -571,41 +537,22 @@ EXPORT(int, sceAppMgrSaveDataDataRemove2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataDataSave, Ptr<SceAppMgrSaveDataData> data) {
+EXPORT(int, sceAppMgrSaveDataDataSave, SceAppMgrSaveDataData *data) {
     TRACY_FUNC(sceAppMgrSaveDataDataSave, data);
-    SceUID fd;
-
-    for (int i = 0; i < data.get(emuenv.mem)->fileNum; i++) {
-        auto files = data.get(emuenv.mem)->files.get(emuenv.mem);
-
-        const auto file_path = construct_savedata0_path(files[i].dataPath.get(emuenv.mem));
-        switch (files[i].mode) {
-        case SCE_APPUTIL_SAVEDATA_DATA_SAVE_MODE_DIRECTORY:
-            create_dir(emuenv.io, file_path.c_str(), 0777, emuenv.vita_fs_path, export_name);
-            break;
-        case SCE_APPUTIL_SAVEDATA_DATA_SAVE_MODE_FILE_TRUNCATE:
-            if (files[i].buf) {
-                fd = open_file(emuenv.io, file_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT, emuenv.vita_fs_path, export_name);
-                seek_file(fd, static_cast<int>(files[i].offset), SCE_SEEK_SET, emuenv.io, export_name);
-                write_file(fd, files[i].buf.get(emuenv.mem), files[i].bufSize, emuenv.io, export_name);
-                close_file(emuenv.io, fd, export_name);
-            }
-            fd = open_file(emuenv.io, file_path.c_str(), SCE_O_WRONLY | SCE_O_APPEND | SCE_O_TRUNC, emuenv.vita_fs_path, export_name);
-            truncate_file(fd, files[i].bufSize + files[i].offset, emuenv.io, export_name);
-            close_file(emuenv.io, fd, export_name);
-            break;
-        case SCE_APPUTIL_SAVEDATA_DATA_SAVE_MODE_FILE:
-        default:
-            fd = open_file(emuenv.io, file_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT, emuenv.vita_fs_path, export_name);
-            seek_file(fd, static_cast<int>(files[i].offset), SCE_SEEK_SET, emuenv.io, export_name);
-            if (files[i].buf.get(emuenv.mem)) {
-                write_file(fd, files[i].buf.get(emuenv.mem), files[i].bufSize, emuenv.io, export_name);
-            }
-            close_file(emuenv.io, fd, export_name);
-            break;
-        }
-    }
-    return 0;
+    if (!data || data->size != sizeof(*data) || (data->file_count && !data->files)
+        || (data->slot_id != UINT32_MAX && data->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    SceAppUtilSaveDataFileSlot slot{};
+    slot.id = data->slot_id;
+    slot.slotParam = data->slot_param;
+    const auto result = execute_savedata_data_save(emuenv, context->thread->cpu->mem, *context->io,
+        data->slot_id == UINT32_MAX ? nullptr : &slot, data->files, data->file_count, &data->mount_point, &data->required_size_kib, export_name);
+    if (result == static_cast<int>(SCE_APPUTIL_ERROR_PARAMETER))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_INVALID_PARAMETER);
+    return result != 0 ? RET_ERROR(result) : 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataDataSave2) {
@@ -613,9 +560,24 @@ EXPORT(int, sceAppMgrSaveDataDataSave2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataGetQuota) {
-    TRACY_FUNC(sceAppMgrSaveDataGetQuota);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataGetQuota, SceAppMgrSaveDataQuota *data) {
+    TRACY_FUNC(sceAppMgrSaveDataGetQuota, data);
+    if (!data || data->size != sizeof(*data))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    const auto &io = *context->io;
+    if (io.device_paths.savedata0.empty()) {
+        LOG_ERROR("{}: savedata0 is not configured", export_name);
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADFD);
+    }
+    std::string savedata_max_size;
+    if (!sfo::get_data_by_key(savedata_max_size, emuenv.sfo_handle, "SAVEDATA_MAX_SIZE"))
+        savedata_max_size = "0";
+    data->quota_size_kib = static_cast<SceSize>(std::strtoul(savedata_max_size.c_str(), nullptr, 10));
+    data->used_size_kib = vfs::get_directory_used_size(VitaIoDevice::ux0, io.device_paths.savedata0, emuenv.vita_fs_path) / KiB(1);
+    return 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataMount) {
@@ -623,34 +585,127 @@ EXPORT(int, sceAppMgrSaveDataMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotCreate) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotCreate);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotCreate, SceAppMgrSaveDataSlot *data) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotCreate, data);
+    if (!data || data->size != sizeof(*data) || data->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    const auto result = write_savedata_slot(emuenv, data->slot_id, &data->param.app_util, SaveDataSlotWriteMode::CreateOnly, nullptr, export_name, context->io);
+    if (result == static_cast<int>(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_EXISTS))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_SLOT_EXISTS);
+    return result != 0 ? RET_ERROR(result) : 0;
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotDelete) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotDelete);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotDelete, SceAppMgrSaveDataSlotDelete *data) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotDelete, data);
+    if (!data || data->size != sizeof(*data) || data->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    const auto result = write_savedata_slot(emuenv, data->slot_id, nullptr, SaveDataSlotWriteMode::DeleteExisting, nullptr, export_name, context->io);
+    if (result == static_cast<int>(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    return result != 0 ? RET_ERROR(result) : 0;
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotFileClose) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotFileClose);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotFileClose, Ptr<const char> mount_point) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotFileClose, mount_point);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    auto &mem = context->thread->cpu->mem;
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (!is_valid_addr_len(mem, mount_point.address(), sizeof("savedata0:")))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+    const auto *path = mount_point.get(mem);
+    if (std::memcmp(path, "savedata0:", sizeof("savedata0:")) != 0
+        && std::memcmp(path, "savedata1:", sizeof("savedata1:")) != 0)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    return 0;
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotFileGetParam) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotFileGetParam);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotFileGetParam, SceUInt32 slot_id, Ptr<void> out) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotFileGetParam, slot_id, out);
+    if (slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX || !out)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    auto &mem = context->thread->cpu->mem;
+    if (!is_valid_addr_len(mem, out.address(), 0x400))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+    auto *output = static_cast<uint8_t *>(out.get(mem));
+    std::memset(output, 0, 0x400);
+    SceAppUtilSaveDataSlotParam param{};
+    const auto result = read_savedata_slot(emuenv, slot_id, param, export_name, context->io);
+    if (result == SaveDataSlotReadResult::NotFound)
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    if (result == SaveDataSlotReadResult::Error)
+        return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+    std::memcpy(output, &param, sizeof(param));
+    return 0;
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotFileOpen) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotFileOpen);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotFileOpen, Ptr<const char> mount_point, Ptr<void> out) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotFileOpen, mount_point, out);
+    constexpr uint32_t file_info_size = 0x228;
+    constexpr Address slot_flags_offset = 0x28;
+    constexpr uint32_t slot_flags_size = 0x200;
+    static_assert(slot_flags_offset + slot_flags_size == file_info_size);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    auto &mem = context->thread->cpu->mem;
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (!is_valid_addr_len(mem, mount_point.address(), sizeof("savedata0:")))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+    const auto *path = mount_point.get(mem);
+    if (std::memcmp(path, "savedata0:", sizeof("savedata0:")) != 0
+        && std::memcmp(path, "savedata1:", sizeof("savedata1:")) != 0)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (out && !is_valid_addr_len(mem, out.address(), file_info_size))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+    SaveDataSlotReadResult result;
+    if (out) {
+        SaveDataSlotFlags flags{};
+        result = read_savedata_slot_flags(emuenv, flags, export_name, context->io);
+        if (result == SaveDataSlotReadResult::Found) {
+            std::array<uint8_t, slot_flags_size> output_flags{};
+            std::copy(flags.begin(), flags.end(), output_flags.begin());
+            LOG_DEBUG("{}: save-data slot index reports {} present slot(s)", export_name,
+                std::count_if(flags.begin(), flags.end(), [](uint8_t flag) { return flag != 0; }));
+            if (!write_guest_memory(mem, out.address() + slot_flags_offset, output_flags.data(), static_cast<uint32_t>(output_flags.size())))
+                return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+        }
+    } else {
+        result = check_savedata_slot_file(emuenv, export_name, context->io);
+    }
+    if (result == SaveDataSlotReadResult::NotFound)
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    if (result == SaveDataSlotReadResult::Error)
+        return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+    return 0;
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotGetParam) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotGetParam);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotGetParam, SceAppMgrSaveDataSlot *data) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotGetParam, data);
+    if (!data || data->size != sizeof(*data) || data->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    const auto result = read_savedata_slot(emuenv, data->slot_id, data->param.app_util, export_name, context->io);
+    if (result == SaveDataSlotReadResult::NotFound)
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    if (result == SaveDataSlotReadResult::Error)
+        return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+    std::fill(std::begin(data->param.reserved), std::end(data->param.reserved), 0);
+    return 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataSlotGetStatus) {
@@ -663,9 +718,17 @@ EXPORT(int, sceAppMgrSaveDataSlotInit) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataSlotSetParam) {
-    TRACY_FUNC(sceAppMgrSaveDataSlotSetParam);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataSlotSetParam, SceAppMgrSaveDataSlot *data) {
+    TRACY_FUNC(sceAppMgrSaveDataSlotSetParam, data);
+    if (!data || data->size != sizeof(*data) || data->slot_id >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return context.error();
+    const auto result = write_savedata_slot(emuenv, data->slot_id, &data->param.app_util, SaveDataSlotWriteMode::Set, nullptr, export_name, context->io);
+    if (result == static_cast<int>(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND))
+        return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    return result != 0 ? RET_ERROR(result) : 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataSlotSetStatus) {
@@ -678,9 +741,9 @@ EXPORT(int, sceAppMgrSaveDataUmount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSendNotificationRequest) {
-    TRACY_FUNC(sceAppMgrSendNotificationRequest);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSendNotificationRequest, Ptr<const SceAppMgrNotificationRequest> request, SceInt32 wait) {
+    TRACY_FUNC(sceAppMgrSendNotificationRequest, request.address(), wait);
+    return CALL_EXPORT(_sceAppMgrSendNotificationRequest, request, wait);
 }
 
 EXPORT(int, sceAppMgrSendParam) {
@@ -698,14 +761,14 @@ EXPORT(int, sceAppMgrSendSystemEvent2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetBackRenderPortOwner) {
-    TRACY_FUNC(sceAppMgrSetBackRenderPortOwner);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetBackRenderPortOwner, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrSetBackRenderPortOwner, app_id);
+    return appmgr_set_back_render_port_owner(emuenv, thread_id, app_id);
 }
 
-EXPORT(int, sceAppMgrSetBgmProxyApp) {
-    TRACY_FUNC(sceAppMgrSetBgmProxyApp);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetBgmProxyApp, Ptr<const char> app_name) {
+    TRACY_FUNC(sceAppMgrSetBgmProxyApp, app_name);
+    return CALL_EXPORT(_sceAppMgrSetBgmProxyApp, app_name);
 }
 
 EXPORT(int, sceAppMgrSetNetworkDisconnectionWarningDialogState) {
@@ -713,9 +776,9 @@ EXPORT(int, sceAppMgrSetNetworkDisconnectionWarningDialogState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetPowerSaveMode) {
-    TRACY_FUNC(sceAppMgrSetPowerSaveMode);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetPowerSaveMode, int mode, int suspend_background_apps) {
+    TRACY_FUNC(sceAppMgrSetPowerSaveMode, mode, suspend_background_apps);
+    return CALL_EXPORT(_sceAppMgrSetPowerSaveMode, mode, suspend_background_apps);
 }
 
 EXPORT(int, sceAppMgrSetRecommendedScreenOrientationForShell) {
@@ -723,9 +786,9 @@ EXPORT(int, sceAppMgrSetRecommendedScreenOrientationForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetShellScreenOrientation) {
-    TRACY_FUNC(sceAppMgrSetShellScreenOrientation);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetShellScreenOrientation, int orientation) {
+    TRACY_FUNC(sceAppMgrSetShellScreenOrientation, orientation);
+    return CALL_EXPORT(_sceAppMgrSetShellScreenOrientation, orientation);
 }
 
 EXPORT(int, sceAppMgrSetSystemDataFile) {
@@ -753,24 +816,41 @@ EXPORT(int, sceAppMgrSystemParamGetString) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrThemeDataMount) {
-    TRACY_FUNC(sceAppMgrThemeDataMount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrThemeDataMount, Ptr<const char> contentId, Ptr<const char> themePath, Ptr<const char> rifPath, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrThemeDataMount, contentId.address(), themePath.address(), rifPath.address(), mountPoint.address());
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    MemState &mem = thread->cpu->mem;
+    constexpr size_t arguments_size = sizeof(AppmgrDataMountArguments);
+    const Ptr<AppmgrDataMountArguments> userArguments(thread->cpu->stack_alloc(arguments_size));
+    auto *arguments = userArguments.get(mem);
+    if (!arguments) {
+        thread->cpu->stack_free(arguments_size);
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    }
+    *arguments = {};
+    arguments->mountPoint = mountPoint;
+    const int result = CALL_EXPORT(_sceAppMgrThemeDataMount, contentId, themePath, rifPath,
+        userArguments.cast<const AppmgrDataMountArguments>());
+    thread->cpu->stack_free(arguments_size);
+    return result;
 }
 
-EXPORT(int, sceAppMgrTrophyMount) {
-    TRACY_FUNC(sceAppMgrTrophyMount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrTrophyMount, int mountId, SceUID processId, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrTrophyMount, mountId, processId, mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrTrophyMount, mountId, processId, mountPoint);
 }
 
-EXPORT(int, sceAppMgrTrophyMountById) {
-    TRACY_FUNC(sceAppMgrTrophyMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrTrophyMountById, int mountId, Ptr<const char> titleId, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrTrophyMountById, mountId, titleId.address(), mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrTrophyMountById, mountId, titleId, mountPoint);
 }
 
-EXPORT(int, sceAppMgrUmount) {
-    TRACY_FUNC(sceAppMgrUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrUmount, Ptr<const char> mountPoint) {
+    TRACY_FUNC(sceAppMgrUmount, mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrUmount, mountPoint);
 }
 
 EXPORT(int, sceAppMgrUmountByPid) {
@@ -785,32 +865,34 @@ EXPORT(int, sceAppMgrUpdateSaveDataParam) {
 
 EXPORT(int, sceAppMgrWorkDirMount, int mountId, char *mountPoint) {
     TRACY_FUNC(sceAppMgrWorkDirMount, mountId, mountPoint);
-    STUBBED("using strcpy");
+    if (!mountPoint)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    STUBBED("Path redirection without mount lifecycle");
     switch (mountId) {
     case 0xC8:
-        strcpy(mountPoint, "ur0:temp/sqlite/");
+        strcpy(mountPoint, "sqlite0:/");
         break;
     case 0xC9:
-        strcpy(mountPoint, "ur0:temp/attach/");
+        strcpy(mountPoint, "attach0:/");
         break;
     case 0xCA:
         strcpy(mountPoint, "ux0:pspemu/");
         break;
     case 0xCC:
-        strcpy(mountPoint, "ur0:temp/checkout/");
+        strcpy(mountPoint, "checkout0:/");
         break;
     case 0xCE:
-        strcpy(mountPoint, "ur0:temp/webbrowser/");
+        strcpy(mountPoint, "webbrowser0:/");
         break;
     default:
         LOG_WARN("Unknown mount id: {}", log_hex(mountId));
-        break;
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
     }
 
     return 0;
 }
 
-EXPORT(int, sceAppMgrWorkDirMountById) {
-    TRACY_FUNC(sceAppMgrWorkDirMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrWorkDirMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrWorkDirMountById, mountId, id.address(), mountPoint.address());
+    return CALL_EXPORT(_sceAppMgrWorkDirMountById, mountId, id, mountPoint);
 }

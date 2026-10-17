@@ -34,11 +34,13 @@ public:
     PkgWorker(EmuEnvState &emuenv,
         const fs::path &pkg_path,
         const std::string &zrif,
+        bool create_appmeta,
         QObject *parent = nullptr)
         : QObject(parent)
         , m_emuenv(emuenv)
         , m_pkg_path(pkg_path)
-        , m_zrif(zrif) {}
+        , m_zrif(zrif)
+        , m_create_appmeta(create_appmeta) {}
 
 Q_SIGNALS:
     void progress(float pct);
@@ -51,6 +53,7 @@ private:
     EmuEnvState &m_emuenv;
     fs::path m_pkg_path;
     std::string m_zrif;
+    bool m_create_appmeta;
 };
 
 class PkgInstallDialog : public QDialog {

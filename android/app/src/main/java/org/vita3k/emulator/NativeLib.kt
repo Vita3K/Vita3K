@@ -74,6 +74,10 @@ object NativeLib {
     external fun getCurrentEmulatorPath(): String
     /** Updates the active emulated storage folder path without changing the app storage root. */
     external fun setCurrentEmulatorPath(path: String): Boolean
+    /** Imports only the OpenPSID from the contents of a savedata param.sfo. */
+    external fun importSavedataOpenPsId(sfo: ByteArray)
+    external fun resetSavedataOpenPsId()
+    external fun resetConsoleId()
     /** Returns a fresh EmulatorConfig populated with emulator default values. */
     external fun getDefaultConfig(): EmulatorConfig
     /** Returns true when a per-app custom config file exists for [titleId]. */

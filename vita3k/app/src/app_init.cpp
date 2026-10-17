@@ -21,6 +21,7 @@
 #include <camera/state.h>
 #include <cheat/functions.h>
 #include <compat/state.h>
+#include <config/config.h>
 #include <config/settings.h>
 #include <config/state.h>
 #include <config/version.h>
@@ -47,12 +48,14 @@
 #include <overlay/display_manager.h>
 #include <overlay/input.h>
 #include <overlay/trophy_notification.h>
+#include <packages/license.h>
 #include <packages/sfo.h>
-#include <regmgr/state.h>
+#include <regmgr/functions.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/texture_cache.h>
 #include <touch/state.h>
+#include <vfs/mounts.h>
 
 #include <interface.h>
 #include <util/fs.h>
@@ -238,6 +241,9 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
             break;
         case config::RestartRequiredSetting::DisableMaskBit:
             runtime_current.disable_mask_bit = previous_current.disable_mask_bit;
+            break;
+        case config::RestartRequiredSetting::ThreadScheduler:
+            runtime_current.thread_scheduler = previous_current.thread_scheduler;
             break;
         }
     }
@@ -466,6 +472,16 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
         return false;
     }
 
+    if (!migrate_legacy_licenses(state.vita_fs_path))
+        LOG_ERROR("Legacy license migration did not complete; it will be retried on the next startup.");
+
+    regmgr::init_regmgr(state.regmgr, state.vita_fs_path);
+    try {
+        recover_savedata_open_psid(state.vita_fs_path);
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot recover savedata identity at startup: {}", error.what());
+    }
+
 #if USE_DISCORD
     if (state.cfg.discord_rich_presence && discordrpc::init()) {
         discordrpc::update_presence();
@@ -500,6 +516,7 @@ void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
     state.renderer->overlay_manager = nullptr;
     gxm::destroy_all_contexts(state, true);
     gxm::destroy_all_render_targets(state, true);
+    gxm::destroy_process_mappings(state);
     state.gxm.deinit();
     state.overlay_manager.reset();
 
@@ -517,6 +534,7 @@ void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
     state.net.deinit();
 
     io_deinit(state.io);
+    vfs::clear_application_mounts(state.io);
 
     state.camera.deinit();
 
@@ -533,11 +551,6 @@ void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
     state.license_title_id.clear();
 
     state.app_info = {};
-
-    state.regmgr.system_dreg.clear();
-    state.regmgr.system_dreg_path.clear();
-    state.regmgr.reg_category_template.clear();
-    state.regmgr.reg_template.clear();
 
     state.kernel.deinit(state.mem);
 
@@ -734,6 +747,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
         || (!active_app_path.empty() && config::has_custom_config(emuenv.config_path, active_app_path));
 
     const auto previous_current = emuenv.cfg.current_config;
+    const int previous_console_region = emuenv.cfg.console_region;
 
     if (scope_is_custom) {
         const bool had_custom_config = config::has_custom_config(emuenv.config_path, scope_app_path);
@@ -766,6 +780,14 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
     persisted_cfg.current_config = desired_cfg.current_config;
     config::save_current_config(persisted_cfg, emuenv.config_path, {}, false);
     emuenv.cfg = persisted_cfg;
+    if (emuenv.cfg.console_region != previous_console_region) {
+        const int region_no = console_region_number(emuenv.cfg.console_region);
+        if (region_no < 0) {
+            LOG_ERROR("Cannot update /REGISTRY/region_no for invalid console region {}.", emuenv.cfg.console_region);
+        } else if (const SceInt32 error = regmgr::set_region_no(emuenv.regmgr, region_no); error < 0) {
+            LOG_ERROR("Cannot update /REGISTRY/region_no to {}: 0x{:08X}.", region_no, static_cast<uint32_t>(error));
+        }
+    }
 
     if (!active_profile) {
         emuenv.cfg.current_config = previous_current;

@@ -18,130 +18,704 @@
 #include "../SceDisplay/SceDisplay.h"
 #include <module/module.h>
 
+#include "SceSharedFb.h"
+
+#include <appmgr/functions.h>
+#include <display/guest_frame.h>
+#include <display/process_frames.h>
+#include <display/state.h>
 #include <gxm/types.h>
 
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
+#include <mem/state.h>
+#include <renderer/state.h>
+#include <renderer/types.h>
 
 #include <util/tracy.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <unordered_map>
+#include <vector>
+
 TRACY_MODULE_NAME(SceSharedFB);
 
-typedef struct SceSharedFbInfo { // size is 0x58
-    Ptr<void> base1; // cdram base
-    int memsize;
-    Ptr<void> base2; // cdram base
-    int unk_0C;
-    Ptr<void> unk_10;
-    int unk_14;
-    int unk_18;
-    int unk_1C;
-    int unk_20;
-    int pitch; // 960
-    int width; // 960
-    int height; // 544
-    SceGxmColorFormat color_format; // SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR
-    int curbuf;
-    int unk_38;
-    int unk_3C;
-    int unk_40;
-    int unk_44;
-    int vsync;
-    int unk_4C;
-    int unk_50;
-    int unk_54;
-} SceSharedFbInfo;
+struct SharedFbProcessState {
+    MemState *mem = nullptr;
+    SceUID pid = -1;
+    SceUID fb_id = -1;
+    int port_slot = -1;
+    Address buffer = 0;
+    SceUInt32 buffer_size = 0;
+    bool owner = false;
+    bool registered = false;
+    bool vsync = false;
+};
+
+struct SharedFbPort {
+    SceInt32 index = -1;
+    SceUID owner_pid = -1;
+    const MemState *owner_mem = nullptr;
+    std::shared_ptr<SharedFbProcessState> owner_state;
+    SharedFbInfo info{};
+    std::array<std::shared_ptr<SharedFbProcessState>, 16> processes{};
+    std::array<SceUID, 8> requested_pids{};
+    std::array<SceUID, 8> assigned_pids{};
+
+    SharedFbPort() {
+        requested_pids.fill(-1);
+        assigned_pids.fill(-1);
+    }
+};
 
 struct SharedFbState {
-    SceSharedFbInfo info;
+    std::mutex mutex;
+    std::unordered_map<const MemState *, std::vector<std::shared_ptr<SharedFbProcessState>>> processes;
+    std::array<SharedFbPort, 2> ports{};
+    int current_port_slot = -1;
+    SceUInt32 update_index = 0;
+    SceUInt32 shell_render_port = 0;
 };
+
+static std::shared_ptr<SharedFbProcessState> find_process_state_locked(SharedFbState &state, const MemState &mem, SceUID fb_id) {
+    const auto it = state.processes.find(&mem);
+    if (it == state.processes.end())
+        return {};
+    const auto process = std::find_if(it->second.begin(), it->second.end(), [fb_id](const auto &candidate) {
+        return candidate->fb_id == fb_id;
+    });
+    return process != it->second.end() ? *process : std::shared_ptr<SharedFbProcessState>{};
+}
+
+static int find_port_slot_by_index(const SharedFbState &state, SceInt32 index) {
+    for (size_t slot = 0; slot < state.ports.size(); ++slot) {
+        if (state.ports[slot].owner_state && state.ports[slot].index == index)
+            return static_cast<int>(slot);
+    }
+    return -1;
+}
+
+static uint32_t get_capture_plane_for_process(EmuEnvState &emuenv, SceUID pid) {
+    auto *processes = emuenv.kernel.obj_store.get<AppMgrProcesses>();
+    if (!processes)
+        return 1;
+    const std::lock_guard lock(processes->mutex);
+    const auto process = std::ranges::find_if(processes->processes, [pid](const auto &candidate) {
+        return candidate->pid == pid;
+    });
+    if (process == processes->processes.end())
+        return 1;
+    return (*process)->launch_status.budget_type == static_cast<SceUInt8>(AppMgrBudgetType::mini) ? 1 : 0;
+}
+
+static int find_process_slot(const SharedFbPort &port, SceUID pid) {
+    for (size_t slot = 0; slot < port.processes.size(); ++slot) {
+        if (port.processes[slot] && port.processes[slot]->pid == pid)
+            return static_cast<int>(slot);
+    }
+    return -1;
+}
+
+static int find_process_slot(const SharedFbPort &port, const std::shared_ptr<SharedFbProcessState> &process) {
+    for (size_t slot = 0; slot < port.processes.size(); ++slot) {
+        if (port.processes[slot] == process)
+            return static_cast<int>(slot);
+    }
+    return -1;
+}
+
+static void set_update_buffer(SharedFbInfo &info, Address buffer) {
+    SharedFbUpdateInfo update{};
+    std::memcpy(&update, info.update.data(), sizeof(update));
+    update.base = Ptr<void>(buffer);
+    std::memcpy(info.update.data(), &update, sizeof(update));
+}
+
+static SharedFbInfo make_process_info(const SharedFbPort &port, const SharedFbProcessState &process) {
+    SharedFbInfo info = port.info;
+    info.base = Ptr<void>(process.buffer);
+    info.size = static_cast<SceInt32>(process.buffer_size);
+    if (!process.owner)
+        set_update_buffer(info, process.buffer);
+    return info;
+}
+
+static void erase_process_state_locked(SharedFbState &state, const std::shared_ptr<SharedFbProcessState> &process) {
+    const auto it = state.processes.find(process->mem);
+    if (it == state.processes.end())
+        return;
+    auto &processes = it->second;
+    processes.erase(std::remove(processes.begin(), processes.end(), process), processes.end());
+    if (processes.empty())
+        state.processes.erase(it);
+}
+
+void release_shared_fb_process_state(EmuEnvState &emuenv, const MemState &mem) {
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return;
+    std::vector<std::shared_ptr<SharedFbProcessState>> released_processes;
+    {
+        const std::lock_guard lock(state->mutex);
+        const auto it = state->processes.find(&mem);
+        if (it == state->processes.end())
+            return;
+        released_processes = std::move(it->second);
+        for (const auto &process : released_processes) {
+            if (process->port_slot < 0 || process->port_slot >= static_cast<int>(state->ports.size()))
+                continue;
+            auto &port = state->ports[process->port_slot];
+            if (process->owner) {
+                for (auto &child : port.processes) {
+                    if (child)
+                        child->registered = false;
+                    child.reset();
+                }
+                port = SharedFbPort{};
+                if (state->current_port_slot == process->port_slot)
+                    state->current_port_slot = -1;
+            } else {
+                const int slot = find_process_slot(port, process);
+                if (slot >= 0)
+                    port.processes[slot].reset();
+                for (auto &pid : port.requested_pids) {
+                    if (pid == process->pid)
+                        pid = -1;
+                }
+                for (auto &pid : port.assigned_pids) {
+                    if (pid == process->pid)
+                        pid = -1;
+                }
+            }
+        }
+        state->processes.erase(it);
+    }
+    for (const auto &process : released_processes) {
+        if (process->buffer)
+            free(const_cast<MemState &>(mem), process->buffer);
+    }
+}
+
+void set_shared_fb_shell_render_port(EmuEnvState &emuenv, SceUInt32 port) {
+    if (port > 1) {
+        LOG_ERROR("Cannot set invalid SharedFb shell render port {}", port);
+        return;
+    }
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state) {
+        LOG_ERROR("Cannot set SharedFb shell render port: state is unavailable");
+        return;
+    }
+    const std::lock_guard lock(state->mutex);
+    state->shell_render_port = port;
+}
 
 LIBRARY_INIT(SceSharedFb) {
     emuenv.kernel.obj_store.create<SharedFbState>();
 }
 
-DECL_EXPORT(int, sceSharedFbCreate, int smth);
-
-EXPORT(int, _sceSharedFbOpen, int smth) {
-    TRACY_FUNC(_sceSharedFbOpen, smth);
-    STUBBED("sceSharedFbCreate");
-    return CALL_EXPORT(sceSharedFbCreate, smth);
-}
-
-EXPORT(int, sceSharedFbBegin, int id, SceSharedFbInfo *info) {
-    TRACY_FUNC(sceSharedFbBegin, id, info);
-    SharedFbState *state = emuenv.kernel.obj_store.get<SharedFbState>();
-    state->info.curbuf = 1;
-    *info = state->info;
-    return 0;
-}
-
-EXPORT(int, sceSharedFbClose) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, sceSharedFbCreate, int smth) {
-    TRACY_FUNC(sceSharedFbCreate, smth);
-    SharedFbState *state = emuenv.kernel.obj_store.get<SharedFbState>();
-    if (state->info.memsize == 0) {
-        // enough memory for 2 956x544 buffers
-        constexpr uint32_t alloc_size = 4 * 1024 * 512 * 2;
-        Ptr<uint8_t> data = Ptr<uint8_t>(alloc(emuenv.mem, alloc_size, "sharedFB"));
-        state->info = SceSharedFbInfo{
-            .base1 = data,
-            .memsize = alloc_size,
-            .base2 = data + alloc_size / 2,
-            .pitch = 960,
-            .width = 960,
-            .height = 544,
-            .color_format = SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR,
-            .curbuf = 1,
-        };
+EXPORT(SceUID, sceSharedFbCreate, SceInt32 index, Ptr<const SceSharedFbCreate> param) {
+    TRACY_FUNC(sceSharedFbCreate, index, param);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    constexpr SceInt32 invalid_parameter = static_cast<SceInt32>(0x80200007U);
+    constexpr SceInt32 no_port_available = static_cast<SceInt32>(0x80200002U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity || !identity->is_firmware_app())
+        return permission_denied;
+    if (index < 0 || !param)
+        return invalid_parameter;
+    SceSharedFbCreate create{};
+    if (!read_guest_memory(caller->cpu->mem, param.address(), &create, sizeof(create)) || create.AllocMemSize == 0)
+        return invalid_parameter;
+    const Address buffer = alloc(caller->cpu->mem, create.AllocMemSize, "SceSharedFb");
+    if (!buffer)
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    const SceUID fb_id = emuenv.kernel.get_next_uid();
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state) {
+        free(caller->cpu->mem, buffer);
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
     }
-    return 1;
+
+    try {
+        auto process = std::make_shared<SharedFbProcessState>();
+        process->mem = &caller->cpu->mem;
+        process->pid = identity->pid;
+        process->fb_id = fb_id;
+        process->buffer = buffer;
+        process->buffer_size = create.AllocMemSize;
+        process->owner = true;
+        process->port_slot = -1;
+        const std::lock_guard lock(state->mutex);
+        if (find_port_slot_by_index(*state, index) >= 0) {
+            free(caller->cpu->mem, buffer);
+            return no_port_available;
+        }
+        const auto port_it = std::find_if(state->ports.begin(), state->ports.end(), [](const auto &port) {
+            return !port.owner_state;
+        });
+        if (port_it == state->ports.end()) {
+            free(caller->cpu->mem, buffer);
+            return no_port_available;
+        }
+        const int port_slot = static_cast<int>(std::distance(state->ports.begin(), port_it));
+        process->port_slot = port_slot;
+        state->processes[&caller->cpu->mem].push_back(process);
+        auto &port = *port_it;
+        port.index = index;
+        port.owner_pid = identity->pid;
+        port.owner_mem = &caller->cpu->mem;
+        port.owner_state = process;
+        port.info.base = Ptr<void>(buffer);
+        port.info.size = static_cast<SceInt32>(create.AllocMemSize);
+        return fb_id;
+    } catch (const std::bad_alloc &) {
+        {
+            const std::lock_guard lock(state->mutex);
+            const auto it = state->processes.find(&caller->cpu->mem);
+            if (it != state->processes.end() && it->second.empty())
+                state->processes.erase(it);
+        }
+        free(caller->cpu->mem, buffer);
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    }
 }
 
-EXPORT(int, sceSharedFbDelete) {
-    return UNIMPLEMENTED();
+EXPORT(SceUID, _sceSharedFbOpen, SceInt32 index, SceUInt32 sdkVersion) {
+    TRACY_FUNC(_sceSharedFbOpen, index, sdkVersion);
+    constexpr SceInt32 invalid_parameter = static_cast<SceInt32>(0x80200007U);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    constexpr SceInt32 process_table_full = static_cast<SceInt32>(0x80200003U);
+    (void)sdkVersion;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (index < 0)
+        return invalid_parameter;
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity)
+        return not_registered;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    SceUInt32 buffer_size = 0;
+    {
+        const std::lock_guard lock(state->mutex);
+        const int port_slot = find_port_slot_by_index(*state, index);
+        if (port_slot < 0)
+            return not_registered;
+        buffer_size = static_cast<SceUInt32>(state->ports[port_slot].info.size);
+        if (buffer_size == 0)
+            return not_registered;
+    }
+    const Address buffer = alloc(caller->cpu->mem, buffer_size, "SceSharedFbShare");
+    if (!buffer)
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    const SceUID fb_id = emuenv.kernel.get_next_uid();
+    try {
+        auto process = std::make_shared<SharedFbProcessState>();
+        process->mem = &caller->cpu->mem;
+        process->pid = identity->pid;
+        process->fb_id = fb_id;
+        process->buffer = buffer;
+        process->buffer_size = buffer_size;
+        process->registered = true;
+        std::lock_guard lock(state->mutex);
+        const int port_slot = find_port_slot_by_index(*state, index);
+        if (port_slot < 0) {
+            free(caller->cpu->mem, buffer);
+            return not_registered;
+        }
+        auto &port = state->ports[port_slot];
+        const auto free_slot = std::find(port.processes.begin(), port.processes.end(), nullptr);
+        if (free_slot == port.processes.end()) {
+            free(caller->cpu->mem, buffer);
+            return process_table_full;
+        }
+        process->port_slot = port_slot;
+        state->processes[&caller->cpu->mem].push_back(process);
+        *free_slot = process;
+        LOG_INFO("SharedFb process {} registered on port {} (fb ID {}, buffer size {})",
+            identity->pid, index, fb_id, buffer_size);
+        return fb_id;
+    } catch (const std::bad_alloc &) {
+        {
+            const std::lock_guard lock(state->mutex);
+            const auto it = state->processes.find(&caller->cpu->mem);
+            if (it != state->processes.end() && it->second.empty())
+                state->processes.erase(it);
+        }
+        free(caller->cpu->mem, buffer);
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    }
 }
 
-EXPORT(int, sceSharedFbEnd) {
-    TRACY_FUNC(sceSharedFbEnd);
-    SharedFbState *state = emuenv.kernel.obj_store.get<SharedFbState>();
-    Ptr<void> data = (state->info.curbuf == 0) ? state->info.base2 : state->info.base1;
-    // tell the display a new buffer is ready
-    SceDisplayFrameBuf frame_buf{
-        .size = sizeof(SceDisplayFrameBuf),
-        .base = data,
-        .pitch = 960,
-        .width = 960,
-        .height = 544
-    };
-    return CALL_EXPORT(_sceDisplaySetFrameBuf, &frame_buf, SCE_DISPLAY_SETBUF_NEXTFRAME, nullptr);
-}
-
-EXPORT(int, sceSharedFbGetInfo, int id, SceSharedFbInfo *info) {
-    TRACY_FUNC(sceSharedFbGetInfo);
-    SharedFbState *state = emuenv.kernel.obj_store.get<SharedFbState>();
-    *info = state->info;
+EXPORT(int, sceSharedFbGetInfo, SceUID fbId, Ptr<SharedFbInfo> info) {
+    TRACY_FUNC(sceSharedFbGetInfo, fbId, info);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    SharedFbInfo result{};
+    {
+        const std::lock_guard lock(state->mutex);
+        const auto process = find_process_state_locked(*state, caller->cpu->mem, fbId);
+        if (!process || process->port_slot < 0 || process->port_slot >= static_cast<int>(state->ports.size()) || (!process->registered && !process->owner))
+            return not_registered;
+        const auto &port = state->ports[process->port_slot];
+        if (!port.owner_state)
+            return not_registered;
+        result = make_process_info(port, *process);
+    }
+    if (!write_guest_memory(caller->cpu->mem, info.address(), &result, sizeof(result)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     return 0;
 }
 
-EXPORT(int, sceSharedFbGetRenderingInfo) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceSharedFbBegin, SceUID fbId, Ptr<SharedFbInfo> info) {
+    TRACY_FUNC(sceSharedFbBegin, fbId, info);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    SharedFbInfo input{};
+    if (!read_guest_memory(caller->cpu->mem, info.address(), &input, sizeof(input)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    SharedFbInfo result{};
+    {
+        const std::lock_guard lock(state->mutex);
+        const auto process = find_process_state_locked(*state, caller->cpu->mem, fbId);
+        if (!process || !process->registered || process->port_slot < 0 || process->port_slot >= static_cast<int>(state->ports.size()))
+            return not_registered;
+        auto &port = state->ports[process->port_slot];
+        if (!port.owner_state)
+            return not_registered;
+        const bool vsync = input.vsync != 0;
+        if (process->vsync != vsync)
+            LOG_DEBUG("SharedFb process {} on port {} changed vsync to {}", process->pid, port.index, vsync);
+        process->vsync = vsync;
+        result = make_process_info(port, *process);
+    }
+    if (!write_guest_memory(caller->cpu->mem, info.address(), &result, sizeof(result)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    return 0;
 }
 
-EXPORT(int, sceSharedFbGetShellRenderPort) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceSharedFbEnd, SceUID fbId) {
+    TRACY_FUNC(sceSharedFbEnd, fbId);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    std::shared_ptr<SharedFbProcessState> process;
+    SharedFbUpdateInfo update{};
+    {
+        const std::lock_guard lock(state->mutex);
+        process = find_process_state_locked(*state, caller->cpu->mem, fbId);
+        if (!process || !process->registered || process->owner || process->port_slot < 0 || process->port_slot >= static_cast<int>(state->ports.size()))
+            return not_registered;
+        const auto &port = state->ports[process->port_slot];
+        if (!port.owner_state)
+            return not_registered;
+        std::memcpy(&update, port.info.update.data(), sizeof(update));
+        update.base = Ptr<void>(process->buffer);
+    }
+    if (update.width == 0 && update.height == 0 && update.pitch == 0) {
+        constexpr SceInt32 native_width = DEFAULT_RES_WIDTH;
+        constexpr SceInt32 native_height = DEFAULT_RES_HEIGHT;
+        const uint64_t native_frame_size = uint64_t(native_width) * native_height * sizeof(uint32_t);
+        if (native_frame_size > process->buffer_size) {
+            LOG_WARN_ONCE("SharedFb process {} has no frame dimensions and its buffer is too small for the native display ({} bytes)",
+                process->pid, process->buffer_size);
+            return 0;
+        }
+        update.width = native_width;
+        update.height = native_height;
+        update.pitch = native_width;
+        LOG_WARN_ONCE("SharedFb process {} has no frame dimensions; using native {}x{}",
+            process->pid, native_width, native_height);
+    }
+    if (update.width <= 0 || update.height <= 0 || update.pitch <= 0) {
+        LOG_WARN_ONCE("SharedFb process {} ended with incomplete frame info ({}x{}, pitch={})",
+            process->pid, update.width, update.height, update.pitch);
+        return 0;
+    }
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!pid)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    DisplayFrameInfo frame{};
+    frame.base = Ptr<void>(process->buffer);
+    frame.pitch = update.pitch;
+    frame.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    frame.image_size = { update.width, update.height };
+    frame.owner_pid = *pid;
+    try {
+        if (!display::capture_software_frame(caller->cpu->mem, frame)) {
+            LOG_ERROR("SharedFb process {} could not capture its {}x{} frame (base={}, pitch={})",
+                *pid, update.width, update.height, log_hex(update.base.address()), update.pitch);
+            return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_ADDR);
+        }
+        const bool active = display::submit_process_frame(emuenv.display, *pid, std::move(frame), 1);
+        LOG_INFO_ONCE("SharedFb process {} published a {}x{} software frame (pitch={}, active={})",
+            *pid, update.width, update.height, update.pitch, active);
+        if (active)
+            emuenv.renderer->should_display = true;
+    } catch (const std::bad_alloc &) {
+        return RET_ERROR(SCE_DISPLAY_ERROR_NO_PIXEL_DATA);
+    }
+    return SCE_DISPLAY_ERROR_OK;
+}
+
+EXPORT(int, sceSharedFbClose, SceUID fbId) {
+    TRACY_FUNC(sceSharedFbClose, fbId);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    Address buffer = 0;
+    {
+        const std::lock_guard lock(state->mutex);
+        const auto process = find_process_state_locked(*state, caller->cpu->mem, fbId);
+        if (!process || process->owner)
+            return not_registered;
+        buffer = process->buffer;
+        if (process->port_slot >= 0 && process->port_slot < static_cast<int>(state->ports.size())) {
+            auto &port = state->ports[process->port_slot];
+            const int slot = find_process_slot(port, process);
+            if (slot >= 0)
+                port.processes[slot].reset();
+            for (auto &pid : port.requested_pids) {
+                if (pid == process->pid)
+                    pid = -1;
+            }
+            for (auto &pid : port.assigned_pids) {
+                if (pid == process->pid)
+                    pid = -1;
+            }
+        }
+        process->registered = false;
+        erase_process_state_locked(*state, process);
+    }
+    if (buffer)
+        free(caller->cpu->mem, buffer);
+    return 0;
+}
+
+EXPORT(int, sceSharedFbDelete, SceUID fbId) {
+    TRACY_FUNC(sceSharedFbDelete, fbId);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity || !identity->is_firmware_app())
+        return permission_denied;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    Address buffer = 0;
+    {
+        const std::lock_guard lock(state->mutex);
+        const auto process = find_process_state_locked(*state, caller->cpu->mem, fbId);
+        if (!process || !process->owner || process->pid != identity->pid || process->port_slot < 0 || process->port_slot >= static_cast<int>(state->ports.size()))
+            return not_registered;
+        auto &port = state->ports[process->port_slot];
+        for (auto &child : port.processes) {
+            if (child)
+                child->registered = false;
+            child.reset();
+        }
+        buffer = process->buffer;
+        erase_process_state_locked(*state, process);
+        port = SharedFbPort{};
+        if (state->current_port_slot == process->port_slot)
+            state->current_port_slot = -1;
+    }
+    if (buffer)
+        free(caller->cpu->mem, buffer);
+    return 0;
+}
+
+EXPORT(int, sceSharedFbUpdateProcessBegin, SceUID fbId, Ptr<const void> info, Ptr<SceUInt32> processCount) {
+    TRACY_FUNC(sceSharedFbUpdateProcessBegin, fbId, info, processCount);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    constexpr SceInt32 invalid_parameter = static_cast<SceInt32>(0x80200007U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity || !identity->is_firmware_app())
+        return permission_denied;
+    if (!info || !processCount)
+        return invalid_parameter;
+    std::array<std::uint8_t, 64> update{};
+    if (!read_guest_memory(caller->cpu->mem, info.address(), update.data(), update.size()))
+        return invalid_parameter;
+    SceUID active_pid = 0;
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        active_pid = emuenv.display.active_display_pid;
+    }
+    const auto primary_identity = emuenv.kernel.get_process_identity(emuenv.mem);
+    if (!primary_identity || primary_identity->pid == active_pid)
+        active_pid = -1;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    const std::lock_guard lock(state->mutex);
+    const auto owner = find_process_state_locked(*state, caller->cpu->mem, fbId);
+    if (!owner || !owner->owner || owner->pid != identity->pid || owner->port_slot < 0 || owner->port_slot >= static_cast<int>(state->ports.size()))
+        return not_registered;
+    auto &port = state->ports[owner->port_slot];
+    if (!port.owner_state)
+        return not_registered;
+    port.info.update = update;
+    SharedFbUpdateInfo update_info{};
+    std::memcpy(&update_info, update.data(), sizeof(update_info));
+    LOG_INFO_ONCE("SharedFb port {} received frame info: base={}, {}x{}, pitch={}, format={}",
+        port.index, log_hex(update_info.base.address()), update_info.width, update_info.height,
+        update_info.pitch, update_info.format);
+    port.requested_pids.fill(-1);
+    if (active_pid > 0)
+        port.requested_pids[0] = active_pid;
+    port.assigned_pids = port.requested_pids;
+    SceUInt32 count = 0;
+    for (const auto pid : port.assigned_pids) {
+        if (pid > 0 && find_process_slot(port, pid) >= 0)
+            ++count;
+    }
+    if (!write_guest_memory(caller->cpu->mem, processCount.address(), &count, sizeof(count)))
+        return invalid_parameter;
+    state->current_port_slot = owner->port_slot;
+    state->update_index = 0;
+    return 0;
 }
 
 EXPORT(int, sceSharedFbUpdateProcess) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, sceSharedFbUpdateProcessBegin) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(sceSharedFbUpdateProcess);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    constexpr SceInt32 invalid_state = static_cast<SceInt32>(0x80200006U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity || !identity->is_firmware_app())
+        return permission_denied;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    const std::lock_guard lock(state->mutex);
+    if (state->current_port_slot < 0 || state->current_port_slot >= static_cast<int>(state->ports.size()))
+        return invalid_state;
+    auto &port = state->ports[state->current_port_slot];
+    if (!port.owner_state || state->update_index >= port.assigned_pids.size())
+        return invalid_state;
+    const SceUID pid = port.assigned_pids[state->update_index++];
+    if (pid <= 0)
+        return not_registered;
+    const int process_slot = find_process_slot(port, pid);
+    if (process_slot < 0 || !port.processes[process_slot]->registered)
+        return not_registered;
+    return port.processes[process_slot]->vsync ? 1 : 0;
 }
 
 EXPORT(int, sceSharedFbUpdateProcessEnd) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(sceSharedFbUpdateProcessEnd);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity || !identity->is_firmware_app())
+        return permission_denied;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    const std::lock_guard lock(state->mutex);
+    state->current_port_slot = -1;
+    state->update_index = 0;
+    return 0;
+}
+
+EXPORT(int, sceSharedFbGetRenderingInfo, SceUID pid) {
+    TRACY_FUNC(sceSharedFbGetRenderingInfo, pid);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    constexpr SceInt32 not_registered = static_cast<SceInt32>(0x80200004U);
+    constexpr SceInt32 not_rendering = static_cast<SceInt32>(0x80200005U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto caller_identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!caller_identity || !caller_identity->is_firmware_app())
+        return permission_denied;
+    const auto *process_mem = find_process_mem_by_pid(emuenv, pid);
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    if (process_mem) {
+        const std::lock_guard lock(state->mutex);
+        const auto it = state->processes.find(process_mem);
+        if (it != state->processes.end()) {
+            for (const auto &process : it->second) {
+                if (process->registered && process->pid == pid)
+                    return process->vsync ? 0 : not_rendering;
+            }
+        }
+    }
+
+    if (!is_secondary_process_id(emuenv, pid))
+        return not_registered;
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        const auto frame = emuenv.display.process_frames.find(pid);
+        if (frame == emuenv.display.process_frames.end() || !frame->second.software_pixels)
+            return not_rendering;
+    }
+    LOG_WARN_ONCE("SharedFb process {} has a display frame but no secondary registration; using frame readiness fallback", pid);
+    return 0;
+}
+
+EXPORT(int, sceSharedFbGetShellRenderPort) {
+    TRACY_FUNC(sceSharedFbGetShellRenderPort);
+    constexpr SceInt32 permission_denied = static_cast<SceInt32>(0x80010058U);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto caller_identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!caller_identity || !caller_identity->is_firmware_app())
+        return permission_denied;
+    auto *state = emuenv.kernel.obj_store.get<SharedFbState>();
+    if (!state)
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_INITIALIZED);
+    const std::lock_guard lock(state->mutex);
+    return static_cast<int>(state->shell_render_port);
 }

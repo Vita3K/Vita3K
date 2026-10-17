@@ -128,7 +128,7 @@ jobjectArray new_empty_trophy_collection_array(JNIEnv *env) {
 
 void populate_trophy_collection_fields(JNIEnv *env, jobject obj, const TrophyCollectionFields &fields,
     const np::trophy::CollectionSnapshot &snapshot, jobjectArray trophies = nullptr) {
-    const int progress_percent = snapshot.total > 0 ? (snapshot.unlocked * 100 / snapshot.total) : 0;
+    const int progress_percent = static_cast<int>(snapshot.context.get_progress_percentage());
 
     jstring np_com_id = env->NewStringUTF(snapshot.np_com_id.c_str());
     jstring title = env->NewStringUTF(snapshot.title.c_str());

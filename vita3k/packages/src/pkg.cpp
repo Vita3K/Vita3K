@@ -20,11 +20,7 @@
  * @brief PlayStation Vita software package (`.pkg`) handling
  */
 
-#include <F00DKeyEncryptorFactory.h>
-#include <PsvPfsParserConfig.h>
-#include <Utils.h>
 #include <openssl/evp.h>
-#include <rif2zrif.h>
 
 #include <io/functions.h>
 
@@ -36,9 +32,18 @@
 #include <packages/pkg.h>
 #include <packages/sce_types.h>
 #include <packages/sfo.h>
+#include <pfsmgr/functions.h>
 
 #include <util/bytes.h>
 #include <util/log.h>
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <limits>
+#ifndef _WIN32
+#include <sys/types.h>
+#endif
 
 // Credits to mmozeiko https://github.com/mmozeiko/pkg2zip
 
@@ -50,40 +55,152 @@ static void ctr_init(uint8_t *counter, uint8_t *iv, uint64_t n) {
     }
 }
 
-static int execute(std::string &zrif, fs::path &title_src, fs::path &title_dst, F00DEncryptorTypes type, std::string &f00d_arg, PfsProgressCallback progress = nullptr) {
-    std::string title_src_str = title_src.string();
-    std::string title_dst_str = title_dst.string();
-    return execute(zrif, title_src_str, title_dst_str, type, f00d_arg, progress);
+static bool seek_pkg_offset(FILE *infile, uint64_t offset) {
+#ifdef _WIN32
+    if (offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+        return false;
+    return _fseeki64(infile, static_cast<int64_t>(offset), SEEK_SET) == 0;
+#else
+    if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()))
+        return false;
+    return fseeko(infile, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
 }
 
-bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path, const std::function<void(float)> &progress_callback) {
-    fs::path title_id_src = title_path;
-    fs::path title_id_dst = fs_utils::path_concat(title_path, "_dec");
-    std::ifstream binfile(drmlicpath, std::ios::in | std::ios::binary | std::ios::ate);
-    std::string zRIF = rif2zrif(binfile);
-    F00DEncryptorTypes f00d_enc_type = F00DEncryptorTypes::native;
-    std::string f00d_arg = std::string();
-
-    PfsProgressCallback pfs_progress = nullptr;
-    if (progress_callback) {
-        pfs_progress = [&progress_callback](std::uint64_t processed, std::uint64_t total, const std::string &) {
-            progress_callback(total ? static_cast<float>(processed) / static_cast<float>(total) : 1.f);
-        };
-    }
-
-    if ((execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg, pfs_progress) < 0) && (title_path.string().find("theme") == std::string::npos))
+static bool write_pkg_range(FILE *infile, const fs::path &destination, uint64_t offset, uint64_t size) {
+    if (!seek_pkg_offset(infile, offset)) {
+        LOG_ERROR("Cannot seek to PKG offset 0x{:X} for '{}'", offset, destination);
         return false;
-
-    if (!emuenv.app_info.app_category.contains("gp"))
-        copy_license(emuenv, drmlicpath);
-
-    fs::remove_all(title_id_src);
-    fs::rename(title_id_dst, title_id_src);
-
+    }
+    std::ofstream output(destination, std::ios::binary);
+    if (!output) {
+        LOG_ERROR("Cannot create PKG metadata file '{}'", destination);
+        return false;
+    }
+    std::array<char, 0x10000> buffer{};
+    while (size != 0) {
+        const auto count = static_cast<size_t>(std::min<uint64_t>(size, buffer.size()));
+        if (fread(buffer.data(), 1, count, infile) != count) {
+            LOG_ERROR("Cannot read PKG data for '{}'", destination);
+            return false;
+        }
+        output.write(buffer.data(), static_cast<std::streamsize>(count));
+        if (!output) {
+            LOG_ERROR("Cannot write PKG metadata file '{}'", destination);
+            return false;
+        }
+        size -= count;
+    }
     return true;
 }
 
-bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF, const std::function<void(float)> &progress_callback) {
+static bool write_pkg_metadata(FILE *infile, const fs::path &install_path, uint64_t pkg_size,
+    uint64_t data_offset, uint64_t data_size, uint32_t items_size) {
+    if (data_offset > pkg_size || items_size > pkg_size - data_offset || data_size > pkg_size - data_offset) {
+        LOG_ERROR("Invalid PKG metadata ranges for '{}'", install_path);
+        return false;
+    }
+    const auto package_path = install_path / "sce_sys" / "package";
+    std::error_code error;
+    fs::create_directories(package_path, error);
+    if (error) {
+        LOG_ERROR("Cannot create PKG metadata directory '{}': {}", package_path, error.message());
+        return false;
+    }
+
+    const uint64_t head_size = data_offset + items_size;
+    const uint64_t tail_offset = data_offset + data_size;
+    if (tail_offset > pkg_size) {
+        LOG_ERROR("Invalid PKG tail offset for '{}'", install_path);
+        return false;
+    }
+    if (!write_pkg_range(infile, package_path / "head.bin", 0, head_size)
+        || !write_pkg_range(infile, package_path / "tail.bin", tail_offset, pkg_size - tail_offset))
+        return false;
+
+    std::ofstream stat_file(package_path / "stat.bin", std::ios::binary);
+    const std::array<uint8_t, 768> stat{};
+    if (!stat_file || !stat_file.write(reinterpret_cast<const char *>(stat.data()), stat.size())) {
+        LOG_ERROR("Cannot create PKG stat file in '{}'", package_path);
+        return false;
+    }
+    return true;
+}
+
+static bool read_pkg_content_type(FILE *infile, const PkgHeader &pkg_header, uint32_t &content_type) {
+    uint64_t info_offset = byte_swap(pkg_header.info_offset);
+    const auto info_count = byte_swap(pkg_header.info_count);
+    for (uint32_t i = 0; i < info_count; i++) {
+        uint32_t block[4]{};
+        if (!seek_pkg_offset(infile, info_offset) || fread(block, sizeof(block), 1, infile) != 1)
+            return false;
+        const auto block_type = byte_swap(block[0]);
+        const auto block_size = byte_swap(block[1]);
+        if (block_type == 2) {
+            content_type = byte_swap(block[2]);
+            return true;
+        }
+        info_offset += 2 * sizeof(uint32_t) + block_size;
+    }
+    return false;
+}
+
+bool install_nonpdrm_license(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path) {
+    SceNpDrmLicense license{};
+    std::ifstream input(drmlicpath, std::ios::binary);
+    if (!input.read(reinterpret_cast<char *>(&license), sizeof(license)) || input.peek() != std::char_traits<char>::eof()) {
+        LOG_ERROR("Cannot read valid license '{}'", drmlicpath);
+        return false;
+    }
+    input.close();
+    const auto end = std::find(std::begin(license.content_id), std::end(license.content_id), '\0');
+    const std::string content_id(std::begin(license.content_id), end);
+    const auto parent = title_path.parent_path();
+    const bool theme = parent.filename() == "theme";
+    const auto theme_directory_name = fs_utils::path_to_utf8(title_path.filename());
+    const bool valid_content_id = content_id.size() == 36 && content_id[6] == '-' && content_id[16] == '_' && content_id[19] == '-'
+        && std::all_of(content_id.begin(), content_id.end(), [](unsigned char ch) {
+               return (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+           });
+    const auto canonical_theme_directory = valid_content_id ? content_id.substr(7, 9) + "-" + content_id.substr(20) : std::string{};
+    const bool addcont = parent.parent_path().filename() == "addcont";
+    if (!valid_content_id
+        || (theme && theme_directory_name != canonical_theme_directory)
+        || (addcont && (parent.filename() != content_id.substr(7, 9) || title_path.filename() != content_id.substr(20)))
+        || (!theme && !addcont && title_path.filename() != content_id.substr(7, 9))) {
+        LOG_ERROR("License '{}' does not match installed content '{}'", drmlicpath, title_path);
+        return false;
+    }
+    const auto mode = theme ? pfsmgr::Mode::ThemeData : addcont ? pfsmgr::Mode::AcidDirectory
+                                                                : pfsmgr::Mode::GameData;
+    try {
+        const auto files_db = title_path / "sce_pfs" / "files.db";
+        const auto unicv_db = title_path / "sce_pfs" / "unicv.db";
+        const bool has_files = fs::exists(fs::symlink_status(files_db));
+        const bool has_unicv = fs::exists(fs::symlink_status(unicv_db));
+        if (has_files != has_unicv) {
+            LOG_ERROR("Cannot authenticate installed PFS '{}': incomplete PFS databases", title_path);
+            return false;
+        }
+        if (has_files) {
+            pfsmgr::AesKey key{};
+            std::copy(std::begin(license.key), std::end(license.key), key.begin());
+            pfsmgr::Layer layer(title_path, key, pfsmgr::make_key_material(), mode);
+        }
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot authenticate installed PFS '{}': {}", title_path, error.what());
+        return false;
+    }
+    const auto license_root = emuenv.vita_fs_path / "ux0/license";
+    const auto license_directory = theme
+        ? license_root / "theme" / canonical_theme_directory
+        : addcont ? license_root / "addcont" / content_id.substr(7, 9) / content_id.substr(20)
+                  : license_root / "app" / content_id.substr(7, 9);
+    return copy_license(emuenv, drmlicpath, license_directory);
+}
+
+bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF,
+    const std::function<void(float)> &progress_callback, bool create_appmeta_on_install) {
     FILE *infile = FOPEN(pkg_path.c_str(), "rb");
     if (!infile) {
         LOG_CRITICAL("Failed to load pkg file in path: {}", fs_utils::path_to_utf8(pkg_path));
@@ -100,7 +217,8 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     fseek(infile, sizeof(PkgHeader), SEEK_SET);
     fread(reinterpret_cast<char *>(&ext_header), sizeof(PkgExtHeader), 1, infile);
 
-    progress_callback(0);
+    if (progress_callback)
+        progress_callback(0);
 
     if (byte_swap(pkg_header.magic) != 0x7F504b47 && byte_swap(ext_header.magic) != 0x7F657874) {
         LOG_ERROR("Not a valid pkg file!");
@@ -122,6 +240,7 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     uint32_t sfo_offset = 0;
     uint32_t sfo_size = 0;
     uint32_t items_offset = 0;
+    uint32_t items_size = 0;
 
     for (uint32_t i = 0; i < byte_swap(pkg_header.info_count); i++) {
         uint32_t block[4];
@@ -137,6 +256,7 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
             break;
         case 13:
             items_offset = byte_swap(block[2]);
+            items_size = byte_swap(block[3]);
             break;
         case 14:
             sfo_offset = byte_swap(block[2]);
@@ -220,41 +340,75 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     }
 
     const bool is_theme = type == PkgType::PKG_TYPE_VITA_THEME;
-    const std::string &dest_id = is_theme ? emuenv.app_info.app_content_id : emuenv.app_info.app_title_id;
-    if (dest_id.empty() || (type == PkgType::PKG_TYPE_VITA_DLC && emuenv.app_info.app_content_id.size() <= 20)) {
+    const std::string &content_id = emuenv.app_info.app_content_id;
+    const bool valid_addcont_content_id = content_id.size() == 36 && content_id[6] == '-' && content_id[16] == '_' && content_id[19] == '-'
+        && std::all_of(content_id.begin(), content_id.end(), [](unsigned char ch) {
+               return (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+           });
+    const auto content_title_id = valid_addcont_content_id ? content_id.substr(7, 9) : emuenv.app_info.app_title_id;
+    const auto content_suffix = valid_addcont_content_id ? content_id.substr(20) : std::string{};
+    if ((is_theme ? content_id.empty() : emuenv.app_info.app_title_id.empty())
+        || ((type == PkgType::PKG_TYPE_VITA_DLC || is_theme) && !valid_addcont_content_id)) {
         LOG_ERROR("The param.sfo in {} has no usable title or content ID, not installing it", fs_utils::path_to_utf8(pkg_path));
         evp_cleanup();
         fclose(infile);
         return false;
     }
 
-    if (type == PkgType::PKG_TYPE_VITA_DLC) {
-        emuenv.app_info.app_content_id.erase(0, 20);
-    }
-
-    if (type == PkgType::PKG_TYPE_VITA_APP && strcmp(emuenv.app_info.app_category.c_str(), "gp") == 0) {
+    if (type == PkgType::PKG_TYPE_VITA_APP && emuenv.app_info.app_category.starts_with("gp")) {
         type = PkgType::PKG_TYPE_VITA_PATCH;
     }
 
-    auto path{ emuenv.vita_fs_path / "ux0" };
+    std::array<uint8_t, 512> license_bytes{};
+    if (p_zRIF.empty()) {
+        LOG_ERROR("A license is required to install PKG '{}'", pkg_path);
+        evp_cleanup();
+        fclose(infile);
+        return false;
+    }
+    if (!decode_zrif(p_zRIF, license_bytes)) {
+        LOG_ERROR("Invalid zRIF provided for PKG '{}'", pkg_path);
+        evp_cleanup();
+        fclose(infile);
+        return false;
+    }
+    if (type != PkgType::PKG_TYPE_VITA_PATCH) {
+        const auto license_id_start = license_bytes.begin() + 0x10;
+        const auto license_id_end = std::find(license_id_start, license_bytes.begin() + 0x40, '\0');
+        const std::string license_content_id(license_id_start, license_id_end);
+        if (license_content_id != content_id) {
+            LOG_ERROR("License content ID '{}' does not match PKG content ID '{}'", license_content_id, content_id);
+            evp_cleanup();
+            fclose(infile);
+            return false;
+        }
+    }
 
+    const auto ux0 = emuenv.vita_fs_path / "ux0";
+    const auto license_root = ux0 / "license";
+    fs::path path;
+    fs::path license_directory;
     switch (type) {
     case PkgType::PKG_TYPE_VITA_APP:
-        path /= fs::path("app") / emuenv.app_info.app_title_id;
+        path = ux0 / "app" / emuenv.app_info.app_title_id;
+        license_directory = license_root / "app" / emuenv.app_info.app_title_id;
         if (fs::exists(path))
             fs::remove_all(path);
         emuenv.app_info.app_title += " (App)";
         break;
     case PkgType::PKG_TYPE_VITA_DLC:
-        path /= fs::path("addcont") / emuenv.app_info.app_title_id / emuenv.app_info.app_content_id;
+        path = ux0 / "addcont" / content_title_id / content_suffix;
+        license_directory = license_root / "addcont" / content_title_id / content_suffix;
         emuenv.app_info.app_title += " (DLC)";
         break;
     case PkgType::PKG_TYPE_VITA_PATCH:
-        path /= fs::path("patch") / emuenv.app_info.app_title_id;
+        path = ux0 / "patch" / emuenv.app_info.app_title_id;
+        license_directory = license_root / "app" / emuenv.app_info.app_title_id;
         emuenv.app_info.app_title += " (Update)";
         break;
     case PkgType::PKG_TYPE_VITA_THEME:
-        path /= fs::path("theme") / emuenv.app_info.app_content_id;
+        path = ux0 / "theme" / (content_title_id + "-" + content_suffix);
+        license_directory = license_root / "theme" / (content_title_id + "-" + content_suffix);
         emuenv.app_info.app_category = "theme";
         emuenv.app_info.app_title += " (Theme)";
         break;
@@ -270,7 +424,8 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     };
 
     std::vector<uint8_t> buffer(0x10000);
-    for (uint32_t i = 0; i < byte_swap(pkg_header.file_count); i++) {
+    const auto file_count = byte_swap(pkg_header.file_count);
+    for (uint32_t i = 0; i < file_count; i++) {
         PkgEntry entry;
         uint64_t file_offset = items_offset + i * 32;
         fseek(infile, byte_swap(pkg_header.data_offset) + file_offset, SEEK_SET);
@@ -283,8 +438,6 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
             evp_cleanup();
             return false;
         }
-        const auto file_count = static_cast<float>(byte_swap(pkg_header.file_count));
-        progress_callback(i / file_count * 100.f * 0.6f);
         std::vector<unsigned char> name(byte_swap(entry.name_size));
         fseek(infile, byte_swap(pkg_header.data_offset) + byte_swap(entry.name_offset), SEEK_SET);
         fread(name.data(), byte_swap(entry.name_size), 1, infile);
@@ -297,7 +450,15 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
         if ((byte_swap(entry.type) & 0xFF) == 4 || (byte_swap(entry.type) & 0xFF) == 18) { // Directory
             fs::create_directories(path / string_name);
         } else { // File
-            std::ofstream outfile(path / string_name, std::ios::binary);
+            const bool is_digs_file = string_name == "sce_sys/package/digs.bin";
+            const auto output_name = is_digs_file ? "sce_sys/package/body.bin" : string_name;
+            std::ofstream outfile(path / output_name, std::ios::binary);
+            if (!outfile) {
+                LOG_ERROR("Cannot create package file '{}'", path / output_name);
+                fclose(infile);
+                evp_cleanup();
+                return false;
+            }
 
             auto offset = byte_swap(entry.data_offset);
             auto data_size = byte_swap(entry.data_size);
@@ -310,71 +471,71 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
             fseek(infile, byte_swap(pkg_header.data_offset) + offset, SEEK_SET);
             while (data_size != 0) {
                 size_t size = data_size < buffer.size() ? data_size : buffer.size();
-                fread(buffer.data(), size, 1, infile);
+                if (fread(buffer.data(), size, 1, infile) != 1) {
+                    LOG_ERROR("Cannot read package data for '{}'", path / output_name);
+                    fclose(infile);
+                    evp_cleanup();
+                    return false;
+                }
 
-                EVP_DecryptUpdate(cipher_ctx, buffer.data(), &dec_len, buffer.data(), size);
+                if (!is_digs_file)
+                    EVP_DecryptUpdate(cipher_ctx, buffer.data(), &dec_len, buffer.data(), size);
+                else
+                    dec_len = static_cast<int>(size);
 
                 outfile.write(reinterpret_cast<char *>(buffer.data()), dec_len);
+                if (!outfile) {
+                    LOG_ERROR("Cannot write package data for '{}'", path / output_name);
+                    fclose(infile);
+                    evp_cleanup();
+                    return false;
+                }
                 data_size -= size;
             }
 
-            EVP_DecryptFinal_ex(cipher_ctx, buffer.data(), &dec_len);
-            outfile.write(reinterpret_cast<char *>(buffer.data()), dec_len);
+            if (!is_digs_file) {
+                EVP_DecryptFinal_ex(cipher_ctx, buffer.data(), &dec_len);
+                outfile.write(reinterpret_cast<char *>(buffer.data()), dec_len);
+            }
             outfile.close();
+            if (!outfile) {
+                LOG_ERROR("Cannot finish package file '{}'", path / output_name);
+                fclose(infile);
+                evp_cleanup();
+                return false;
+            }
         }
+        if (progress_callback)
+            progress_callback(static_cast<float>(i + 1) / file_count * 99.f);
+    }
+
+    if (!write_pkg_metadata(infile, path, pkg_size,
+            byte_swap(pkg_header.data_offset), byte_swap(pkg_header.data_size), items_size)) {
+        fclose(infile);
+        evp_cleanup();
+        return false;
     }
     fclose(infile);
 
     evp_cleanup();
-    fs::path title_id_src = path;
-    fs::path title_id_dst = fs_utils::path_concat(path, "_dec");
-    std::string zRIF = p_zRIF;
-    F00DEncryptorTypes f00d_enc_type = F00DEncryptorTypes::native;
-    std::string f00d_arg = std::string();
 
-    progress_callback(80);
-    switch (type) {
-    case PkgType::PKG_TYPE_VITA_APP:
-    case PkgType::PKG_TYPE_VITA_PATCH:
-
-        if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg) < 0) {
-            fs::remove_all(fs::path(title_id_src));
-            fs::remove_all(fs::path(title_id_dst));
-            return false;
-        }
-        fs::remove_all(title_id_src);
-        fs::rename(title_id_dst, title_id_src);
-
-        break;
-    case PkgType::PKG_TYPE_VITA_DLC:
-
-        if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg) < 0) {
-            fs::remove_all(fs::path(title_id_src));
-            fs::remove_all(fs::path(title_id_dst));
-            return false;
-        } else {
-            fs::remove_all(title_id_src);
-            fs::rename(title_id_dst, title_id_src);
-            return true;
-        }
-        break;
-
-    case PkgType::PKG_TYPE_VITA_THEME:
-
-        // Theme don't have keystone file, need skip error
-        execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg);
-        fs::remove_all(title_id_src);
-        fs::rename(title_id_dst, title_id_src);
-        return true;
-        break;
-    }
-
-    if (!copy_path(title_id_src, emuenv.vita_fs_path, emuenv.app_info.app_title_id, emuenv.app_info.app_category))
+    const auto work_bin = type == PkgType::PKG_TYPE_VITA_PATCH
+        ? fs::path{}
+        : path / "sce_sys" / "package" / "work.bin";
+    if (!create_license(emuenv, license_bytes, license_directory, work_bin))
         return false;
 
-    create_license(emuenv, zRIF);
+    if (create_appmeta_on_install && (type == PkgType::PKG_TYPE_VITA_APP || type == PkgType::PKG_TYPE_VITA_PATCH)) {
+        if (!create_appmeta(emuenv.io, emuenv.vita_fs_path, emuenv.app_info.app_title_id,
+                type == PkgType::PKG_TYPE_VITA_PATCH ? AppmetaInstallType::Patch : AppmetaInstallType::Application,
+                AppmetaFormat::Protected)) {
+            LOG_ERROR("Package extracted, but Appmeta for {} could not be completed; see preceding log messages", emuenv.app_info.app_title_id);
+            return false;
+        }
+    }
 
-    progress_callback(100);
+    if (progress_callback)
+        progress_callback(100);
     return true;
 }
 
@@ -384,23 +545,86 @@ std::string find_pkg_zrif(const fs::path &pkg_path, const fs::path &vita_fs_path
         return {};
 
     PkgHeader pkg_header{};
-    fread(&pkg_header, sizeof(PkgHeader), 1, infile);
+    if (fread(&pkg_header, sizeof(PkgHeader), 1, infile) != 1) {
+        LOG_ERROR("Cannot read PKG header from '{}'", pkg_path);
+        fclose(infile);
+        return {};
+    }
+    uint32_t content_type = 0;
+    if (!read_pkg_content_type(infile, pkg_header, content_type)) {
+        LOG_ERROR("Cannot read PKG content type from '{}'", pkg_path);
+        fclose(infile);
+        return {};
+    }
     fclose(infile);
 
     const std::string content_id(pkg_header.content_id);
-    if (content_id.size() < 16)
+    if (content_id.size() != 36 || content_id[6] != '-' || content_id[16] != '_' || content_id[19] != '-')
         return {};
 
     const std::string title_id = content_id.substr(7, 9);
-    const auto rif_path = vita_fs_path / "ux0/license" / title_id / (content_id + ".rif");
-
-    if (!fs::exists(rif_path))
+    const auto license_root = vita_fs_path / "ux0" / "license";
+    fs::path license_directory;
+    switch (content_type) {
+    case 0x15:
+        license_directory = license_root / "app" / title_id;
+        break;
+    case 0x16:
+        license_directory = license_root / "addcont" / title_id / content_id.substr(20);
+        break;
+    case 0x1F:
+        license_directory = license_root / "theme" / (title_id + "-" + content_id.substr(20));
+        break;
+    default:
+        LOG_ERROR("Unsupported content type {} in PKG '{}'", content_type, pkg_path);
+        return {};
+    }
+    std::error_code error;
+    fs::directory_iterator entry(license_directory, error), end;
+    if (error == std::errc::no_such_file_or_directory)
+        return {};
+    if (error) {
+        LOG_ERROR("Cannot enumerate PKG license directory '{}': {}", license_directory, error.message());
+        return {};
+    }
+    fs::path license_path;
+    while (entry != end) {
+        const auto candidate = entry->path();
+        const auto status = entry->symlink_status(error);
+        if (error) {
+            LOG_ERROR("Cannot inspect PKG license file '{}': {}", candidate, error.message());
+            return {};
+        }
+        if (fs::is_regular_file(status) && candidate.extension() == ".rif") {
+            license_path = candidate;
+            break;
+        }
+        entry.increment(error);
+        if (error) {
+            LOG_ERROR("Cannot scan PKG license directory '{}': {}", license_directory, error.message());
+            return {};
+        }
+    }
+    if (license_path.empty())
         return {};
 
-    LOG_INFO("Found license file: {}", rif_path);
-    std::ifstream binfile(rif_path, std::ios::in | std::ios::binary | std::ios::ate);
+    SceNpDrmLicense license{};
+    if (!open_license(license_path, license))
+        return {};
+    const auto license_content_end = std::find(std::begin(license.content_id), std::end(license.content_id), '\0');
+    const std::string license_content_id(std::begin(license.content_id), license_content_end);
+    const bool license_matches = content_type == 0x15
+        ? license_content_id.size() == 36 && license_content_id[6] == '-' && license_content_id[16] == '_'
+            && license_content_id[19] == '-' && license_content_id.substr(7, 9) == title_id
+        : license_content_id == content_id;
+    if (!license_matches) {
+        LOG_WARN("License '{}' does not match PKG content ID '{}'", license_path, content_id);
+        return {};
+    }
+
+    LOG_INFO("Found license file: {}", license_path);
+    std::ifstream binfile(license_path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!binfile)
         return {};
-
     return rif2zrif(binfile);
 }

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -36,6 +37,8 @@ using TRPWriteFunc = std::function<bool(void *dest, uint32_t amount)>;
 
 struct TRPFile {
     std::vector<TRPEntry> entries;
+    std::array<uint8_t, 20> archive_sha1{};
+    uint32_t header_flags{};
 
     TRPSeekFunc seek_func;
     TRPReadFunc read_func;

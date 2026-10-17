@@ -23,6 +23,9 @@
 #include <util/types.h>
 
 #include <array>
+#include <cstdint>
+#include <optional>
+#include <vector>
 
 struct IOState;
 
@@ -32,7 +35,7 @@ using ContextHandle = int32_t;
 
 static constexpr ContextHandle INVALID_CONTEXT_HANDLE = -1;
 static constexpr uint32_t MAX_TROPHIES = 128;
-static constexpr uint32_t MAX_GROUPS = 16;
+static constexpr uint32_t MAX_GROUPS = 32;
 
 // Each bit indicates a trophy unlocked. An uint32_t has total of 32 bits, so divide
 // 128 with 32, or 128 >> 5
@@ -46,23 +49,60 @@ enum class SceNpTrophyGrade : SceInt32 {
     SCE_NP_TROPHY_GRADE_BRONZE = 4
 };
 
+constexpr uint32_t trophy_grade_points(SceNpTrophyGrade grade) {
+    switch (grade) {
+    case SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD: return 90;
+    case SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER: return 30;
+    case SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE: return 15;
+    default: return 0;
+    }
+}
+
+constexpr uint32_t trophy_progress_percentage(uint64_t earned_points, uint64_t total_points) {
+    return total_points == 0 ? 0 : static_cast<uint32_t>((100 * earned_points) / total_points);
+}
+
 struct Context {
     bool valid{ true };
     TRPFile trophy_file;
     CommunicationID comm_id;
-    ContextHandle id;
+    ContextHandle id{};
 
-    SceUID trophy_file_stream;
+    SceUID trophy_file_stream{};
 
-    TrophyFlagArray trophy_progress;
-    TrophyFlagArray trophy_availability; ///< bit 1 set - hidden
-    uint32_t group_count;
-    uint32_t trophy_count;
+    TrophyFlagArray trophy_progress{};
+    TrophyFlagArray trophy_availability{}; ///< bit 1 set - hidden
+    uint32_t group_count{};
+    uint32_t trophy_count{};
+    uint32_t group_mask{};
+    uint32_t conf_version{};
+    uint32_t conf_meta_version{};
+    uint64_t trophy_set_version{};
+    uint32_t title_flags{ 0x211 };
+    uint64_t account_id{};
+    uint64_t title_metadata_revision{};
+    uint64_t progress_revision{};
+    uint64_t installed_secure_tick{};
+    uint64_t installed_local_tick{};
+    uint64_t modified_secure_tick{};
+    uint64_t modified_local_tick{};
+    uint64_t title_journal_sequence{};
+    uint64_t transaction_journal_sequence{};
 
-    std::array<uint32_t, MAX_GROUPS> trophy_count_by_group;
+    std::array<uint32_t, MAX_GROUPS> trophy_count_by_group{};
+    std::array<int32_t, MAX_TROPHIES> trophy_group_ids{};
+    std::array<int32_t, MAX_TROPHIES> platinum_trophy_links{};
 
-    std::array<uint64_t, MAX_TROPHIES> unlock_timestamps;
-    std::array<SceNpTrophyGrade, MAX_TROPHIES> trophy_kinds;
+    std::array<uint64_t, MAX_TROPHIES> unlocked_local_timestamps{};
+    std::array<uint64_t, MAX_TROPHIES> unlocked_secure_timestamps{};
+    std::array<uint32_t, MAX_TROPHIES> unlocked_flags{};
+    uint32_t registration_flags{ 0x8000 };
+    std::array<uint32_t, MAX_TROPHIES> transaction_slot_flags{};
+    uint32_t registration_slot_flags{ 2 };
+    std::array<SceNpTrophyGrade, MAX_TROPHIES> trophy_kinds{};
+    std::array<uint8_t, 20> trophy_archive_sha1{};
+    std::array<uint8_t, 160> server_tag{};
+    std::array<std::array<uint8_t, 16>, 16> trophy_title_ids{};
 
     int32_t platinum_trophy_id{ SCE_NP_TROPHY_INVALID_TROPHY_ID };
 
@@ -71,26 +111,32 @@ struct Context {
 
     uint32_t lang{ 1 };
 
-    IOState *io;
+    IOState *io{};
     fs::path vita_fs_path;
 
-    void save_trophy_progress_file();
-    bool load_trophy_progress_file(const SceUID &progress_input_file);
+    bool save_trophy_progress_file();
+    bool save_trophy_user_index_file();
+    bool remove_trophy_user_index_entry();
+    bool load_trophy_progress_file(const std::vector<uint8_t> &progress_file);
+    bool load_legacy_trophy_progress_file(const std::vector<uint8_t> &progress_file,
+        bool preserve_static_metadata = false);
 
     int copy_file_data_from_trophy_file(const char *filename, void *buffer, SceSize *size);
     int install_trophy_conf(IOState *io, const fs::path &vita_fs_path, const std::string &np_com_id);
     bool init_info_from_trp();
-    bool unlock_trophy(int32_t id, np::NpTrophyError *err, const bool force_unlock = false);
+    bool unlock_trophy(int32_t id, np::NpTrophyError *err, uint64_t unlocked_secure_tick,
+        uint64_t unlocked_local_tick, const bool force_unlock = false);
 
     bool is_trophy_hidden(const uint32_t &trophy_index);
-    bool is_trophy_unlocked(const uint32_t &trophy_index);
+    bool is_trophy_unlocked(const uint32_t &trophy_index) const;
     int total_trophy_unlocked();
+    uint32_t get_progress_percentage(std::optional<int32_t> group_id = std::nullopt) const;
     bool get_trophy_details(const int32_t id, std::string &name, std::string &detail);
     bool get_trophy_set(std::string &name, std::string &detail);
 
     explicit Context(const CommunicationID &comm_id, IOState *io, const SceUID trophy_stream,
         const std::string &output_progress_path);
-    explicit Context() = default;
+    explicit Context();
 };
 
 } // namespace np::trophy

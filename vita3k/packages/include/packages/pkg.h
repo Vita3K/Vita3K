@@ -81,6 +81,7 @@ struct PkgEntry {
     uint32_t padding;
 };
 
-bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF, const std::function<void(float)> &progress_callback = nullptr);
+bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF,
+    const std::function<void(float)> &progress_callback = nullptr, bool create_appmeta = true);
 std::string find_pkg_zrif(const fs::path &pkg_path, const fs::path &vita_fs_path);
-bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path, const std::function<void(float)> &progress_callback = nullptr);
+bool install_nonpdrm_license(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path);

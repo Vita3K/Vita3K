@@ -139,6 +139,7 @@ void MotionState::reset_runtime() {
     last_accel_timestamp = 0;
     last_updated_gyro_timestamp = 0;
     last_updated_accel_timestamp = 0;
+    process_owner = -1;
 }
 
 SceFVector3 get_acceleration(const MotionState &state) {

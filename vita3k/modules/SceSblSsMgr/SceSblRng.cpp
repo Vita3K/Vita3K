@@ -26,11 +26,9 @@ TRACY_MODULE_NAME(SceSblRng);
 
 #define SCE_RNG_ERROR_INVALID_ARGUMENT 0x810C0000
 
-EXPORT(int, _sceKernelGetRandomNumber, uint64_t *output, unsigned int size) {
-    TRACY_FUNC(_sceKernelGetRandomNumber, output, size);
-    if (size > 64) {
+static int get_random_number(uint64_t *output, unsigned int size, const char *export_name) {
+    if (size > 64)
         return RET_ERROR(SCE_RNG_ERROR_INVALID_ARGUMENT);
-    }
 
     thread_local std::random_device dev;
     thread_local std::mt19937_64 mt(dev());
@@ -49,4 +47,14 @@ EXPORT(int, _sceKernelGetRandomNumber, uint64_t *output, unsigned int size) {
     char *ptr = reinterpret_cast<char *>(&value);
     std::copy_n(ptr, remain, reinterpret_cast<char *>(&output[repeat]));
     return SCE_KERNEL_OK;
+}
+
+EXPORT(int, _sceKernelGetRandomNumber, uint64_t *output, unsigned int size) {
+    TRACY_FUNC(_sceKernelGetRandomNumber, output, size);
+    return get_random_number(output, size, export_name);
+}
+
+EXPORT(int, sceSblRngPseudoRandomNumber, uint64_t *output, unsigned int size) {
+    TRACY_FUNC(sceSblRngPseudoRandomNumber, output, size);
+    return get_random_number(output, size, export_name);
 }

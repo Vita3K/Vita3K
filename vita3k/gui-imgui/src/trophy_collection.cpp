@@ -26,10 +26,22 @@
 #include <config/state.h>
 #include <dialog/state.h>
 #include <io/device.h>
-#include <io/functions.h>
+#include <io/state.h>
+#include <np/trophy/collection.h>
+#include <rtc/rtc.h>
+#include <v3kn/account.h>
+#include <v3kn/storage.h>
 
 #include <pugixml.hpp>
 #include <stb_image.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <limits>
+#include <mutex>
+#include <set>
 
 namespace gui {
 using namespace np::trophy;
@@ -45,6 +57,7 @@ struct NPComId {
     std::map<std::string, uint32_t> progress;
     std::map<std::string, std::map<std::string, std::string>> unlocked_type_count;
 
+    TrophyProgressInfo trophy_progress_info;
     Context context;
 };
 
@@ -57,70 +70,79 @@ struct NPComIdSort {
 
 static std::map<std::string, NPComId> np_com_id_info;
 static std::vector<NPComIdSort> np_com_id_list;
+static std::atomic<float> sync_progress{ 0.f };
+static std::atomic<bool> sync_cancel{ false };
+static std::vector<std::string> sync_downloaded;
+static std::mutex sync_error_mutex;
+static std::string sync_error;
+static bool sync_refresh_pending = false;
+static std::chrono::steady_clock::time_point sync_start_time;
 
-static constexpr uint32_t TROPHY_USR_MAGIC = 0x12D5819A;
-static bool load_trophy_progress(IOState &io, const SceUID &progress_input_file, const std::string &np_com_id) {
-    auto read_trophy_progress_file = [&](void *data, uint32_t amount) -> int {
-        return read_file(data, io, progress_input_file, amount, "load_trophy_progress_file");
-    };
+enum class TrophyDialogState {
+    NONE,
+    SYNC_TROPHY,
+    DELETE_ALL,
+};
+static TrophyDialogState trophy_dialog_state = TrophyDialogState::NONE;
 
-    // Check magic
-    uint32_t magic;
-    if (read_trophy_progress_file(&magic, 4) != 4 || magic != TROPHY_USR_MAGIC) {
-        LOG_ERROR("Failed to read stuff magic");
-        return false;
+static bool valid_trophy_comm_id(const std::string &id) {
+    return id.size() == 12 && id[9] == '_'
+        && std::all_of(id.begin(), id.begin() + 9, [](unsigned char character) { return std::isalnum(character); })
+        && std::isdigit(static_cast<unsigned char>(id[10]))
+        && std::isdigit(static_cast<unsigned char>(id[11]));
+}
+
+static TrophySync make_trophy_sync(const TrophyProgressInfo &progress) {
+    TrophySync result{};
+    result.last_updated = progress.last_updated;
+    if (const auto it = progress.progress.find("global"); it != progress.progress.end())
+        result.progress = it->second;
+    if (const auto it = progress.unlocked_ids.find("global"); it != progress.unlocked_ids.end())
+        result.unlocked_ids = it->second;
+    if (const auto it = progress.unlocked_type_count.find("global"); it != progress.unlocked_type_count.end()) {
+        const auto &counts = it->second;
+        const auto count = [&counts](SceNpTrophyGrade grade) {
+            const auto found = counts.find(grade);
+            return found == counts.end() ? 0u : found->second;
+        };
+        result.platinum = count(SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM);
+        result.gold = count(SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD);
+        result.silver = count(SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER);
+        result.bronze = count(SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE);
     }
+    return result;
+}
 
-    // Read trophy progress
-    std::fill_n(np_com_id_info[np_com_id].context.trophy_progress, (MAX_TROPHIES >> 5), 0);
-    if (read_trophy_progress_file(np_com_id_info[np_com_id].context.trophy_progress, sizeof(np_com_id_info[np_com_id].context.trophy_progress)) != sizeof(np_com_id_info[np_com_id].context.trophy_progress)) {
-        LOG_ERROR("Failed to read trophy progress");
-        return false;
+static void start_collection_trophy_sync(EmuEnvState &emuenv) {
+    {
+        std::lock_guard lock(sync_error_mutex);
+        sync_error.clear();
     }
+    sync_progress = 0.f;
+    sync_cancel = false;
+    sync_downloaded.clear();
+    sync_refresh_pending = false;
+    trophy_dialog_state = TrophyDialogState::SYNC_TROPHY;
+    sync_start_time = std::chrono::steady_clock::now();
+    std::map<std::string, TrophySync> trophy_progress;
+    for (const auto &[id, info] : np_com_id_info)
+        trophy_progress.emplace(id, make_trophy_sync(info.trophy_progress_info));
+    v3kn::start_trophy_sync(emuenv, std::move(trophy_progress), sync_progress, sync_cancel, sync_downloaded,
+        [](const v3kn::Error &error) {
+            std::lock_guard lock(sync_error_mutex);
+            sync_error = error.message.empty() && error.response
+                ? error.response->body
+                : error.message;
+            if (sync_error.empty())
+                sync_error = "Trophy synchronization failed.";
+        });
+}
 
-    // Read trophy availability
-    if (read_trophy_progress_file(np_com_id_info[np_com_id].context.trophy_availability, sizeof(np_com_id_info[np_com_id].context.trophy_availability)) != sizeof(np_com_id_info[np_com_id].context.trophy_availability)) {
-        LOG_ERROR("Failed to read trophy availability");
-        return false;
-    }
-
-    // Read group count
-    if (read_trophy_progress_file(&np_com_id_info[np_com_id].context.group_count, 4) != 4) {
-        LOG_ERROR("Failed to read count group id");
-        return false;
-    }
-
-    // Read trophy count
-    if (read_trophy_progress_file(&np_com_id_info[np_com_id].context.trophy_count, 4) != 4) {
-        LOG_ERROR("Failed to read trophy count");
-        return false;
-    }
-
-    // Read platinum trophy ID
-    if (read_trophy_progress_file(&np_com_id_info[np_com_id].context.platinum_trophy_id, 4) != 4) {
-        LOG_ERROR("Failed to read platinum trophy ID");
-        return false;
-    }
-
-    // Read trophy count by group
-    if (read_trophy_progress_file(np_com_id_info[np_com_id].context.trophy_count_by_group.data(), (uint32_t)np_com_id_info[np_com_id].context.trophy_count_by_group.size() * 4) != (int)np_com_id_info[np_com_id].context.trophy_count_by_group.size() * 4) {
-        LOG_ERROR("Failed to read trophy count by group");
-        return false;
-    }
-
-    // Read trophy timestamps
-    if (read_trophy_progress_file(np_com_id_info[np_com_id].context.unlock_timestamps.data(), (uint32_t)np_com_id_info[np_com_id].context.unlock_timestamps.size() * 8) != (int)np_com_id_info[np_com_id].context.unlock_timestamps.size() * 8) {
-        LOG_ERROR("Failed to read unlock_timestamp");
-        return false;
-    }
-
-    // Read trophy type
-    if (read_trophy_progress_file(np_com_id_info[np_com_id].context.trophy_kinds.data(), (uint32_t)np_com_id_info[np_com_id].context.trophy_kinds.size() * 4) != (int)np_com_id_info[np_com_id].context.trophy_kinds.size() * 4) {
-        LOG_ERROR("Failed to read trophy type");
-        return false;
-    }
-
-    return true;
+static VitaIoDevice trophy_conf_asset_device(const EmuEnvState &emuenv,
+    const std::string &np_com_id, const std::string &asset_name) {
+    const auto ur0_asset_path = emuenv.vita_fs_path / "ur0/user" / emuenv.io.user_id
+        / "trophy/conf" / np_com_id / asset_name;
+    return fs::is_regular_file(ur0_asset_path) ? VitaIoDevice::ur0 : VitaIoDevice::ux0;
 }
 
 enum class NpComIdSortType {
@@ -132,136 +154,158 @@ static NpComIdSortType np_com_id_sort;
 static bool show_hidden_trophy = false;
 
 void init_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
-    const auto TROPHY_PATH{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy" };
-    const auto TROPHY_CONF_PATH = TROPHY_PATH / "conf";
+    const auto ur0_trophy_path = emuenv.vita_fs_path / "ur0/user" / emuenv.io.user_id / "trophy";
+    const auto ux0_trophy_path = emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy";
+    const std::vector<fs::path> data_roots{ ur0_trophy_path / "data", ux0_trophy_path / "data" };
+    std::vector<fs::path> conf_roots;
+    for (const auto &root : { ur0_trophy_path / "conf", ux0_trophy_path / "conf" }) {
+        if (fs::is_directory(root) && !fs::is_empty(root))
+            conf_roots.push_back(root);
+    }
 
     gui.trophy_np_com_id_list_icons.clear();
     np_com_id_info.clear();
     np_com_id_list.clear();
 
-    if (fs::exists(TROPHY_CONF_PATH) && !fs::is_empty(TROPHY_CONF_PATH)) {
-        for (const auto &trophy : fs::directory_iterator(TROPHY_CONF_PATH)) {
-            if (!trophy.path().empty() && fs::is_directory(trophy.path())) {
-                const std::string np_com_id = trophy.path().stem().generic_string();
+    std::set<std::string> loaded_progress_ids;
+    for (const auto &data_root : data_roots) {
+        if (!fs::is_directory(data_root))
+            continue;
 
-                const auto trophy_conf_np_com_id_path{ TROPHY_CONF_PATH / np_com_id };
-                const auto trophy_data_np_com_id_path{ fs::path(TROPHY_PATH) / "data" / np_com_id };
+        for (const auto &entry : fs::directory_iterator(data_root)) {
+            if (!entry.is_directory())
+                continue;
 
-                if (!fs::exists(trophy_data_np_com_id_path / "TROPUSR.DAT")) {
-                    LOG_ERROR("Trophy Data progress not found for Np Com ID: {}, clean trophy file.", np_com_id);
-                    fs::remove_all(trophy_data_np_com_id_path);
-                    fs::remove_all(trophy_conf_np_com_id_path);
-                    continue;
+            const std::string np_com_id = entry.path().filename().string();
+            if (!valid_trophy_comm_id(np_com_id) || !loaded_progress_ids.insert(np_com_id).second)
+                continue;
+
+            auto info_it = np_com_id_info.try_emplace(np_com_id).first;
+            auto &info = info_it->second;
+            if (!load_and_compute_trophy_stats(emuenv, info.context, np_com_id, info.trophy_progress_info)) {
+                LOG_WARN("Failed to load Trophy progress for NP communication ID {}", np_com_id);
+                np_com_id_info.erase(info_it);
+                continue;
+            }
+            SAFE_LOCALTIME(&info.trophy_progress_info.last_updated, &info.updated);
+        }
+    }
+
+    std::set<std::string> loaded_ids;
+    for (const auto &conf_root : conf_roots) {
+        for (const auto &trophy : fs::directory_iterator(conf_root)) {
+            if (!trophy.is_directory())
+                continue;
+
+            const std::string np_com_id = trophy.path().filename().string();
+            if (!valid_trophy_comm_id(np_com_id) || loaded_ids.contains(np_com_id))
+                continue;
+            const auto info_it = np_com_id_info.find(np_com_id);
+            if (info_it == np_com_id_info.end())
+                continue;
+
+            const auto &trophy_conf_np_com_id_path = trophy.path();
+            const auto updated = info_it->second.trophy_progress_info.last_updated;
+
+            const std::string sfm_name = fs::exists(trophy_conf_np_com_id_path / fmt::format("TROP_{:0>2d}.SFM", emuenv.cfg.sys_lang)) ? fmt::format("TROP_{:0>2d}.SFM", emuenv.cfg.sys_lang) : "TROP.SFM";
+
+            pugi::xml_document doc;
+            if (!doc.load_file((trophy_conf_np_com_id_path / sfm_name).c_str())) {
+                LOG_WARN("Could not load Trophy configuration {} for {}", sfm_name, np_com_id);
+                continue;
+            }
+            const auto trophy_conf = doc.child("trophyconf");
+            if (!trophy_conf) {
+                LOG_WARN("Trophy configuration {} has no trophyconf root for {}", sfm_name, np_com_id);
+                continue;
+            }
+            loaded_ids.insert(np_com_id);
+
+            std::map<std::string, std::string> np_com_list_name_icons;
+            np_com_list_name_icons["000"] = fs::exists(trophy_conf_np_com_id_path / fmt::format("ICON0_{:0>2d}.PNG", emuenv.cfg.sys_lang)) ? fmt::format("ICON0_{:0>2d}.PNG", emuenv.cfg.sys_lang) : "ICON0.PNG";
+            if (np_com_id_info[np_com_id].context.trophy_count_by_group[0])
+                np_com_id_info[np_com_id].group_id.emplace_back("000");
+            np_com_id_info[np_com_id].name["000"] = trophy_conf.child("title-name").text().as_string();
+            np_com_id_info[np_com_id].detail["000"] = trophy_conf.child("title-detail").text().as_string();
+            for (const auto &conf : trophy_conf) {
+                if (conf.name() == std::string("group")) {
+                    const std::string group_id = conf.attribute("id").as_string();
+                    np_com_id_info[np_com_id].group_id.push_back(group_id);
+                    np_com_id_info[np_com_id].name[group_id] = conf.child("name").text().as_string();
+                    np_com_id_info[np_com_id].detail[group_id] = conf.child("detail").text().as_string();
+                    np_com_list_name_icons[group_id] = fs::exists(trophy_conf_np_com_id_path / fmt::format("GR{}_{:0>2d}.PNG", group_id, emuenv.cfg.sys_lang)) ? fmt::format("GR{}_{:0>2d}.PNG", group_id, emuenv.cfg.sys_lang) : fmt::format("GR{}.PNG", group_id);
                 }
-
-                // Read Updated time
-                const auto updated = fs_utils::to_time_t(fs::last_write_time(trophy_data_np_com_id_path / "TROPUSR.DAT"));
-                SAFE_LOCALTIME(&updated, &np_com_id_info[np_com_id].updated);
-
-                // Open trophy progress file
-                const auto trophy_progress_save_file = device::construct_normalized_path(VitaIoDevice::ux0, "user/" + emuenv.io.user_id + "/trophy/data/" + np_com_id + "/TROPUSR.DAT");
-                const auto progress_input_file = open_file(emuenv.io, trophy_progress_save_file.c_str(), SCE_O_RDONLY, emuenv.vita_fs_path, "load_trophy_progress_file");
-
-                if (!load_trophy_progress(emuenv.io, progress_input_file, np_com_id)) {
-                    LOG_ERROR("Failed to load trophy progress for Np Com ID: {}, cleaning the trophy file.", np_com_id);
-                    close_file(emuenv.io, progress_input_file, "load_trophy_progress_file");
-                    fs::remove_all(trophy_data_np_com_id_path);
-                    fs::remove_all(trophy_conf_np_com_id_path);
-                    continue;
+                if (conf.name() == std::string("trophy")) {
+                    const std::string gid = conf.attribute("gid").empty() ? "000" : conf.attribute("gid").as_string();
+                    const std::string trophy_id = conf.attribute("id").as_string();
+                    np_com_id_info[np_com_id].trophy_id_by_group[gid].push_back(trophy_id);
                 }
+            }
 
-                close_file(emuenv.io, progress_input_file, "load_trophy_progress_file");
+            np_com_id_info[np_com_id].trophy_count_by_group["global"] = np_com_id_info[np_com_id].context.trophy_count;
+            np_com_id_info[np_com_id].unlocked_count["global"] = np_com_id_info[np_com_id].context.total_trophy_unlocked();
 
-                const std::string sfm_name = fs::exists(trophy_conf_np_com_id_path / fmt::format("TROP_{:0>2d}.SFM", emuenv.cfg.sys_lang)) ? fmt::format("TROP_{:0>2d}.SFM", emuenv.cfg.sys_lang) : "TROP.SFM";
-
-                std::map<std::string, std::string> np_com_list_name_icons;
-                np_com_list_name_icons["000"] = fs::exists(trophy_conf_np_com_id_path / fmt::format("ICON0_{:0>2d}.PNG", emuenv.cfg.sys_lang)) ? fmt::format("ICON0_{:0>2d}.PNG", emuenv.cfg.sys_lang) : "ICON0.PNG";
-
-                pugi::xml_document doc;
-                if (doc.load_file((trophy_conf_np_com_id_path / sfm_name).c_str())) {
-                    const auto trophy_conf = doc.child("trophyconf");
-                    if (np_com_id_info[np_com_id].context.trophy_count_by_group[0])
-                        np_com_id_info[np_com_id].group_id.emplace_back("000");
-                    np_com_id_info[np_com_id].name["000"] = trophy_conf.child("title-name").text().as_string();
-                    np_com_id_info[np_com_id].detail["000"] = trophy_conf.child("title-detail").text().as_string();
-                    for (const auto &conf : trophy_conf) {
-                        if (conf.name() == std::string("group")) {
-                            const std::string group_id = conf.attribute("id").as_string();
-                            np_com_id_info[np_com_id].group_id.push_back(group_id);
-                            np_com_id_info[np_com_id].name[group_id] = conf.child("name").text().as_string();
-                            np_com_id_info[np_com_id].detail[group_id] = conf.child("detail").text().as_string();
-                            np_com_list_name_icons[group_id] = fs::exists(trophy_conf_np_com_id_path / fmt::format("GR{}_{:0>2d}.PNG", group_id, emuenv.cfg.sys_lang)) ? fmt::format("GR{}_{:0>2d}.PNG", group_id, emuenv.cfg.sys_lang) : fmt::format("GR{}.PNG", group_id);
-                        }
-                        if (conf.name() == std::string("trophy")) {
-                            const std::string gid = conf.attribute("gid").empty() ? "000" : conf.attribute("gid").as_string();
-                            const std::string trophy_id = conf.attribute("id").as_string();
-                            np_com_id_info[np_com_id].trophy_id_by_group[gid].push_back(trophy_id);
-                        }
-                    }
-                }
-
-                np_com_id_info[np_com_id].trophy_count_by_group["global"] = np_com_id_info[np_com_id].context.trophy_count;
-                np_com_id_info[np_com_id].unlocked_count["global"] = np_com_id_info[np_com_id].context.total_trophy_unlocked();
-
-                std::map<std::string, std::map<SceNpTrophyGrade, uint32_t>> unlocked_type_count;
-                auto trophy_index = 0;
-                for (uint32_t gid = 0; gid < np_com_id_info[np_com_id].context.group_count + 1; gid++) {
-                    if (np_com_id_info[np_com_id].context.trophy_count_by_group[gid]) {
-                        const std::string group_id = fmt::format("{:0>3d}", gid);
-                        np_com_id_info[np_com_id].trophy_count_by_group[group_id] = np_com_id_info[np_com_id].context.trophy_count_by_group[gid];
-                        if (np_com_id_info[np_com_id].unlocked_count["global"]) {
-                            for (uint32_t i = 0; i < np_com_id_info[np_com_id].trophy_count_by_group[group_id]; i++, trophy_index++) {
-                                if (np_com_id_info[np_com_id].context.is_trophy_unlocked(trophy_index)) {
-                                    ++unlocked_type_count[group_id][np_com_id_info[np_com_id].context.trophy_kinds[trophy_index]];
-                                    ++unlocked_type_count["global"][np_com_id_info[np_com_id].context.trophy_kinds[trophy_index]];
-                                    ++np_com_id_info[np_com_id].unlocked_count[group_id];
-                                }
+            std::map<std::string, std::map<SceNpTrophyGrade, uint32_t>> unlocked_type_count;
+            auto trophy_index = 0;
+            for (uint32_t gid = 0; gid < np_com_id_info[np_com_id].context.group_count + 1; gid++) {
+                if (np_com_id_info[np_com_id].context.trophy_count_by_group[gid]) {
+                    const std::string group_id = fmt::format("{:0>3d}", gid);
+                    np_com_id_info[np_com_id].trophy_count_by_group[group_id] = np_com_id_info[np_com_id].context.trophy_count_by_group[gid];
+                    if (np_com_id_info[np_com_id].unlocked_count["global"]) {
+                        for (uint32_t i = 0; i < np_com_id_info[np_com_id].trophy_count_by_group[group_id]; i++, trophy_index++) {
+                            if (np_com_id_info[np_com_id].context.is_trophy_unlocked(trophy_index)) {
+                                ++unlocked_type_count[group_id][np_com_id_info[np_com_id].context.trophy_kinds[trophy_index]];
+                                ++unlocked_type_count["global"][np_com_id_info[np_com_id].context.trophy_kinds[trophy_index]];
+                                ++np_com_id_info[np_com_id].unlocked_count[group_id];
                             }
                         }
-                        const auto plat_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM];
-                        const auto gold_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD];
-                        const auto silver_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER];
-                        const auto bronze_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE];
-                        np_com_id_info[np_com_id].unlocked_type_count[group_id]["detail"] = fmt::format("P:{}  G:{}  S:{}  B:{}", plat_count, gold_count, silver_count, bronze_count);
-                        np_com_id_info[np_com_id].unlocked_type_count[group_id]["general"] = fmt::format("{}   {}   {}   {}", plat_count, gold_count, silver_count, bronze_count);
-                        np_com_id_info[np_com_id].progress[group_id] = (np_com_id_info[np_com_id].unlocked_count[group_id] * 100) / np_com_id_info[np_com_id].trophy_count_by_group[group_id];
                     }
+                    const auto plat_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM];
+                    const auto gold_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD];
+                    const auto silver_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER];
+                    const auto bronze_count = unlocked_type_count[group_id][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE];
+                    np_com_id_info[np_com_id].unlocked_type_count[group_id]["detail"] = fmt::format("P:{}  G:{}  S:{}  B:{}", plat_count, gold_count, silver_count, bronze_count);
+                    np_com_id_info[np_com_id].unlocked_type_count[group_id]["general"] = fmt::format("{}   {}   {}   {}", plat_count, gold_count, silver_count, bronze_count);
+                    const std::optional<int32_t> progress_group = np_com_id_info[np_com_id].context.group_count == 0
+                        ? std::nullopt
+                        : std::optional<int32_t>(group_id == "000" ? -1 : std::stoi(group_id));
+                    np_com_id_info[np_com_id].progress[group_id] = np_com_id_info[np_com_id].context.get_progress_percentage(progress_group);
+                }
+            }
+
+            const auto plat_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM];
+            const auto gold_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD];
+            const auto silver_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER];
+            const auto bronze_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE];
+            np_com_id_info[np_com_id].unlocked_type_count["global"]["detail"] = fmt::format("P:{}  G:{}  S:{}  B:{}", plat_count, gold_count, silver_count, bronze_count);
+            np_com_id_info[np_com_id].unlocked_type_count["global"]["general"] = fmt::format("{}   {}   {}   {}", plat_count, gold_count, silver_count, bronze_count);
+
+            const auto progress = np_com_id_info[np_com_id].context.get_progress_percentage();
+            np_com_id_info[np_com_id].progress["global"] = progress;
+
+            np_com_id_list.push_back({ np_com_id, np_com_id_info[np_com_id].name["000"], progress, updated });
+
+            for (const auto &group : np_com_list_name_icons) {
+                int32_t width = 0;
+                int32_t height = 0;
+                vfs::FileBuffer buffer;
+
+                vfs::read_file(trophy_conf_asset_device(emuenv, np_com_id, group.second),
+                    buffer, emuenv.vita_fs_path, "user/" + emuenv.io.user_id + "/trophy/conf/" + np_com_id + "/" + group.second);
+
+                if (buffer.empty()) {
+                    LOG_WARN("Icon: '{}', Not found for NPComId: {}.", group.second, np_com_id);
+                    continue;
                 }
 
-                const auto plat_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM];
-                const auto gold_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD];
-                const auto silver_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER];
-                const auto bronze_count = unlocked_type_count["global"][SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE];
-                np_com_id_info[np_com_id].unlocked_type_count["global"]["detail"] = fmt::format("P:{}  G:{}  S:{}  B:{}", plat_count, gold_count, silver_count, bronze_count);
-                np_com_id_info[np_com_id].unlocked_type_count["global"]["general"] = fmt::format("{}   {}   {}   {}", plat_count, gold_count, silver_count, bronze_count);
-
-                const auto trophy_count = np_com_id_info[np_com_id].context.trophy_count;
-                const auto progress = trophy_count ? np_com_id_info[np_com_id].unlocked_count["global"] * 100 / trophy_count : 0;
-                np_com_id_info[np_com_id].progress["global"] = progress;
-
-                np_com_id_list.push_back({ np_com_id, np_com_id_info[np_com_id].name["000"], progress, updated });
-
-                for (const auto &group : np_com_list_name_icons) {
-                    int32_t width = 0;
-                    int32_t height = 0;
-                    vfs::FileBuffer buffer;
-
-                    vfs::read_file(VitaIoDevice::ux0, buffer, emuenv.vita_fs_path, "user/" + emuenv.io.user_id + "/trophy/conf/" + np_com_id + "/" + group.second);
-
-                    if (buffer.empty()) {
-                        LOG_WARN("Icon: '{}', Not found for NPComId: {}.", group.second, np_com_id);
-                        continue;
-                    }
-
-                    stbi_uc *data = stbi_load_from_memory(&buffer[0], static_cast<int>(buffer.size()), &width, &height, nullptr, STBI_rgb_alpha);
-                    if (!data) {
-                        LOG_ERROR("Invalid icon: '{}' for NPComId: {}.", group.second, np_com_id);
-                        continue;
-                    }
-
-                    gui.trophy_np_com_id_list_icons[np_com_id][group.first] = ImGui_Texture(gui.imgui_state.get(), data, width, height);
-                    stbi_image_free(data);
+                stbi_uc *data = stbi_load_from_memory(&buffer[0], static_cast<int>(buffer.size()), &width, &height, nullptr, STBI_rgb_alpha);
+                if (!data) {
+                    LOG_ERROR("Invalid icon: '{}' for NPComId: {}.", group.second, np_com_id);
+                    continue;
                 }
+
+                gui.trophy_np_com_id_list_icons[np_com_id][group.first] = ImGui_Texture(gui.imgui_state.get(), data, width, height);
+                stbi_image_free(data);
             }
         }
     }
@@ -277,8 +321,9 @@ struct Trophy {
     std::string detail;
     std::map<std::string, std::string> type;
     std::string hidden;
-    tm unlocked_time;
-    bool earned;
+    tm unlocked_time{};
+    bool has_unlocked_time = false;
+    bool earned = false;
 
     Context context;
 };
@@ -301,8 +346,31 @@ enum class TrophySortType {
 };
 static TrophySortType trophy_sort;
 
+static bool trophy_ticks_to_local_time(uint64_t ticks, tm &local_time) {
+    if (ticks < RTC_OFFSET)
+        return false;
+
+    const auto unix_seconds = (ticks - RTC_OFFSET) / VITA_CLOCKS_PER_SEC;
+    if (unix_seconds > static_cast<uint64_t>(std::numeric_limits<time_t>::max()))
+        return false;
+
+    const auto timestamp = static_cast<time_t>(unix_seconds);
+    tm converted{};
+#ifdef _WIN32
+    if (SAFE_LOCALTIME(&timestamp, &converted) != 0)
+        return false;
+#else
+    if (SAFE_LOCALTIME(&timestamp, &converted) == nullptr)
+        return false;
+#endif
+    local_time = converted;
+    return true;
+}
+
 static void get_trophy_list(GuiState &gui, EmuEnvState &emuenv, const std::string &np_com_id, const std::string &group_id) {
-    const auto trophy_conf_id_path{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy/conf" / np_com_id };
+    const auto ur0_conf_path = emuenv.vita_fs_path / "ur0/user" / emuenv.io.user_id / "trophy/conf" / np_com_id;
+    const auto trophy_conf_id_path = fs::is_directory(ur0_conf_path) ? ur0_conf_path
+                                                                     : emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy/conf" / np_com_id;
     if (fs::is_empty(trophy_conf_id_path)) {
         LOG_WARN("Trophy conf path is empty");
         return;
@@ -336,7 +404,8 @@ static void get_trophy_list(GuiState &gui, EmuEnvState &emuenv, const std::strin
         vfs::FileBuffer buffer;
         const std::string icon_name = fmt::format("TROP{}.PNG", trophy_id);
 
-        vfs::read_file(VitaIoDevice::ux0, buffer, emuenv.vita_fs_path, fmt::format("user/{}/trophy/conf/{}/{}", emuenv.io.user_id, np_com_id, icon_name));
+        vfs::read_file(trophy_conf_asset_device(emuenv, np_com_id, icon_name), buffer,
+            emuenv.vita_fs_path, fmt::format("user/{}/trophy/conf/{}/{}", emuenv.io.user_id, np_com_id, icon_name));
         if (buffer.empty()) {
             LOG_WARN("Trophy icon, Name: '{}', Not found for trophy id: {}.", icon_name, trophy_id);
             continue;
@@ -370,14 +439,20 @@ static void get_trophy_list(GuiState &gui, EmuEnvState &emuenv, const std::strin
             break;
         }
 
-        const auto unlocked = (time_t)np_com_id_info[np_com_id].context.unlock_timestamps[string_utils::stoi_def(trophy_id, 0, "trophy id")];
         // Check earned trophy and set time
-        if (np_com_id_info[np_com_id].context.is_trophy_unlocked(string_utils::stoi_def(trophy_id, 0, "trophy id"))) {
-            trophy_info[trophy_id].earned = true;
-            SAFE_LOCALTIME(&unlocked, &trophy_info[trophy_id].unlocked_time);
+        const auto trophy_index = string_utils::stoi_def(trophy_id, 0, "trophy id");
+        const auto unlocked_local_tick = np_com_id_info[np_com_id].context.unlocked_local_timestamps[trophy_index];
+        time_t unlocked = 0;
+        auto &info = trophy_info[trophy_id];
+        info.earned = np_com_id_info[np_com_id].context.is_trophy_unlocked(trophy_index);
+        info.has_unlocked_time = info.earned && trophy_ticks_to_local_time(unlocked_local_tick, info.unlocked_time);
+        if (info.has_unlocked_time) {
+            unlocked = static_cast<time_t>((unlocked_local_tick - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
+        } else if (info.earned) {
+            LOG_WARN("Invalid Trophy unlock timestamp for {} trophy {}", np_com_id, trophy_id);
         }
 
-        const auto grade = np_com_id_info[np_com_id].context.trophy_kinds[string_utils::stoi_def(trophy_id, 0, "trophy id")];
+        const auto grade = np_com_id_info[np_com_id].context.trophy_kinds[trophy_index];
 
         trophy_list.push_back({ trophy_id, unlocked, grade, trophy_info[trophy_id].name });
 
@@ -412,6 +487,30 @@ void open_trophy_unlocked(GuiState &gui, EmuEnvState &emuenv, const std::string 
     get_trophy_list(gui, emuenv, np_com_id_selected, group_id_selected);
 }
 
+static void refresh_synced_trophies(GuiState &gui, EmuEnvState &emuenv) {
+    const auto selected_np_com_id = np_com_id_selected;
+    const auto selected_group_id = group_id_selected;
+    const auto selected_trophy_id = trophy_id_selected;
+    init_trophy_collection(gui, emuenv);
+
+    if (!selected_np_com_id.empty() && np_com_id_info.contains(selected_np_com_id)) {
+        np_com_id_selected = selected_np_com_id;
+        group_id_selected = selected_group_id;
+        trophy_id_selected = selected_trophy_id;
+        if (!group_id_selected.empty()) {
+            get_trophy_list(gui, emuenv, selected_np_com_id, group_id_selected);
+            if (!trophy_id_selected.empty() && !trophy_info.contains(trophy_id_selected))
+                trophy_id_selected.clear();
+        }
+    } else {
+        np_com_id_selected.clear();
+        group_id_selected.clear();
+        trophy_id_selected.clear();
+        detail_np_com_id = false;
+    }
+    sync_downloaded.clear();
+}
+
 void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
     const ImVec2 VIEWPORT_POS(sdl::get_viewport().logical_x, sdl::get_viewport().logical_y);
     const ImVec2 VIEWPORT_SIZE(sdl::get_viewport().logical_width, sdl::get_viewport().logical_height);
@@ -433,7 +532,8 @@ void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
     const auto SIZE_INFO = ImVec2(820.f * SCALE.x, 484.f * SCALE.y);
     const auto POPUP_SIZE = ImVec2(756.0f * SCALE.x, 436.0f * SCALE.y);
 
-    const auto TROPHY_PATH{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy" };
+    const auto TROPHY_PATH{ emuenv.vita_fs_path / "ur0/user" / emuenv.io.user_id / "trophy" };
+    const auto LEGACY_TROPHY_PATH{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "trophy" };
 
     const auto is_background = gui.apps_background.contains("NPXS10008");
     const auto is_12_hour_format = emuenv.cfg.sys_time_format == SCE_SYSTEM_PARAM_TIME_FORMAT_12HOUR;
@@ -520,15 +620,30 @@ void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
                     delete_np_com_id.clear();
                 ImGui::SameLine(0, 20.f * SCALE.x);
                 if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_cross)) {
-                    fs::remove_all(TROPHY_PATH / "conf" / delete_np_com_id);
-                    fs::remove_all(TROPHY_PATH / "data" / delete_np_com_id);
-                    const auto np_com_id_index = std::ranges::find_if(np_com_id_list, [&](const NPComIdSort &np_com) {
-                        return np_com.id == delete_np_com_id;
-                    });
-                    np_com_id_list.erase(np_com_id_index);
-                    np_com_id_info.erase(delete_np_com_id);
-                    gui.trophy_np_com_id_list_icons[delete_np_com_id]["000"] = {};
-                    gui.trophy_np_com_id_list_icons.erase(delete_np_com_id);
+                    auto &context = np_com_id_info[delete_np_com_id].context;
+                    if (!context.remove_trophy_user_index_entry()) {
+                        LOG_ERROR("Failed to remove trophy index entry for {}", delete_np_com_id);
+                    } else {
+                        std::error_code remove_error;
+                        fs::remove_all(TROPHY_PATH / "conf" / delete_np_com_id, remove_error);
+                        if (!remove_error)
+                            fs::remove_all(TROPHY_PATH / "data" / delete_np_com_id, remove_error);
+                        if (!remove_error)
+                            fs::remove_all(LEGACY_TROPHY_PATH / "conf" / delete_np_com_id, remove_error);
+                        if (!remove_error)
+                            fs::remove_all(LEGACY_TROPHY_PATH / "data" / delete_np_com_id, remove_error);
+                        if (remove_error) {
+                            LOG_ERROR("Failed to remove trophy data for {}: {}", delete_np_com_id, remove_error.message());
+                        } else {
+                            const auto np_com_id_index = std::ranges::find_if(np_com_id_list, [&](const NPComIdSort &np_com) {
+                                return np_com.id == delete_np_com_id;
+                            });
+                            np_com_id_list.erase(np_com_id_index);
+                            np_com_id_info.erase(delete_np_com_id);
+                            gui.trophy_np_com_id_list_icons[delete_np_com_id]["000"] = {};
+                            gui.trophy_np_com_id_list_icons.erase(delete_np_com_id);
+                        }
+                    }
                     delete_np_com_id.clear();
                 }
                 ImGui::PopStyleVar();
@@ -746,13 +861,15 @@ void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (25.f * SCALE.y));
                 ImGui::TextColored(GUI_COLOR_TEXT, "%s", lang["earned"].c_str());
                 ImGui::SameLine(250.f * SCALE.x);
-                if (trophy_info[trophy_id_selected].earned) {
+                if (trophy_info[trophy_id_selected].earned && trophy_info[trophy_id_selected].has_unlocked_time) {
                     auto DATE_TIME = get_date_time(gui, emuenv, trophy_info[trophy_id_selected].unlocked_time);
                     ImGui::TextColored(GUI_COLOR_TEXT, "%s %s", DATE_TIME[DateTime::DATE_MINI].c_str(), DATE_TIME[DateTime::CLOCK].c_str());
                     if (is_12_hour_format) {
                         ImGui::SameLine();
                         ImGui::TextColored(GUI_COLOR_TEXT, "%s", DATE_TIME[DateTime::DAY_MOMENT].c_str());
                     }
+                } else if (trophy_info[trophy_id_selected].earned) {
+                    ImGui::TextColored(GUI_COLOR_TEXT, "-");
                 } else
                     ImGui::TextColored(GUI_COLOR_TEXT, "%s", lang["not_earned"].c_str());
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (25.f * SCALE.y));
@@ -831,30 +948,17 @@ void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
-                if (ImGui::Button(gui.lang.indicator["delete_all"].c_str()))
-                    ImGui::OpenPopup("Delete All");
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.f * SCALE.x);
-                ImGui::SetNextWindowSize(POPUP_SIZE, ImGuiCond_Always);
-                ImGui::SetNextWindowPos(ImVec2(WINDOW_POS.x + (WINDOW_SIZE.x / 2.f) - (POPUP_SIZE.x / 2.f), WINDOW_POS.y + (WINDOW_SIZE.y / 2.f) - (POPUP_SIZE.y / 2.f)), ImGuiCond_Always);
-                if (ImGui::BeginPopupModal("Delete All", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings)) {
-                    ImGui::SetWindowFontScale(1.4f * RES_SCALE.x);
-                    const auto delete_all_str = lang["all_trophy_deleted"].c_str();
-                    ImGui::SetCursorPos(ImVec2(POPUP_SIZE.x / 2 - ImGui::CalcTextSize(delete_all_str, 0, false, POPUP_SIZE.x - (108.f * SCALE.x)).x / 2, (POPUP_SIZE.y / 2) - (46.f * SCALE.y)));
-                    ImGui::PushTextWrapPos(POPUP_SIZE.x - (54.f * SCALE.x));
-                    ImGui::TextColored(GUI_COLOR_TEXT, "%s", delete_all_str);
-                    ImGui::SetCursorPos(ImVec2((POPUP_SIZE.x / 2) - (BUTTON_SIZE.x + (20.f * SCALE.x)), POPUP_SIZE.y - BUTTON_SIZE.y - (24.0f * SCALE.y)));
-                    if (ImGui::Button(::lang::get(::lang::str::cancel).c_str(), BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_circle))
-                        ImGui::CloseCurrentPopup();
-                    ImGui::SameLine(0, 20.f * SCALE.x);
-                    if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), BUTTON_SIZE) || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_cross)) {
-                        if (fs::remove_all(TROPHY_PATH))
-                            LOG_INFO("All trophies successfully deleted.");
-                        init_trophy_collection(gui, emuenv);
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImGui::EndPopup();
+                if (ImGui::MenuItem(lang["sync_with_server"].c_str())) {
+                    start_collection_trophy_sync(emuenv);
+                    ImGui::CloseCurrentPopup();
                 }
-                ImGui::PopStyleVar();
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                if (ImGui::Button(gui.lang.indicator["delete_all"].c_str())) {
+                    trophy_dialog_state = TrophyDialogState::DELETE_ALL;
+                    ImGui::CloseCurrentPopup();
+                }
             } else {
                 if (ImGui::MenuItem(lang["original"].c_str(), nullptr, trophy_sort == TrophySortType::ORIGINAL)) {
                     std::sort(trophy_list.begin(), trophy_list.end(), [](const auto &ta, const auto &tb) {
@@ -897,6 +1001,113 @@ void draw_trophy_collection(GuiState &gui, EmuEnvState &emuenv) {
     ImGui::PopStyleVar();
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    if (trophy_dialog_state != TrophyDialogState::NONE) {
+        const auto sync_popup_size = ImVec2(760.f * SCALE.x, 440.f * SCALE.y);
+        const auto sync_button_size = ImVec2(320.f * SCALE.x, 46.f * SCALE.y);
+        const auto popup_pos = ImVec2(VIEWPORT_POS.x + ((VIEWPORT_SIZE.x - sync_popup_size.x) / 2.f),
+            VIEWPORT_POS.y + ((VIEWPORT_SIZE.y - sync_popup_size.y) / 2.f));
+        ImGui::SetNextWindowPos(VIEWPORT_POS, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(VIEWPORT_SIZE, ImGuiCond_Always);
+        ImGui::Begin("##trophy_dialog_overlay", nullptr,
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+        if (trophy_dialog_state == TrophyDialogState::SYNC_TROPHY) {
+            ImGui::SetNextWindowPos(popup_pos, ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 15.f * SCALE.x);
+            ImGui::BeginChild("##sync_trophy_popup", sync_popup_size, ImGuiChildFlags_Borders,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::SetWindowFontScale(1.4f * RES_SCALE.x);
+            const auto progress = std::clamp(sync_progress.load(), 0.f, 1.f);
+            std::string error_text;
+            {
+                std::lock_guard lock(sync_error_mutex);
+                error_text = sync_error;
+            }
+            const auto has_error = !error_text.empty();
+            const auto progress_label = has_error ? error_text.c_str()
+                                                  : gui.lang.trophy_collection["syncing_trophy"].c_str();
+            ImGui::SetCursorPos(ImVec2(52.f * SCALE.x, 104.f * SCALE.y));
+            ImGui::PushTextWrapPos(sync_popup_size.x - (52.f * SCALE.x));
+            ImGui::TextColored(GUI_COLOR_TEXT, "%s", progress_label);
+            ImGui::PopTextWrapPos();
+            const auto progress_bar_size = ImVec2(560.f * SCALE.x, 12.f * SCALE.y);
+            ImGui::SetCursorPos(ImVec2((sync_popup_size.x - progress_bar_size.x) / 2.f,
+                (sync_popup_size.y / 2.f) - progress_bar_size.y));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.f * SCALE.x);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, GUI_PROGRESS_BAR);
+            ImGui::ProgressBar(progress, progress_bar_size, "");
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar();
+            const auto progress_text = std::to_string(static_cast<uint32_t>(progress * 100.f)) + "%";
+            ImGui::SetCursorPos(ImVec2(sync_popup_size.x / 2.f - ImGui::CalcTextSize(progress_text.c_str()).x / 2.f,
+                (sync_popup_size.y / 2.f) + (18.f * SCALE.y)));
+            ImGui::TextColored(GUI_COLOR_TEXT, "%s", progress_text.c_str());
+
+            if (progress >= 1.f) {
+                if (!has_error) {
+                    if (!sync_refresh_pending) {
+                        sync_refresh_pending = true;
+                        if (!sync_downloaded.empty())
+                            refresh_synced_trophies(gui, emuenv);
+                    }
+                    if (std::chrono::steady_clock::now() - sync_start_time >= std::chrono::milliseconds(900))
+                        trophy_dialog_state = TrophyDialogState::NONE;
+                } else {
+                    ImGui::SetCursorPos(ImVec2((sync_popup_size.x - sync_button_size.x) / 2.f,
+                        sync_popup_size.y - sync_button_size.y - (24.f * SCALE.y)));
+                    if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), sync_button_size))
+                        trophy_dialog_state = TrophyDialogState::NONE;
+                }
+            } else {
+                ImGui::SetCursorPos(ImVec2((sync_popup_size.x - sync_button_size.x) / 2.f,
+                    sync_popup_size.y - sync_button_size.y - (24.f * SCALE.y)));
+                if (ImGui::Button(::lang::get(::lang::str::cancel).c_str(), sync_button_size)) {
+                    sync_cancel.store(true);
+                    trophy_dialog_state = TrophyDialogState::NONE;
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+        } else {
+            const auto delete_popup_pos = ImVec2(WINDOW_POS.x + (WINDOW_SIZE.x - POPUP_SIZE.x) / 2.f,
+                WINDOW_POS.y + (WINDOW_SIZE.y - POPUP_SIZE.y) / 2.f);
+            ImGui::SetNextWindowPos(delete_popup_pos, ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 15.f * SCALE.x);
+            ImGui::BeginChild("##delete_all_popup", POPUP_SIZE, ImGuiChildFlags_Borders,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::SetWindowFontScale(1.4f * RES_SCALE.x);
+            const auto delete_all_str = gui.lang.trophy_collection["all_trophy_deleted"].c_str();
+            ImGui::SetCursorPos(ImVec2(POPUP_SIZE.x / 2.f
+                    - ImGui::CalcTextSize(delete_all_str, nullptr, false, POPUP_SIZE.x - (108.f * SCALE.x)).x / 2.f,
+                (POPUP_SIZE.y / 2.f) - (46.f * SCALE.y)));
+            ImGui::PushTextWrapPos(POPUP_SIZE.x - (54.f * SCALE.x));
+            ImGui::TextColored(GUI_COLOR_TEXT, "%s", delete_all_str);
+            ImGui::PopTextWrapPos();
+            ImGui::SetCursorPos(ImVec2((POPUP_SIZE.x / 2.f) - (BUTTON_SIZE.x + (20.f * SCALE.x)),
+                POPUP_SIZE.y - BUTTON_SIZE.y - (24.f * SCALE.y)));
+            if (ImGui::Button(::lang::get(::lang::str::cancel).c_str(), BUTTON_SIZE)
+                || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_circle)) {
+                trophy_dialog_state = TrophyDialogState::NONE;
+            }
+            ImGui::SameLine(0, 20.f * SCALE.x);
+            if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), BUTTON_SIZE)
+                || ImGui_ImplSdl_IsPhysicalKeyPressed(emuenv.cfg.keyboard_button_cross)) {
+                std::error_code remove_error;
+                fs::remove_all(TROPHY_PATH, remove_error);
+                if (!remove_error)
+                    fs::remove_all(LEGACY_TROPHY_PATH, remove_error);
+                if (remove_error)
+                    LOG_ERROR("Failed to remove all trophy data: {}", remove_error.message());
+                else
+                    LOG_INFO("All trophies successfully deleted.");
+                init_trophy_collection(gui, emuenv);
+                trophy_dialog_state = TrophyDialogState::NONE;
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+        }
+        ImGui::End();
+    }
 }
 
 } // namespace gui

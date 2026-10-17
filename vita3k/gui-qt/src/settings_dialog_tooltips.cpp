@@ -44,6 +44,8 @@ QString restart_required_setting_label(config::RestartRequiredSetting setting) {
         return QCoreApplication::translate("SettingsDialogTooltips", "Vulkan Validation Layer");
     case config::RestartRequiredSetting::DisableMaskBit:
         return QCoreApplication::translate("SettingsDialogTooltips", "Disable Mask Bit Emulation");
+    case config::RestartRequiredSetting::ThreadScheduler:
+        return QCoreApplication::translate("SettingsDialogTooltips", "Thread Scheduler");
     }
 
     return {};
@@ -86,6 +88,8 @@ QString SettingsDialogTooltips::category_summary(SettingsTab tab) const {
         return tr("Choose how front and back camera input should be simulated.");
     case SettingsTab::System:
         return tr("Set regional behavior, and emulated console system related settings here.");
+    case SettingsTab::Shell:
+        return tr("Configure automatic creation of application metadata.");
     case SettingsTab::Emulator:
         return tr("Configure app-level behavior in this section.");
     case SettingsTab::Interface:
@@ -137,6 +141,7 @@ SettingsDialogTooltips::SettingsDialogTooltips(QObject *parent)
     , demo_mode(tr("Enable Demo Mode."))
     , boot_fullscreen(tr("Automatically enter fullscreen when booting an app."))
     , show_live_area(tr("Show an imitated PS Vita Live Area screen before booting an app."))
+    , auto_create_appmeta(tr("The PS Vita Shell uses ux0:appmeta to detect installed games, show them in its app list, and launch them. When enabled, Vita3K creates missing ux0:appmeta while scanning apps and checks this option by default for PKG installs."))
     , show_compile_shaders(tr("Show a hint when shaders are being compiled during gameplay."))
     , check_for_updates(tr("Choose whether Vita3K checks for updates at startup.\n\"Check\" notifies you when a newer build is available, and \"Don't Check\" disables startup checks."))
     , log_compat_warn(tr("Log compatibility database related warnings."))
@@ -159,7 +164,7 @@ SettingsDialogTooltips::SettingsDialogTooltips(QObject *parent)
     , http_timeout_sleep(tr("How long to wait between connection retries. Could be useful if you have very unstable or VERY SLOW internet."))
     , http_read_end_attempts(tr("How many retries to attempt when there isn't more data to read, lower can improve performance but can make games unstable if you have bad enough internet."))
     , http_read_end_sleep(tr("How long to wait between read attempt retries, lower can improve performance but can make games unstable if you have bad enough internet"))
-    , adhoc_address(tr("Select the IP address to be used in adhoc networking."))
+    , adhoc_address(tr("Select the IP address to be used in Ad-Hoc networking. This list includes addresses from all network interfaces."))
     , log_imports(tr("Log module import symbols."))
     , log_exports(tr("Log module export symbols."))
     , log_active_shaders(tr("Log active shader programs."))

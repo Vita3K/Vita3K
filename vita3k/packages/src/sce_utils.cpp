@@ -23,12 +23,16 @@
 #include <fat16/fat16.h>
 #include <miniz.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
 #include <packages/sce_types.h>
 #include <util/string_utils.h>
+
+#include <fmt/format.h>
 
 #include <self.h>
 
 #include <fstream>
+#include <optional>
 
 // Credits to TeamMolecule for their original work on this https://github.com/TeamMolecule/sceutils
 
@@ -600,6 +604,54 @@ void register_keys(KeyStore &SCE_KEYS, int type) {
     }
 }
 
+static constexpr unsigned char HMACKey[] = {
+    0xE5, 0xE2, 0x78, 0xAA, 0x1E, 0xE3, 0x40, 0x82,
+    0xA0, 0x88, 0x27, 0x9C, 0x83, 0xF9, 0xBB, 0xC8,
+    0x06, 0x82, 0x1C, 0x52, 0xF2, 0xAB, 0x5D, 0x2B,
+    0x4A, 0xBD, 0x99, 0x54, 0x50, 0x35, 0x51, 0x14
+};
+
+std::string resolve_ver_xml_url(const std::string &title_id) {
+    EVP_MAC *mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+    if (!mac) {
+        LOG_ERROR("Failed to fetch HMAC MAC");
+        return {};
+    }
+
+    EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
+    if (!ctx) {
+        EVP_MAC_free(mac);
+        LOG_ERROR("Failed to create HMAC context");
+        return {};
+    }
+
+    OSSL_PARAM params[2] = {
+        OSSL_PARAM_construct_utf8_string("digest", const_cast<char *>("SHA256"), 0),
+        OSSL_PARAM_construct_end()
+    };
+
+    const auto np_title_id = fmt::format("np_{}", title_id);
+    unsigned char hash[EVP_MAX_MD_SIZE]{};
+    size_t hash_size = 0;
+    const bool success = EVP_MAC_init(ctx, HMACKey, sizeof(HMACKey), params) == 1
+        && EVP_MAC_update(ctx, reinterpret_cast<const unsigned char *>(np_title_id.data()), np_title_id.size()) == 1
+        && EVP_MAC_final(ctx, hash, &hash_size, sizeof(hash)) == 1;
+
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    if (!success) {
+        LOG_ERROR("Failed to calculate app update URL hash for title ID: {}", title_id);
+        return {};
+    }
+
+    std::string hash_string;
+    hash_string.reserve(hash_size * 2);
+    for (size_t i = 0; i < hash_size; ++i)
+        hash_string += fmt::format("{:02x}", hash[i]);
+
+    return fmt::format("http://gs-sec.ww.np.dl.playstation.net/pl/np/{}/{}/{}-ver.xml", title_id, hash_string, title_id);
+}
+
 static void extract_file(Fat16::Image &img, Fat16::Entry &entry, const fs::path &path) {
     const std::u16string filename_16 = entry.get_filename();
     const fs::path filename = path / std::wstring(filename_16.begin(), filename_16.end());
@@ -713,12 +765,23 @@ std::string decompress_segments(const std::vector<uint8_t> &decrypted_data, cons
     return decompressed_data;
 }
 
-std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_hdr, KeyStore &SCE_KEYS, const uint64_t sysver, const SelfType self_type, int keytype, const uint8_t *klic) {
+std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_hdr, KeyStore &SCE_KEYS, const uint64_t sysver,
+    const SelfType self_type, int keytype, const uint8_t *klic, std::optional<SceSelfAuthInfo> *auth_info) {
+    if (auth_info)
+        auth_info->reset();
+    if (sce_hdr.header_length < sce_hdr.metadata_offset || sce_hdr.header_length - sce_hdr.metadata_offset < 48 + MetadataInfo::Size + MetadataHeader::Size) {
+        LOG_ERROR("Invalid SELF metadata size");
+        return {};
+    }
     std::vector<char> dat(sce_hdr.header_length - sce_hdr.metadata_offset - 48);
     memcpy(dat.data(), &input[sce_hdr.metadata_offset + 48], sce_hdr.header_length - sce_hdr.metadata_offset - 48);
 
     const std::string key = SCE_KEYS.get(KeyType::METADATA, sce_hdr.sce_type, sysver, sce_hdr.key_revision, self_type).key;
     const std::string iv = SCE_KEYS.get(KeyType::METADATA, sce_hdr.sce_type, sysver, sce_hdr.key_revision, self_type).iv;
+    if (key.size() != 64 || iv.size() != 32) {
+        LOG_ERROR("Missing or invalid SELF metadata key");
+        return {};
+    }
 
     EVP_CIPHER_CTX *cipher_ctx = EVP_CIPHER_CTX_new();
     EVP_CIPHER *cipher128 = EVP_CIPHER_fetch(nullptr, "AES-128-CBC", nullptr);
@@ -761,6 +824,14 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
     EVP_DecryptUpdate(cipher_ctx, dec, &dec_len, dec_in, MetadataInfo::Size);
     EVP_DecryptFinal_ex(cipher_ctx, dec + dec_len, &dec_len);
 
+    if (!std::all_of(dec + 16, dec + 32, [](unsigned char value) { return value == 0; })
+        || !std::all_of(dec + 48, dec + 64, [](unsigned char value) { return value == 0; })) {
+        LOG_ERROR("SELF metadata decryption failed: invalid padding");
+        EVP_CIPHER_CTX_free(cipher_ctx);
+        EVP_CIPHER_free(cipher128);
+        EVP_CIPHER_free(cipher256);
+        return {};
+    }
     MetadataInfo metadata_info = MetadataInfo(reinterpret_cast<char *>(dec));
 
     std::vector<unsigned char> dec1(sce_hdr.header_length - sce_hdr.metadata_offset - 48 - MetadataInfo::Size);
@@ -776,7 +847,42 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
     MetadataHeader metadata_hdr = MetadataHeader(reinterpret_cast<char *>(dec2));
 
     std::vector<SceSegment> segs;
-    const auto start = MetadataHeader::Size + metadata_hdr.section_count * MetadataSection::Size;
+    const uint64_t start = MetadataHeader::Size + uint64_t(metadata_hdr.section_count) * MetadataSection::Size;
+    const uint64_t key_pool_size = uint64_t(metadata_hdr.key_count) * 16;
+    if (start > dec1.size() || key_pool_size > dec1.size() - start
+        || metadata_hdr.opt_header_size > dec1.size() - start - key_pool_size) {
+        LOG_ERROR("Invalid SELF metadata section or key count");
+        EVP_CIPHER_CTX_free(cipher_ctx);
+        EVP_CIPHER_free(cipher128);
+        EVP_CIPHER_free(cipher256);
+        return {};
+    }
+
+    if (auth_info) {
+        const uint64_t opt_headers_start = start + key_pool_size;
+        uint32_t offset = 0;
+        while (offset < metadata_hdr.opt_header_size) {
+            if (metadata_hdr.opt_header_size - offset < sizeof(uint32_t)) {
+                LOG_WARN("Cannot parse truncated SELF optional header metadata");
+                break;
+            }
+            uint32_t type = 0;
+            memcpy(&type, dec1.data() + opt_headers_start + offset, sizeof(type));
+            const uint32_t header_size = type == 2 ? 0x110 : (type == 1 || type == 3) ? 0x30
+                                                                                      : 0;
+            if (!header_size || header_size > metadata_hdr.opt_header_size - offset) {
+                LOG_WARN("Cannot parse SELF optional header type {} or size", type);
+                break;
+            }
+            if (type == 3 && !*auth_info) {
+                *auth_info = SceSelfAuthInfo{};
+                memcpy((*auth_info)->capability.bytes, dec1.data() + opt_headers_start + offset + 0x10,
+                    sizeof((*auth_info)->capability.bytes));
+            }
+            offset += header_size;
+        }
+    }
+
     std::vector<std::string> vault;
 
     for (uint32_t i = 0; i < metadata_hdr.key_count; i++) {
@@ -790,6 +896,13 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
         MetadataSection metsec = MetadataSection(reinterpret_cast<char *>(dec3.data()));
 
         if (metsec.encryption == EncryptionType::AES128CTR) {
+            if (metsec.key_idx < 0 || metsec.iv_idx < 0 || static_cast<size_t>(metsec.key_idx) >= vault.size() || static_cast<size_t>(metsec.iv_idx) >= vault.size()) {
+                LOG_ERROR("Invalid SELF segment key index");
+                EVP_CIPHER_CTX_free(cipher_ctx);
+                EVP_CIPHER_free(cipher128);
+                EVP_CIPHER_free(cipher256);
+                return {};
+            }
             segs.push_back({ metsec.offset, metsec.seg_idx, metsec.size, metsec.compression == CompressionType::DEFLATE, vault[metsec.key_idx], vault[metsec.iv_idx] });
         }
     }
@@ -799,6 +912,128 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
     EVP_CIPHER_free(cipher256);
 
     return segs;
+}
+
+std::optional<SceSelfAuthInfo> get_self_auth_info(const std::vector<uint8_t> &fself, const uint8_t *klic) {
+    if (fself.size() < SceHeader::Size + SelfHeader::Size) {
+        LOG_ERROR("Invalid SELF: buffer too small for authentication metadata");
+        return std::nullopt;
+    }
+    const SceHeader sce_hdr(reinterpret_cast<const char *>(fself.data()));
+    if (sce_hdr.sce_type != SceType::SELF)
+        return std::nullopt;
+
+    const SelfHeader self_hdr(reinterpret_cast<const char *>(fself.data() + SceHeader::Size));
+    if (self_hdr.appinfo_offset > fself.size() || AppInfoHeader::Size > fself.size() - self_hdr.appinfo_offset) {
+        LOG_ERROR("Invalid SELF application info offset");
+        return std::nullopt;
+    }
+    const AppInfoHeader appinfo(reinterpret_cast<const char *>(fself.data() + self_hdr.appinfo_offset));
+
+    int npdrm_type = 0;
+    if (appinfo.self_type == SelfType::APP) {
+        const uint64_t controlinfo_length = self_hdr.get_controlinfo_length();
+        if (!klic || self_hdr.controlinfo_offset > fself.size()
+            || controlinfo_length > fself.size() - self_hdr.controlinfo_offset
+            || controlinfo_length < SceControlInfo::Size) {
+            LOG_ERROR("Cannot extract SELF authentication info without valid NPDRM control info and license key");
+            return std::nullopt;
+        }
+        SceControlInfo control_info(reinterpret_cast<const char *>(fself.data() + self_hdr.controlinfo_offset));
+        uint64_t control_info_offset = SceControlInfo::Size;
+        if (control_info.type == ControlType::DIGEST_SHA256)
+            control_info_offset += SceControlInfoDigest256::Size;
+        if (control_info_offset > controlinfo_length
+            || SceControlInfo::Size > controlinfo_length - control_info_offset) {
+            LOG_ERROR("Invalid SELF NPDRM control info offset");
+            return std::nullopt;
+        }
+        control_info = SceControlInfo(reinterpret_cast<const char *>(fself.data() + self_hdr.controlinfo_offset + control_info_offset));
+        control_info_offset += SceControlInfo::Size;
+        if (control_info.type == ControlType::NPDRM_VITA) {
+            if (SceControlInfoDRM::Size > controlinfo_length - control_info_offset) {
+                LOG_ERROR("Truncated SELF NPDRM control info");
+                return std::nullopt;
+            }
+            const SceControlInfoDRM drm(reinterpret_cast<const char *>(fself.data() + self_hdr.controlinfo_offset + control_info_offset));
+            npdrm_type = drm.npdrm_type;
+        }
+    }
+
+    KeyStore keys;
+    register_keys(keys, 1);
+    std::optional<SceSelfAuthInfo> auth_info;
+    get_segments(fself.data(), sce_hdr, keys, appinfo.sys_version, appinfo.self_type, npdrm_type, klic, &auth_info);
+    if (auth_info) {
+        auth_info->programAuthorityId = appinfo.auth_id;
+        if (appinfo.self_type == SelfType::APP && klic)
+            memcpy(auth_info->klicensee, klic, sizeof(auth_info->klicensee));
+    }
+    return auth_info;
+}
+
+static std::optional<SceSelfEbootParam> get_self_eboot_param(const std::vector<uint8_t> &self) {
+    constexpr uint64_t minimum_self_size = SceHeader::Size + SelfHeader::Size;
+    if (self.size() < minimum_self_size)
+        return std::nullopt;
+
+    uint32_t magic = 0;
+    memcpy(&magic, self.data(), sizeof(magic));
+    if (magic != SCE_MAGIC)
+        return std::nullopt;
+
+    const SceHeader sce_hdr(reinterpret_cast<const char *>(self.data()));
+    if (sce_hdr.sce_type != SceType::SELF || sce_hdr.header_length < minimum_self_size
+        || sce_hdr.header_length > self.size())
+        return std::nullopt;
+
+    const SelfHeader self_hdr(reinterpret_cast<const char *>(self.data() + SceHeader::Size));
+    const uint64_t control_info_offset = self_hdr.controlinfo_offset;
+    const uint64_t control_info_length = self_hdr.get_controlinfo_length();
+    if (control_info_length == 0)
+        return std::nullopt;
+    if (control_info_offset < minimum_self_size || control_info_offset > sce_hdr.header_length
+        || control_info_length > sce_hdr.header_length - control_info_offset) {
+        LOG_WARN("Invalid SELF control-info region while reading eboot parameters");
+        return std::nullopt;
+    }
+
+    constexpr uint64_t eboot_param_control_info_size = SceControlInfo::Size + sizeof(SceSelfEbootParam);
+    const uint64_t control_info_end = control_info_offset + control_info_length;
+    std::optional<SceSelfEbootParam> eboot_param;
+
+    for (uint64_t offset = control_info_offset; offset < control_info_end;) {
+        const uint64_t remaining = control_info_end - offset;
+        if (remaining < SceControlInfo::Size) {
+            LOG_WARN("Truncated SELF control-info while reading eboot parameters");
+            return std::nullopt;
+        }
+
+        const SceControlInfo control_info(reinterpret_cast<const char *>(self.data() + offset));
+        if (control_info.size < SceControlInfo::Size || control_info.size > remaining) {
+            LOG_WARN("Invalid SELF control-info size while reading eboot parameters");
+            return std::nullopt;
+        }
+
+        if (control_info.type == ControlType::EBOOT_PARAM) {
+            if (control_info.size < eboot_param_control_info_size) {
+                LOG_DEBUG("SELF eboot parameter control-info is truncated");
+                return std::nullopt;
+            }
+            if (eboot_param) {
+                LOG_WARN("Duplicate SELF eboot parameter control-info");
+                return std::nullopt;
+            }
+
+            SceSelfEbootParam payload{};
+            memcpy(&payload, self.data() + offset + SceControlInfo::Size, sizeof(payload));
+            eboot_param = payload;
+        }
+
+        offset += control_info.size;
+    }
+
+    return eboot_param;
 }
 
 std::tuple<uint64_t, SelfType> get_key_type(std::ifstream &file, const SceHeader &sce_hdr) {
@@ -833,29 +1068,35 @@ std::tuple<uint64_t, SelfType> get_key_type(std::ifstream &file, const SceHeader
     }
 }
 
-static bool is_fself_encrypted(const std::vector<uint8_t> &fself) {
+static std::optional<bool> is_fself_encrypted(const std::vector<uint8_t> &fself) {
+    if (fself.size() < sizeof(SCE_header)) {
+        LOG_ERROR("Invalid SELF: buffer too small for SCE_header ({} bytes).", fself.size());
+        return std::nullopt;
+    }
     const SCE_header &self_header = *reinterpret_cast<const SCE_header *>(fself.data());
+    if (self_header.magic != SCE_MAGIC || self_header.section_info_offset > fself.size()
+        || fself.size() - self_header.section_info_offset < sizeof(segment_info)) {
+        LOG_ERROR("Invalid SELF: missing or invalid segment information.");
+        return std::nullopt;
+    }
     const segment_info *const seg_infos = reinterpret_cast<const segment_info *>(&fself[self_header.section_info_offset]);
     return seg_infos->encryption != 2;
 }
 
-std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint8_t *klic) {
-    if (fself.size() < sizeof(SCE_header)) {
-        LOG_ERROR("Invalid SELF: buffer too small for SCE_header ({} bytes).", fself.size());
-        return {};
+std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint8_t *klic,
+    std::optional<SceSelfAuthInfo> *auth_info, std::optional<SceSelfEbootParam> *eboot_param) {
+    if (auth_info)
+        auth_info->reset();
+    if (eboot_param)
+        *eboot_param = get_self_eboot_param(fself);
+    const auto encrypted_self = is_fself_encrypted(fself);
+
+    // Check the encryption self type
+    if (!*encrypted_self) {
+        return fself; // Self is not encrypted, return the original self
     }
 
     const SCE_header &self_header = *reinterpret_cast<const SCE_header *>(fself.data());
-
-    // Check if a valid SELF or is still in encrypted layer
-    if (self_header.magic != SCE_MAGIC) {
-        LOG_ERROR("Invalid SELF: file is either not a SELF or is still encrypted (unsupported).");
-        return {};
-    }
-
-    // Check the encryption self type
-    if (!is_fself_encrypted(fself))
-        return fself; // Self is not encrypted, return the original self
 
     const AppInfoHeader app_info_hdr = AppInfoHeader(reinterpret_cast<const char *>(&fself[self_header.appinfo_offset]));
 
@@ -922,8 +1163,28 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
 
     std::vector<SceSegment> scesegs;
 
-    if (encrypted)
-        scesegs = get_segments(fself.data(), sce_hdr, SCE_KEYS, app_info_hdr.sys_version, app_info_hdr.self_type, npdrmtype, klic);
+    if (encrypted) {
+        scesegs = get_segments(fself.data(), sce_hdr, SCE_KEYS, app_info_hdr.sys_version, app_info_hdr.self_type,
+            npdrmtype, klic, auth_info);
+    } else if (auth_info) {
+        *auth_info = get_self_auth_info(fself, klic);
+    }
+    if (auth_info && *auth_info) {
+        (*auth_info)->programAuthorityId = app_info_hdr.auth_id;
+        if (is_app && klic)
+            memcpy((*auth_info)->klicensee, klic, sizeof((*auth_info)->klicensee));
+    }
+    if (encrypted && scesegs.size() < elf_hdr.e_phnum) {
+        LOG_ERROR("Cannot decrypt SELF: missing segment metadata");
+        return {};
+    }
+
+    for (const auto &segment : scesegs) {
+        if (segment.idx < 0 || static_cast<size_t>(segment.idx) >= elf_phdrs.size()) {
+            LOG_ERROR("Cannot decrypt SELF: invalid segment index");
+            return {};
+        }
+    }
 
     EVP_CIPHER_CTX *cipher_ctx = EVP_CIPHER_CTX_new();
     EVP_CIPHER *cipher = EVP_CIPHER_fetch(nullptr, "AES-128-CTR", nullptr);
@@ -939,9 +1200,13 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
         if (elf_phdrs[idx].p_filesz == 0)
             continue;
 
-        const int pad_len = elf_phdrs[idx].p_offset - at;
-        if (pad_len < 0)
+        if (elf_phdrs[idx].p_offset < at) {
             LOG_ERROR("ELF p_offset Invalid");
+            EVP_CIPHER_CTX_free(cipher_ctx);
+            EVP_CIPHER_free(cipher);
+            return {};
+        }
+        const auto pad_len = elf_phdrs[idx].p_offset - at;
 
         elf.resize(elf.size() + pad_len);
 
@@ -1100,11 +1365,6 @@ void decrypt_selfs(const fs::path &input_path, const fs::path &cache_path, const
         return (is_self || (file_path.filename() == "eboot.bin"));
     };
 
-    if (std::all_of(klic, klic + 16, [](uint8_t i) { return i == 0; })) {
-        LOG_ERROR("No klic provided for decrypting encrypted App selfs");
-        return;
-    }
-
     const auto output_path = cache_path / "decrypted_selfs" / input_path.stem();
 
     for (auto &entry : fs::recursive_directory_iterator(input_path)) {
@@ -1120,14 +1380,14 @@ void decrypt_selfs(const fs::path &input_path, const fs::path &cache_path, const
             std::vector<uint8_t> fself;
             fself.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 
-            // Ensure we have at least enough data for the SCE_header structure.
-            if (fself.size() < sizeof(SCE_header)) {
-                LOG_ERROR("Invalid SELF: buffer too small for SCE_header ({} bytes).", fself.size());
+            const auto encrypted_self = is_fself_encrypted(fself);
+            if (!encrypted_self) {
+                LOG_ERROR("Failed to inspect self {}", fs_utils::path_to_utf8(entry.path().filename()));
                 continue;
             }
 
             // Check if the self is encrypted before attempting decryption
-            if (!is_fself_encrypted(fself)) {
+            if (!*encrypted_self) {
                 LOG_INFO("Self {} is already decrypted, skipping decryption", fs_utils::path_to_utf8(entry.path().filename()));
                 continue;
             }

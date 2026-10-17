@@ -24,15 +24,69 @@
  */
 
 #include <packages/sfo.h>
+#include <util/log.h>
 
 #include <boost/algorithm/string/trim.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <fmt/format.h>
+#include <fstream>
 #include <limits>
+#include <stdexcept>
 
 namespace sfo {
+
+static std::optional<pfsmgr::OpenPsId> open_psid_error(std::string &error, const char *message) {
+    error = message;
+    LOG_ERROR("Cannot read savedata OpenPSID: {}", error);
+    return std::nullopt;
+}
+
+std::optional<pfsmgr::OpenPsId> read_savedata_open_psid(const std::filesystem::path &path, std::string &error) {
+    namespace fs = std::filesystem;
+    if (!fs::is_regular_file(fs::symlink_status(path)))
+        return open_psid_error(error, "The selected SFO is not a regular file");
+    const auto size = fs::file_size(path);
+    if (size > 1024 * 1024)
+        return open_psid_error(error, "The selected SFO is too large");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    std::ifstream input(path, std::ios::binary);
+    if (!input || (!bytes.empty() && !input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()))))
+        return open_psid_error(error, "Cannot read the selected SFO");
+    return read_savedata_open_psid(bytes, error);
+}
+
+std::optional<pfsmgr::OpenPsId> read_savedata_open_psid(const std::vector<uint8_t> &bytes, std::string &error) {
+    error.clear();
+    if (bytes.size() > 1024 * 1024)
+        return open_psid_error(error, "The selected SFO is too large");
+    SfoFile file;
+    if (!load(file, bytes))
+        return open_psid_error(error, "Invalid SFO file");
+
+    const SfoFile::SfoEntry *params = nullptr;
+    const SfoFile::SfoEntry *category = nullptr;
+    for (const auto &entry : file.entries) {
+        auto **selected = entry.data.first == "PARAMS" ? &params
+            : entry.data.first == "CATEGORY"           ? &category
+                                                       : nullptr;
+        if (selected) {
+            if (*selected)
+                return open_psid_error(error, "Duplicate savedata SFO field");
+            *selected = &entry;
+        }
+    }
+    if (!category || category->data.second != "sd" || !params
+        || params->entry.data_fmt != SfoDataFormat::UTF8
+        || params->data.second.size() != 1024 || params->entry.data_max_len != 1024
+        || static_cast<uint8_t>(params->data.second[0]) != 1)
+        return open_psid_error(error, "The SFO does not contain valid Vita savedata OpenPSID fields");
+
+    pfsmgr::OpenPsId open_psid{};
+    std::copy_n(params->data.second.begin() + 4, open_psid.size(), open_psid.begin());
+    return open_psid;
+}
 
 bool get_data_by_id(std::string &out_data, SfoFile &file, int id) {
     std::string key;

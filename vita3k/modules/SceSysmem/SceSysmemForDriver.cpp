@@ -17,15 +17,38 @@
 
 #include "SceSysmemForDriver.h"
 #include "SceSysmem.h"
-#include <modules/sysmem_state.h>
+#include <kernel/sysmem_state.h>
 
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <mem/functions.h>
 #include <util/align.h>
 
 #include <util/log.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+static GuestMspaceStatus create_heap_segment(MemState &mem, const std::string &name, SceSize size, KernelHeapSegment &segment) {
+    const Address backing = alloc(mem, size, name.c_str());
+    if (!backing)
+        return GuestMspaceStatus::exhausted;
+
+    Address space = 0;
+    const GuestMspaceStatus status = guest_mspace_op(mem, GuestMspaceOp::create, 0, backing, size, 0, space);
+    if (status != GuestMspaceStatus::success) {
+        free(mem, backing);
+        return status;
+    }
+
+    segment = { backing, space, size };
+    return GuestMspaceStatus::success;
+}
 
 EXPORT(int, ksceGUIDClose) {
     return UNIMPLEMENTED();
@@ -51,8 +74,146 @@ EXPORT(int, ksceKernelAddressSpaceVAtoPABySW) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelAllocHeapMemory) {
-    return UNIMPLEMENTED();
+struct HeapAllocation {
+    Address address = 0;
+    Address space = 0;
+    KernelHeapSegment mapped_segment{};
+};
+
+static HeapAllocation allocate_heap_memory(EmuEnvState &emuenv, SceUID tid, SceUID heap_id, SceSize size, SceSize alignment) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(tid);
+    if (!caller)
+        return {};
+
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    const auto heap = state->heaps.find(heap_id);
+    if (heap == state->heaps.end() || heap->second.mem != &caller->cpu->mem) {
+        LOG_WARN("ksceKernelAllocHeapMemory: unknown heap {}", log_hex(heap_id));
+        return {};
+    }
+
+    KernelHeap &kernel_heap = heap->second;
+    const GuestMspaceOp allocation_op = alignment ? GuestMspaceOp::memalign : GuestMspaceOp::malloc;
+    auto allocate_from_segment = [&](const KernelHeapSegment &segment, Address &result) {
+        return guest_mspace_op(*kernel_heap.mem, allocation_op, segment.space, 0, size, alignment, result);
+    };
+    for (const KernelHeapSegment &segment : kernel_heap.segments) {
+        Address result = 0;
+        const GuestMspaceStatus status = allocate_from_segment(segment, result);
+        if (status == GuestMspaceStatus::success)
+            return { result, segment.space, {} };
+        if (status != GuestMspaceStatus::exhausted) {
+            LOG_WARN("ksceKernelAllocHeapMemory: allocation from heap {} failed ({})",
+                log_hex(heap_id), static_cast<int>(status));
+            return {};
+        }
+    }
+
+    if (!kernel_heap.auto_extend) {
+        LOG_WARN("ksceKernelAllocHeapMemory: allocation of {} bytes from heap {} failed (exhausted)", size, log_hex(heap_id));
+        return {};
+    }
+
+    constexpr uint64_t heap_overhead = KiB(16);
+    const uint64_t required_size = std::max<uint64_t>(kernel_heap.initial_size, uint64_t(size) + heap_overhead);
+    const uint64_t aligned_size = (required_size + STANDARD_PAGE_SIZE - 1) & ~(uint64_t(STANDARD_PAGE_SIZE) - 1);
+    if (aligned_size > std::numeric_limits<SceSize>::max()) {
+        LOG_WARN("ksceKernelAllocHeapMemory: extension size for heap {} exceeds addressable size", log_hex(heap_id));
+        return {};
+    }
+    uint64_t current_size = 0;
+    for (const KernelHeapSegment &segment : kernel_heap.segments)
+        current_size += segment.size;
+    if (kernel_heap.has_max_size && (current_size > kernel_heap.max_size || aligned_size > kernel_heap.max_size - current_size)) {
+        LOG_WARN("ksceKernelAllocHeapMemory: extending heap {} by {} bytes would exceed its {}-byte maximum",
+            log_hex(heap_id), aligned_size, kernel_heap.max_size);
+        return {};
+    }
+
+    KernelHeapSegment segment{};
+    const GuestMspaceStatus create_status = create_heap_segment(*kernel_heap.mem, kernel_heap.name,
+        static_cast<SceSize>(aligned_size), segment);
+    if (create_status != GuestMspaceStatus::success) {
+        LOG_WARN("ksceKernelAllocHeapMemory: could not extend heap {} ({})", log_hex(heap_id), static_cast<int>(create_status));
+        return {};
+    }
+
+    kernel_heap.segments.push_back(segment);
+    Address result = 0;
+    const GuestMspaceStatus status = allocate_from_segment(segment, result);
+    if (status != GuestMspaceStatus::success) {
+        const std::array<Address, 1> spaces{ segment.space };
+        guest_mspace_destroy_many(*kernel_heap.mem, spaces);
+        free(*kernel_heap.mem, segment.backing);
+        kernel_heap.segments.pop_back();
+        LOG_WARN("ksceKernelAllocHeapMemory: allocation of {} bytes from extended heap {} failed ({})",
+            size, log_hex(heap_id), static_cast<int>(status));
+        return {};
+    }
+    LOG_DEBUG("ksceKernelAllocHeapMemory: extended heap {} by {} bytes", log_hex(heap_id), segment.size);
+    return { result, segment.space, segment };
+}
+
+static void free_heap_allocation(EmuEnvState &emuenv, SceUID tid, SceUID heap_id, const HeapAllocation &allocation) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(tid);
+    if (!caller || !allocation.address || !allocation.space)
+        return;
+
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    const auto heap = state->heaps.find(heap_id);
+    if (heap == state->heaps.end() || heap->second.mem != &caller->cpu->mem)
+        return;
+    Address ignored = 0;
+    const GuestMspaceStatus status = guest_mspace_op(*heap->second.mem, GuestMspaceOp::free,
+        allocation.space, allocation.address, 0, 0, ignored);
+    if (status != GuestMspaceStatus::success)
+        LOG_WARN("ksceKernelAllocHeapMemoryWithOption: failed to release allocation after option write failure ({})",
+            static_cast<int>(status));
+}
+
+EXPORT(Ptr<void>, ksceKernelAllocHeapMemory, SceUID heap_id, SceSize size) {
+    const HeapAllocation allocation = allocate_heap_memory(emuenv, thread_id, heap_id, size, 0);
+    return Ptr<void>(allocation.address);
+}
+
+EXPORT(Ptr<void>, ksceKernelAllocHeapMemoryWithOption, SceUID heap_id, SceSize size, Ptr<SceAllocOpt> opt_ptr) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return {};
+
+    SceAllocOpt options{};
+    if (opt_ptr) {
+        MemState &mem = caller->cpu->mem;
+        if (!read_guest_memory(mem, opt_ptr.address(), &options, sizeof(options))) {
+            LOG_WARN("ksceKernelAllocHeapMemoryWithOption: unreadable options at {}", log_hex(opt_ptr.address()));
+            return {};
+        }
+        if (options.size != sizeof(options)) {
+            LOG_WARN("ksceKernelAllocHeapMemoryWithOption: invalid option size {} (expected {})",
+                options.size, sizeof(options));
+            return {};
+        }
+        if (!write_guest_memory(mem, opt_ptr.address(), &options, sizeof(options))) {
+            LOG_WARN("ksceKernelAllocHeapMemoryWithOption: unwritable options at {}", log_hex(opt_ptr.address()));
+            return {};
+        }
+    }
+
+    const HeapAllocation allocation = allocate_heap_memory(emuenv, thread_id, heap_id, size, options.align);
+    if (opt_ptr) {
+        options.mmap_kind = allocation.mapped_segment.backing ? 1 : 0;
+        options.mmap_base = Ptr<void>(allocation.mapped_segment.backing);
+        options.mmap_size = allocation.mapped_segment.size;
+        if (!write_guest_memory(caller->cpu->mem, opt_ptr.address(), &options, sizeof(options))) {
+            LOG_WARN("ksceKernelAllocHeapMemoryWithOption: could not write allocation results at {}",
+                log_hex(opt_ptr.address()));
+            free_heap_allocation(emuenv, thread_id, heap_id, allocation);
+            return {};
+        }
+    }
+    return Ptr<void>(allocation.address);
 }
 
 EXPORT(int, ksceKernelAllocHeapMemoryFromGlobalHeap) {
@@ -64,10 +225,6 @@ EXPORT(int, ksceKernelAllocHeapMemoryFromGlobalHeapWithOpt) {
 }
 
 EXPORT(int, ksceKernelAllocHeapMemoryWithOpt1) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, ksceKernelAllocHeapMemoryWithOption) {
     return UNIMPLEMENTED();
 }
 
@@ -159,7 +316,8 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     Address base_address = 0;
 
     if (opt) {
-        constexpr SceUInt32 IMPLEMENTED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
+        constexpr SceUInt32 IMPLEMENTED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT
+            | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_CLIENT_INFO;
         if (const SceUInt32 ignored = opt->attr & ~IMPLEMENTED_ATTRS)
             LOG_WARN("ksceKernelAllocMemBlock: ignoring attributes {} of block {}", log_hex(ignored), name);
         if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE) {
@@ -194,7 +352,18 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
         }
     }
 
-    return add_block(*state, emuenv.kernel.get_next_uid(), name, type, address.address(), size);
+    const SceUID uid = add_block(*state, emuenv.kernel.get_next_uid(), name, type, address.address(), size);
+    if (uid < 0)
+        return uid;
+    if (opt && (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN)) {
+        const auto block = state->blocks.at(uid);
+        block->client_info.emplace();
+        if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_CLIENT_INFO) {
+            block->client_info->open_flags = opt->openFlags;
+            std::copy(std::begin(opt->capabilities), std::end(opt->capabilities), block->client_info->capabilities.begin());
+        }
+    }
+    return uid;
 }
 
 EXPORT(int, ksceKernelAllocMemBlockWithInfo) {
@@ -205,8 +374,69 @@ EXPORT(int, ksceKernelCreateClass) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelCreateHeap) {
-    return UNIMPLEMENTED();
+EXPORT(SceUID, ksceKernelCreateHeap, Ptr<const char> name_ptr, SceSize size, Ptr<const SceKernelHeapCreateOpt> opt_ptr) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!name_ptr || size == 0) {
+        LOG_WARN("ksceKernelCreateHeap: invalid name pointer {} or size {}", log_hex(name_ptr.address()), size);
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    }
+
+    MemState &mem = caller->cpu->mem;
+    const char *name = name_ptr.get(mem);
+    if (!name)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+
+    SceKernelHeapCreateOpt options{};
+    if (opt_ptr) {
+        SceSize option_size = 0;
+        if (!read_guest_memory(mem, opt_ptr.address(), &option_size, sizeof(option_size)) || option_size < sizeof(option_size))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        const SceSize bytes_to_copy = std::min<SceSize>(option_size, sizeof(options));
+        if (!read_guest_memory(mem, opt_ptr.address(), &options, bytes_to_copy))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
+    constexpr SceUInt32 supported_flags = SCE_KERNEL_HEAP_ATTR_HAS_AUTO_EXTEND
+        | SCE_KERNEL_HEAP_ATTR_HAS_MAX_SIZE
+        | SCE_KERNEL_HEAP_ATTR_HAS_MEMBLOCK
+        | SCE_KERNEL_HEAP_ATTR_HAS_MEMORY_TYPE
+        | SCE_KERNEL_HEAP_ATTR_HAS_PID
+        | SCE_KERNEL_HEAP_ATTR_HAS_HEAP;
+    if (options.attr & ~supported_flags) {
+        LOG_WARN("ksceKernelCreateHeap: unsupported option flags {}", log_hex(options.attr));
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    }
+    constexpr SceUInt32 unsupported_flags = SCE_KERNEL_HEAP_ATTR_HAS_MEMBLOCK
+        | SCE_KERNEL_HEAP_ATTR_HAS_PID
+        | SCE_KERNEL_HEAP_ATTR_HAS_HEAP;
+    if (options.attr & unsupported_flags) {
+        LOG_WARN("ksceKernelCreateHeap: options {} require heap backing that is not modeled", log_hex(options.attr & unsupported_flags));
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_IMPLEMENTED);
+    }
+    const bool has_max_size = (options.attr & SCE_KERNEL_HEAP_ATTR_HAS_MAX_SIZE) != 0;
+    if (has_max_size && (options.size < offsetof(SceKernelHeapCreateOpt, max_size) + sizeof(options.max_size) || options.max_size < size)) {
+        LOG_WARN("ksceKernelCreateHeap: invalid maximum size {} for initial size {} (option size {})",
+            options.max_size, size, options.size);
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    }
+    const bool auto_extend = (options.attr & SCE_KERNEL_HEAP_ATTR_HAS_AUTO_EXTEND) != 0;
+    if (options.attr & SCE_KERNEL_HEAP_ATTR_HAS_MEMORY_TYPE)
+        LOG_WARN("ksceKernelCreateHeap: requested memory type {} is not modeled", options.memtype);
+
+    KernelHeapSegment segment{};
+    const GuestMspaceStatus status = create_heap_segment(mem, name, size, segment);
+    if (status != GuestMspaceStatus::success) {
+        LOG_WARN("ksceKernelCreateHeap: creating {}-byte heap '{}' failed ({})", size, name, static_cast<int>(status));
+        return RET_ERROR(status == GuestMspaceStatus::exhausted ? SCE_KERNEL_ERROR_NO_MEMORY : SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    }
+
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    const SceUID heap_id = emuenv.kernel.get_next_uid();
+    KernelHeap kernel_heap{ &mem, size, options.max_size, has_max_size, auto_extend, name, { segment } };
+    state->heaps.emplace(heap_id, std::move(kernel_heap));
+    return heap_id;
 }
 
 EXPORT(int, ksceKernelCreateUidObj2) {
@@ -229,8 +459,31 @@ EXPORT(int, ksceKernelCreateUserUidForNameWithClass) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelDeleteHeap) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceKernelDeleteHeap, SceUID heap_id) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    MemState *mem = nullptr;
+    {
+        const std::lock_guard<std::mutex> guard(state->mutex);
+        const auto heap = state->heaps.find(heap_id);
+        if (heap == state->heaps.end() || heap->second.mem != &caller->cpu->mem)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+
+        mem = heap->second.mem;
+        std::vector<Address> spaces;
+        spaces.reserve(heap->second.segments.size());
+        for (const KernelHeapSegment &segment : heap->second.segments)
+            spaces.push_back(segment.space);
+        if (!guest_mspace_destroy_many(*mem, spaces))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+        for (const KernelHeapSegment &segment : heap->second.segments)
+            free(*mem, segment.backing);
+        state->heaps.erase(heap);
+    }
+    return 0;
 }
 
 EXPORT(int, ksceKernelFindMemBlock) {
@@ -269,8 +522,25 @@ EXPORT(int, ksceKernelFirstDifferentIntUserForPid) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelFreeHeapMemory) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceKernelFreeHeapMemory, SceUID heap_id, Ptr<void> address) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    const auto heap = state->heaps.find(heap_id);
+    if (heap == state->heaps.end() || heap->second.mem != &caller->cpu->mem)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+
+    for (const KernelHeapSegment &segment : heap->second.segments) {
+        Address result = 0;
+        if (guest_mspace_op(*heap->second.mem, GuestMspaceOp::free, segment.space,
+                address.address(), 0, 0, result)
+            == GuestMspaceStatus::success)
+            return 0;
+    }
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
 }
 
 EXPORT(int, ksceKernelFreeHeapMemoryFromGlobalHeap) {
@@ -284,9 +554,14 @@ EXPORT(int, ksceKernelFreeMemBlock, SceUID uid) {
     const Blocks::const_iterator block = state->blocks.find(uid);
     if (block == state->blocks.end())
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+    if (block->second->open_clients.load(std::memory_order_relaxed) != 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_IN_USE);
 
+    if (block->second->shared_backing)
+        remove_external_mapping(emuenv.mem, block->second->shared_backing, block->second->mappedSize);
     free(emuenv.mem, block->second->mappedBase.address());
-    count_block(*state, block->second->type, -static_cast<SceSSize>(block->second->mappedSize));
+    if (!block->second->mirror)
+        count_block(*state, block->second->type, -static_cast<SceSSize>(block->second->mappedSize));
     state->blocks.erase(block);
     return SCE_KERNEL_OK;
 }
@@ -463,8 +738,16 @@ EXPORT(int, ksceKernelMemRangeRetainWithPerm) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelMemcpyKernelToUser) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceKernelMemcpyKernelToUser, Ptr<void> dst, Ptr<const void> src, SceSize len) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!dst || !src || !copy_guest_memory(caller->cpu->mem, dst.address(), src.address(), len)) {
+        LOG_WARN("ksceKernelMemcpyKernelToUser rejected caller-process ranges dst={} src={} len={}",
+            log_hex(dst.address()), log_hex(src.address()), len);
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    }
+    return 0;
 }
 
 EXPORT(int, ksceKernelMemcpyKernelToUserForPid) {
@@ -476,7 +759,14 @@ EXPORT(int, ksceKernelMemcpyKernelToUserForPidUnchecked) {
 }
 
 EXPORT(int, ksceKernelMemcpyUserToKernel, Ptr<void> dst, Ptr<const void> src, SceSize len) {
-    memcpy(dst.get(emuenv.mem), src.get(emuenv.mem), len);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!dst || !src || !copy_guest_memory(caller->cpu->mem, dst.address(), src.address(), len)) {
+        LOG_WARN("ksceKernelMemcpyUserToKernel rejected caller-process ranges dst={} src={} len={}",
+            log_hex(dst.address()), log_hex(src.address()), len);
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    }
     return 0;
 }
 
@@ -529,8 +819,59 @@ EXPORT(int, ksceKernelStrncpyUserForPid) {
 }
 
 EXPORT(SceInt32, ksceKernelStrncpyUserToKernel, Ptr<char> dst, Ptr<const char> src, SceSize len) {
-    strncpy(dst.get(emuenv.mem), src.get(emuenv.mem), len);
-    return static_cast<SceInt32>(strnlen(dst.get(emuenv.mem), len));
+    if (len == 0)
+        return 0;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!dst || !src) {
+        LOG_WARN("ksceKernelStrncpyUserToKernel rejected null caller-process ranges dst={} src={} len={}",
+            log_hex(dst.address()), log_hex(src.address()), len);
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    }
+
+    const uint64_t address_space_size = uint64_t(std::numeric_limits<Address>::max()) + 1;
+    if (uint64_t(dst.address()) + len > address_space_size || uint64_t(src.address()) + len > address_space_size) {
+        LOG_WARN("ksceKernelStrncpyUserToKernel rejected overflowing caller-process ranges dst={} src={} len={}",
+            log_hex(dst.address()), log_hex(src.address()), len);
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    }
+
+    MemState &mem = caller->cpu->mem;
+    std::array<char, 256> buffer{};
+    bool terminated = false;
+    SceSize copied = 0;
+    for (SceSize offset = 0; offset < len;) {
+        const Address source_address = static_cast<Address>(uint64_t(src.address()) + offset);
+        const Address destination_address = static_cast<Address>(uint64_t(dst.address()) + offset);
+        const SceSize chunk_size = std::min<SceSize>({ len - offset, static_cast<SceSize>(buffer.size()),
+            STANDARD_PAGE_SIZE - (source_address & (STANDARD_PAGE_SIZE - 1)),
+            STANDARD_PAGE_SIZE - (destination_address & (STANDARD_PAGE_SIZE - 1)) });
+        SceSize source_size = 0;
+        if (!terminated) {
+            if (!read_guest_memory(mem, source_address, buffer.data(), chunk_size)) {
+                LOG_WARN("ksceKernelStrncpyUserToKernel rejected caller-process source range src={} len={}",
+                    log_hex(src.address()), len);
+                return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+            }
+            source_size = chunk_size;
+            if (const auto *nul = static_cast<const char *>(std::memchr(buffer.data(), '\0', chunk_size))) {
+                source_size = static_cast<SceSize>(nul - buffer.data()) + 1;
+                copied += source_size - 1;
+                terminated = true;
+            } else {
+                copied += chunk_size;
+            }
+        }
+        if (!write_guest_memory_padded(mem, destination_address, buffer.data(), source_size, chunk_size)) {
+            LOG_WARN("ksceKernelStrncpyUserToKernel rejected caller-process destination range dst={} len={}",
+                log_hex(dst.address()), len);
+            return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+        }
+        offset += chunk_size;
+    }
+    return static_cast<SceInt32>(copied);
 }
 
 EXPORT(int, ksceKernelStrnlenUser) {
@@ -575,6 +916,8 @@ EXPORT(SceUID, kscePUIDOpenByGUID, SceUID pid, SceUID guid) {
     return guid;
 }
 
-EXPORT(int, kscePUIDtoGUID) {
-    return UNIMPLEMENTED();
+EXPORT(SceUID, kscePUIDtoGUID, SceUID pid, SceUID puid) {
+    // This emulator uses the same UID for process and kernel object references.
+    static_cast<void>(pid);
+    return puid;
 }

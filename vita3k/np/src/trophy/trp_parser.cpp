@@ -31,8 +31,16 @@ bool TRPFile::header_parse() {
         return false;
     }
 
+    if (!seek_func(0x18) || !read_func(&header_flags, sizeof(header_flags)))
+        return false;
+    header_flags = network_to_host_order(header_flags);
+
+    if (!seek_func(0x1C) || !read_func(archive_sha1.data(), static_cast<uint32_t>(archive_sha1.size())))
+        return false;
+
     // Seek and read entry count and start of data section
-    seek_func(0x10);
+    if (!seek_func(0x10))
+        return false;
 
     std::int32_t entry_count = 0;
     std::int32_t entry_info_off = 0;
@@ -41,6 +49,8 @@ bool TRPFile::header_parse() {
     }
 
     entry_count = network_to_host_order(entry_count);
+    if (entry_count <= 0)
+        return false;
 
     // Resize to total of entry
     entries.resize(entry_count);
@@ -51,8 +61,8 @@ bool TRPFile::header_parse() {
     }
 
     entry_info_off = network_to_host_order(entry_info_off);
-
-    seek_func(entry_info_off);
+    if (entry_info_off < 0 || !seek_func(static_cast<uint32_t>(entry_info_off)))
+        return false;
 
     // Start reading all entry infos
     for (std::int32_t i = 0; i < entry_count; i++) {
@@ -64,10 +74,12 @@ bool TRPFile::header_parse() {
                 return false;
             }
 
-            entries[i].filename += temp;
+            if (temp != '\0')
+                entries[i].filename += temp;
         } while (temp != '\0');
 
-        seek_func(entry_info_off + (i * 0x40) + 0x20);
+        if (!seek_func(static_cast<uint32_t>(entry_info_off + (i * 0x40) + 0x20)))
+            return false;
 
         // Read offset from the beginning and size
         if (!read_func(&entries[i].offset, 8)) {
@@ -82,7 +94,7 @@ bool TRPFile::header_parse() {
         entries[i].size = network_to_host_order(entries[i].size);
 
         // Other 16 bytes are not known, so ignore
-        if (!seek_func(entry_info_off + (i * 0x40) + 0x20 + 16 + 0x10)) {
+        if (!seek_func(static_cast<uint32_t>(entry_info_off + (i * 0x40) + 0x20 + 16 + 0x10))) {
             return false;
         }
     }

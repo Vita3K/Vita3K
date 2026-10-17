@@ -57,6 +57,7 @@ class EmulatorConfig {
     @JvmField var demoMode: Boolean = false
     @JvmField var sysButton: Int = 1
     @JvmField var sysLang: Int = 1
+    @JvmField var consoleRegion: Int = 0x01
     @JvmField var sysDateFormat: Int = 2
     @JvmField var sysTimeFormat: Int = 0
     @JvmField var imeLangs: Long = 4L
@@ -139,6 +140,7 @@ class EmulatorConfig {
         config.demoMode = demoMode
         config.sysButton = sysButton
         config.sysLang = sysLang
+        config.consoleRegion = consoleRegion
         config.sysDateFormat = sysDateFormat
         config.sysTimeFormat = sysTimeFormat
         config.imeLangs = imeLangs
@@ -219,6 +221,7 @@ class EmulatorConfig {
             demoMode == other.demoMode &&
             sysButton == other.sysButton &&
             sysLang == other.sysLang &&
+            consoleRegion == other.consoleRegion &&
             sysDateFormat == other.sysDateFormat &&
             sysTimeFormat == other.sysTimeFormat &&
             imeLangs == other.imeLangs &&
@@ -296,6 +299,7 @@ class EmulatorConfig {
         result = 31 * result + demoMode.hashCode()
         result = 31 * result + sysButton
         result = 31 * result + sysLang
+        result = 31 * result + consoleRegion
         result = 31 * result + sysDateFormat
         result = 31 * result + sysTimeFormat
         result = 31 * result + imeLangs.hashCode()

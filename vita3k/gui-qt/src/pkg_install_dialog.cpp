@@ -19,7 +19,6 @@
 #include <gui-qt/qt_utils.h>
 #include <packages/license.h>
 #include <packages/sfo.h>
-#include <rif2zrif.h>
 #include <util/string_utils.h>
 
 #include <fstream>
@@ -98,7 +97,8 @@ void PkgWorker::run() {
         zrif_copy,
         [this](float pct) {
             Q_EMIT progress(pct);
-        });
+        },
+        m_create_appmeta);
     Q_EMIT finished(ok);
 }
 
@@ -250,6 +250,21 @@ QString PkgInstallDialog::acquire_zrif(const fs::path &pkg_path, const std::opti
 
 void PkgInstallDialog::run_install(const fs::path &pkg_path,
     const QString &zrif) {
+    QMessageBox confirmation(this);
+    confirmation.setWindowTitle(tr("Install Package"));
+    confirmation.setText(tr("Install this package?"));
+    auto *create_appmeta = new QCheckBox(tr("Create ux0:appmeta after installation"), &confirmation);
+    create_appmeta->setToolTip(tr("Create ux0:appmeta so the PS Vita Shell can detect this game, show it in its app list, and launch it."));
+    create_appmeta->setChecked(m_emuenv.cfg.auto_create_appmeta);
+    confirmation.setCheckBox(create_appmeta);
+    confirmation.setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
+    confirmation.setDefaultButton(QMessageBox::Yes);
+    if (confirmation.exec() != QMessageBox::Yes) {
+        reject();
+        return;
+    }
+    const bool should_create_appmeta = create_appmeta->isChecked();
+
     auto *main_layout = new QVBoxLayout(this);
 
     auto *title_label = new QLabel(tr("Installing package, please wait…"), this);
@@ -269,7 +284,7 @@ void PkgInstallDialog::run_install(const fs::path &pkg_path,
     setMinimumWidth(400);
 
     auto *thread = new QThread(this);
-    auto *worker = new PkgWorker(m_emuenv, pkg_path, zrif.toStdString());
+    auto *worker = new PkgWorker(m_emuenv, pkg_path, zrif.toStdString(), should_create_appmeta);
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &PkgWorker::run);

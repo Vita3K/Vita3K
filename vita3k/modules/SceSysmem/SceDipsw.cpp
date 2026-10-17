@@ -17,8 +17,10 @@
 
 #include <module/module.h>
 
-EXPORT(int, sceKernelCheckDipsw) {
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelCheckDipsw, SceUInt32 mask) {
+    (void)mask;
+    // Vita3K does not emulate physical DIP switches, so none are set.
+    return 0;
 }
 
 EXPORT(int, sceKernelClearDipsw) {

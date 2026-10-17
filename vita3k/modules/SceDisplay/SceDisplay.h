@@ -18,6 +18,7 @@
 #pragma once
 
 #include <display/state.h>
+#include <display/types.h>
 #include <module/module.h>
 #include <util/tracy.h>
 
@@ -51,22 +52,10 @@ enum SceDisplayErrorCode : uint32_t {
     SCE_DISPLAY_ERROR_NO_OUTPUT_SIGNAL = 0x80290009
 };
 
-struct SceDisplayFrameBuf {
-    SceUInt32 size = 0;
-    Ptr<const void> base;
-    SceUInt32 pitch = 0;
-    SceUInt32 pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    SceUInt32 width = 0;
-    SceUInt32 height = 0;
-};
-
 // Only BigSky uses this version of the structure
-struct SceDisplayFrameBuf2 : public SceDisplayFrameBuf {
-    // BigSky uses this field and sets it to a value between 0 and 5, in practice always 1
-    SceUInt32 unkn = 0;
-};
 
 DECL_EXPORT(SceInt32, _sceDisplayGetFrameBuf, SceDisplayFrameBuf *pFrameBuf, SceDisplaySetBufSync sync, uint32_t *pFrameBuf_size);
 DECL_EXPORT(SceInt32, _sceDisplayGetMaximumFrameBufResolution, SceInt32 *width, SceInt32 *height);
 DECL_EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, SceDisplaySetBufSync sync, uint32_t *pFrameBuf_size);
+DECL_EXPORT(SceInt32, SceDisplayForDriver_6B198052, SceUInt head, SceUInt setting, SceUInt alpha);
 DECL_EXPORT(SceInt32, sceDisplayRegisterVblankStartCallback, SceUID uid);

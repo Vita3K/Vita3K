@@ -34,6 +34,8 @@
 
 #define SCE_KERNEL_THREAD_EVENT_TYPE_START 0x04
 #define SCE_KERNEL_THREAD_EVENT_TYPE_END 0x08
+constexpr SceUID SCE_KERNEL_THREAD_EVENT_TARGET_ALL = 0x00010025;
+constexpr SceUID SCE_KERNEL_THREAD_EVENT_TARGET_PROCESS = 0x00010027;
 
 #define SCE_KERNEL_GAME_DEFAULT_PRIORITY_ACTUAL 160
 
@@ -42,6 +44,7 @@
 #define SCE_KERNEL_LOWEST_PRIORITY_KERNEL 0xFE
 
 #define SCE_KERNEL_CPU_MASK_USER_ALL 0x70000
+#define SCE_KERNEL_CPU_MASK_SYSTEM 0x80000
 #define SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT 0
 
 #define SCE_KERNEL_STACK_SIZE_USER_MAIN KiB(256)
@@ -275,6 +278,7 @@ enum SceKernelErrorCode : uint32_t {
     SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR = 0x80024B09,
     SCE_KERNEL_ERROR_MEMBLOCK_TYPE_FOR_UPDATER_OR_SAFEMODE = 0x80024B0A,
     SCE_KERNEL_ERROR_MEMBLOCK_OVERFLOW = 0x80024B0B,
+    SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_PERMISSION = 0x80024B0C,
     SCE_KERNEL_ERROR_SYSMEM_PHYMEMLOW_ERROR = 0x80024C00,
     SCE_KERNEL_ERROR_CANNOT_ALLOC_PHYMEMLOW = 0x80024C01,
     SCE_KERNEL_ERROR_UNKNOWN_PHYMEMLOW_TYPE = 0x80024C02,
@@ -747,6 +751,29 @@ struct SceKernelMemBlockInfo {
     SceUInt32 access;
     SceKernelMemBlockType type;
 };
+
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_MAIN = 0;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_CDIALOG = 1;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_PHYCONT = 2;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_CDRAM = 5;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_KERNEL_EXTRA = 7;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_MAX = 8;
+
+struct SceKernelPhyMemPartInfoCore {
+    Address pbase;
+    SceSize psize;
+    SceSize freeSize;
+    SceUInt32 freeUnitCount;
+};
+
+struct SceKernelBudgetInfo {
+    SceSize size;
+    SceUInt32 count;
+    SceKernelPhyMemPartInfoCore part[SCE_KERNEL_BUDGET_PART_MAX];
+};
+
+static_assert(sizeof(SceKernelPhyMemPartInfoCore) == 0x10);
+static_assert(sizeof(SceKernelBudgetInfo) == 0x88);
 
 struct SceKernelSimpleEventOptParam {
     SceSize size;

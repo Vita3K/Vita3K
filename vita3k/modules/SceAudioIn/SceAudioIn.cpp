@@ -19,6 +19,7 @@
 
 #include <SDL3/SDL_audio.h>
 #include <audio/state.h>
+#include <modules/module_parent.h>
 #include <util/tracy.h>
 
 #define PORT_ID 0
@@ -209,4 +210,18 @@ EXPORT(int, sceAudioInSetMicGain) {
 EXPORT(int, sceAudioInSetMute) {
     TRACY_FUNC(sceAudioInSetMute);
     return UNIMPLEMENTED();
+}
+
+EXPORT(int, SceAudioInForDriver_3EC79053, Ptr<void> callback) {
+    TRACY_FUNC(SceAudioInForDriver_3EC79053, callback);
+    if (!register_driver_callback(emuenv, thread_id, 0x3EC79053, callback))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    return SCE_KERNEL_OK;
+}
+
+EXPORT(int, SceAudioInForDriver_197CAA1B, Ptr<void> callback) {
+    TRACY_FUNC(SceAudioInForDriver_197CAA1B, callback);
+    if (!register_driver_callback(emuenv, thread_id, 0x197CAA1B, callback))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    return SCE_KERNEL_OK;
 }

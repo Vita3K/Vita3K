@@ -54,6 +54,7 @@ struct MotionState {
 
     bool has_device_motion_support = false;
     bool is_sampling = false;
+    int32_t process_owner = -1;
 
     void init();
     void clear_device_motion_support();

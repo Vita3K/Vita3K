@@ -17,22 +17,72 @@
 
 #pragma once
 
+#include <io/VitaIoDevice.h>
 #include <io/filesystem.h>
 #include <io/types.h>
 #include <io/util.h>
+#include <pfsmgr/mounts.h>
+#include <vfs/mounts.h>
 
+#include <atomic>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+class SimpleEvent;
+namespace pfsmgr {
+class File;
+class Layer;
+class PfsSession;
+} // namespace pfsmgr
+
+struct SavedataAccess {
+    std::string mount_name;
+#if defined(__cpp_lib_atomic_shared_ptr)
+    std::atomic<std::shared_ptr<pfsmgr::PfsSession>> session;
+
+    std::shared_ptr<pfsmgr::PfsSession> load_session() const { return session.load(); }
+    void store_session(std::shared_ptr<pfsmgr::PfsSession> value) { session.store(std::move(value)); }
+#else
+    std::shared_ptr<pfsmgr::PfsSession> session;
+
+    std::shared_ptr<pfsmgr::PfsSession> load_session() const { return std::atomic_load(&session); }
+    void store_session(std::shared_ptr<pfsmgr::PfsSession> value) { std::atomic_store(&session, std::move(value)); }
+#endif
+    std::atomic<bool> needs_recovery{ false };
+};
+
+struct AsyncIoRequest {
+    std::shared_ptr<SimpleEvent> event;
+    std::thread worker;
+    std::function<void()> cleanup;
+    bool finished = false;
+
+    ~AsyncIoRequest();
+};
 
 // Class for all needed information to access files on Vita3K.
 class FileStats : public VitaStats {
     // Host file pointer
-    FilePtr wrapped_file;
+    FilePtr wrapped_file{ nullptr, std::fclose };
+    std::shared_ptr<std::mutex> operations_mutex = std::make_shared<std::mutex>();
+    std::shared_ptr<pfsmgr::File> pfs_file;
+    std::shared_ptr<SceOff> pfs_offset;
+    std::shared_ptr<SavedataAccess> savedata_access;
+    fs::path savedata_relative;
+    std::shared_ptr<void> mount_lease;
+    vfs::MountScope mount_scope = vfs::MountScope::Application;
 
 public:
     std::mutex mutex;
     bool closed = false;
+    size_t pending_async_io = 0;
 
     // Constructor used for files
     // Based on https://codereview.stackexchange.com/questions/4679/
@@ -46,6 +96,23 @@ public:
         file_info.access_mode = SCE_S_IFREG;
     }
 
+    FileStats(const char *vita, const fs::path &file, int open, std::shared_ptr<pfsmgr::File> pfs);
+    void set_savedata_access(std::shared_ptr<SavedataAccess> access, fs::path relative) {
+        savedata_access = std::move(access);
+        savedata_relative = std::move(relative);
+    }
+
+    bool is_protected_savedata_file() const { return pfs_file && savedata_access; }
+    std::shared_ptr<SavedataAccess> get_savedata_access() const { return savedata_access; }
+    const fs::path &get_savedata_relative_path() const { return savedata_relative; }
+    bool appends_writes() const { return file_info.open_mode & SCE_O_APPEND; }
+
+    void hold_mount(std::shared_ptr<void> lease) { mount_lease = std::move(lease); }
+    void set_mount_scope(vfs::MountScope scope) { mount_scope = scope; }
+    bool is_shell_file() const { return mount_scope == vfs::MountScope::Shell; }
+
+    bool is_open() const { return wrapped_file || pfs_file; }
+
     bool is_regular_file() const {
         return file_info.file_mode & SCE_SO_IFREG;
     }
@@ -58,6 +125,10 @@ public:
         return can_write(file_info.open_mode);
     }
 
+    bool is_opened_for_writing() const {
+        return (file_info.open_mode & SCE_O_WRONLY) != 0;
+    }
+
     // File operations
     FILE *get_file_pointer() const {
         return wrapped_file.get();
@@ -68,8 +139,16 @@ public:
         return stream ? std::fclose(stream) : 0;
     }
 
+    int sync(int flag) const;
+
+    std::unique_lock<std::mutex> lock_operations() const {
+        return std::unique_lock<std::mutex>(*operations_mutex);
+    }
+
     // File functions
     SceOff read(void *input_data, int element_size, SceSize element_count) const;
+    SceOff read_unlocked(void *input_data, size_t length) const;
+    bool has_read_error_unlocked() const;
     SceOff write(const void *data, SceSize size, int count) const;
     int truncate(const SceSize size) const;
     bool seek(SceOff offset, SceIoSeekMode seek_mode) const;
@@ -79,13 +158,17 @@ public:
 // Class for implementing Directory structure; path names are wide for Windows, normal for else
 class DirStats : public VitaStats {
     // Shared directory pointer
-    DirPtr dir_ptr;
+    std::vector<DirPtr> dir_ptrs;
+    size_t dir_index = 0;
+    std::unordered_set<std::string> seen_entries;
+    std::shared_ptr<void> mount_lease;
+    vfs::MountScope mount_scope = vfs::MountScope::Application;
 
 public:
     std::mutex mutex;
 
-    DirStats(const char *vita, const std::string &t, const fs::path &file, DirPtr ptr) {
-        dir_ptr = std::move(ptr);
+    DirStats(const char *vita, const std::string &t, const fs::path &file, std::vector<DirPtr> ptrs) {
+        dir_ptrs = std::move(ptrs);
 
         file_info.vita_loc = vita;
         file_info.translated = t;
@@ -95,9 +178,23 @@ public:
         file_info.access_mode = SCE_S_IFDIR | SCE_S_IRUSR;
     }
 
-    auto get_dir_ptr() const {
-        return get_system_dir_ptr(dir_ptr);
+    auto get_dir_ptr() {
+        using EntryPtr = decltype(get_system_dir_ptr(dir_ptrs.front()));
+        while (dir_index < dir_ptrs.size()) {
+            if (auto entry = get_system_dir_ptr(dir_ptrs[dir_index]))
+                return entry;
+            ++dir_index;
+        }
+        return EntryPtr{};
     }
+
+    bool add_entry(const std::string &name) {
+        return seen_entries.insert(name).second;
+    }
+
+    void hold_mount(std::shared_ptr<void> lease) { mount_lease = std::move(lease); }
+    void set_mount_scope(vfs::MountScope scope) { mount_scope = scope; }
+    bool is_shell_directory() const { return mount_scope == vfs::MountScope::Shell; }
 
     bool is_directory() const {
         return file_info.file_mode & SCE_SO_IFDIR;
@@ -111,9 +208,13 @@ using DirEntries = std::map<SceUID, std::shared_ptr<DirStats>>;
 struct IOState {
     struct DevicePaths {
         std::string app0;
+        VitaIoDevice app0_device = VitaIoDevice::_INVALID;
         std::string savedata0;
         std::string addcont0;
         std::string cache0;
+        std::string trophy_relative_mount;
+        std::string trophy_data_title_id;
+        std::string user_id;
     } device_paths;
 
     std::string addcont;
@@ -133,11 +234,25 @@ struct IOState {
     StdFiles std_files;
     DirEntries dir_entries;
 
+    std::mutex async_mutex;
+    bool async_stopping = false;
+    std::unordered_map<SceUID, std::shared_ptr<AsyncIoRequest>> async_requests;
+
     std::unordered_map<std::string, std::string> cachemap;
     bool case_isens_find_enabled = false;
 
+    std::mutex appmeta_mutex;
+    std::map<vfs::MountKey, std::string> virtual_pfs_mounts;
+    vfs::Mounts mounts;
+    mutable std::recursive_mutex savedata_mutex;
+    std::optional<std::vector<uint8_t>> safe_memory_cache;
+    bool safe_memory_cache_file_exists = false;
+    std::map<vfs::MountKey, std::shared_ptr<SavedataAccess>> protected_pfs_accesses;
+
     std::mutex overlay_mutex;
     SceUID next_overlay_id = 1;
+    SceUID app_overlay_id = -1;
+    std::unordered_set<SceUID> fios_overlay_disabled_threads;
     // overlay in the order they should be applied
     std::vector<FiosOverlay> overlays;
 };

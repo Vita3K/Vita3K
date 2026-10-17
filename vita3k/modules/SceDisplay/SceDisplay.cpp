@@ -16,7 +16,9 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceDisplay.h"
+#include "../SceAppMgr/SceAppMgr.h"
 
+#include <appmgr/functions.h>
 #include <display/functions.h>
 #include <display/state.h>
 #include <io/state.h>
@@ -30,6 +32,14 @@ TRACY_MODULE_NAME(SceDisplay);
 
 static int display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const bool is_since_setbuf, const bool is_cb) {
     const auto &thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Display wait called by unknown thread {}", thread_id);
+        return static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    }
+    if (!valid_vblank_wait_count(vcount)) {
+        LOG_ERROR("Invalid display wait count {}", vcount);
+        return static_cast<int>(SCE_DISPLAY_ERROR_INVALID_VALUE);
+    }
     if (is_cb)
         thread->process_callbacks();
 
@@ -91,7 +101,10 @@ EXPORT(SceInt32, _sceDisplayGetMaximumFrameBufResolution, SceInt32 *width, SceIn
         *height = 1088;
     } else {
         // PSVita does this exact same check
-        auto &title_id = emuenv.io.title_id;
+        const auto io_context = get_process_io_context(emuenv, thread_id, export_name);
+        if (!io_context)
+            return RET_ERROR(io_context.error());
+        const auto &title_id = io_context->io->title_id;
         bool cond = (title_id == "PCSG80001")
             || (title_id == "PCSG80007")
             || (title_id == "PCSG00318")
@@ -144,7 +157,7 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
         STUBBED("SCE_DISPLAY_SETBUF_IMMEDIATE is not supported");
     }
 
-    DisplayFrameInfo &info = emuenv.display.sce_frame;
+    DisplayFrameInfo info;
 
     info.base = pFrameBuf->base;
     info.pitch = pFrameBuf->pitch;
@@ -154,7 +167,7 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
     update_prediction(emuenv, info);
 
     emuenv.display.last_setframe_vblank_count = emuenv.display.vblank_count.load();
-    emuenv.frame_count++;
+    emuenv.frame_count.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef TRACY_ENABLE
     FrameMarkNamed("SCE frame buffer"); // Tracy - Secondary frame end mark for the emulated frame buffer
@@ -255,4 +268,23 @@ EXPORT(SceInt32, sceDisplayWaitVblankStartMulti, SceUInt vcount) {
 EXPORT(SceInt32, sceDisplayWaitVblankStartMultiCB, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitVblankStartMultiCB, vcount);
     return display_wait(emuenv, thread_id, static_cast<int>(vcount), false, true);
+}
+
+EXPORT(SceInt32, SceDisplayForDriver_6B198052, SceUInt head, SceUInt setting, SceUInt alpha) {
+    TRACY_FUNC(SceDisplayForDriver_6B198052, head, setting, alpha);
+    if (head > 1)
+        return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_HEAD);
+    if (alpha > 0x100)
+        return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_VALUE);
+    bool changed = false;
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        auto &config = emuenv.display.merge_configs[head];
+        changed = config.setting != setting || config.alpha != alpha;
+        config.setting = setting;
+        config.alpha = alpha;
+    }
+    if (changed)
+        emuenv.renderer->should_display = true;
+    return SCE_DISPLAY_ERROR_OK;
 }

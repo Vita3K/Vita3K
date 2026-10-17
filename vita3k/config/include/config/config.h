@@ -20,11 +20,68 @@
 #include <input/physical_key.h>
 #include <util/system.h>
 
+#include <array>
+#include <cstdint>
+
 enum ModulesMode {
     AUTOMATIC,
     AUTO_MANUAL,
     MANUAL
 };
+
+enum class ConsoleRegion : int {
+    Japan = 0x00,
+    NorthAmerica = 0x01,
+    AustraliaNewZealand = 0x02,
+    UnitedKingdom = 0x03,
+    Europe = 0x04,
+    SouthKorea = 0x05,
+    SoutheastAsia = 0x06,
+    Taiwan = 0x07,
+    Russia = 0x08,
+    China = 0x09,
+    LatinAmerica = 0x0A,
+    UnitedKingdomPstv = 0x10,
+};
+
+struct ConsoleRegionOption {
+    ConsoleRegion region;
+    int product_code;
+    int regmgr_region;
+    const char *label;
+    const char *translation_key;
+};
+
+inline constexpr std::array<ConsoleRegionOption, 12> console_region_options{ {
+    { ConsoleRegion::Japan, 0x0103, 1, "00 - Japan (J1)", "console_region_japan" },
+    { ConsoleRegion::NorthAmerica, 0x0104, 2, "01 - North America (UC2)", "console_region_north_america" },
+    { ConsoleRegion::AustraliaNewZealand, 0x0109, 3, "02 - Australia / New Zealand (AU3)", "console_region_australia_new_zealand" },
+    { ConsoleRegion::UnitedKingdom, 0x0107, 4, "03 - United Kingdom / Ireland (CEK)", "console_region_uk" },
+    { ConsoleRegion::Europe, 0x0105, 5, "04 - Europe / Middle East / Africa (CEL)", "console_region_europe" },
+    { ConsoleRegion::SouthKorea, 0x0106, 6, "05 - South Korea (KR2)", "console_region_south_korea" },
+    { ConsoleRegion::SoutheastAsia, 0x010A, 7, "06 - Southeast Asia (E12)", "console_region_southeast_asia" },
+    { ConsoleRegion::Taiwan, 0x010B, 8, "07 - Taiwan (TW1)", "console_region_taiwan" },
+    { ConsoleRegion::Russia, 0x010C, 9, "08 - Russia / Ukraine / India / Central Asia (RU3)", "console_region_russia" },
+    { ConsoleRegion::China, 0x010D, 13, "09 - China (CN9)", "console_region_china" },
+    { ConsoleRegion::LatinAmerica, 0x0108, 10, "10 - Latin America (MX2)", "console_region_latin_america" },
+    { ConsoleRegion::UnitedKingdomPstv, 0x0107, 4, "16 - United Kingdom / Ireland (CEK, PS TV)", "console_region_uk_pstv" },
+} };
+
+constexpr int console_region_product_code(int region_code) {
+    for (const auto &option : console_region_options) {
+        if (static_cast<int>(option.region) == region_code)
+            return option.product_code;
+    }
+    return -1;
+}
+
+constexpr int console_region_number(int region_code) {
+    for (const auto &option : console_region_options) {
+        if (static_cast<int>(option.region) == region_code)
+            return option.regmgr_region;
+    }
+    return -1;
+}
 
 enum PerformanceOverlayDetail {
     MINIMUM,
@@ -175,6 +232,8 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "export-as-png", true, export_as_png)                                                    \
     code(std::string, "memory-mapping", "double-buffer", memory_mapping)                                \
     code(bool, "boot-apps-full-screen", false, boot_apps_full_screen)                                   \
+    code(bool, "boot-shell-on-startup", false, boot_shell_on_startup)                                   \
+    code(bool, "auto-create-appmeta", true, auto_create_appmeta)                                        \
     code(bool, "enable-cheats", true, enable_cheats)                                                    \
     code(bool, "show-live-area-screen", false, show_live_area_screen)                                   \
     code(std::string, "audio-backend", "SDL", audio_backend)                                            \
@@ -183,6 +242,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "bgm-volume", 65, bgm_volume)                                                              \
     code(int, "sys-button", static_cast<int>(SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS), sys_button)          \
     code(int, "sys-lang", static_cast<int>(SCE_SYSTEM_PARAM_LANG_ENGLISH_US), sys_lang)                 \
+    code(int, "console-region", static_cast<int>(ConsoleRegion::NorthAmerica), console_region)          \
     code(int, "sys-date-format", (int)SCE_SYSTEM_PARAM_DATE_FORMAT_MMDDYYYY, sys_date_format)           \
     code(int, "sys-time-format", (int)SCE_SYSTEM_PARAM_TIME_FORMAT_12HOUR, sys_time_format)             \
     code(int, "cpu-pool-size", 10, cpu_pool_size)                                                       \
@@ -220,6 +280,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "check-for-updates", true, check_for_updates)                                            \
     code(int, "check-for-updates-mode", static_cast<int>(UPDATE_STARTUP_PROMPT), check_for_updates_mode)\
     code(int, "file-loading-delay", 0, file_loading_delay)                                              \
+    code(bool, "thread-scheduler", true, thread_scheduler)                                               \
     code(bool, "shader-cache", true, shader_cache)                                                      \
     code(bool, "spirv-shader", false, spirv_shader)                                                     \
     code(bool, "fps-hack", false, fps_hack)                                                             \
@@ -231,6 +292,8 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "http-read-end-attempts", 10, http_read_end_attempts)                                     \
     code(int, "http-read-end-sleep-ms", 250, http_read_end_sleep_ms)                                    \
     code(int, "adhoc-addr", 0, adhoc_addr)                                                              \
+    code(int, "ethernet-addr", 0, ethernet_addr)                                                        \
+    code(int, "wifi-addr", 0, wifi_addr)                                                                \
     code(int, "front-camera-type", 2, front_camera_type)                                                \
     code(std::string, "front-camera-id", std::string{}, front_camera_id)                                \
     code(std::string, "front-camera-image", std::string{}, front_camera_image)                          \
@@ -250,6 +313,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::vector<short>, "controller-axis-binds", std::vector<short>{}, controller_axis_binds)      \
     code(std::vector<int>, "controller-led-color", std::vector<int>{}, controller_led_color)            \
     code(std::vector<std::string>, "lle-modules", std::vector<std::string>{}, lle_modules)              \
+    code(std::vector<std::string>, "firmware-apps", std::vector<std::string>{}, firmware_apps)          \
     code(std::vector<uint64_t>, "ime-langs", std::vector<uint64_t>{4}, ime_langs)                       \
     code(std::vector<std::string>, "tracy-advanced-profiling-modules", std::vector<std::string>{}, tracy_advanced_profiling_modules)
 

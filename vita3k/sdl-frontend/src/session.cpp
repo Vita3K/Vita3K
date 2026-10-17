@@ -61,17 +61,6 @@ static void reset_session_audio(EmuEnvState &emuenv) {
     emuenv.audio.audio_backend.clear();
 }
 
-static void update_keyboard(EmuEnvState &emuenv, SDL_Window *window) {
-    const bool active = window && SDL_GetKeyboardFocus() == window && !is_any_ime_active(emuenv);
-    int key_count = 0;
-    const bool *keys = active ? SDL_GetKeyboardState(&key_count) : nullptr;
-    update_keyboard_state(emuenv, [&](input::PhysicalKeyCode key) {
-        const uint32_t scancode = input::physical_key_to_sdl_scancode(key);
-        return keys && key_count > 0 && scancode != SDL_SCANCODE_UNKNOWN
-            && scancode < static_cast<uint32_t>(key_count) && keys[scancode];
-    });
-}
-
 static void update_mouse_input(EmuEnvState &emuenv, SDL_Window *window) {
     auto &touch = emuenv.touch;
     auto &overlay = emuenv.ctrl.overlay_mouse;
@@ -209,7 +198,7 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
         if (hooks.on_stop)
             hooks.on_stop();
         update_mouse_input(emuenv, nullptr);
-        update_keyboard(emuenv, nullptr);
+        sdl::clear_keyboard_state(emuenv);
         session.stop(reason);
         if (frame_host && gl_context)
             frame_host->destroy_render_context();
@@ -317,7 +306,7 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
     start_launch(std::move(launch_request));
     while (!finished) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (SDL_WaitEventTimeout(&event, 16)) {
             switch (event.type) {
             case SDL_EVENT_DROP_BEGIN:
             case SDL_EVENT_DROP_FILE:
@@ -394,7 +383,6 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
                 finished = true;
             } else {
                 update_mouse_input(emuenv, &window);
-                update_keyboard(emuenv, &window);
                 if (!pending_launch_request) {
                     if (auto request = emuenv.take_app_launch_request())
                         pending_launch_request = std::move(request);
@@ -412,8 +400,6 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
                 }
             }
         }
-        if (!finished)
-            SDL_Delay(16);
     }
     return session_result;
 }

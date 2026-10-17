@@ -15,8 +15,14 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "ScePower.h"
 #include <module/module.h>
 
+#include <ctrl/state.h>
+#include <kernel/callback.h>
+#include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <modules/module_parent.h>
 #include <util/tracy.h>
 #include <util/types.h>
 
@@ -214,13 +220,43 @@ EXPORT(int, scePowerIsSuspendRequired) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, scePowerRegisterCallback) {
-    TRACY_FUNC(scePowerRegisterCallback);
-    return UNIMPLEMENTED();
+EXPORT(int, scePowerRegisterCallback, SceUID callback_id) {
+    TRACY_FUNC(scePowerRegisterCallback, callback_id);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto callback = emuenv.kernel.objects.find<Callback>(callback_id);
+    const auto owner = callback ? emuenv.kernel.get_thread(callback->thread_id) : nullptr;
+    if (!caller || !owner || &caller->cpu->mem != &owner->cpu->mem)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_CALLBACK_ID);
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    if (!identity) {
+        LOG_ERROR("Cannot register Power callback {} without a process identity", callback_id);
+        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    }
+    const std::lock_guard lock(emuenv.ctrl.power_callback_mutex);
+    if (!emuenv.ctrl.power_callbacks.emplace(callback_id, identity->is_firmware_app()).second)
+        return RET_ERROR(SCE_POWER_ERROR_ALREADY_REGISTERED);
+    LOG_WARN_ONCE("Power callbacks currently support PS button events only; battery and suspend notifications are not implemented");
+    LOG_DEBUG("Registered Power callback {} for process {}", callback_id, identity->pid);
+    return 0;
+}
+
+EXPORT(int, ScePowerForDriver_0856FD0A, Ptr<void> callback, Ptr<void> argument) {
+    TRACY_FUNC(ScePowerForDriver_0856FD0A, callback, argument);
+    if (!register_driver_callback(emuenv, thread_id, 0x0856FD0A, callback, argument))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, scePowerRequestColdReset) {
     TRACY_FUNC(scePowerRequestColdReset);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (caller && caller->cpu) {
+        const Address lr = caller->cpu->get_lr();
+        const auto mod = emuenv.kernel.find_module_by_addr(caller->cpu->mem, lr);
+        LOG_WARN("Cold reset requested by thread '{}' ({}): PC {}, LR {}, module {}",
+            caller->name, thread_id, log_hex(caller->cpu->get_pc()), log_hex(lr),
+            mod ? mod->info.module_name : "<unknown>");
+    }
     return UNIMPLEMENTED();
 }
 
@@ -297,7 +333,15 @@ EXPORT(int, scePowerSetUsingWireless, SceBool enabled) {
     return 0;
 }
 
-EXPORT(int, scePowerUnregisterCallback) {
-    TRACY_FUNC(scePowerUnregisterCallback);
-    return UNIMPLEMENTED();
+EXPORT(int, scePowerUnregisterCallback, SceUID callback_id) {
+    TRACY_FUNC(scePowerUnregisterCallback, callback_id);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    const auto callback = emuenv.kernel.objects.find<Callback>(callback_id);
+    const auto owner = callback ? emuenv.kernel.get_thread(callback->thread_id) : nullptr;
+    if (!caller || !owner || &caller->cpu->mem != &owner->cpu->mem)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_CALLBACK_ID);
+    const std::lock_guard lock(emuenv.ctrl.power_callback_mutex);
+    if (!emuenv.ctrl.power_callbacks.erase(callback_id))
+        return RET_ERROR(SCE_POWER_ERROR_CALLBACK_NOT_REGISTERED);
+    return 0;
 }

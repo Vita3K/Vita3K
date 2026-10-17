@@ -265,7 +265,7 @@ void init_v3kn_user_info(GuiState &gui, EmuEnvState &emuenv) {
     set_pending(pending_avatar, {});
     const auto lang = gui.lang;
     v3kn::Error error;
-    v3kn::init_v3kn_user_info(emuenv, error);
+    v3kn::init_v3kn_user_info(emuenv, error, gui.lang.common.main);
     if (!error.empty()) {
         init_info_message({
             .function = "v3kn_check",
@@ -275,9 +275,24 @@ void init_v3kn_user_info(GuiState &gui, EmuEnvState &emuenv) {
         });
     }
 
+    if (v3kn::is_v3kn_logged_in()) {
+        v3kn::start_friend_polling(emuenv);
+        v3kn::start_friend_presence(emuenv);
+        v3kn::start_messages_polling(emuenv);
+    }
+
     const auto user_info = v3kn::get_v3kn_user_info(emuenv);
-    if (user_info.online_id.empty() || user_info.token.empty())
+    if (user_info.online_id.empty() || user_info.token.empty() || !v3kn::is_v3kn_logged_in())
         return;
+
+    /*v3kn::start_trophy_auto_sync(emuenv, [lang](const v3kn::Error &sync_error) {
+        init_info_message({
+            .function = "trophy_sync",
+            .title = lang.common.main.at("error"),
+            .level = spdlog::level::err,
+            .msg = get_v3kn_error_message(lang, sync_error),
+        });
+    });*/
 
     const auto server_index = vector_utils::find_index(V3KN_SERVER_LIST_URL, user_info.host);
     const auto cache_index = server_index < V3KN_SERVER_LIST_CACHE_NAME.size() ? server_index : static_cast<size_t>(v3kn::V3knServer::Official);
@@ -883,6 +898,10 @@ void draw_v3kn_dialog(GuiState &gui, EmuEnvState &emuenv) {
             ImGui::CloseCurrentPopup();
         ImGui::SameLine(0, 40.f * SCALE.x);
         if (ImGui::Button(::lang::get(::lang::str::yes).c_str(), SMALL_BUTTON_SIZE)) {
+            v3kn::stop_friend_polling(emuenv.v3kn.friends_state);
+            v3kn::stop_messages_polling(emuenv.v3kn.messages_state);
+            v3kn::cleanup_friend_state(emuenv.v3kn.friends_state);
+            v3kn::cleanup_messages_state(emuenv.v3kn.messages_state);
             user_info = {};
             account_state.selected_server = v3kn::V3knServer::Official;
             v3kn::set_v3kn_logged_in(false);

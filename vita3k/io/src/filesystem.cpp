@@ -22,6 +22,12 @@
 // To open wide files for Boost.Filesystem, we also need the appropriate wide mode flags for Windows, and normal flags for other OS
 const wchar_t *translate_open_mode(const int flags) {
     if (flags & SCE_O_WRONLY) {
+        if (flags & SCE_O_TRUNC) {
+            if (flags & SCE_O_RDONLY) {
+                return L"wb+";
+            }
+            return L"wb";
+        }
         if (flags & SCE_O_RDONLY) {
             if (flags & SCE_O_APPEND) {
                 return L"ab+";
@@ -38,6 +44,12 @@ const wchar_t *translate_open_mode(const int flags) {
 #else
 const char *translate_open_mode(const int flags) {
     if (flags & SCE_O_WRONLY) {
+        if (flags & SCE_O_TRUNC) {
+            if (flags & SCE_O_RDONLY) {
+                return "wb+";
+            }
+            return "wb";
+        }
         if (flags & SCE_O_RDONLY) {
             if (flags & SCE_O_APPEND) {
                 return "ab+";

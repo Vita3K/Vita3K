@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <kernel/callback.h>
 #include <kernel/kernel_object.h>
 #include <kernel/sync_primitive.h>
 #include <kernel/thread/thread_state.h>
@@ -29,6 +30,7 @@
 #include <span>
 #include <string>
 #include <variant>
+#include <vector>
 
 template <typename Entry, typename Attempt>
 SceInt32 SyncPrimitive::wait_loop(WaitQueue<Entry> &queue, std::unique_lock<std::mutex> &lock, const ThreadStatePtr &thread, WaitTarget target, Entry entry, SceUInt32 *timeout, CallbacksCheck callbacks_check, Attempt attempt) {
@@ -87,22 +89,22 @@ SceInt32 SyncPrimitive::wait_loop(WaitQueue<Entry> &queue, std::unique_lock<std:
     return result;
 }
 
-// The ID of the one process Vita3K runs
-constexpr SceUID PROCESS_ID = 1;
-
 // Returns the user data of a system event a thread caused, like a delete: its UID in the high word
 // and the process ID in the low word.
-constexpr SceUInt64 system_event_user_data(SceUID thread_id) {
-    return (static_cast<SceUInt64>(thread_id) << 32) | static_cast<SceUInt32>(PROCESS_ID);
+constexpr SceUInt64 system_event_user_data(SceUID thread_id, SceUID process_id) {
+    return (static_cast<SceUInt64>(thread_id) << 32) | static_cast<SceUInt32>(process_id);
 }
 
-// The event part of simple events and timers: a bit pattern, the user data of the last set, and the
-// waits for bits of the pattern.
+// The event part of simple events, timers, and message pipes: a bit pattern, the user data of the
+// last set, and the waits for bits of the pattern.
 class Event : public SyncPrimitive {
 public:
     const bool auto_reset;
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
+    SceInt32 register_callback(const CallbackPtr &callback, const ThreadStatePtr &owner, SceUID notify_id);
+    SceInt32 unregister_callback(SceUID callback_id);
+    SceInt32 unregister_all_callbacks();
     SceInt32 clear(SceUInt32 clear_pattern);
     virtual SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -113,7 +115,7 @@ public:
     SceInt32 info(SceKernelEventInfo &info);
 
 protected:
-    Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+    Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data, bool create_event = true);
 
     struct WaitEntry {
         SceUInt32 pattern;
@@ -121,7 +123,7 @@ protected:
         SceUInt64 *user_data;
     };
 
-    void on_delete(SceUID deleter) override;
+    void on_delete(SceUID deleter, SceUID process_id) override;
     // Brings the event up to date before an event operation looks at it. Called with the lock held.
     // Only a timer has anything to do.
     virtual void catch_up() {}
@@ -138,13 +140,20 @@ protected:
 
     // Guarded by the lock
     WaitQueue<WaitEntry> waiters;
+    struct CallbackRegistration {
+        SceUID callback_id;
+        SceUID notify_id;
+        std::weak_ptr<Callback> callback;
+        std::weak_ptr<ThreadState> owner;
+    };
+    std::vector<CallbackRegistration> callback_registrations;
     SceUInt32 pattern;
     SceUInt64 last_user_data;
 };
 
 class SimpleEvent final : public WithUidClass<Event, UidClass::simple_event> {
 public:
-    SimpleEvent(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUID creator);
+    SimpleEvent(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUID creator, SceUID process_id, bool create_event = true);
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(const char *name, SceUInt32 attr, SceUInt32 init_pattern);
@@ -162,7 +171,9 @@ using EventPtr = std::shared_ptr<Event>;
 
 class Timer final : public WithUidClass<Event, UidClass::timer> {
 public:
-    Timer(SceUInt32 attr, const char *name, SceUID creator);
+    Timer(SceUInt32 attr, const char *name, SceUID creator, SceUID process_id);
+
+    const SceUID creator_process_id;
 
     SceInt32 set_event(SceUID type, SceKernelSysClock interval, SceInt32 repeats);
     SceInt32 wait(const ThreadStatePtr &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
@@ -220,8 +231,10 @@ class Semaphore final : public WithUidClass<SyncPrimitive, UidClass::semaphore> 
 public:
     const SceInt32 init_val;
     const SceInt32 max;
+    MemState *const address_space;
+    const SceUID creator_thread;
 
-    Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt32 max_val);
+    Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt32 max_val, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_val, SceInt32 max_val);
@@ -303,7 +316,9 @@ private:
 
 class LwMutex final : public WithUidClass<Mutex, UidClass::lw_mutex> {
 public:
-    using WithUidClass::WithUidClass;
+    LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStatePtr thread, int ceiling, Ptr<SceKernelLwMutexWork> workarea);
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Fills info with what the lightweight mutex's info reports, or returns UNKNOWN_LW_MUTEX_ID if it
     // was deleted.
@@ -312,7 +327,9 @@ public:
 
 class HeavyMutex final : public WithUidClass<Mutex, UidClass::mutex> {
 public:
-    using WithUidClass::WithUidClass;
+    HeavyMutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStatePtr thread, int ceiling, MemState *address_space = nullptr);
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
     SceInt32 info(SceKernelMutexInfo &info) const;
@@ -464,7 +481,9 @@ private:
 
 class LwCond final : public WithUidClass<Condvar, UidClass::lw_cond> {
 public:
-    LwCond(SceUInt32 attr, const char *name, MutexPtr associated_mutex, Ptr<SceKernelLwCondWork> workarea);
+    LwCond(SceUInt32 attr, const char *name, ThreadStatePtr creator, MutexPtr associated_mutex, Ptr<SceKernelLwCondWork> workarea);
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Fills info with what the lightweight condition variable's info reports, or returns
     // UNKNOWN_LW_COND_ID if it was deleted.
@@ -475,7 +494,9 @@ public:
 
 class HeavyCond final : public WithUidClass<Condvar, UidClass::cond> {
 public:
-    using WithUidClass::WithUidClass;
+    HeavyCond(SceUInt32 attr, const char *name, MutexPtr associated_mutex, MemState *address_space = nullptr, SceUID creator_thread = 0);
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Fills info with what the condition variable's info reports, or returns UNKNOWN_COND_ID if it was
     // deleted.
@@ -490,20 +511,26 @@ struct MsgPipeVector {
     SceSize size;
 };
 
-class MsgPipe final : public WithUidClass<SyncPrimitive, UidClass::msg_pipe> {
+class MsgPipe final : public WithUidClass<Event, UidClass::msg_pipe> {
 public:
-    MsgPipe(SceUInt32 attr, const char *name, std::size_t buf_size);
+    static constexpr SceUInt32 EVENT_DELETED = 0x00000008;
+    static constexpr SceUInt32 EVENT_OPENED = 0x00000100;
+
+    MsgPipe(SceUInt32 attr, const char *name, std::size_t buf_size, SceUID creator_pid);
+    const SceUID creator_pid;
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null.
-    SceInt32 receive(const ThreadStatePtr &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
-    SceInt32 send(const ThreadStatePtr &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 receive(const ThreadStatePtr &thread, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 send(const ThreadStatePtr &thread, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 wait_event(const ThreadStatePtr &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
+    SceInt32 set_event(SceUInt32 set_pattern, SceUInt64 user_data);
     // Both move what they can at once, without waiting
-    SceInt32 try_receive(const ThreadStatePtr &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
-    SceInt32 try_send(const ThreadStatePtr &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
+    SceInt32 try_receive(const ThreadStatePtr &thread, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
+    SceInt32 try_send(const ThreadStatePtr &thread, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
     SceInt32 cancel(SceUInt32 *num_send_wait_threads, SceUInt32 *num_receive_wait_threads);
     // Fills info with what the message pipe's info reports, or returns UNKNOWN_MSG_PIPE_ID if it was
     // deleted.
@@ -546,7 +573,7 @@ private:
         Receiver(MemState &mem, std::span<const MsgPipeVector> pieces, SceSize *size, SceSize total, bool full, bool peek);
     };
 
-    void on_delete(SceUID deleter) override;
+    void on_delete(SceUID deleter, SceUID process_id) override;
     // Carries on the first receiver's and the first sender's transfers until neither ends
     void serve() override;
     // Moves the sender's bytes to the waiting receivers, then puts the rest into the pipe. Returns

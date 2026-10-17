@@ -19,6 +19,10 @@
 
 #include <codec/state.h>
 #include <codec/types.h>
+#include <cpu/state.h>
+#include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceJpegEncUser);
@@ -35,7 +39,43 @@ struct SceJpegEncoderContext {
     int32_t headerMode;
 };
 
-static int sceJpegEncoderInitImpl(SceJpegEncoderContext *context, int32_t inWidth, int32_t inHeight, int32_t pixelFormat, Ptr<uint8_t> outBuffer, uint32_t outSize, SceJpegEncoderInitParamOption option = SCE_JPEGENC_INIT_PARAM_OPTION_NONE) {
+static MemState *jpeg_caller_mem(EmuEnvState &emuenv, SceUID thread_id) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    return caller ? &caller->cpu->mem : nullptr;
+}
+
+static bool jpeg_guest_range_valid(const MemState &mem, Address address, uint64_t size) {
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    return address && size && end <= 0xfffff000ULL && is_valid_addr_range(mem, address, static_cast<Address>(end));
+}
+
+template <typename T>
+static T *jpeg_guest_object(MemState &mem, Ptr<T> pointer) {
+    return jpeg_guest_range_valid(mem, pointer.address(), sizeof(T)) ? pointer.get(mem) : nullptr;
+}
+
+static uint8_t *jpeg_guest_buffer(MemState &mem, Ptr<uint8_t> pointer, uint64_t size) {
+    return jpeg_guest_range_valid(mem, pointer.address(), size) ? pointer.get(mem) : nullptr;
+}
+
+static uint64_t jpeg_yuv_buffer_size(const SceJpegEncoderContext &context) {
+    if (context.inWidth <= 0 || context.inHeight <= 0 || context.inWidth > 1920 || context.inHeight > 1088)
+        return 0;
+    const uint64_t pixels = static_cast<uint64_t>(context.inWidth) * context.inHeight;
+    switch (context.pixelFormat & 0xf) {
+    case SCE_JPEGENC_PIXEL_YCBCR420:
+        return ((context.inWidth | context.inHeight) & 1) ? 0 : pixels * 3 / 2;
+    case SCE_JPEGENC_PIXEL_YCBCR422:
+        return (context.inWidth & 1) ? 0 : pixels * 2;
+    default:
+        return 0;
+    }
+}
+
+static int sceJpegEncoderInitImpl(MemState &mem, Ptr<SceJpegEncoderContext> context_ptr, int32_t inWidth, int32_t inHeight, int32_t pixelFormat, Ptr<uint8_t> outBuffer, uint32_t outSize, SceJpegEncoderInitParamOption option = SCE_JPEGENC_INIT_PARAM_OPTION_NONE) {
+    auto *context = jpeg_guest_object(mem, context_ptr);
+    if (!context || !jpeg_guest_buffer(mem, outBuffer, outSize))
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
     context->inWidth = inWidth;
     context->inHeight = inHeight;
     context->pixelFormat = pixelFormat;
@@ -49,10 +89,14 @@ static int sceJpegEncoderInitImpl(SceJpegEncoderContext *context, int32_t inWidt
     return 0;
 }
 
-EXPORT(int, sceJpegEncoderCsc, SceJpegEncoderContext *context, Ptr<uint8_t> outBuffer, Ptr<uint8_t> inBuffer, int32_t inPitch, int32_t inPixelFormat) {
-    TRACY_FUNC(sceJpegEncoderCsc, context, outBuffer, inBuffer, inPitch, inPixelFormat);
-    auto inBufferData = inBuffer.get(emuenv.mem);
-    auto outBufferData = outBuffer.get(emuenv.mem);
+EXPORT(int, sceJpegEncoderCsc, Ptr<SceJpegEncoderContext> context_ptr, Ptr<uint8_t> outBuffer, Ptr<uint8_t> inBuffer, int32_t inPitch, int32_t inPixelFormat) {
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    auto *context = jpeg_guest_object(*mem, context_ptr);
+    if (!context)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    TRACY_FUNC(sceJpegEncoderCsc, context_ptr, outBuffer, inBuffer, inPitch, inPixelFormat);
 
     DecoderColorSpace color_space = COLORSPACE_UNKNOWN;
     bool is_bgra;
@@ -67,6 +111,17 @@ EXPORT(int, sceJpegEncoderCsc, SceJpegEncoderContext *context, Ptr<uint8_t> outB
     default:
         return SCE_JPEGENC_ERROR_INVALID_PIXELFORMAT;
     }
+
+    if (context->inWidth <= 0 || context->inHeight <= 0 || context->inWidth > 1920 || context->inHeight > 1088 || inPitch < context->inWidth || inPitch > 2048)
+        return SCE_JPEGENC_ERROR_IMAGE_SIZE;
+    const uint64_t input_size = static_cast<uint64_t>(inPitch) * context->inHeight * 4;
+    const uint64_t output_size = jpeg_yuv_buffer_size(*context);
+    if (!output_size)
+        return SCE_JPEGENC_ERROR_IMAGE_SIZE;
+    const auto inBufferData = jpeg_guest_buffer(*mem, inBuffer, input_size);
+    const auto outBufferData = jpeg_guest_buffer(*mem, outBuffer, output_size);
+    if (!inBufferData || !outBufferData)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
 
     switch (inPixelFormat) {
     case SCE_JPEGENC_PIXEL_RGBA8888:
@@ -84,11 +139,22 @@ EXPORT(int, sceJpegEncoderCsc, SceJpegEncoderContext *context, Ptr<uint8_t> outB
     return 0;
 }
 
-EXPORT(int, sceJpegEncoderEncode, SceJpegEncoderContext *context, Ptr<uint8_t> inBuffer) {
-    TRACY_FUNC(sceJpegEncoderEncode, context, inBuffer);
+EXPORT(int, sceJpegEncoderEncode, Ptr<SceJpegEncoderContext> context_ptr, Ptr<uint8_t> inBuffer) {
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    auto *context = jpeg_guest_object(*mem, context_ptr);
+    if (!context)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    TRACY_FUNC(sceJpegEncoderEncode, context_ptr, inBuffer);
 
-    auto inBufferData = inBuffer.get(emuenv.mem);
-    auto outBufferData = context->outBuffer.get(emuenv.mem);
+    const uint64_t input_size = jpeg_yuv_buffer_size(*context);
+    if (!input_size || !context->outSize)
+        return SCE_JPEGENC_ERROR_IMAGE_SIZE;
+    const auto inBufferData = jpeg_guest_buffer(*mem, inBuffer, input_size);
+    const auto outBufferData = jpeg_guest_buffer(*mem, context->outBuffer, context->outSize);
+    if (!inBufferData || !outBufferData)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
 
     int width = context->inWidth;
     int height = context->inHeight;
@@ -115,7 +181,7 @@ EXPORT(int, sceJpegEncoderEncode, SceJpegEncoderContext *context, Ptr<uint8_t> i
     return size;
 }
 
-EXPORT(int, sceJpegEncoderEnd, SceJpegEncoderContext *context) {
+EXPORT(int, sceJpegEncoderEnd, Ptr<SceJpegEncoderContext> context) {
     TRACY_FUNC(sceJpegEncoderEnd, context);
     return 0;
 }
@@ -125,17 +191,30 @@ EXPORT(int, sceJpegEncoderGetContextSize) {
     return sizeof(SceJpegEncoderContext);
 }
 
-EXPORT(int, sceJpegEncoderInit, SceJpegEncoderContext *context, int32_t inWidth, int32_t inHeight, int32_t pixelFormat, Ptr<uint8_t> outBuffer, uint32_t outSize) {
+EXPORT(int, sceJpegEncoderInit, Ptr<SceJpegEncoderContext> context, int32_t inWidth, int32_t inHeight, int32_t pixelFormat, Ptr<uint8_t> outBuffer, uint32_t outSize) {
     TRACY_FUNC(sceJpegEncoderInit, context, inWidth, inHeight, pixelFormat, outBuffer, outSize);
-    return sceJpegEncoderInitImpl(context, inWidth, inHeight, pixelFormat, outBuffer, outSize, SCE_JPEGENC_INIT_PARAM_OPTION_NONE);
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    return mem ? sceJpegEncoderInitImpl(*mem, context, inWidth, inHeight, pixelFormat, outBuffer, outSize, SCE_JPEGENC_INIT_PARAM_OPTION_NONE) : SCE_JPEGENC_ERROR_INVALID_POINTER;
 }
 
-EXPORT(int, sceJpegEncoderInitWithParam, SceJpegEncoderContext *context, SceJpegEncoderInitParam *initParam) {
+EXPORT(int, sceJpegEncoderInitWithParam, Ptr<SceJpegEncoderContext> context, Ptr<const SceJpegEncoderInitParam> initParam) {
     TRACY_FUNC(sceJpegEncoderInitWithParam, context, initParam);
-    return sceJpegEncoderInitImpl(context, initParam->inWidth, initParam->inHeight, initParam->pixelFormat, initParam->outBuffer, initParam->outSize, initParam->option);
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    const auto *params = jpeg_guest_object(*mem, initParam);
+    if (!params)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    return sceJpegEncoderInitImpl(*mem, context, params->inWidth, params->inHeight, params->pixelFormat, params->outBuffer, params->outSize, params->option);
 }
 
-EXPORT(int, sceJpegEncoderSetCompressionRatio, SceJpegEncoderContext *context, int32_t ratio) {
+EXPORT(int, sceJpegEncoderSetCompressionRatio, Ptr<SceJpegEncoderContext> context_ptr, int32_t ratio) {
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    auto *context = jpeg_guest_object(*mem, context_ptr);
+    if (!context)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
     TRACY_FUNC(sceJpegEncoderSetCompressionRatio, context, ratio);
     if (ratio < 0 || ratio > 255) {
         return SCE_JPEGENC_ERROR_INVALID_COMPRATIO;
@@ -144,7 +223,13 @@ EXPORT(int, sceJpegEncoderSetCompressionRatio, SceJpegEncoderContext *context, i
     return 0;
 }
 
-EXPORT(int, sceJpegEncoderSetHeaderMode, SceJpegEncoderContext *context, int32_t mode) {
+EXPORT(int, sceJpegEncoderSetHeaderMode, Ptr<SceJpegEncoderContext> context_ptr, int32_t mode) {
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    auto *context = jpeg_guest_object(*mem, context_ptr);
+    if (!context)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
     TRACY_FUNC(sceJpegEncoderSetHeaderMode, context, mode);
     if (mode != SCE_JPEGENC_HEADER_MODE_JPEG && mode != SCE_JPEGENC_HEADER_MODE_MJPEG) {
         return SCE_JPEGENC_ERROR_INVALID_HEADER_MODE;
@@ -155,14 +240,20 @@ EXPORT(int, sceJpegEncoderSetHeaderMode, SceJpegEncoderContext *context, int32_t
     return 0;
 }
 
-EXPORT(int, sceJpegEncoderSetOutputAddr, SceJpegEncoderContext *context, Ptr<uint8_t> outBuffer, uint32_t outSize) {
+EXPORT(int, sceJpegEncoderSetOutputAddr, Ptr<SceJpegEncoderContext> context_ptr, Ptr<uint8_t> outBuffer, uint32_t outSize) {
+    MemState *mem = jpeg_caller_mem(emuenv, thread_id);
+    if (!mem)
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
+    auto *context = jpeg_guest_object(*mem, context_ptr);
+    if (!context || !jpeg_guest_buffer(*mem, outBuffer, outSize))
+        return SCE_JPEGENC_ERROR_INVALID_POINTER;
     TRACY_FUNC(sceJpegEncoderSetOutputAddr, context, outBuffer, outSize);
     context->outBuffer = outBuffer;
     context->outSize = outSize;
     return 0;
 }
 
-EXPORT(int, sceJpegEncoderSetValidRegion, SceJpegEncoderContext *context, int32_t inWidth, int32_t inHeight) {
+EXPORT(int, sceJpegEncoderSetValidRegion, Ptr<SceJpegEncoderContext> context, int32_t inWidth, int32_t inHeight) {
     TRACY_FUNC(sceJpegEncoderSetValidRegion, context, inWidth, inHeight);
     return UNIMPLEMENTED();
 }

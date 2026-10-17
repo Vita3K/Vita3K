@@ -204,7 +204,7 @@ int main(int argc, char *argv[]) {
                 emuenv.cache_path = root_paths.get_cache_path();
                 emuenv.vita_fs_path = cfg.get_vita_fs_path();
                 auto pkg_path = fs_utils::utf8_to_path(*cfg.pkg_path);
-                install_pkg(pkg_path, emuenv, *cfg.pkg_zrif, [](float) {});
+                install_pkg(pkg_path, emuenv, *cfg.pkg_zrif, [](float) {}, emuenv.cfg.auto_create_appmeta);
             }
             return Success;
         }
@@ -311,6 +311,14 @@ int main(int argc, char *argv[]) {
         if (!app::init_apps_list(emuenv)) {
             LOG_ERROR("Failed to refresh apps list after content install.");
         }
+    }
+
+    if (active_cfg.boot_shell_on_startup && !active_cfg.run_app_path && !active_cfg.console) {
+        if (!app::ensure_current_user(emuenv)) {
+            LOG_ERROR("Could not initialize the current user for the PS Vita OS shell.");
+            return InitConfigFailed;
+        }
+        active_cfg.run_app_path = "vs0:vsh/shell";
     }
 
     if (is_sdl_frontend) {

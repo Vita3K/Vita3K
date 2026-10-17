@@ -22,7 +22,9 @@
 #include <config/state.h>
 #include <gui-qt/gui_settings.h>
 #include <io/state.h>
+#include <kernel/state.h>
 #include <np/state.h>
+#include <rtc/rtc.h>
 #include <util/fs.h>
 
 #include <QApplication>
@@ -385,7 +387,7 @@ void TrophyCollectionDialog::populate_app_table() {
 
     for (int i = 0; i < static_cast<int>(m_db.size()); ++i) {
         const auto &g = *m_db[i];
-        const int pct = g.total > 0 ? (g.unlocked * 100 / g.total) : 0;
+        const int pct = static_cast<int>(g.context.get_progress_percentage());
 
         auto *icon_item = new QStandardItem;
         auto *name_item = new QStandardItem(QString::fromStdString(g.title));
@@ -414,7 +416,7 @@ void TrophyCollectionDialog::populate_trophy_table(int app_idx) {
         return;
 
     const auto &g = *m_db[app_idx];
-    const int pct = g.total > 0 ? (g.unlocked * 100 / g.total) : 0;
+    const int pct = static_cast<int>(g.context.get_progress_percentage());
     m_progress_label->setText(tr("Progress: %1% (%2/%3)").arg(pct).arg(g.unlocked).arg(g.total));
 
     using G = np::trophy::SceNpTrophyGrade;
@@ -555,11 +557,20 @@ void TrophyCollectionDialog::repaint_app_icons() {
 void TrophyCollectionDialog::update_summary_progress() {
     int total_unlocked = 0;
     int total_trophies = 0;
+    uint64_t earned_points = 0;
+    uint64_t total_points = 0;
     for (const auto &g : m_db) {
         total_unlocked += g->unlocked;
         total_trophies += g->total;
+        for (const auto &trophy : g->trophies) {
+            const auto points = np::trophy::trophy_grade_points(
+                static_cast<np::trophy::SceNpTrophyGrade>(trophy.grade));
+            total_points += points;
+            if (trophy.earned)
+                earned_points += points;
+        }
     }
-    const int pct = total_trophies > 0 ? (total_unlocked * 100 / total_trophies) : 0;
+    const int pct = static_cast<int>(np::trophy::trophy_progress_percentage(earned_points, total_points));
     m_progress_label->setText(tr("Total: %1% (%2/%3 trophies across %4 apps)")
             .arg(pct)
             .arg(total_unlocked)
@@ -698,17 +709,32 @@ void TrophyCollectionDialog::show_trophy_context_menu(const QPoint &pos) {
                 return;
             np::NpTrophyError err;
             if (earned) {
+                const uint64_t previous_unlocked_local_timestamp = ctx.unlocked_local_timestamps[trophy_id];
+                const uint64_t previous_unlocked_secure_timestamp = ctx.unlocked_secure_timestamps[trophy_id];
                 ctx.trophy_progress[trophy_id >> 5] &= ~(1u << (trophy_id & 31));
-                ctx.unlock_timestamps[trophy_id] = 0;
-                ctx.save_trophy_progress_file();
+                ctx.unlocked_local_timestamps[trophy_id] = 0;
+                ctx.unlocked_secure_timestamps[trophy_id] = 0;
+                if (!ctx.save_trophy_progress_file()) {
+                    ctx.trophy_progress[trophy_id >> 5] |= 1u << (trophy_id & 31);
+                    ctx.unlocked_local_timestamps[trophy_id] = previous_unlocked_local_timestamp;
+                    ctx.unlocked_secure_timestamps[trophy_id] = previous_unlocked_secure_timestamp;
+                    QMessageBox::warning(this, tr("Trophy progress"),
+                        tr("Failed to save trophy progress."));
+                    return;
+                }
                 trophy_entry->earned = false;
                 trophy_entry->timestamp = 0;
                 game.unlocked--;
                 game.grade_unlocked[grade]--;
             } else {
-                ctx.unlock_trophy(trophy_id, &err, false);
+                const uint64_t unlocked_local_tick = rtc_get_ticks(m_emuenv.kernel.base_tick.tick);
+                if (!ctx.unlock_trophy(trophy_id, &err, unlocked_local_tick, unlocked_local_tick, false)) {
+                    QMessageBox::warning(this, tr("Trophy progress"),
+                        tr("Failed to save trophy progress."));
+                    return;
+                }
                 trophy_entry->earned = true;
-                trophy_entry->timestamp = ctx.unlock_timestamps[trophy_id];
+                trophy_entry->timestamp = ctx.unlocked_local_timestamps[trophy_id];
                 game.unlocked++;
                 game.grade_unlocked[grade]++;
             }
@@ -729,9 +755,13 @@ void TrophyCollectionDialog::show_app_context_menu(const QPoint &pos) {
         return;
 
     const QString name = QString::fromStdString(m_db[db_idx]->title);
-    const fs::path conf = m_emuenv.vita_fs_path / "ux0/user"
+    const fs::path ur0_conf = m_emuenv.vita_fs_path / "ur0/user"
         / m_emuenv.io.user_id / "trophy/conf" / m_db[db_idx]->np_com_id;
-    const fs::path data_dir = m_emuenv.vita_fs_path / "ux0/user"
+    const fs::path ur0_data_dir = m_emuenv.vita_fs_path / "ur0/user"
+        / m_emuenv.io.user_id / "trophy/data" / m_db[db_idx]->np_com_id;
+    const fs::path ux0_conf = m_emuenv.vita_fs_path / "ux0/user"
+        / m_emuenv.io.user_id / "trophy/conf" / m_db[db_idx]->np_com_id;
+    const fs::path ux0_data_dir = m_emuenv.vita_fs_path / "ux0/user"
         / m_emuenv.io.user_id / "trophy/data" / m_db[db_idx]->np_com_id;
 
     QMenu menu(this);
@@ -741,8 +771,25 @@ void TrophyCollectionDialog::show_app_context_menu(const QPoint &pos) {
                 QMessageBox::Yes | QMessageBox::No)
             != QMessageBox::Yes)
             return;
-        fs::remove_all(conf);
-        fs::remove_all(data_dir);
+        auto &context = m_db[db_idx]->context;
+        if (!context.remove_trophy_user_index_entry()) {
+            QMessageBox::warning(this, tr("Trophy progress"),
+                tr("Failed to update the trophy user index."));
+            return;
+        }
+        std::error_code remove_error;
+        fs::remove_all(ur0_conf, remove_error);
+        if (!remove_error)
+            fs::remove_all(ur0_data_dir, remove_error);
+        if (!remove_error)
+            fs::remove_all(ux0_conf, remove_error);
+        if (!remove_error)
+            fs::remove_all(ux0_data_dir, remove_error);
+        if (remove_error) {
+            QMessageBox::warning(this, tr("Trophy progress"),
+                tr("Failed to remove trophy data: %1").arg(QString::fromStdString(remove_error.message())));
+            return;
+        }
         m_db.erase(m_db.begin() + db_idx);
         m_selected_app_idx = -1;
         populate_app_table();

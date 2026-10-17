@@ -17,18 +17,105 @@
 
 #include <module/module.h>
 
+#include <emuenv/state.h>
+#include <io/io.h>
+#include <io/state.h>
 #include <kernel/state.h>
+#include <kernel/sync_primitives.h>
+#include <kernel/types.h>
+#include <mem/functions.h>
+#include <mem/ptr.h>
+#include <pfsmgr/functions.h>
 
+#include <array>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+#include "../SceAppMgr/SceAppMgr.h"
 #include "../SceDisplay/SceDisplay.h"
+#include "../SceIofilemgr/SceIofilemgrForDriver.h"
+#include "../ScePower/ScePower.h"
+#include "../SceRtc/SceRtc.h"
+#include "../SceSblACMgr/SceSblACMgrForDriver.h"
+#include "../SceSblACMgr/SceSblACMgrForKernel.h"
+#include "../SceSblSsMgr/SceSblSsMgrForDriver.h"
+#include "../SceSysmem/SceSysmemForDriver.h"
+
+#include <appmgr/functions.h>
+
+namespace {
+
+struct VshSyscallSizeArgs {
+    SceSize size;
+    SceUInt32 reserved;
+};
+
+static_assert(sizeof(VshSyscallSizeArgs) == 8);
+
+struct IoErrorEventInfo {
+    SceInt32 mount_id;
+    SceInt32 error;
+    std::array<SceUInt32, 2> reserved0;
+    SceInt32 detail;
+    std::array<SceUInt32, 2> reserved1;
+};
+
+static_assert(sizeof(IoErrorEventInfo) == 0x1C);
+
+std::mutex vsh_appmgr_queue_mutex;
+SceUInt32 vsh_appmgr_bgdl_queue_status = 0;
+
+bool read_vsh_syscall_size_args(MemState &mem, Ptr<const void> user_args, VshSyscallSizeArgs &args) {
+    return user_args && is_valid_addr_len(mem, user_args.address(), sizeof(args))
+        && read_guest_memory(mem, user_args.address(), &args, sizeof(args));
+}
+
+} // namespace
 
 TRACY_MODULE_NAME(SceVshBridge);
 
-EXPORT(int, _vshAppMgrAcInstGetAcdirParam) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshAppMgrAcInstGetAcdirParam, Ptr<SceUInt32> acdir_param, Ptr<const void> user_args) {
+    TRACY_FUNC(_vshAppMgrAcInstGetAcdirParam, acdir_param, user_args);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!acdir_param)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+
+    VshSyscallSizeArgs args{};
+    MemState &mem = caller->cpu->mem;
+    if (!read_vsh_syscall_size_args(mem, user_args, args))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (args.size < sizeof(SceUInt32) || args.size > 0x20)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (!is_valid_addr_len(mem, acdir_param.address(), sizeof(SceUInt32)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    const SceUInt32 value = 0;
+    if (!write_guest_memory(mem, acdir_param.address(), &value, sizeof(value)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return 0;
 }
 
-EXPORT(int, _vshAppMgrBgdlSetQueueStatus) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshAppMgrBgdlSetQueueStatus, SceUInt32 queue_status, Ptr<const void> user_args) {
+    TRACY_FUNC(_vshAppMgrBgdlSetQueueStatus, queue_status, user_args);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    VshSyscallSizeArgs args{};
+    MemState &mem = caller->cpu->mem;
+    if (!read_vsh_syscall_size_args(mem, user_args, args))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (args.size < sizeof(queue_status) || args.size > 0x20)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+
+    {
+        std::lock_guard lock(vsh_appmgr_queue_mutex);
+        vsh_appmgr_bgdl_queue_status = queue_status;
+    }
+    return 0;
 }
 
 EXPORT(int, _vshAppMgrCheckPfsMounted) {
@@ -43,8 +130,17 @@ EXPORT(int, _vshAppMgrCloudDataDstCreateMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshAppMgrCloudDataGetMcId) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshAppMgrCloudDataGetMcId, SceInt32 app_id, Ptr<SceUInt64> mc_id) {
+    TRACY_FUNC(_vshAppMgrCloudDataGetMcId, app_id, mc_id.address());
+    if (!mc_id)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const SceUInt64 unset_mc_id = 0;
+    if (!write_guest_memory(caller->cpu->mem, mc_id.address(), &unset_mc_id, sizeof(unset_mc_id)))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_POINTER);
+    return 0;
 }
 
 EXPORT(int, _vshAppMgrCloudDataSetMcId) {
@@ -95,8 +191,26 @@ EXPORT(int, _vshAppMgrSaveDataNotifyBackupFinished) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshAppMgrSystemParamDateTimeSetConf) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshAppMgrSystemParamDateTimeSetConf, Ptr<const uint8_t> conf) {
+    TRACY_FUNC(_vshAppMgrSystemParamDateTimeSetConf, conf);
+    if (!conf)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    std::array<uint8_t, 0x14> conf_copy{};
+    for (size_t i = 0; i < conf_copy.size(); ++i) {
+        const Address address = conf.address() + static_cast<Address>(i);
+        if (address < conf.address() || !is_valid_addr(thread->cpu->mem, address))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        conf_copy[i] = *Ptr<const uint8_t>(address).get(thread->cpu->mem);
+    }
+    {
+        std::lock_guard lock(emuenv.appmgr_date_time_conf_mutex);
+        emuenv.appmgr_date_time_conf = conf_copy;
+    }
+    return 0;
 }
 
 EXPORT(int, _vshAppMgrUpdateRifInfo) {
@@ -224,20 +338,24 @@ EXPORT(int, _vshPowerSetBatteryFakeStatus) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshRtcGetAlarmTick) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshRtcGetAlarmTick, Ptr<SceRtcTick> tick, Ptr<int> arg) {
+    TRACY_FUNC(_vshRtcGetAlarmTick, tick, arg);
+    return CALL_EXPORT(ksceRtcGetAlarmTick, tick, arg);
 }
 
-EXPORT(int, _vshRtcGetCurrentSecureTick) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshRtcGetCurrentSecureTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(_vshRtcGetCurrentSecureTick, tick);
+    return CALL_EXPORT(ksceRtcGetCurrentSecureTick, tick);
 }
 
-EXPORT(int, _vshRtcGetSecureAlarmTick) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshRtcGetSecureAlarmTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(_vshRtcGetSecureAlarmTick, tick);
+    return CALL_EXPORT(ksceRtcGetSecureAlarmTick, tick);
 }
 
-EXPORT(int, _vshRtcSetAlarmTick) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshRtcSetAlarmTick, Ptr<const SceRtcTick> tick, int arg) {
+    TRACY_FUNC(_vshRtcSetAlarmTick, tick, arg);
+    return CALL_EXPORT(ksceRtcSetAlarmTick, tick, arg);
 }
 
 EXPORT(int, _vshRtcSetCurrentDebugNetworkTick) {
@@ -264,8 +382,27 @@ EXPORT(int, _vshSDfCtlSetBootParameter) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshSblAimgrGetConsoleId) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshSblAimgrGetConsoleId, Ptr<char> console_id) {
+    TRACY_FUNC(_vshSblAimgrGetConsoleId, console_id.address());
+    if (!console_id)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    try {
+        const uint16_t product_sub_code = emuenv.cfg.pstv_mode ? 0x0201 : 0x0014;
+        const auto product_code = console_region_product_code(emuenv.cfg.console_region);
+        const auto id = pfsmgr::get_or_create_console_id(emuenv.vita_fs_path / "ux0", product_code, product_sub_code);
+        if (!write_guest_memory(thread->cpu->mem, console_id.address(), id.bytes.data(), static_cast<uint32_t>(id.bytes.size())))
+            return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+        return 0;
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot load emulated Console ID: {}", error.what());
+        return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot load emulated Console ID: out of memory");
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOMEM);
+    }
 }
 
 EXPORT(int, _vshSblAimgrGetPscode) {
@@ -304,8 +441,49 @@ EXPORT(int, _vshSblSsCreatePassPhrase) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshSblSsDecryptWithPortability) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshSblSsDecryptWithPortability, SceUInt32 mode, Ptr<const uint8_t> iv,
+    Ptr<const uint8_t> input, Ptr<uint8_t> output) {
+    constexpr int invalid_argument = static_cast<int>(0x800f1716u);
+    if (emuenv.io.app_path != "vs0:vsh/shell")
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    if (mode != 0 && mode != 3 && mode != 7) {
+        LOG_WARN("Unsupported portability key type {}", mode);
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    }
+    const auto valid_range = [&](Address start, size_t size) {
+        if (!start || size - 1 > std::numeric_limits<Address>::max() - start)
+            return false;
+        for (size_t i = 0; i < size; ++i) {
+            if (!Ptr<uint8_t>(start + static_cast<Address>(i)).valid(emuenv.mem))
+                return false;
+        }
+        return true;
+    };
+    if (!valid_range(iv.address(), 16) || !valid_range(input.address(), 36) || !valid_range(output.address(), 36))
+        return RET_ERROR(invalid_argument);
+
+    std::array<uint8_t, 36> src{};
+    pfsmgr::AesKey vector{};
+    for (size_t i = 0; i < src.size(); ++i)
+        src[i] = *Ptr<const uint8_t>(input.address() + static_cast<Address>(i)).get(emuenv.mem);
+    for (size_t i = 0; i < vector.size(); ++i)
+        vector[i] = *Ptr<const uint8_t>(iv.address() + static_cast<Address>(i)).get(emuenv.mem);
+    const uint32_t length = uint32_t(src[0]) | (uint32_t(src[1]) << 8) | (uint32_t(src[2]) << 16) | (uint32_t(src[3]) << 24);
+    if (length > 32 || length % 16 != 0)
+        return RET_ERROR(invalid_argument);
+    try {
+        const std::span<const uint8_t> ciphertext(src.data() + 4, length);
+        const auto plain = mode == 0 ? std::vector<uint8_t>(ciphertext.begin(), ciphertext.end())
+                                     : pfsmgr::getDecryptedPortabilityData(vector, ciphertext, mode, false);
+        for (size_t i = 0; i < 4; ++i)
+            *Ptr<uint8_t>(output.address() + static_cast<Address>(i)).get(emuenv.mem) = src[i];
+        for (size_t i = 0; i < plain.size(); ++i)
+            *Ptr<uint8_t>(output.address() + 4 + static_cast<Address>(i)).get(emuenv.mem) = plain[i];
+        return 0;
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot decrypt portability data: {}", error.what());
+        return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+    }
 }
 
 EXPORT(int, _vshSblSsEncryptWithPortability) {
@@ -316,12 +494,34 @@ EXPORT(int, _vshSblSsGenerateAppKey) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _vshSblSsGetNvsData) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshSblSsGetNvsData, SceUInt32 area, Ptr<void> buffer, SceSize size, Ptr<const void> user_args) {
+    TRACY_FUNC(_vshSblSsGetNvsData, area, buffer, size, user_args);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    VshSyscallSizeArgs args{};
+    MemState &mem = caller->cpu->mem;
+    if (!read_vsh_syscall_size_args(mem, user_args, args))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (args.size < size || args.size > 0x20)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    return CALL_EXPORT(sceSblSsGetNvsData, area, buffer, size);
 }
 
-EXPORT(int, _vshSblSsSetNvsData) {
-    return UNIMPLEMENTED();
+EXPORT(int, _vshSblSsSetNvsData, SceUInt32 area, Ptr<const void> buffer, SceSize size, Ptr<const void> user_args) {
+    TRACY_FUNC(_vshSblSsSetNvsData, area, buffer, size, user_args);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    VshSyscallSizeArgs args{};
+    MemState &mem = caller->cpu->mem;
+    if (!read_vsh_syscall_size_args(mem, user_args, args))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (args.size < size || args.size > 0x20)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    return CALL_EXPORT(sceSblSsSetNvsData, area, buffer, size);
 }
 
 EXPORT(int, _vshSysconCtrlManualChargeMode) {
@@ -372,8 +572,31 @@ EXPORT(int, vshAppMgrDebugSettingNotifyUpdate) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, vshAppMgrGetPfsProcessStatus) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshAppMgrGetPfsProcessStatus, Ptr<SceUInt32> queue_status, Ptr<const void> user_args) {
+    TRACY_FUNC(vshAppMgrGetPfsProcessStatus, queue_status, user_args);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!queue_status)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+
+    VshSyscallSizeArgs args{};
+    MemState &mem = caller->cpu->mem;
+    if (!read_vsh_syscall_size_args(mem, user_args, args))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (args.size < sizeof(SceUInt32) || args.size > 0x20)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (!is_valid_addr_len(mem, queue_status.address(), sizeof(SceUInt32)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    SceUInt32 value = 0;
+    {
+        std::lock_guard lock(vsh_appmgr_queue_mutex);
+        value = vsh_appmgr_bgdl_queue_status;
+    }
+    if (!write_guest_memory(mem, queue_status.address(), &value, sizeof(value)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return 0;
 }
 
 EXPORT(int, vshCoredumpCafContextCreate) {
@@ -492,8 +715,55 @@ EXPORT(int, vshIdStorageIsReadOnly) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, vshIdStorageLookup) {
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, vshIdStorageLookup, SceSize key, SceSize offset, Ptr<void> buffer, SceSize length) {
+    TRACY_FUNC(vshIdStorageLookup, key, offset, buffer.address(), length);
+    if (CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) != 1) {
+        LOG_WARN("{} denied IdStorage leaf {} to a non-system process", export_name, key);
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    }
+    constexpr SceSize leaf_size = 0x200;
+    constexpr SceSize shell_startup_settings_leaf = 278;
+    constexpr SceSize console_serial_leaf = 274;
+    if (key != shell_startup_settings_leaf && key != console_serial_leaf) {
+        LOG_WARN("{} does not emulate IdStorage leaf {}", export_name, key);
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    }
+    if (offset >= leaf_size || length > leaf_size - offset)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (length == 0)
+        return 0;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!buffer || !is_valid_addr_len(caller->cpu->mem, buffer.address(), length))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    std::array<uint8_t, leaf_size> leaf{};
+    if (key == console_serial_leaf) {
+        try {
+            const uint16_t product_sub_code = emuenv.cfg.pstv_mode ? 0x0201 : 0x0014;
+            const auto product_code = console_region_product_code(emuenv.cfg.console_region);
+            const auto id = pfsmgr::get_or_create_console_id(emuenv.vita_fs_path / "ux0", product_code, product_sub_code);
+            constexpr char hex_digits[] = "0123456789ABCDEF";
+            for (size_t i = 0; i < id.bytes.size(); ++i) {
+                leaf[i * 4] = static_cast<uint8_t>(hex_digits[id.bytes[i] >> 4]);
+                leaf[i * 4 + 1] = 0;
+                leaf[i * 4 + 2] = static_cast<uint8_t>(hex_digits[id.bytes[i] & 0x0F]);
+                leaf[i * 4 + 3] = 0;
+            }
+        } catch (const std::runtime_error &error) {
+            LOG_ERROR("Cannot load the emulated console serial number: {}", error.what());
+            return RET_ERROR(SCE_ERROR_ERRNO_EIO);
+        } catch (const std::bad_alloc &) {
+            LOG_ERROR("Cannot load the emulated console serial number: out of memory");
+            return RET_ERROR(SCE_ERROR_ERRNO_ENOMEM);
+        }
+    }
+
+    if (!write_guest_memory(caller->cpu->mem, buffer.address(), leaf.data() + offset, length))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return 0;
 }
 
 EXPORT(int, vshIdStorageReadLeaf) {
@@ -520,12 +790,45 @@ EXPORT(int, vshIoClearErrorEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, vshIoCreateErrorEvent) {
-    return UNIMPLEMENTED();
+EXPORT(SceUID, vshIoCreateErrorEvent, SceInt32 mount_id, SceUInt32 pattern, Ptr<const IoErrorEventInfo> user_info) {
+    TRACY_FUNC(vshIoCreateErrorEvent, mount_id, pattern, user_info);
+    if (CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) != 1)
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    if (mount_id == 0 || pattern != 1)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+
+    IoErrorEventInfo info{};
+    if (!user_info || !is_valid_addr_len(emuenv.mem, user_info.address(), sizeof(info))
+        || !read_guest_memory(emuenv.mem, user_info.address(), &info, sizeof(info)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (info.reserved0[0] != 0 || info.reserved0[1] != 0 || info.reserved1[0] != 0 || info.reserved1[1] != 0)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto process_id = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!process_id)
+        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+
+    const std::string event_name = "SceIoErrorEvent" + std::to_string(mount_id);
+    if (const SceInt32 error = SimpleEvent::check_create(event_name.c_str(), 0, 0))
+        return RET_ERROR(error);
+    const auto event = std::make_shared<SimpleEvent>(0, event_name.c_str(), 0, thread_id, *process_id, false);
+    const SceUID guid = emuenv.kernel.objects.add(event, emuenv.kernel.get_next_uid());
+    if (guid < 0)
+        return guid;
+    return CALL_EXPORT(kscePUIDOpenByGUID, 0, guid);
 }
 
-EXPORT(int, vshIoCreateMountEvent) {
-    return UNIMPLEMENTED();
+EXPORT(SceUID, vshIoCreateMountEvent, SceUInt32 mount_point, SceUInt32 events) {
+    TRACY_FUNC(vshIoCreateMountEvent, mount_point, events);
+    if (CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) != 1)
+        return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    const SceUID guid = CALL_EXPORT(SceIofilemgrForDriver_ksceIoCreateMountEvent, mount_point, events);
+    if (guid < 0)
+        return guid;
+    return CALL_EXPORT(kscePUIDOpenByGUID, 0, guid);
 }
 
 EXPORT(int, vshIoDeleteErrorEvent) {
@@ -553,7 +856,8 @@ EXPORT(int, vshIoUmount) {
 }
 
 EXPORT(int, vshKernelCheckModelCapability) {
-    return UNIMPLEMENTED();
+    STUBBED("Assuming model capability is available");
+    return 1;
 }
 
 EXPORT(int, vshKernelDisableAutoClockDown) {
@@ -585,7 +889,8 @@ EXPORT(int, vshMsifGetMsInfo) {
 }
 
 EXPORT(int, vshNpDrmIsLooseAccountBind) {
-    return UNIMPLEMENTED();
+    STUBBED("Returning false");
+    return 0;
 }
 
 EXPORT(int, vshNpDrmUpdateAccountId) {
@@ -601,7 +906,8 @@ EXPORT(int, vshPowerGetWakeupFactor) {
 }
 
 EXPORT(int, vshPowerRequestColdReset) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(vshPowerRequestColdReset);
+    return CALL_EXPORT(scePowerRequestColdReset);
 }
 
 EXPORT(int, vshPowerRequestHibernate) {
@@ -625,39 +931,48 @@ EXPORT(int, vshRemovableMemoryGetCardInsertState) {
 }
 
 EXPORT(int, vshRtcIsAlarmed) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(vshRtcIsAlarmed);
+    return CALL_EXPORT(ksceRtcIsAlarmed);
 }
 
 EXPORT(int, vshRtcIsSecureAlarmed) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(vshRtcIsSecureAlarmed);
+    return CALL_EXPORT(ksceRtcIsSecureAlarmed);
 }
 
-EXPORT(int, vshRtcRegisterCallback) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshRtcRegisterCallback, SceUID callback_id) {
+    TRACY_FUNC(vshRtcRegisterCallback, callback_id);
+    return CALL_EXPORT(ksceRtcRegisterCallback, callback_id);
 }
 
-EXPORT(int, vshRtcRegisterSecureAlarmCallback) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshRtcRegisterSecureAlarmCallback, SceUID callback_id) {
+    TRACY_FUNC(vshRtcRegisterSecureAlarmCallback, callback_id);
+    return CALL_EXPORT(ksceRtcRegisterSecureAlarmCallback, callback_id);
 }
 
-EXPORT(int, vshRtcSetConf) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshRtcSetConf, SceUInt32 date_format, SceUInt32 time_format, SceInt32 timezone, SceUInt32 daylight_saving) {
+    TRACY_FUNC(vshRtcSetConf, date_format, time_format, timezone, daylight_saving);
+    return CALL_EXPORT(ksceRtcSetConf, date_format, time_format, timezone, daylight_saving);
 }
 
-EXPORT(int, vshRtcUnregisterCallback) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshRtcUnregisterCallback, SceUID callback_id) {
+    TRACY_FUNC(vshRtcUnregisterCallback, callback_id);
+    return CALL_EXPORT(ksceRtcUnregisterCallback, callback_id);
 }
 
-EXPORT(int, vshRtcUnregisterSecureAlarmCallback) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshRtcUnregisterSecureAlarmCallback, SceUID callback_id) {
+    TRACY_FUNC(vshRtcUnregisterSecureAlarmCallback, callback_id);
+    return CALL_EXPORT(ksceRtcUnregisterSecureAlarmCallback, callback_id);
 }
 
-EXPORT(int, vshSblACMgrHasCapability) {
-    return UNIMPLEMENTED();
+EXPORT(int, vshSblACMgrHasCapability, SceUID pid, int capability) {
+    TRACY_FUNC(vshSblACMgrHasCapability, pid, capability);
+    return CALL_EXPORT(sceSblACMgrHasCapability, pid, capability) == 1 ? 0 : static_cast<int>(0x800F0902);
 }
 
 EXPORT(int, vshSblAimgrIsCEX) {
-    return UNIMPLEMENTED();
+    STUBBED("Returning true");
+    return 1;
 }
 
 EXPORT(int, vshSblAimgrIsDEX) {
@@ -665,7 +980,7 @@ EXPORT(int, vshSblAimgrIsDEX) {
 }
 
 EXPORT(int, vshSblAimgrIsDolce) {
-    return UNIMPLEMENTED();
+    return emuenv.cfg.current_config.pstv_mode ? 1 : 0;
 }
 
 EXPORT(int, vshSblAimgrIsGenuineDolce) {
@@ -761,7 +1076,8 @@ EXPORT(int, vshSblSsIsDevelopmentMode) {
 }
 
 EXPORT(int, vshSblUtMgrHasComTestFlag) {
-    return UNIMPLEMENTED();
+    STUBBED("Returning true");
+    return 1;
 }
 
 EXPORT(int, vshSblUtMgrHasNpTestFlag) {

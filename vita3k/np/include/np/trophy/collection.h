@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -61,7 +62,16 @@ struct CollectionSource {
     uint32_t lang = 0;
 };
 
+enum class CollectionProgressStatus {
+    Found,
+    Missing,
+    Error
+};
+
 std::vector<std::string> list_collection_ids(const CollectionSource &source);
+CollectionProgressStatus load_collection_progress_file(IOState &io, const std::filesystem::path &vita_fs_path,
+    const std::string &user_id, const std::string &np_com_id, std::vector<uint8_t> &progress_file,
+    bool &legacy_format, std::filesystem::path *modified_path = nullptr);
 bool load_collection(const CollectionSource &source, const std::string &np_com_id, CollectionSnapshot &snapshot);
 
 } // namespace np::trophy

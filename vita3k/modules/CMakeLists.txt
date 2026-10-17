@@ -3,6 +3,7 @@ set(SOURCE_LIST
 	SceAppMgr/SceAppMgr.cpp
 	SceAppMgr/SceSharedFb.cpp
 	SceAppUtil/SceAppUtil.cpp
+	SceAppUtil/init.h
 	SceAppUtil/SceAppUtilAddcontForce.cpp
 	SceAppUtil/SceAppUtilBook.cpp
 	SceAppUtil/SceAppUtilCache.cpp
@@ -20,6 +21,7 @@ set(SOURCE_LIST
 	SceBgAppUtil/SceBgAppUtil.cpp
 	SceBt/SceBt.cpp
 	SceCamera/SceCamera.cpp
+	SceCamera/SceCameraForDriver.cpp
 	SceClipboard/SceClipboard.cpp
 	SceCodecEngine/SceCodecEngineUser.cpp
 	SceCodecEnginePerf/SceCodecEnginePerf.cpp
@@ -62,6 +64,7 @@ set(SOURCE_LIST
 	SceIpmi/SceIpmi.cpp
 	SceIncomingDialog/SceIncomingDialog.cpp
 	SceIofilemgr/SceIofilemgr.cpp
+	SceIofilemgr/SceIofilemgrForDriver.cpp
 	SceJpeg/SceJpegUser.cpp
 	SceJpegArm/SceJpegArm.cpp
 	SceJpegEnc/SceJpegEncUser.cpp
@@ -71,9 +74,13 @@ set(SOURCE_LIST
 	SceKernelModulemgr/SceModulemgr.cpp
 	SceKernelModulemgr/SceModulemgrForDriver.cpp
 	SceKernelThreadMgr/SceThreadmgr.cpp
+	SceKernelThreadMgr/lightweight.h
+	SceKernelThreadMgr/thread_info.h
 	SceKernelThreadMgr/SceThreadmgrCoredumpTime.cpp
 	SceKernelThreadMgr/SceThreadmgrForDriver.cpp
+	SceKernelThreadMgr/SceKernelSuspendForDriver.cpp
 	SceKernelThreadMgr/SceThreadmgrForKernel.cpp
+	SceKernelUtils/SceKernelUtilsForDriver.cpp
 	kubridge/kubridge.cpp
 	SceLibc/SceLibc.cpp
 	SceLibc/SceLibm.cpp
@@ -99,6 +106,7 @@ set(SOURCE_LIST
 	SceLocationExtension/SceLibLocationExtension.cpp
 	SceLsdb/SceLsdb.cpp
 	SceMotionDev/SceMotionDev.cpp
+	SceMotionDev/SceMotionDevForDriver.cpp
 	SceMp4/SceMp4.cpp
 	SceMtpIfDriver/SceMtpIf.cpp
 	SceMusicExport/SceMusicExport.cpp
@@ -108,6 +116,7 @@ set(SOURCE_LIST
 	SceNetInternal/SceNetInternal.cpp
 	SceNetAdhocMatching/SceNetAdhocMatching.cpp
 	SceNetCtl/SceNetCtl.cpp
+	SceNetPs/SceNetPsForDriver.cpp
 	SceNetPs/SceNetPsForSyscalls.cpp
 	SceNgs/SceNgsInternal.cpp
 	SceNgsUser/SceNgs.cpp
@@ -138,6 +147,7 @@ set(SOURCE_LIST
 	ScePaf/ScePafWidget.cpp
 	ScePamgr/ScePamgr.cpp
 	ScePerf/ScePerf.cpp
+	ScePfsMgr/ScePfsMgrForKernel.cpp
 	ScePgf/ScePgf.cpp
 	ScePhotoExport/ScePhotoExport.cpp
 	ScePower/ScePower.cpp
@@ -158,6 +168,11 @@ set(SOURCE_LIST
 	SceRudp/SceLibRudp.cpp
 	SceSas/SceSas.cpp
 	SceSblACMgr/SceSblACMgr.cpp
+	SceSblACMgr/SceSblACMgr.h
+	SceSblACMgr/SceSblACMgrForDriver.cpp
+	SceSblACMgr/SceSblACMgrForDriver.h
+	SceSblACMgr/SceSblACMgrForKernel.cpp
+	SceSblACMgr/SceSblACMgrForKernel.h
 	SceSblGcAuthMgr/SceSblGcAuthMgr.cpp
 	SceSblPostSsMgr/SceSblLicMgr.cpp
 	SceSblPostSsMgr/SceSblPmMgr.cpp
@@ -167,6 +182,7 @@ set(SOURCE_LIST
 	SceSblSsMgr/SceSblDmac5Mgr.cpp
 	SceSblSsMgr/SceSblQafMgr.cpp
 	SceSblSsMgr/SceSblRng.cpp
+	SceSblSsMgr/SceSblSsMgrForDriver.cpp
 	SceSblUpdateMgr/SceSblSsUpdateMgr.cpp
 	SceScreenShot/SceScreenShot.cpp
 	SceShaccCg/SceShaccCg.cpp
@@ -187,16 +203,20 @@ set(SOURCE_LIST
 	SceSysmem/SceDebugLed.cpp
 	SceSysmem/SceDipsw.cpp
 	SceSysmem/SceDipswForDriver.cpp
+	SceSysmem/ScePmMgrForDriver.cpp
 	SceSysmem/SceProcEventForDriver.cpp
 	SceSysmem/SceQafMgrForDriver.cpp
 	SceSysmem/SceSysclibForDriver.cpp
 	SceSysmem/SceSysmem.cpp
 	SceSysmem/SceSysmemForDriver.cpp
+	SceSysmem/SceSysrootForDriver.cpp
+	SceSyscon/SceSysconForDriver.cpp
 	SceSysmodule/SceSysmodule.cpp
 	SceSystemGesture/SceSystemGesture.cpp
 	SceTeleportClient/SceTeleportClient.cpp
 	SceTeleportServer/SceTeleportServer.cpp
 	SceTouch/SceTouch.cpp
+	SceTouch/SceTouchForDriver.cpp
 	SceTriggerUtil/SceTriggerUtil.cpp
 	SceUdcd/SceUdcd.cpp
 	SceUlobjDbg/SceUlobjDbg.cpp
@@ -225,11 +245,13 @@ endif()
 
 add_library(modules STATIC ${SOURCE_LIST})
 target_include_directories(modules PUBLIC include)
-target_include_directories(modules PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/taiHEN)
-target_link_libraries(modules PRIVATE app audio camera cheat codec ctrl dialog lang display dlmalloc gxm ime kernel mem motion net ngs np patch regmgr ssl packages printf renderer rtc SDL3::SDL3 substitute touch xxHash::xxhash)
+target_include_directories(modules PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/taiHEN ${CMAKE_CURRENT_SOURCE_DIR}/../appmgr/include)
+target_link_libraries(modules PRIVATE app audio camera cheat codec ctrl dialog lang display dlmalloc gxm ime kernel mem motion net ngs np patch vfs regmgr ssl packages printf renderer rtc SDL3::SDL3 substitute touch v3kn xxHash::xxhash crypto)
+target_link_libraries(modules PUBLIC appmgr)
 target_link_libraries(modules PUBLIC module)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCE_LIST})
 
 if(APPLE)
     target_link_libraries(modules PUBLIC "-framework SystemConfiguration")
 endif()
+

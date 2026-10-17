@@ -17,56 +17,60 @@
 
 #pragma once
 
+#include <appmgr/functions.h>
+#include <kernel/types.h>
 #include <module/module.h>
 
-enum SceAppMgrErrorCode : uint32_t {
-    SCE_APPMGR_ERROR_INVALID_PARAMETER = 0x80800001, //!< Invalid parameter (NULL)
-    SCE_APPMGR_ERROR_INVALID_PARAMETER2 = 0x80801000, //!< Invalid parameter (wrong value)
-    SCE_APPMGR_ERROR_BUSY = 0x80802000, //!< Busy
-    SCE_APPMGR_ERROR_STATE = 0x80802013, //!< Invalid state
-    SCE_APPMGR_ERROR_APP_PARAM_READ = 0x80802015, //!< The app param was already read
-    SCE_APPMGR_ERROR_NULL_POINTER = 0x80802016, //!< NULL pointer
-    SCE_APPMGR_ERROR_INVALID = 0x8080201A, //!< Invalid param
-    SCE_APPMGR_ERROR_TOO_LONG_ARGV = 0x8080201D, //!< argv is too long
-    SCE_APPMGR_ERROR_INVALID_SELF_PATH = 0x8080201E, //!< Invalid SELF path
-    SCE_APPMGR_ERROR_BGM_PORT_BUSY = 0x80803000 //!< BGM port was occupied and could not be secured
-};
-
-enum SceAppMgrSystemEventType {
-    SCE_APPMGR_SYSTEMEVENT_ON_RESUME = 0x10000003, //!< Application resumed
-    SCE_APPMGR_SYSTEMEVENT_ON_STORE_PURCHASE = 0x10000004, //!< Store checkout event arrived
-    SCE_APPMGR_SYSTEMEVENT_ON_NP_MESSAGE_ARRIVED = 0x10000005, //!< NP message event arrived
-    SCE_APPMGR_SYSTEMEVENT_ON_STORE_REDEMPTION = 0x10000006 //!< Promotion code redeemed at PlayStation�Store
-};
-
-typedef struct SceAppMgrSystemEvent {
-    SceInt32 systemEvent; //!< System event ID
-    SceUInt8 reserved[60]; //!< Reserved data
-} SceAppMgrSystemEvent;
-
-typedef struct SceAppMgrAppState {
-    SceUInt32 systemEventNum; //!< Number of system events
-    SceUInt32 appEventNum; //!< Number of application events
-    SceBool isSystemUiOverlaid; //!< Truth-value of UI overlaid of system software
-    SceUInt8 reserved[128 - sizeof(SceUInt32) * 2 - sizeof(SceBool)]; //!< Reserved area
-} SceAppMgrAppState;
-
-typedef struct SceAppMgrLoadExecOptParam {
-    int reserved[256 / 4]; //!< Reserved area
-} SceAppMgrLoadExecOptParam;
-
-typedef struct sceAppMgrAppParamGetStringOptParam {
-    SceSize size;
-    int32_t unk_4;
-    int32_t unk_8;
-    int32_t unk_C;
-} sceAppMgrAppParamGetStringOptParam;
+DECL_EXPORT(SceInt32, _sceAppMgrGetAppMgrState, Ptr<void> state);
+DECL_EXPORT(SceInt32, _sceAppMgrGetBudgetInfo, Ptr<SceKernelBudgetInfo> info);
 
 DECL_EXPORT(SceInt32, __sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion);
-DECL_EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, sceAppMgrAppParamGetStringOptParam *optParam);
-DECL_EXPORT(SceInt32, _sceAppMgrGetAppParam, char *param);
-DECL_EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam);
+DECL_EXPORT(int, _sceAppMgrGetCurrentBgmState2, AppMgrBgmState *state);
+DECL_EXPORT(int, sceAppMgrAcquireBgmPortWithPriority, int priority);
+DECL_EXPORT(int, sceAppMgrSetBgmSubPriority, int enabled, int priority);
+DECL_EXPORT(int, _sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrAppDataMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrWorkDirMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrCaptureFrameBufIFTUByAppId, SceInt32 app_id, Ptr<const void> frame_buf);
+DECL_EXPORT(int, _sceAppMgrCheckRifGD, Ptr<const char> path, Ptr<void> info);
+DECL_EXPORT(int, _sceAppMgrGameDataMount, Ptr<const char> source, Ptr<const char> patch, Ptr<const void> license, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrDestroyAppByName, Ptr<const char> name);
+DECL_EXPORT(int, _sceAppMgrDeclareShellProcess2, Ptr<const char> app_name);
+DECL_EXPORT(int, _sceAppMgrSetBgmProxyApp, Ptr<const char> app_name);
+DECL_EXPORT(int, _sceAppMgrThemeDataMount, Ptr<const char> contentId, Ptr<const char> themePath, Ptr<const char> rifPath,
+    Ptr<const AppmgrDataMountArguments> userArguments);
+DECL_EXPORT(int, _sceAppMgrTrophyMount, int mountId, SceUID processId, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrTrophyMountById, int mountId, Ptr<const char> titleId, Ptr<char> mountPoint);
+DECL_EXPORT(int, _sceAppMgrDrmOpen, const SceAppMgrDrmOpenParam *param);
+DECL_EXPORT(int, _sceAppMgrDrmClose, const SceAppMgrDrmOpenParam *param);
+DECL_EXPORT(int, sceAppMgrDrmOpen, const SceAppMgrDrmOpenParam *param);
+DECL_EXPORT(int, sceAppMgrDrmClose, const SceAppMgrDrmOpenParam *param);
+DECL_EXPORT(int, sceAppMgrSaveDataSlotCreate, SceAppMgrSaveDataSlot *data);
+DECL_EXPORT(int, sceAppMgrSaveDataSlotDelete, SceAppMgrSaveDataSlotDelete *data);
+DECL_EXPORT(int, sceAppMgrSaveDataSlotGetParam, SceAppMgrSaveDataSlot *data);
+DECL_EXPORT(int, sceAppMgrSaveDataSlotSetParam, SceAppMgrSaveDataSlot *data);
+DECL_EXPORT(int, sceAppMgrSaveDataDataSave, SceAppMgrSaveDataData *data);
+DECL_EXPORT(int, sceAppMgrSaveDataDataRemove, Ptr<SceAppMgrSaveDataDataDelete> data);
+DECL_EXPORT(int, sceAppMgrSaveDataGetQuota, SceAppMgrSaveDataQuota *data);
+DECL_EXPORT(SceInt32, sceAppMgrLoadSafeMemory, void *buffer, SceSize size, SceOff offset);
+DECL_EXPORT(SceInt32, sceAppMgrSaveSafeMemory, const void *buffer, SceSize size, SceOff offset);
+DECL_EXPORT(int, _sceAppMgrUmount, Ptr<const char> mountPoint);
+DECL_EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, Ptr<char> string, Ptr<const sceAppMgrAppParamGetStringOptParam> optParam);
+DECL_EXPORT(SceInt32, _sceAppMgrGetAppParam, Ptr<char> param);
+DECL_EXPORT(int, _sceAppMgrReceiveEvent, Ptr<SceAppMgrEvent> event);
+DECL_EXPORT(int, _sceAppMgrReceiveEventNum, Ptr<SceUInt32> eventNum);
+DECL_EXPORT(int, _sceAppMgrReceiveNotificationRequestForShell, Ptr<SceAppMgrNotificationRequest> request);
+DECL_EXPORT(int, _sceAppMgrReceiveShellEvent, Ptr<SceAppMgrShellEvent> event);
+DECL_EXPORT(int, _sceAppMgrSendNotificationRequest, Ptr<const SceAppMgrNotificationRequest> request, SceInt32 wait);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByName, int flags, Ptr<const char> name, Ptr<const char> param);
+DECL_EXPORT(int, _sceAppMgrSetPowerSaveMode, SceInt32 mode, SceInt32 suspend_background_apps);
+DECL_EXPORT(int, _sceAppMgrSetShellScreenOrientation, int orientation);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByName2, Ptr<const char> name, Ptr<const char> param, Ptr<const void> option);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByName2ndStage, SceInt32 app_id, Ptr<const char> path,
+    SceUInt32 budget_size, Ptr<const AppMgrLaunchAppByName2ndStageArgs> arguments);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByNameForShell, int flags, Ptr<const char> name,
+    Ptr<const char> param, Ptr<void> arguments);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByUri, SceUInt32 flags, Ptr<const char> uri);
+DECL_EXPORT(int, _sceAppMgrLaunchAppByUri2, Ptr<const char> uri, Ptr<const void> option);
+DECL_EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[], Ptr<const SceAppMgrLoadExecOptParam> optParam);
 DECL_EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, char *mount_point);
-
-SceInt32 __sceAppMgrGetAppState(SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion);
-SceInt32 _sceAppMgrLoadExec(const char *appPath, char *const argv[], const SceAppMgrLoadExecOptParam *optParam);

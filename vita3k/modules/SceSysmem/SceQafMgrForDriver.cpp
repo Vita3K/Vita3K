@@ -16,7 +16,17 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <module/module.h>
+#include <util/tracy.h>
+
+TRACY_MODULE_NAME(SceQafMgrForDriver);
+
+EXPORT(int, SceQafMgrForDriver_0E588747) {
+    TRACY_FUNC(SceQafMgrForDriver_0E588747);
+    return 0;
+}
 
 EXPORT(int, SceQafMgrForDriver_B9770A13) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(SceQafMgrForDriver_B9770A13);
+    // QA bootloader flags are not modeled; this flag defaults to clear.
+    return 0;
 }

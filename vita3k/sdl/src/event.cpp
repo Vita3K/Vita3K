@@ -24,7 +24,6 @@
 #include <packages/pkg.h>
 #include <packages/sfo.h>
 #include <renderer/state.h>
-#include <rif2zrif.h>
 #include <touch/functions.h>
 #include <touch/state.h>
 #include <util/fs.h>
@@ -43,6 +42,13 @@ input::PhysicalKeyCode physical_key_from_scancode(SDL_Scancode scancode) {
         return input::PhysicalKeyCode::Unbound;
 
     return static_cast<input::PhysicalKeyCode>(0x00070000u | static_cast<uint32_t>(scancode));
+}
+
+input::PhysicalKeyCode physical_key_from_event(const SDL_KeyboardEvent &event) {
+    auto scancode = event.scancode;
+    if (scancode == SDL_SCANCODE_UNKNOWN && event.key != SDLK_UNKNOWN)
+        scancode = SDL_GetScancodeFromKey(event.key, nullptr);
+    return physical_key_from_scancode(scancode);
 }
 
 uint32_t button_from_physical_key(const EmuEnvState &emuenv, input::PhysicalKeyCode key) {
@@ -80,59 +86,9 @@ void update_keyboard_state(EmuEnvState &emuenv, input::PhysicalKeyCode key, bool
         pressed_keys.insert(key);
     else
         pressed_keys.erase(key);
-
-    const auto &cfg = emuenv.cfg;
-    const auto is_pressed = [](input::PhysicalKeyCode primary, input::PhysicalKeyCode alternate) {
-        return (primary != input::PhysicalKeyCode::Unbound && pressed_keys.contains(primary))
-            || (alternate != input::PhysicalKeyCode::Unbound && pressed_keys.contains(alternate));
-    };
-    const auto set_bit_if_pressed = [&is_pressed](input::PhysicalKeyCode primary, input::PhysicalKeyCode alternate,
-                                        uint32_t bit, uint32_t &mask) {
-        if (is_pressed(primary, alternate))
-            mask |= bit;
-    };
-
-    float axes[4] = {
-        static_cast<float>(is_pressed(cfg.keyboard_leftstick_right, cfg.keyboard_leftstick_right_alt))
-            - static_cast<float>(is_pressed(cfg.keyboard_leftstick_left, cfg.keyboard_leftstick_left_alt)),
-        static_cast<float>(is_pressed(cfg.keyboard_leftstick_down, cfg.keyboard_leftstick_down_alt))
-            - static_cast<float>(is_pressed(cfg.keyboard_leftstick_up, cfg.keyboard_leftstick_up_alt)),
-        static_cast<float>(is_pressed(cfg.keyboard_rightstick_right, cfg.keyboard_rightstick_right_alt))
-            - static_cast<float>(is_pressed(cfg.keyboard_rightstick_left, cfg.keyboard_rightstick_left_alt)),
-        static_cast<float>(is_pressed(cfg.keyboard_rightstick_down, cfg.keyboard_rightstick_down_alt))
-            - static_cast<float>(is_pressed(cfg.keyboard_rightstick_up, cfg.keyboard_rightstick_up_alt))
-    };
-    uint32_t buttons = 0;
-    uint32_t buttons_ext = 0;
-    const auto set_common_buttons = [&cfg, &set_bit_if_pressed](uint32_t &mask) {
-        set_bit_if_pressed(cfg.keyboard_button_select, cfg.keyboard_button_select_alt, SCE_CTRL_SELECT, mask);
-        set_bit_if_pressed(cfg.keyboard_button_start, cfg.keyboard_button_start_alt, SCE_CTRL_START, mask);
-        set_bit_if_pressed(cfg.keyboard_button_up, cfg.keyboard_button_up_alt, SCE_CTRL_UP, mask);
-        set_bit_if_pressed(cfg.keyboard_button_right, cfg.keyboard_button_right_alt, SCE_CTRL_RIGHT, mask);
-        set_bit_if_pressed(cfg.keyboard_button_down, cfg.keyboard_button_down_alt, SCE_CTRL_DOWN, mask);
-        set_bit_if_pressed(cfg.keyboard_button_left, cfg.keyboard_button_left_alt, SCE_CTRL_LEFT, mask);
-        set_bit_if_pressed(cfg.keyboard_button_triangle, cfg.keyboard_button_triangle_alt, SCE_CTRL_TRIANGLE, mask);
-        set_bit_if_pressed(cfg.keyboard_button_circle, cfg.keyboard_button_circle_alt, SCE_CTRL_CIRCLE, mask);
-        set_bit_if_pressed(cfg.keyboard_button_cross, cfg.keyboard_button_cross_alt, SCE_CTRL_CROSS, mask);
-        set_bit_if_pressed(cfg.keyboard_button_square, cfg.keyboard_button_square_alt, SCE_CTRL_SQUARE, mask);
-        set_bit_if_pressed(cfg.keyboard_button_psbutton, cfg.keyboard_button_psbutton_alt, SCE_CTRL_PSBUTTON, mask);
-    };
-    set_common_buttons(buttons);
-    set_common_buttons(buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_l1, cfg.keyboard_button_l1_alt, SCE_CTRL_L, buttons);
-    set_bit_if_pressed(cfg.keyboard_button_r1, cfg.keyboard_button_r1_alt, SCE_CTRL_R, buttons);
-    set_bit_if_pressed(cfg.keyboard_button_l1, cfg.keyboard_button_l1_alt, SCE_CTRL_L1, buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_r1, cfg.keyboard_button_r1_alt, SCE_CTRL_R1, buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_l2, cfg.keyboard_button_l2_alt, SCE_CTRL_L2, buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_r2, cfg.keyboard_button_r2_alt, SCE_CTRL_R2, buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_l3, cfg.keyboard_button_l3_alt, SCE_CTRL_L3, buttons_ext);
-    set_bit_if_pressed(cfg.keyboard_button_r3, cfg.keyboard_button_r3_alt, SCE_CTRL_R3, buttons_ext);
-
-    const std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
-    emuenv.ctrl.keyboard_state.buttons = buttons;
-    emuenv.ctrl.keyboard_state.buttons_ext = buttons_ext;
-    for (size_t i = 0; i < 4; ++i)
-        emuenv.ctrl.keyboard_state.axes[i] = axes[i];
+    ::update_keyboard_state(emuenv, [](input::PhysicalKeyCode held_key) {
+        return pressed_keys.contains(held_key);
+    });
 }
 
 bool is_license_file(const fs::path &path) {
@@ -191,7 +147,7 @@ void process_dropped_files(EmuEnvState &emuenv, const std::vector<fs::path> &dro
             }
         }
 
-        if (install_pkg(drop_files[i], emuenv, zrif, [](float) {})) {
+        if (install_pkg(drop_files[i], emuenv, zrif, [](float) {}, emuenv.cfg.auto_create_appmeta)) {
             LOG_INFO("Package '{}' installed successfully.", drop_files[i]);
             update_installed_app(emuenv, emuenv.app_info.app_title_id, emuenv.app_info.app_category);
         } else {
@@ -228,8 +184,12 @@ void process_dropped_files(EmuEnvState &emuenv, const std::vector<fs::path> &dro
 
 void clear_keyboard_state(EmuEnvState &emuenv) {
     pressed_keys.clear();
+    emuenv.ctrl.ps_alt_key_pressed.store(false, std::memory_order_relaxed);
+    emuenv.ctrl.ps_alt_key_press_pending.store(false, std::memory_order_relaxed);
     const std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
     emuenv.ctrl.keyboard_state = {};
+    emuenv.ctrl.keyboard_press_latch = {};
+    emuenv.ctrl.keyboard_press_latch_until = {};
 }
 
 void discard_pending_drop_files() {
@@ -253,7 +213,7 @@ EventResult process_event(EmuEnvState &emuenv, const SDL_Event &event, bool allo
         break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
-        result.physical_key = physical_key_from_scancode(event.key.scancode);
+        result.physical_key = physical_key_from_event(event.key);
         if (is_any_ime_active(emuenv)) {
             clear_keyboard_state(emuenv);
             break;

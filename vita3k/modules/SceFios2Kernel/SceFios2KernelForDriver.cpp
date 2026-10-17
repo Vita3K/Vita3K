@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "SceFios2Kernel.h"
 #include <module/module.h>
 
 EXPORT(int, ksceFiosKernelOverlayAdd) {
@@ -66,9 +67,9 @@ EXPORT(int, ksceFiosKernelOverlayResolveWithRangeSync) {
 }
 
 EXPORT(int, ksceFiosKernelOverlayThreadIsDisabled) {
-    return UNIMPLEMENTED();
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadIsDisabled);
 }
 
-EXPORT(int, ksceFiosKernelOverlayThreadSetDisabled) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceFiosKernelOverlayThreadSetDisabled, int disabled) {
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadSetDisabled, disabled);
 }

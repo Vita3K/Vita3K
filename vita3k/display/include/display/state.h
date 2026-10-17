@@ -17,20 +17,19 @@
 
 #pragma once
 
+#include <display/types.h>
 #include <kernel/thread/wait_queue.h>
 #include <mem/ptr.h>
 #include <util/types.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
-
-enum SceDisplayPixelFormat {
-    SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 = 0x00000000U
-};
 
 struct VBlankWaitEntry {
     uint64_t target_vcount;
@@ -41,11 +40,18 @@ struct DisplayFrameInfo {
     uint32_t pitch = 0;
     uint32_t pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     SceIVector2 image_size = { 0, 0 };
+    SceUID owner_pid = 0;
+    std::shared_ptr<const std::vector<uint8_t>> software_pixels;
 };
 
 struct PredictedDisplayFrame {
     DisplayFrameInfo frame_info;
     Address sync_object;
+};
+
+struct DisplayMergeConfig {
+    uint32_t setting = 128;
+    uint32_t alpha = 256;
 };
 
 struct DisplayState {
@@ -62,6 +68,13 @@ struct DisplayState {
     std::mutex display_info_mutex;
     // the next frame which will actually be displayed by the renderer
     DisplayFrameInfo next_rendered_frame;
+    // The back render port owner's software frame is the back display plane.
+    DisplayFrameInfo background_frame;
+    SceUID active_display_pid = 0;
+    std::unordered_map<SceUID, DisplayFrameInfo> process_frames;
+    std::unordered_map<SceUID, std::array<DisplayFrameInfo, 2>> process_frame_planes;
+    DisplayMergeConfig appmgr_merge_config;
+    std::array<DisplayMergeConfig, 2> merge_configs{};
 
     std::mutex mutex;
     std::unique_ptr<std::thread> vblank_thread;

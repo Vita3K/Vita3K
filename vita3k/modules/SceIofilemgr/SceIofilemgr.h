@@ -20,14 +20,26 @@
 #include <io/types.h>
 #include <module/module.h>
 
+DECL_EXPORT(int, _sceIoOpen, Ptr<const char> file, int flags, SceMode mode);
+DECL_EXPORT(int, sceIoClose, SceUID fd);
+DECL_EXPORT(int, sceIoRead, SceUID fd, Ptr<uint8_t> data, SceSize size);
+DECL_EXPORT(int, sceIoWrite, SceUID fd, Ptr<const uint8_t> data, SceSize size);
+
 typedef struct _sceIoLseekOpt {
     SceOff offset;
     SceIoSeekMode whence;
     uint32_t unk;
 } _sceIoLseekOpt;
 
-DECL_EXPORT(int, _sceIoDopen, const char *dir);
-DECL_EXPORT(int, _sceIoDread, const SceUID fd, SceIoDirent *dir);
-DECL_EXPORT(int, _sceIoMkdir, const char *dir, const SceMode mode);
+DECL_EXPORT(int, _sceIoDopen, Ptr<const char> dir);
+DECL_EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir);
+DECL_EXPORT(int, _sceIoMkdir, Ptr<const char> dir, const SceMode mode);
+DECL_EXPORT(int, _sceIoSync, Ptr<const char> device, int flag);
 DECL_EXPORT(SceOff, _sceIoLseek, const SceUID fd, Ptr<_sceIoLseekOpt> opt);
-DECL_EXPORT(int, _sceIoGetstat, const char *file, SceIoStat *stat);
+DECL_EXPORT(int, _sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat);
+DECL_EXPORT(int, _sceIoGetstatByFd, SceUID fd, Ptr<SceIoStat> stat);
+DECL_EXPORT(int, sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat);
+DECL_EXPORT(SceOff, sceIoLseek, SceUID fd, SceOff offset, SceIoSeekMode whence);
+DECL_EXPORT(int, sceIoMkdir, Ptr<const char> dir, SceMode mode);
+DECL_EXPORT(int, sceIoRemove, Ptr<const char> path);
+DECL_EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname);

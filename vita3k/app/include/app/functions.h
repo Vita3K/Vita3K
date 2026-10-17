@@ -19,6 +19,7 @@
 
 #include <app/state.h>
 #include <config/settings.h>
+#include <pfsmgr/functions.h>
 #include <util/fs.h>
 
 #include <chrono>
@@ -62,6 +63,11 @@ struct SettingsCommitResult {
 };
 
 bool init_paths(Root &root_paths);
+void recover_savedata_open_psid(const fs::path &vita_fs_path);
+pfsmgr::OpenPsId get_savedata_open_psid(const fs::path &vita_fs_path);
+bool import_savedata_open_psid(const fs::path &vita_fs_path, const pfsmgr::OpenPsId &open_psid, std::string &error);
+bool reset_savedata_open_psid(const fs::path &vita_fs_path, std::string &error);
+bool reset_console_id(const fs::path &vita_fs_path, int product_code, uint16_t product_sub_code, std::string &error);
 bool init(EmuEnvState &state, Config &cfg, const Root &root_paths);
 void shutdown_app_runtime(EmuEnvState &state, bool preserve_renderer = false);
 void reset_app_state(EmuEnvState &state, bool update_discord_presence = true);
@@ -75,6 +81,7 @@ void destroy(EmuEnvState &emuenv);
 
 bool init_apps_list(EmuEnvState &emuenv);
 bool scan_apps(EmuEnvState &emuenv);
+bool update_firmware_apps(EmuEnvState &emuenv, std::vector<std::string> &added_paths);
 bool load_cached_apps(EmuEnvState &emuenv);
 void save_apps_cache(EmuEnvState &emuenv);
 AppEntry read_app_info(EmuEnvState &emuenv, const std::string &title_id);

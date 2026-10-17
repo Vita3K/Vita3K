@@ -330,10 +330,10 @@ class Camera {
 public:
     class CameraImpl;
     std::unique_ptr<CameraImpl> pImpl; // opaque type here
-    CameraType type;
+    CameraType type{ SolidColor };
     std::string id;
     std::string image;
-    uint32_t color;
+    uint32_t color{};
 
     SceCameraInfo info;
     bool is_opened{};

@@ -20,6 +20,33 @@
 #include <kernel/types.h>
 #include <module/module.h>
 
+struct SceKernelHeapCreateOpt {
+    SceSize size;
+    SceUInt32 attr;
+    SceSize max_size;
+    SceUID mem_block;
+    SceUInt32 memtype;
+    SceUID pid;
+    Ptr<void> heap;
+};
+static_assert(sizeof(SceKernelHeapCreateOpt) == 0x1C);
+
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_AUTO_EXTEND = 0x00000001;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MAX_SIZE = 0x00000100;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MEMBLOCK = 0x00000200;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MEMORY_TYPE = 0x00000400;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_PID = 0x00000800;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_HEAP = 0x00001000;
+
+struct SceAllocOpt {
+    SceSize size;
+    SceUInt32 mmap_kind;
+    SceSize align;
+    Ptr<void> mmap_base;
+    SceSize mmap_size;
+};
+static_assert(sizeof(SceAllocOpt) == 0x14);
+
 struct SceKernelAllocMemBlockOptKernel {
     SceSize size;
     SceUInt32 unk_4;
@@ -40,8 +67,8 @@ struct SceKernelAllocMemBlockOptKernel {
     // What the block's size is rounded up to
     SceSize roundupUnitSize;
     SceUInt8 domain;
-    // Related to SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20
-    SceUInt32 unk_34[9];
+    SceUInt32 openFlags;
+    SceUInt32 capabilities[8];
 };
 static_assert(sizeof(SceKernelAllocMemBlockOptKernel) == 0x58);
 
@@ -51,13 +78,13 @@ constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PBASE = 0x00000002;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT = 0x00000004;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW = 0x00000008;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH = 0x00000010;
-constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20 = 0x00000020;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_CLIENT_INFO = 0x00000020;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE = 0x00000040;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PID = 0x00000080;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASENAME = 0x00000200;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PPAV = 0x00001000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP = 0x00002000;
-// sceKernelOpenMemBlock may open the block
+// The block accepts opens; HAS_CLIENT_INFO supplies its flags/capabilities.
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN = 0x00004000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_DOMAIN = 0x00010000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_NOPHYPAGE = 0x00020000;
@@ -90,6 +117,9 @@ constexpr SceUInt32 MEMBLOCK_TYPE_USER_ACCESS_SHIFT = 4;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
+
+constexpr SceUInt32 SCE_KERNEL_MEMBLOCK_OPEN_RO = 0x10;
+constexpr SceUInt32 SCE_KERNEL_MEMBLOCK_OPEN_RW = 0x30;
 
 constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM = 0x09000000;
 constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG = 0x0E000000;
@@ -126,3 +156,4 @@ SceUID add_block(SysmemState &state, SceUID uid, const char *name, SceKernelMemB
 DECL_EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt);
 DECL_EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<void> *basep);
 DECL_EXPORT(int, ksceKernelFreeMemBlock, SceUID uid);
+DECL_EXPORT(SceUID, kscePUIDOpenByGUID, SceUID pid, SceUID guid);
