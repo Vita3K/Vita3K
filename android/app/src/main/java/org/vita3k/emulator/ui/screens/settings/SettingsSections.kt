@@ -40,6 +40,23 @@ import org.vita3k.emulator.data.UiLanguages
 import org.vita3k.emulator.overlay.OverlayConfig
 import kotlin.math.roundToInt
 
+private data class ConsoleRegionOption(val productCode: Int, @StringRes val labelRes: Int)
+
+private val consoleRegionOptions = listOf(
+    ConsoleRegionOption(0x00, R.string.settings_console_region_japan),
+    ConsoleRegionOption(0x01, R.string.settings_console_region_north_america),
+    ConsoleRegionOption(0x02, R.string.settings_console_region_australia_new_zealand),
+    ConsoleRegionOption(0x03, R.string.settings_console_region_uk),
+    ConsoleRegionOption(0x04, R.string.settings_console_region_europe),
+    ConsoleRegionOption(0x05, R.string.settings_console_region_south_korea),
+    ConsoleRegionOption(0x06, R.string.settings_console_region_southeast_asia),
+    ConsoleRegionOption(0x07, R.string.settings_console_region_taiwan),
+    ConsoleRegionOption(0x08, R.string.settings_console_region_russia),
+    ConsoleRegionOption(0x09, R.string.settings_console_region_china),
+    ConsoleRegionOption(0x0A, R.string.settings_console_region_latin_america),
+    ConsoleRegionOption(0x10, R.string.settings_console_region_uk_pstv)
+)
+
 private data class ImeLangEntry(val nameResId: Int, val flag: Long)
 
 private val IME_LANGS = listOf(
@@ -204,6 +221,10 @@ internal fun SettingsCategoryBody(
     defaultStoragePath: String,
     onChangeStorageFolder: () -> Unit,
     onResetStorageFolder: () -> Unit,
+    onImportIdentity: () -> Unit = {},
+    onResetIdentity: () -> Unit = {},
+    onResetConsoleId: () -> Unit = {},
+    identityImportBusy: Boolean = false,
     installedCustomDrivers: List<String>,
     customDriverBusy: Boolean,
     onInstallCustomDriver: () -> Unit,
@@ -305,6 +326,10 @@ internal fun SettingsCategoryBody(
             defaultStoragePath = defaultStoragePath,
             onChangeStorageFolder = onChangeStorageFolder,
             onResetStorageFolder = onResetStorageFolder,
+            onImportIdentity = onImportIdentity,
+            onResetIdentity = onResetIdentity,
+            onResetConsoleId = onResetConsoleId,
+            identityImportBusy = identityImportBusy,
             allowStorageFolderManagement = allowStorageFolderManagement,
             allowClearAllCustomConfigs = allowClearAllCustomConfigs,
             onClearAllCustomConfigs = onClearAllCustomConfigs,
@@ -1128,6 +1153,18 @@ private fun SystemSettingsSection(
     onShowHelp: (SettingsHelpEntry) -> Unit
 ) {
     SettingsSectionCard(title = stringResource(R.string.settings_system_console_settings), summary = null, help = null, onShowHelp = onShowHelp) {
+        val consoleRegionTitle = stringResource(R.string.settings_console_region)
+        val consoleRegionNames = consoleRegionOptions.map { stringResource(it.labelRes) }
+        val consoleRegionHelp = helpEntry(consoleRegionTitle, stringResource(R.string.settings_console_region_desc))
+        SettingsScrollableChoiceField(
+            title = consoleRegionTitle,
+            options = consoleRegionNames,
+            selectedIndex = consoleRegionOptions.indexOfFirst { it.productCode == cfg.consoleRegion }.coerceAtLeast(0),
+            onSelect = { index -> onUpdate { consoleRegion = consoleRegionOptions[index].productCode } },
+            enabled = !isPerApp,
+            help = consoleRegionHelp,
+            onShowHelp = onShowHelp
+        )
         SettingsToggleRow(
             title = stringResource(R.string.settings_system_pstv_mode),
             checked = cfg.pstvMode,
@@ -1502,6 +1539,10 @@ private fun EmulatorSettingsSection(
     defaultStoragePath: String,
     onChangeStorageFolder: () -> Unit,
     onResetStorageFolder: () -> Unit,
+    onImportIdentity: () -> Unit,
+    onResetIdentity: () -> Unit,
+    onResetConsoleId: () -> Unit,
+    identityImportBusy: Boolean,
     allowStorageFolderManagement: Boolean,
     allowClearAllCustomConfigs: Boolean,
     onClearAllCustomConfigs: () -> Unit,
@@ -1519,6 +1560,32 @@ private fun EmulatorSettingsSection(
             ),
             onShowHelp = onShowHelp
         )
+            val identityTitle = stringResource(R.string.settings_identity_title)
+            SettingsActionRow(
+                title = identityTitle,
+                onClick = onImportIdentity,
+                enabled = !identityImportBusy,
+                help = SettingsHelpEntry(
+                    title = identityTitle,
+                    body = stringResource(R.string.settings_identity_description),
+                    scope = SettingsScope.Global
+                ),
+                onShowHelp = onShowHelp
+            )
+            SettingsActionRow(
+                title = stringResource(R.string.settings_identity_reset),
+                onClick = onResetIdentity,
+                enabled = !identityImportBusy,
+                help = null,
+                onShowHelp = onShowHelp
+            )
+            SettingsActionRow(
+                title = stringResource(R.string.settings_console_id_reset),
+                onClick = onResetConsoleId,
+                enabled = !identityImportBusy,
+                help = null,
+                onShowHelp = onShowHelp
+            )
         SettingsSliderRow(
             title = stringResource(R.string.settings_emulator_file_loading_delay, cfg.fileLoadingDelay),
             valueLabel = "${cfg.fileLoadingDelay} ms",

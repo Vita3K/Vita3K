@@ -67,7 +67,7 @@ bool is_cmd_ready(MemState &mem, CommandList &command_list) {
     SceGxmSyncObject *sync = reinterpret_cast<Ptr<SceGxmSyncObject> *>(&command_list.first->data[0])->get(mem);
     const uint32_t timestamp = *reinterpret_cast<uint32_t *>(&command_list.first->data[sizeof(uint32_t)]);
 
-    return sync->timestamp_current >= timestamp;
+    return sync->state().timestamp_current >= timestamp;
 }
 
 static renderer::SyncWaitResult wait_cmd(MemState &mem, CommandList &command_list) {
@@ -200,8 +200,13 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
         // Wait 3 microseconds for a batch
         // Possible bug: 3 ms may have been meant here, but the loop sees should_display only between waits
         auto cmd_list = state.command_buffer_queue.top(3);
+        MemState &batch_mem = cmd_list && cmd_list->address_space
+            ? *cmd_list->address_space
+            : cmd_list && cmd_list->context && cmd_list->context->address_space
+            ? *cmd_list->context->address_space
+            : mem;
 
-        if (!cmd_list || !is_cmd_ready(mem, *cmd_list)) {
+        if (!cmd_list || !is_cmd_ready(batch_mem, *cmd_list)) {
             // beginning of the game or homebrew not using gxm
             if (state.context == nullptr)
                 return batches_processed;
@@ -212,7 +217,7 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
 
             renderer::SyncWaitResult wait_result = renderer::SyncWaitResult::TimedOut;
             if (cmd_list)
-                wait_result = wait_cmd(mem, *cmd_list);
+                wait_result = wait_cmd(batch_mem, *cmd_list);
             if (!cmd_list || wait_result != renderer::SyncWaitResult::Ready) {
                 if (wait_result == renderer::SyncWaitResult::Shutdown)
                     return batches_processed;
@@ -239,7 +244,7 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
         cmd_list = state.command_buffer_queue.pop();
         if (!cmd_list)
             return batches_processed;
-        process_batch(state, features, mem, config, *cmd_list);
+        process_batch(state, features, batch_mem, config, *cmd_list);
         batches_processed++;
     }
 
@@ -284,8 +289,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             ? state.overlay_manager->create<overlay::shader_precompile_progress>()
             : std::shared_ptr<overlay::shader_precompile_progress>();
 
-        if (progress_overlay && !state.precompile_bg_path.empty()) {
-            auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_path);
+        if (progress_overlay && !state.precompile_bg_data.empty()) {
+            auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_data);
             if (bg->get_data())
                 progress_overlay->set_background_image(std::move(bg));
         }
@@ -346,14 +351,14 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
     if (!state.precompile_requested
         && state.overlay_manager
-        && !state.precompile_bg_path.empty()) {
+        && !state.precompile_bg_data.empty()) {
         auto loading = state.overlay_manager->create<overlay::shader_precompile_progress>();
         if (loading) {
             if (!state.set_current()) {
                 state.done_current();
                 return;
             }
-            auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_path);
+            auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_data);
             if (bg->get_data())
                 loading->set_background_image(std::move(bg));
             loading->set_background_only();
@@ -441,10 +446,10 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             TracyPlot("Batches / Frame", static_cast<int64_t>(batches_processed));
             TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_mapped));
 
-            ZoneTextF("VBlanks: %llu | Batches: %zu | Frame Time: %.2f ms", static_cast<unsigned long long>(delta_vblank), batches_processed, frame_time_ms);
+            ZoneTextF("VBlanks: %llu | Batches: %ze | Frame Time: %.2f ms", static_cast<unsigned long long>(delta_vblank), batches_processed, frame_time_ms);
 
             uint32_t width = 0, height = 0;
-            std::vector<uint32_t> frame_buf = state.dump_frame(display, width, height);
+            std::vector<uint32_t> frame_buf = state.dump_frame(display, width, height, false);
             if (!frame_buf.empty() && width > 0 && height > 0) {
                 constexpr uint32_t image_width = 480;
                 constexpr uint32_t image_height = 272;

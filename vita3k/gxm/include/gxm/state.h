@@ -23,14 +23,19 @@
 
 #include <array>
 #include <atomic>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 struct EmuEnvState;
+struct MemState;
 struct SceGxmContext;
 struct SceGxmRenderTarget;
+struct SceGxmSyncObjectState;
 
 struct SceGxmInitializeParams {
     uint32_t flags = 0;
@@ -92,7 +97,7 @@ struct MemoryMapInfo {
     // Where a USSE mapping is in its heap, from the heap's base
     std::uint32_t heap_offset;
     // The lock ref on the block that holds the range
-    MemBlockLock referenced;
+    std::optional<MemBlockLock> referenced;
 };
 
 // A block registered with the GPU driver
@@ -105,11 +110,25 @@ struct GpuMemBlock {
     SceUInt32 restoreMapping;
 };
 
+struct GxmPrecomputedProgramInfo {
+    uint16_t texture_count;
+    uint16_t buffer_count;
+    uint16_t stream_count = 1;
+};
+
 struct GxmState {
     SceGxmInitializeParams params;
     SceUInt32 compat_mask = 0;
+    uint32_t vsh_init_flags = 0;
+
+    std::mutex process_states_mutex;
+    bool process_states_shutdown = false;
+    std::unordered_map<MemState *, std::shared_ptr<GxmState>> process_states;
 
     DisplayQueue display_queue;
+    std::mutex display_queue_add_mutex;
+    bool display_queue_closed = false;
+    SceUID display_queue_thread = 0;
 
     // The 1 MiB "SceGxmDriver" block libgxm takes at initialize, and the notification region in it
     SceUID driver_block_uid = 0;
@@ -127,28 +146,71 @@ struct GxmState {
 
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
+    std::unordered_map<SceGxmSyncObject *, size_t> display_sync_refs;
+    std::unordered_map<SceGxmSyncObject *, uint32_t> vsh_opened_sync_objects;
+    std::mutex vsh_sync_objects_mutex;
+    std::unordered_map<uint32_t, std::shared_ptr<SceGxmSyncObjectState>> vsh_sync_objects;
+
+    std::mutex program_info_mutex;
+    std::unordered_map<Address, GxmPrecomputedProgramInfo> vertex_program_info;
+    std::unordered_map<Address, GxmPrecomputedProgramInfo> fragment_program_info;
+
+    std::mutex callback_allocations_mutex;
+    std::unordered_map<Address, Address> callback_allocation_bases;
 
     std::mutex callback_lock;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
+    std::map<Address, uint32_t> context_host_regions;
     Address last_immediate_context = 0;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
 
+    bool owns_immediate_context(SceGxmContext *context) const {
+        return immediate_contexts.contains(context);
+    }
+
     void deinit() {
+        {
+            const std::lock_guard<std::mutex> lock(process_states_mutex);
+            for (auto &[_, state] : process_states)
+                state->deinit();
+            process_states.clear();
+            process_states_shutdown = false;
+        }
+
         {
             const std::lock_guard<std::mutex> lock(sync_objects_mutex);
             sync_objects.clear();
+            display_sync_refs.clear();
+            vsh_opened_sync_objects.clear();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(vsh_sync_objects_mutex);
+            vsh_sync_objects.clear();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(program_info_mutex);
+            vertex_program_info.clear();
+            fragment_program_info.clear();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(callback_allocations_mutex);
+            callback_allocation_bases.clear();
         }
 
         memory_mapped_regions.clear();
         display_queue.thread = 0;
+        display_queue_closed = false;
         params = {};
         driver_block_uid = 0;
         parameter_buffer_uid = 0;
         gpu_mem_blocks.clear();
+        vsh_init_flags = 0;
+        display_queue_thread = 0;
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
         immediate_contexts.clear();
+        context_host_regions.clear();
         last_immediate_context = 0;
         deferred_contexts.clear();
         render_targets.clear();

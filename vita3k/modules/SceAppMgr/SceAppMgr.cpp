@@ -16,31 +16,63 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceAppMgr.h"
+#include "../SceDisplay/SceDisplay.h"
+#include "../SceProcessmgr/SceProcessmgr.h"
+#include "../SceRegistryMgr/SceRegMgr.h"
+#include "../SceSblACMgr/SceSblACMgrForDriver.h"
+#include "SceSharedFb.h"
+#include <appmgr/functions.h>
 
+#include <app/functions.h>
+#include <config/config.h>
+#include <cpu/state.h>
+#include <display/guest_frame.h>
+#include <display/process_frames.h>
+#include <gxm/functions.h>
+#include <gxm/state.h>
+#include <io/functions.h>
+#include <io/io.h>
 #include <io/state.h>
+#include <kernel/proc_event_handler.h>
 #include <kernel/state.h>
+#include <kernel/sync_primitives.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/state.h>
+#include <modules/module_parent.h>
+#include <net/state.h>
+#include <np/functions.h>
+#include <np/state.h>
+#include <packages/license.h>
 #include <packages/sfo.h>
 #include <renderer/state.h>
+#include <util/string_utils.h>
 #include <util/tracy.h>
+#include <vfs/mounts.h>
+
+#include <algorithm>
+#include <array>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <unordered_set>
+#include <vector>
 
 TRACY_MODULE_NAME(SceAppMgr);
 
+LIBRARY_INIT(SceAppMgr) {
+    emuenv.kernel.obj_store.create<AppMgrBgm>();
+    emuenv.kernel.obj_store.create<AppMgrEvents>();
+    emuenv.kernel.obj_store.create<AppMgrProcesses>();
+}
+
 EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(__sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
-    // The newest build version the call takes
-    constexpr SceUInt32 max_build_version = 0x03650011;
-    const bool bad_args = sizeofSceAppMgrAppState != sizeof(SceAppMgrAppState) || buildVersion > max_build_version;
-    if (!bad_args && !appState)
-        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
-
-    // The state is written also when the size or the version is wrong
-    const SceAppMgrAppState state{};
-    if (appState && !copy_to_guest(emuenv.mem, appState.address(), &state, sizeof(state)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (bad_args)
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-
-    return STUBBED("Set to 0.");
+    return appmgr_get_app_state(emuenv, thread_id, appState, sizeofSceAppMgrAppState, buildVersion, export_name);
 }
 
 EXPORT(int, _sceAppMgrAcidDirSet) {
@@ -63,14 +95,14 @@ EXPORT(int, _sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrAppDataMount) {
-    TRACY_FUNC(_sceAppMgrAppDataMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrAppDataMount, mountId, mountPoint.address());
+    return appmgr_app_data_mount(emuenv, thread_id, mountId, mountPoint, export_name);
 }
 
-EXPORT(int, _sceAppMgrAppDataMountById) {
-    TRACY_FUNC(_sceAppMgrAppDataMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrAppDataMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrAppDataMountById, mountId, id.address(), mountPoint.address());
+    return appmgr_app_data_mount_by_id(emuenv, mountId, id, mountPoint, export_name);
 }
 
 EXPORT(int, _sceAppMgrAppMount) {
@@ -78,41 +110,14 @@ EXPORT(int, _sceAppMgrAppMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrAppParamGetInt) {
-    TRACY_FUNC(_sceAppMgrAppParamGetInt);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrAppParamGetInt, int pid, int param, Ptr<SceInt32> value) {
+    TRACY_FUNC(_sceAppMgrAppParamGetInt, pid, param, value);
+    return appmgr_get_app_param_int(emuenv, thread_id, pid, param, value, export_name);
 }
 
-EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, sceAppMgrAppParamGetStringOptParam *optParam) {
+EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, Ptr<char> string, Ptr<const sceAppMgrAppParamGetStringOptParam> optParam) {
     TRACY_FUNC(_sceAppMgrAppParamGetString, pid, param, string, optParam);
-    if (!string)
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-
-    if (param == 100) {
-        param = 6;
-        STUBBED("Use global CONTENT_ID"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    } else if (param == 0x65) {
-        param = 9;
-        STUBBED("Use global TITLE"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    }
-
-    if ((param < 6) || (param > 0xe))
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
-
-    std::string res;
-    if (!sfo::get_data_by_id(res, emuenv.sfo_handle, param))
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    else {
-        uint32_t size = optParam->size;
-        if (size > 400)
-            size = 400;
-
-        if (res.size() >= size)
-            return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
-
-        res.copy(string, size);
-        return 0;
-    }
+    return appmgr_get_app_param_string_from_options(emuenv, thread_id, pid, param, string, optParam, export_name);
 }
 
 EXPORT(int, _sceAppMgrAppParamSetString) {
@@ -135,14 +140,14 @@ EXPORT(int, _sceAppMgrCaptureFrameBufDMACByAppId) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrCaptureFrameBufIFTUByAppId) {
-    TRACY_FUNC(_sceAppMgrCaptureFrameBufIFTUByAppId);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrCaptureFrameBufIFTUByAppId, SceInt32 app_id, Ptr<const void> frame_buf) {
+    TRACY_FUNC(_sceAppMgrCaptureFrameBufIFTUByAppId, app_id, frame_buf.address());
+    return appmgr_capture_framebuf_iftu_by_app_id(emuenv, thread_id, app_id, frame_buf, export_name);
 }
 
-EXPORT(int, _sceAppMgrCheckRifGD) {
-    TRACY_FUNC(_sceAppMgrCheckRifGD);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrCheckRifGD, Ptr<const char> path, Ptr<AppmgrLicenseInfo> info) {
+    TRACY_FUNC(_sceAppMgrCheckRifGD, path.address(), info.address());
+    return appmgr_check_rif(emuenv, thread_id, path, info, export_name);
 }
 
 EXPORT(int, _sceAppMgrContentInstallPeriodStart) {
@@ -160,24 +165,27 @@ EXPORT(int, _sceAppMgrConvertVs0UserDrivePath) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrDeclareShellProcess2) {
-    TRACY_FUNC(_sceAppMgrDeclareShellProcess2);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrDeclareShellProcess2, Ptr<const char> app_name) {
+    TRACY_FUNC(_sceAppMgrDeclareShellProcess2, app_name.address());
+    if (!is_shell_caller(emuenv, thread_id))
+        return RET_ERROR(SCE_APPMGR_ERROR_NOT_SHELL);
+    return 0;
 }
 
-EXPORT(int, _sceAppMgrDestroyAppByName) {
-    TRACY_FUNC(_sceAppMgrDestroyAppByName);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrDestroyAppByName, Ptr<const char> name) {
+    TRACY_FUNC(_sceAppMgrDestroyAppByName, name.address());
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    return appmgr_destroy_app_by_name(emuenv, thread_id, name, is_system_program, export_name);
 }
 
-EXPORT(int, _sceAppMgrDrmClose) {
-    TRACY_FUNC(_sceAppMgrDrmClose);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrDrmClose, const SceAppMgrDrmOpenParam *param) {
+    TRACY_FUNC(_sceAppMgrDrmClose, param);
+    return appmgr_drm_mount(emuenv, thread_id, param, false, export_name);
 }
 
-EXPORT(int, _sceAppMgrDrmOpen) {
-    TRACY_FUNC(_sceAppMgrDrmOpen);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrDrmOpen, const SceAppMgrDrmOpenParam *param) {
+    TRACY_FUNC(_sceAppMgrDrmOpen, param);
+    return appmgr_drm_mount(emuenv, thread_id, param, true, export_name);
 }
 
 EXPORT(int, _sceAppMgrForceUmount) {
@@ -185,9 +193,10 @@ EXPORT(int, _sceAppMgrForceUmount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGameDataMount) {
-    TRACY_FUNC(_sceAppMgrGameDataMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrGameDataMount, Ptr<const char> appPath, Ptr<const char> patchPath, Ptr<const char> rifPath,
+    Ptr<const AppmgrDataMountArguments> userArguments) {
+    TRACY_FUNC(_sceAppMgrGameDataMount, appPath.address(), patchPath.address(), rifPath.address(), userArguments.address());
+    return appmgr_game_data_mount(emuenv, thread_id, appPath, patchPath, rifPath, userArguments, export_name);
 }
 
 EXPORT(int, _sceAppMgrGetAppInfo) {
@@ -195,32 +204,22 @@ EXPORT(int, _sceAppMgrGetAppInfo) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGetAppMgrState) {
-    TRACY_FUNC(_sceAppMgrGetAppMgrState);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceAppMgrGetAppMgrState, Ptr<void> app_mgr_state) {
+    TRACY_FUNC(_sceAppMgrGetAppMgrState, app_mgr_state.address());
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    return appmgr_get_app_mgr_state(emuenv, thread_id, app_mgr_state, is_system_program, export_name);
 }
 
 // The size sceAppMgrGetAppParam writes at most, without a terminator if the URI fills it
-constexpr size_t APP_PARAM_SIZE = 1024;
-
-EXPORT(SceInt32, _sceAppMgrGetAppParam, char *param) {
+EXPORT(SceInt32, _sceAppMgrGetAppParam, Ptr<char> param) {
     TRACY_FUNC(_sceAppMgrGetAppParam, param);
-    if (!param)
-        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
-
-    // Only the first call gets the launch URI, the ones after it get an empty string
-    const std::optional<std::string> uri = emuenv.take_launch_uri();
-    if (!uri) {
-        param[0] = '\0';
-        return SCE_APPMGR_ERROR_APP_PARAM_READ;
-    }
-    memcpy(param, uri->c_str(), std::min(uri->size() + 1, APP_PARAM_SIZE));
-    return 0;
+    return appmgr_get_app_param(emuenv, thread_id, param, export_name);
 }
 
-EXPORT(int, _sceAppMgrGetAppParam2) {
-    TRACY_FUNC(_sceAppMgrGetAppParam2);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceAppMgrGetAppParam2, Ptr<SceAppMgrAppParam> app_param) {
+    TRACY_FUNC(_sceAppMgrGetAppParam2, app_param.address());
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    return appmgr_get_app_param2(emuenv, thread_id, app_param, is_system_program, export_name);
 }
 
 EXPORT(int, _sceAppMgrGetBootParam) {
@@ -228,9 +227,13 @@ EXPORT(int, _sceAppMgrGetBootParam) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGetBudgetInfo) {
-    TRACY_FUNC(_sceAppMgrGetBudgetInfo);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrGetBudgetInfo, Ptr<SceKernelBudgetInfo> info) {
+    TRACY_FUNC(_sceAppMgrGetBudgetInfo, info);
+    const auto budget_id = appmgr_get_budget_info_id(emuenv, thread_id,
+        info, CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1);
+    if (!budget_id)
+        return RET_ERROR(budget_id.error());
+    return CALL_EXPORT(ksceKernelGetBudgetInfo, *budget_id, info);
 }
 
 EXPORT(int, _sceAppMgrGetCoredumpStateForShell) {
@@ -243,9 +246,9 @@ EXPORT(int, _sceAppMgrGetCurrentBgmState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGetCurrentBgmState2) {
-    TRACY_FUNC(_sceAppMgrGetCurrentBgmState2);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrGetCurrentBgmState2, AppMgrBgmState *state) {
+    TRACY_FUNC(_sceAppMgrGetCurrentBgmState2, state);
+    return appmgr_get_current_bgm_state(emuenv, thread_id, state, export_name);
 }
 
 EXPORT(int, _sceAppMgrGetDevInfo) {
@@ -313,9 +316,9 @@ EXPORT(int, _sceAppMgrGetRecommendedScreenOrientation) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGetRunningAppIdListForShell) {
-    TRACY_FUNC(_sceAppMgrGetRunningAppIdListForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrGetRunningAppIdListForShell, Ptr<SceInt32> app_ids, SceUInt32 count, Ptr<const SceUInt32> arguments) {
+    TRACY_FUNC(_sceAppMgrGetRunningAppIdListForShell, app_ids, count, arguments);
+    return appmgr_get_running_app_id_list_from_arguments(emuenv, thread_id, app_ids, count, arguments);
 }
 
 EXPORT(int, _sceAppMgrGetSaveDataInfo) {
@@ -373,9 +376,14 @@ EXPORT(int, _sceAppMgrInitSafeMemoryById) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrInstallDirMount) {
+EXPORT(int, _sceAppMgrInstallDirMount, unsigned int mountId, Ptr<const char> id,
+    Ptr<const void> keystone, Ptr<ScePfsRndDriveId> mountPoint) {
+    LOG_DEBUG("_sceAppMgrInstallDirMount: thread {}, mountId {}, id {}, keystone {}, mountPoint {}", thread_id,
+        mountId, to_debug_str(emuenv.mem, id), to_debug_str(emuenv.mem, keystone),
+        to_debug_str(emuenv.mem, mountPoint));
     TRACY_FUNC(_sceAppMgrInstallDirMount);
-    return UNIMPLEMENTED();
+    return appmgr_install_dir_mount(emuenv, thread_id, mountId, id, keystone,
+        Ptr<char>(mountPoint.address()), "_sceAppMgrInstallDirMount");
 }
 
 EXPORT(int, _sceAppMgrIsCameraActive) {
@@ -383,14 +391,16 @@ EXPORT(int, _sceAppMgrIsCameraActive) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByName) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByName);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByName, int flags, Ptr<const char> name, Ptr<const char> param) {
+    LOG_INFO("_sceAppMgrLaunchAppByName entered: thread {}, flags {}, name {}, param {}",
+        thread_id, log_hex(flags), log_hex(name.address()), log_hex(param.address()));
+    TRACY_FUNC(_sceAppMgrLaunchAppByName, flags, name, param.address());
+    return appmgr_launch_app_by_name(emuenv, thread_id, flags, name, param, export_name);
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByName2) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByName2);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByName2, Ptr<const char> name, Ptr<const char> param, Ptr<const void> option) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByName2, name, param, option.address());
+    return appmgr_launch_app_by_name2(emuenv, thread_id, name, param, option, export_name);
 }
 
 EXPORT(int, _sceAppMgrLaunchAppByName2ForShell) {
@@ -398,29 +408,48 @@ EXPORT(int, _sceAppMgrLaunchAppByName2ForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByName2ndStage) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByName2ndStage);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByName2ndStage, SceInt32 app_id, Ptr<const char> path,
+    SceUInt32 budget_size, Ptr<const AppMgrLaunchAppByName2ndStageArgs> arguments) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByName2ndStage, app_id, path, budget_size, arguments);
+    const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const auto args = read_appmgr_launch_by_name_2nd_stage_args(thread->cpu->mem, arguments);
+    if (!args)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    return appmgr_launch_app_by_name_2nd_stage(emuenv, thread_id, app_id, path,
+        budget_size, args->process_attr, args->option, export_name);
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByNameForShell) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByNameForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByNameForShell, int flags, Ptr<const char> name,
+    Ptr<const char> param, Ptr<void> arguments) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByNameForShell, flags, name, param, arguments);
+    return appmgr_launch_app_by_name_for_shell(emuenv, thread_id, flags, name, param, export_name);
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByPath4) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByPath4);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByPath4, Ptr<const char> path, Ptr<const char> title_id,
+    SceUInt32 budget_size, Ptr<const AppMgrLaunchAppByPathArgs> arguments) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByPath4, path, title_id, budget_size, arguments);
+    const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("LaunchAppByPath4: unknown thread {}", thread_id);
+        return static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    }
+    const auto args = read_appmgr_launch_path_args(thread->cpu->mem, arguments);
+    if (!args)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    return appmgr_launch_app_by_path(emuenv, thread_id, path, title_id, budget_size, args->param,
+        args->process_attr, args->option, export_name);
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByUri) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByUri);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByUri, SceUInt32 flags, Ptr<const char> uri) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByUri, flags, uri.address());
+    return appmgr_launch_app_by_uri(emuenv, thread_id, flags, uri, export_name);
 }
 
-EXPORT(int, _sceAppMgrLaunchAppByUri2) {
-    TRACY_FUNC(_sceAppMgrLaunchAppByUri2);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrLaunchAppByUri2, Ptr<const char> uri, Ptr<const void> option) {
+    TRACY_FUNC(_sceAppMgrLaunchAppByUri2, uri.address(), option.address());
+    return appmgr_launch_app_by_uri2(emuenv, thread_id, uri, option, export_name);
 }
 
 EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
@@ -428,43 +457,12 @@ EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[],
+    Ptr<const SceAppMgrLoadExecOptParam> optParam) {
     TRACY_FUNC(_sceAppMgrLoadExec, appPath, argv, optParam);
     if (optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-
-    // Create exec path
-    auto exec_path = static_cast<std::string>(appPath);
-    if (exec_path.contains("app0:/"))
-        exec_path.erase(0, 6);
-    else
-        exec_path.erase(0, 5);
-
-    LOG_INFO("sceAppMgrLoadExec run self: {}", appPath);
-
-    // Load exec executable
-    vfs::FileBuffer exec_buffer;
-    if (vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, exec_path)) {
-        std::vector<std::string> exec_argv;
-        if (argv && argv->get(emuenv.mem)) {
-            size_t args = 0;
-            for (auto i = 0; argv[i]; i++) {
-                const char *arg = argv[i].get(emuenv.mem);
-                LOG_INFO("sceAppMgrLoadExec run with argument at {}: {}", i, arg);
-                args += strlen(arg);
-                exec_argv.emplace_back(arg);
-            }
-
-            if (args > 1024)
-                return RET_ERROR(SCE_APPMGR_ERROR_TOO_LONG_ARGV);
-        }
-
-        emuenv.kernel.request_process_exit(0, AppLaunchRequest{ .app_path = emuenv.io.app_path, .self_path = std::move(exec_path), .argv = std::move(exec_argv), .reason = AppLaunchReason::LoadExec });
-
-        return SCE_KERNEL_OK;
-    }
-
-    return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
+    return appmgr_load_exec(emuenv, thread_id, appPath, argv, export_name);
 }
 
 EXPORT(int, _sceAppMgrLoadSaveDataSystemFile) {
@@ -484,32 +482,17 @@ EXPORT(int, _sceAppMgrLoopBackMount) {
 
 EXPORT(SceInt32, _sceAppMgrMmsMount, SceInt32 id, char *mount_point) {
     TRACY_FUNC(_sceAppMgrMmsMount, id, mount_point);
-    switch (id) {
-    case 0x190:
-        strcpy(mount_point, "ux0:mms/photo");
-        break;
-    case 0x191:
-        strcpy(mount_point, "ux0:mms/music");
-        break;
-    case 0x192:
-        strcpy(mount_point, "ux0:mms/video");
-        break;
-    default:
-        LOG_ERROR("Unknown id: {}", log_hex(id));
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    }
-
-    return STUBBED("using strcpy");
+    return appmgr_mms_mount(id, mount_point, export_name);
 }
 
-EXPORT(int, _sceAppMgrOverwriteLaunchParamForShell) {
-    TRACY_FUNC(_sceAppMgrOverwriteLaunchParamForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrOverwriteLaunchParamForShell, SceInt32 app_id, Ptr<const char> param) {
+    TRACY_FUNC(_sceAppMgrOverwriteLaunchParamForShell, app_id, param);
+    return appmgr_overwrite_launch_param_for_shell(emuenv, thread_id, app_id, param);
 }
 
-EXPORT(int, _sceAppMgrPeekLaunchParamForShell) {
-    TRACY_FUNC(_sceAppMgrPeekLaunchParamForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrPeekLaunchParamForShell, SceInt32 app_id, Ptr<char> output) {
+    TRACY_FUNC(_sceAppMgrPeekLaunchParamForShell, app_id, output);
+    return appmgr_peek_launch_param_for_shell(emuenv, thread_id, app_id, output);
 }
 
 EXPORT(int, _sceAppMgrPhotoMount) {
@@ -537,24 +520,24 @@ EXPORT(int, _sceAppMgrPspSaveDataRootMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrReceiveEvent) {
-    TRACY_FUNC(_sceAppMgrReceiveEvent);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrReceiveEvent, Ptr<SceAppMgrEvent> event) {
+    TRACY_FUNC(_sceAppMgrReceiveEvent, event.address());
+    return appmgr_receive_event(emuenv, thread_id, event, export_name);
 }
 
-EXPORT(int, _sceAppMgrReceiveEventNum) {
-    TRACY_FUNC(_sceAppMgrReceiveEventNum);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrReceiveEventNum, Ptr<SceUInt32> eventNum) {
+    TRACY_FUNC(_sceAppMgrReceiveEventNum, eventNum.address());
+    return appmgr_receive_event_num(emuenv, thread_id, eventNum, export_name);
 }
 
-EXPORT(int, _sceAppMgrReceiveNotificationRequestForShell) {
-    TRACY_FUNC(_sceAppMgrReceiveNotificationRequestForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrReceiveNotificationRequestForShell, Ptr<SceAppMgrNotificationRequest> request) {
+    TRACY_FUNC(_sceAppMgrReceiveNotificationRequestForShell, request.address());
+    return appmgr_receive_shell_notification(emuenv, thread_id, request);
 }
 
-EXPORT(int, _sceAppMgrReceiveShellEvent) {
-    TRACY_FUNC(_sceAppMgrReceiveShellEvent);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrReceiveShellEvent, Ptr<SceAppMgrShellEvent> event) {
+    TRACY_FUNC(_sceAppMgrReceiveShellEvent, event);
+    return appmgr_receive_shell_event(emuenv, thread_id, event, export_name);
 }
 
 EXPORT(int, _sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
@@ -563,9 +546,9 @@ EXPORT(int, _sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrSaveDataAddMount) {
-    TRACY_FUNC(_sceAppMgrSaveDataAddMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrSaveDataAddMount, Ptr<const SceAppMgrSaveDataMountParam> param) {
+    TRACY_FUNC(_sceAppMgrSaveDataAddMount, param.address());
+    return appmgr_save_data_add_mount(emuenv, thread_id, param, export_name);
 }
 
 EXPORT(int, _sceAppMgrSaveDataDataRemove) {
@@ -653,9 +636,43 @@ EXPORT(int, _sceAppMgrSaveDataUmount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrSendNotificationRequest) {
-    TRACY_FUNC(_sceAppMgrSendNotificationRequest);
-    return UNIMPLEMENTED();
+static int get_trc_check_notify_enabled(EmuEnvState &emuenv, SceUID thread_id, bool &enabled) {
+    struct TrcCheckNotifyArgs {
+        char category[sizeof("/CONFIG/SHELL")];
+        char name[sizeof("trc_check_notify")];
+        SceInt32 value;
+    };
+
+    enabled = false;
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    TrcCheckNotifyArgs args{ "/CONFIG/SHELL", "trc_check_notify", 0 };
+    const GuestStackAlloc args_block(*thread->cpu, sizeof(args));
+    auto *guest_args = Ptr<TrcCheckNotifyArgs>(args_block.address()).get(thread->cpu->mem);
+    if (!guest_args) {
+        LOG_ERROR("Failed to map RegMgr notification setting query on the guest stack");
+        return static_cast<int>(SCE_KERNEL_ERROR_ERROR);
+    }
+    *guest_args = args;
+
+    const Address args_address = args_block.address();
+    const Address category_address = args_address + static_cast<Address>(offsetof(TrcCheckNotifyArgs, category));
+    const Address name_address = args_address + static_cast<Address>(offsetof(TrcCheckNotifyArgs, name));
+    const Address value_address = args_address + static_cast<Address>(offsetof(TrcCheckNotifyArgs, value));
+    const int result = CALL_EXPORT(sceRegMgrGetKeyInt, Ptr<const char>(category_address),
+        Ptr<const char>(name_address), Ptr<SceInt32>(value_address));
+    enabled = result >= 0 && guest_args->value > 0;
+    return 0;
+}
+
+EXPORT(int, _sceAppMgrSendNotificationRequest, Ptr<const SceAppMgrNotificationRequest> request, SceInt32 wait) {
+    TRACY_FUNC(_sceAppMgrSendNotificationRequest, request.address(), wait);
+    bool trc_check_notify_enabled = false;
+    if (const int result = get_trc_check_notify_enabled(emuenv, thread_id, trc_check_notify_enabled); result < 0)
+        return RET_ERROR(result);
+    return appmgr_send_shell_notification(emuenv, thread_id, request, wait, trc_check_notify_enabled, export_name);
 }
 
 EXPORT(int, _sceAppMgrSendParam) {
@@ -673,14 +690,17 @@ EXPORT(int, _sceAppMgrSendSystemEvent2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrSetBackRenderPortOwner) {
-    TRACY_FUNC(_sceAppMgrSetBackRenderPortOwner);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrSetBackRenderPortOwner, SceInt32 app_id) {
+    TRACY_FUNC(_sceAppMgrSetBackRenderPortOwner, app_id);
+    return appmgr_set_back_render_port_owner(emuenv, thread_id, app_id);
 }
 
-EXPORT(int, _sceAppMgrSetBgmProxyApp) {
-    TRACY_FUNC(_sceAppMgrSetBgmProxyApp);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrSetBgmProxyApp, Ptr<const char> app_name) {
+    TRACY_FUNC(_sceAppMgrSetBgmProxyApp, app_name);
+    if (!emuenv.kernel.get_thread(thread_id) || !emuenv.kernel.get_thread_process_id(thread_id))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const int is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0);
+    return appmgr_set_bgm_proxy_app(emuenv, thread_id, app_name, is_system_program, export_name);
 }
 
 EXPORT(int, _sceAppMgrSetNetworkDisconnectionWarningDialogState) {
@@ -688,9 +708,9 @@ EXPORT(int, _sceAppMgrSetNetworkDisconnectionWarningDialogState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrSetPowerSaveMode) {
-    TRACY_FUNC(_sceAppMgrSetPowerSaveMode);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrSetPowerSaveMode, SceInt32 mode, SceInt32 suspend_background_apps) {
+    TRACY_FUNC(_sceAppMgrSetPowerSaveMode, mode, suspend_background_apps);
+    return appmgr_set_power_save_mode(emuenv, mode, suspend_background_apps);
 }
 
 EXPORT(int, _sceAppMgrSetRecommendedScreenOrientationForShell) {
@@ -698,9 +718,12 @@ EXPORT(int, _sceAppMgrSetRecommendedScreenOrientationForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrSetShellScreenOrientation) {
-    TRACY_FUNC(_sceAppMgrSetShellScreenOrientation);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrSetShellScreenOrientation, int orientation) {
+    TRACY_FUNC(_sceAppMgrSetShellScreenOrientation, orientation);
+    if (orientation < 1 || orientation > 4)
+        return RET_ERROR(SCE_APPMGR_ERROR_PARAM);
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    return appmgr_set_shell_screen_orientation(emuenv, thread_id, orientation, is_system_program, export_name);
 }
 
 EXPORT(int, _sceAppMgrSetSystemDataFile) {
@@ -728,24 +751,25 @@ EXPORT(int, _sceAppMgrSystemParamGetString) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrThemeDataMount) {
-    TRACY_FUNC(_sceAppMgrThemeDataMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrThemeDataMount, Ptr<const char> contentId, Ptr<const char> themePath, Ptr<const char> rifPath,
+    Ptr<const AppmgrDataMountArguments> userArguments) {
+    TRACY_FUNC(_sceAppMgrThemeDataMount, contentId.address(), themePath.address(), rifPath.address(), userArguments.address());
+    return appmgr_theme_data_mount(emuenv, thread_id, contentId, themePath, rifPath, userArguments, export_name);
 }
 
-EXPORT(int, _sceAppMgrTrophyMount) {
-    TRACY_FUNC(_sceAppMgrTrophyMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrTrophyMount, int mountId, SceUID processId, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrTrophyMount, mountId, processId, mountPoint.address());
+    return appmgr_trophy_mount(emuenv, thread_id, mountId, processId, mountPoint, export_name);
 }
 
-EXPORT(int, _sceAppMgrTrophyMountById) {
-    TRACY_FUNC(_sceAppMgrTrophyMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrTrophyMountById, int mountId, Ptr<const char> titleId, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrTrophyMountById, mountId, titleId.address(), mountPoint.address());
+    return appmgr_trophy_mount_by_id(emuenv, thread_id, mountId, titleId, mountPoint, export_name);
 }
 
-EXPORT(int, _sceAppMgrUmount) {
-    TRACY_FUNC(_sceAppMgrUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrUmount, Ptr<const char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrUmount, mountPoint.address());
+    return appmgr_umount(emuenv, thread_id, mountPoint, export_name);
 }
 
 EXPORT(int, _sceAppMgrUmountByPid) {
@@ -758,29 +782,36 @@ EXPORT(int, _sceAppMgrUpdateSaveDataParam) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrWorkDirMount) {
-    TRACY_FUNC(_sceAppMgrWorkDirMount);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrWorkDirMount, int mountId, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrWorkDirMount, mountId, mountPoint.address());
+    LOG_INFO("{}: WorkDirMount entered: mountId {}, mountPoint {}, thread {}", export_name,
+        log_hex(mountId), log_hex(mountPoint.address()), thread_id);
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    LOG_INFO("{}: WorkDirMount system-program authorization {}", export_name, is_system_program);
+    const int result = appmgr_work_dir_mount(emuenv, thread_id, mountId, mountPoint, is_system_program, export_name);
+    LOG_INFO("{}: WorkDirMount returned {}", export_name, log_hex(result));
+    return result;
 }
 
-EXPORT(int, _sceAppMgrWorkDirMountById) {
-    TRACY_FUNC(_sceAppMgrWorkDirMountById);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceAppMgrWorkDirMountById, int mountId, Ptr<const char> id, Ptr<char> mountPoint) {
+    TRACY_FUNC(_sceAppMgrWorkDirMountById, mountId, id.address(), mountPoint.address());
+    return appmgr_work_dir_mount_by_id(emuenv, thread_id, mountId, id, mountPoint, export_name);
 }
 
 EXPORT(int, sceAppMgrAcquireBgmPort) {
     TRACY_FUNC(sceAppMgrAcquireBgmPort);
-    return UNIMPLEMENTED();
+    return CALL_EXPORT(sceAppMgrAcquireBgmPortWithPriority, 256);
 }
 
 EXPORT(int, sceAppMgrAcquireBgmPortForMusicPlayer) {
     TRACY_FUNC(sceAppMgrAcquireBgmPortForMusicPlayer);
-    return UNIMPLEMENTED();
+    return CALL_EXPORT(sceAppMgrAcquireBgmPortWithPriority, 130);
 }
 
-EXPORT(int, sceAppMgrAcquireBgmPortWithPriority) {
-    TRACY_FUNC(sceAppMgrAcquireBgmPortWithPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrAcquireBgmPortWithPriority, int priority) {
+    TRACY_FUNC(sceAppMgrAcquireBgmPortWithPriority, priority);
+    const int result = appmgr_acquire_bgm_port_with_priority(emuenv, thread_id, priority, export_name);
+    return result < 0 ? RET_ERROR(result) : STUBBED("BGM priority arbitration, permissions and audio adoption are not emulated");
 }
 
 EXPORT(int, sceAppMgrAcquireBtrm) {
@@ -798,14 +829,17 @@ EXPORT(int, sceAppMgrAcquireSoundOutExclusive2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrActivateApp) {
-    TRACY_FUNC(sceAppMgrActivateApp);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrActivateApp, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrActivateApp, app_id);
+    if (!is_shell_caller(emuenv, thread_id))
+        return RET_ERROR(SCE_APPMGR_ERROR_NOT_SHELL);
+    const SceInt32 result = appmgr_activate_app(emuenv, app_id);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, sceAppMgrDeactivateApp) {
-    TRACY_FUNC(sceAppMgrDeactivateApp);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDeactivateApp, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrDeactivateApp, app_id);
+    return appmgr_deactivate_app(emuenv, thread_id, app_id, export_name);
 }
 
 EXPORT(int, sceAppMgrDeclareSystemChatApp) {
@@ -813,9 +847,10 @@ EXPORT(int, sceAppMgrDeclareSystemChatApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrDestroyAppByAppId) {
-    TRACY_FUNC(sceAppMgrDestroyAppByAppId);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDestroyAppByAppId, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrDestroyAppByAppId, app_id);
+    const bool is_system_program = CALL_EXPORT(SceSblACMgrForDriver_IsSystemProgram, 0) == 1;
+    return appmgr_destroy_app_by_app_id_for_system(emuenv, thread_id, app_id, is_system_program, export_name);
 }
 
 EXPORT(int, sceAppMgrDestroyOtherApp) {
@@ -823,14 +858,15 @@ EXPORT(int, sceAppMgrDestroyOtherApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrDestroyOtherAppByAppIdForShell) {
-    TRACY_FUNC(sceAppMgrDestroyOtherAppByAppIdForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDestroyOtherAppByAppIdForShell, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrDestroyOtherAppByAppIdForShell, app_id);
+    const int result = appmgr_destroy_other_apps(emuenv, thread_id, app_id, export_name);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, sceAppMgrDestroyOtherAppByPidForShell) {
-    TRACY_FUNC(sceAppMgrDestroyOtherAppByPidForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrDestroyOtherAppByPidForShell, SceUID process_id) {
+    TRACY_FUNC(sceAppMgrDestroyOtherAppByPidForShell, process_id);
+    return appmgr_destroy_other_app_by_pid(emuenv, thread_id, process_id, export_name);
 }
 
 EXPORT(int, sceAppMgrDump) {
@@ -848,9 +884,9 @@ EXPORT(int, sceAppMgrEnableDuckingOnSystemChat) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrEnablePrioritizingSystemChat) {
-    TRACY_FUNC(sceAppMgrEnablePrioritizingSystemChat);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrEnablePrioritizingSystemChat, int enable) {
+    TRACY_FUNC(sceAppMgrEnablePrioritizingSystemChat, enable);
+    return appmgr_set_app_mgr_state(emuenv, 0, static_cast<SceUInt32>(enable), export_name);
 }
 
 EXPORT(int, sceAppMgrExitToLiveboardForGameApp) {
@@ -863,9 +899,9 @@ EXPORT(int, sceAppMgrFinishCoredumpForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetAppIdByAppId) {
-    TRACY_FUNC(sceAppMgrGetAppIdByAppId);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetAppIdByAppId, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrGetAppIdByAppId, app_id);
+    return appmgr_get_app_id_by_app_id(emuenv, thread_id, app_id);
 }
 
 EXPORT(int, sceAppMgrGetExtraAppParam) {
@@ -873,14 +909,14 @@ EXPORT(int, sceAppMgrGetExtraAppParam) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetProcessIdByAppIdForShell) {
-    TRACY_FUNC(sceAppMgrGetProcessIdByAppIdForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetProcessIdByAppIdForShell, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrGetProcessIdByAppIdForShell, app_id);
+    return appmgr_get_process_id_by_app_id_for_shell(emuenv, thread_id, app_id, export_name);
 }
 
-EXPORT(int, sceAppMgrGetSystemDataFile) {
-    TRACY_FUNC(sceAppMgrGetSystemDataFile);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrGetSystemDataFile, SceUInt32 location, Ptr<uint8_t> buffer, SceSize size) {
+    TRACY_FUNC(sceAppMgrGetSystemDataFile, location, buffer, size);
+    return appmgr_get_system_data_file(emuenv, thread_id, location, buffer, size, export_name);
 }
 
 EXPORT(int, sceAppMgrGrowMemory) {
@@ -900,7 +936,20 @@ EXPORT(int, sceAppMgrIsDevelopmentMode) {
 
 EXPORT(int, sceAppMgrIsGameBudgetAppPresent) {
     TRACY_FUNC(sceAppMgrIsGameBudgetAppPresent);
-    return UNIMPLEMENTED();
+    if (!emuenv.kernel.get_thread(thread_id))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!emuenv.kernel.obj_store.get<AppMgrProcesses>()) {
+        LOG_ERROR("{}: AppMgr process state is unavailable", export_name);
+        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    }
+    if (find_game_budget_secondary_app(emuenv))
+        return 1;
+    const auto primary = emuenv.kernel.get_process_identity(emuenv.mem);
+    if (!primary) {
+        LOG_ERROR("{}: primary process identity is unavailable", export_name);
+        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    }
+    return primary->is_game_budget();
 }
 
 EXPORT(int, sceAppMgrIsGameProgram) {
@@ -910,7 +959,10 @@ EXPORT(int, sceAppMgrIsGameProgram) {
 
 EXPORT(int, sceAppMgrIsNonGameProgram) {
     TRACY_FUNC(sceAppMgrIsNonGameProgram);
-    return UNIMPLEMENTED();
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    return CALL_EXPORT(SceSblACMgrForDriver_6C5AB07F, 0);
 }
 
 EXPORT(int, sceAppMgrIsOtherAppPresent) {
@@ -918,9 +970,9 @@ EXPORT(int, sceAppMgrIsOtherAppPresent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrIsPidShellAndCrashed) {
-    TRACY_FUNC(sceAppMgrIsPidShellAndCrashed);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrIsPidShellAndCrashed, SceUID pid) {
+    TRACY_FUNC(sceAppMgrIsPidShellAndCrashed, pid);
+    return appmgr_is_pid_shell_and_crashed(emuenv, thread_id, pid, export_name);
 }
 
 EXPORT(int, sceAppMgrIsPsNowClient) {
@@ -928,13 +980,22 @@ EXPORT(int, sceAppMgrIsPsNowClient) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrLaunchAppCancel) {
-    TRACY_FUNC(sceAppMgrLaunchAppCancel);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrLaunchAppCancel, SceInt32 app_id) {
+    TRACY_FUNC(sceAppMgrLaunchAppCancel, app_id);
+    const int result = appmgr_destroy_app_by_app_id(emuenv, thread_id, app_id, true, export_name);
+    if (result < 0)
+        return result;
+    LOG_DEBUG("Shell cancelled pending app {}", log_hex(app_id));
+    return result;
 }
 
-EXPORT(int, sceAppMgrLoadSafeMemory) {
-    TRACY_FUNC(sceAppMgrLoadSafeMemory);
+EXPORT(SceInt32, sceAppMgrLoadSafeMemory, void *buffer, SceSize size, SceOff offset) {
+    TRACY_FUNC(sceAppMgrLoadSafeMemory, buffer, size, offset);
+    return appmgr_safe_memory(emuenv, thread_id, buffer, size, offset, export_name, false);
+}
+
+EXPORT(int, sceAppMgrNotifyLiveBoardModeForGameApp) {
+    TRACY_FUNC(sceAppMgrNotifyLiveBoardModeForGameApp);
     return UNIMPLEMENTED();
 }
 
@@ -943,9 +1004,9 @@ EXPORT(int, sceAppMgrNotifyLiveBoardModeForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrQuitApp) {
-    TRACY_FUNC(sceAppMgrQuitApp);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrQuitApp, SceUID app_id) {
+    TRACY_FUNC(sceAppMgrQuitApp, app_id);
+    return appmgr_destroy_app_by_app_id(emuenv, thread_id, app_id, false, export_name);
 }
 
 EXPORT(int, sceAppMgrQuitForNonSuspendableApp) {
@@ -955,12 +1016,12 @@ EXPORT(int, sceAppMgrQuitForNonSuspendableApp) {
 
 EXPORT(int, sceAppMgrReceiveShellEventNum) {
     TRACY_FUNC(sceAppMgrReceiveShellEventNum);
-    return UNIMPLEMENTED();
+    return appmgr_receive_shell_event_num(emuenv, thread_id);
 }
 
 EXPORT(int, sceAppMgrReleaseBgmPort) {
     TRACY_FUNC(sceAppMgrReleaseBgmPort);
-    return UNIMPLEMENTED();
+    return appmgr_release_bgm_port(emuenv, thread_id, export_name);
 }
 
 EXPORT(int, sceAppMgrReleaseBtrm) {
@@ -985,12 +1046,12 @@ EXPORT(int, sceAppMgrReleaseSoundOutExclusive3) {
 
 EXPORT(int, sceAppMgrRestoreBgmSettingForShell) {
     TRACY_FUNC(sceAppMgrRestoreBgmSettingForShell);
-    return UNIMPLEMENTED();
+    return appmgr_restore_bgm_setting(emuenv, thread_id, export_name);
 }
 
 EXPORT(int, sceAppMgrRestoreDisplaySettingForShell) {
     TRACY_FUNC(sceAppMgrRestoreDisplaySettingForShell);
-    return UNIMPLEMENTED();
+    return appmgr_restore_display_setting(emuenv, thread_id);
 }
 
 EXPORT(int, sceAppMgrResumeBgAppByShell) {
@@ -998,9 +1059,14 @@ EXPORT(int, sceAppMgrResumeBgAppByShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrReturnLiveAreaOperationResultForShell) {
-    TRACY_FUNC(sceAppMgrReturnLiveAreaOperationResultForShell);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrReturnLiveAreaOperationResultForShell, SceInt32 result) {
+    TRACY_FUNC(sceAppMgrReturnLiveAreaOperationResultForShell, result);
+    if (!emuenv.kernel.get_thread(thread_id))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!is_shell_caller(emuenv, thread_id))
+        return RET_ERROR(SCE_APPMGR_ERROR_NOT_SHELL);
+    LOG_DEBUG("Shell returned LiveArea operation result {}", log_hex(result));
+    return 0;
 }
 
 EXPORT(int, sceAppMgrSaveDataGetCachedRequiredSizeKiB) {
@@ -1008,9 +1074,9 @@ EXPORT(int, sceAppMgrSaveDataGetCachedRequiredSizeKiB) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveSafeMemory) {
-    TRACY_FUNC(sceAppMgrSaveSafeMemory);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceAppMgrSaveSafeMemory, const void *buffer, SceSize size, SceOff offset) {
+    TRACY_FUNC(sceAppMgrSaveSafeMemory, buffer, size, offset);
+    return appmgr_safe_memory(emuenv, thread_id, const_cast<void *>(buffer), size, offset, export_name, true);
 }
 
 EXPORT(int, sceAppMgrSendLiveBoardMode) {
@@ -1023,19 +1089,22 @@ EXPORT(int, sceAppMgrSetAppProtectionModeOnMemoryShortage) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetBgmSubPriority) {
-    TRACY_FUNC(sceAppMgrSetBgmSubPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetBgmSubPriority, int enabled, int priority) {
+    TRACY_FUNC(sceAppMgrSetBgmSubPriority, enabled, priority);
+    return appmgr_set_bgm_sub_priority(emuenv, thread_id, enabled, priority, export_name);
 }
 
-EXPORT(int, sceAppMgrSetBgmSubPriorityForSystemChat) {
-    TRACY_FUNC(sceAppMgrSetBgmSubPriorityForSystemChat);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetBgmSubPriorityForSystemChat, int enabled) {
+    TRACY_FUNC(sceAppMgrSetBgmSubPriorityForSystemChat, enabled);
+    return CALL_EXPORT(sceAppMgrSetBgmSubPriority, enabled, 194);
 }
 
-EXPORT(int, sceAppMgrSetDisplayMergeConf) {
-    TRACY_FUNC(sceAppMgrSetDisplayMergeConf);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetDisplayMergeConf, SceUInt32 setting, SceUInt32 alpha) {
+    TRACY_FUNC(sceAppMgrSetDisplayMergeConf, setting, alpha);
+    if (!appmgr_update_display_merge_conf(emuenv, setting, alpha))
+        return 0;
+    const int result = CALL_EXPORT(SceDisplayForDriver_6B198052, 0, setting, alpha);
+    return result < 0 ? result : CALL_EXPORT(SceDisplayForDriver_6B198052, 1, setting, alpha);
 }
 
 EXPORT(int, sceAppMgrSetFakeSettingBug51800) {
@@ -1043,14 +1112,19 @@ EXPORT(int, sceAppMgrSetFakeSettingBug51800) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetInfobarState) {
-    TRACY_FUNC(sceAppMgrSetInfobarState);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetInfobarState, int visibility, int color, int transparency) {
+    TRACY_FUNC(sceAppMgrSetInfobarState, visibility, color, transparency);
+    return appmgr_set_infobar_state(emuenv, thread_id, visibility, color, transparency);
 }
 
-EXPORT(int, sceAppMgrSetInfobarStateForCommonDialog) {
-    TRACY_FUNC(sceAppMgrSetInfobarStateForCommonDialog);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetInfobarStateForCommonDialog, int visibility, int color, int transparency) {
+    TRACY_FUNC(sceAppMgrSetInfobarStateForCommonDialog, visibility, color, transparency);
+    if (visibility < 0 || visibility > 2 || color < 0 || color > 1 || transparency < 0 || transparency > 1)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
+    emuenv.appmgr_infobar_visibility.store(visibility, std::memory_order_relaxed);
+    emuenv.appmgr_infobar_color.store(color, std::memory_order_relaxed);
+    emuenv.appmgr_infobar_transparency.store(transparency, std::memory_order_relaxed);
+    return 0;
 }
 
 EXPORT(int, sceAppMgrSetInfobarStateForShellByAppId) {
@@ -1068,9 +1142,9 @@ EXPORT(int, sceAppMgrSetSystemImposeState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSetSystemImposeState2) {
-    TRACY_FUNC(sceAppMgrSetSystemImposeState2);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSetSystemImposeState2, SceInt32 state) {
+    TRACY_FUNC(sceAppMgrSetSystemImposeState2, state);
+    return appmgr_set_app_mgr_state(emuenv, 0x14 / sizeof(SceUInt32), static_cast<SceUInt32>(state), export_name);
 }
 
 EXPORT(int, sceAppMgrSuspendBgAppByShell) {

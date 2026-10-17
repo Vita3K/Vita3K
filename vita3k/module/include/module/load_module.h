@@ -66,3 +66,4 @@ extern const SysmoduleInternalIds sysmodule_internal_ids;
 
 bool is_lle_module(SceSysmoduleModuleId module_id, EmuEnvState &emuenv);
 bool is_lle_module(const std::string &module_name, EmuEnvState &emuenv);
+bool is_module_loaded(KernelState &kernel, const MemState &mem, SceSysmoduleModuleId module_id);

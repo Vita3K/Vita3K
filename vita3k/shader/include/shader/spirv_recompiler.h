@@ -59,7 +59,7 @@ struct Hints {
     bool gl_depth_replacement = false;
     // the fragments are tested against the mask image, which is not needed while no fragment is rejected by it
     bool mask_test = false;
-
+    uint32_t undefined_vertex_outputs = 0;
     // we need to have the texture formats of the sampled textures in two cases:
     // - when doing dependent texture queries with unknown format we need to know the format
     // - when sampling, we need to know the component count of a texture

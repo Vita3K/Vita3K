@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,12 @@ enum class AppLaunchReason {
     ProcessExit,
 };
 
+enum class AppLaunchBudgetType {
+    mini,
+    game,
+    system,
+};
+
 struct AppLaunchRequest {
     std::string app_path{};
     std::string self_path{};
@@ -33,4 +40,5 @@ struct AppLaunchRequest {
     AppLaunchReason reason = AppLaunchReason::User;
     // For ProcessExit, the code the guest exited with
     int exit_code = 0;
+    std::optional<AppLaunchBudgetType> budget_type;
 };

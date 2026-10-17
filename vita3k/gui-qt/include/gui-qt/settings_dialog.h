@@ -38,6 +38,7 @@ enum class SettingsTab : int {
     Audio,
     Camera,
     System,
+    Shell,
     Emulator,
     Interface,
     Network,
@@ -91,8 +92,10 @@ private:
     void load_config();
     void build_desired_config(Config &desired) const;
     void populate_modules_list();
+    void populate_shell_modules_list();
     void populate_tracy_modules_list();
     void populate_cameras_list();
+    void populate_network_interface_lists();
     void populate_adhoc_list();
     void setup_connections();
     void setup_dirty_tracking();
@@ -104,6 +107,7 @@ private:
     void update_camera_color_preview();
     void update_current_emu_path_label();
     void update_modules_list_enabled();
+    void update_shell_modules_list_enabled();
     void update_file_loading_delay_label();
     void update_http_retry_labels();
     void mark_dirty();

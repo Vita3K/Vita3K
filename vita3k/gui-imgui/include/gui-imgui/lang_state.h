@@ -120,16 +120,25 @@ struct LangState {
             { "addcont", "DLC" },
             { "license", "License" },
             { "shaders_cache", "Shaders Cache" },
-            { "shaders_log", "Shaders Log" }
+            { "shaders_log", "Shaders Log" },
+            { "app_database", "App Database" }
         };
         std::map<std::string, std::string> live_area = {
             { "manual", "Manual" },
             { "update", "Update" }
         };
+        std::map<std::string, std::string> shell = {
+            { "title", "Shell" },
+            { "auto_create_appmeta", "Automatically create Appmeta" },
+            { "auto_create_appmeta_description", "The PS Vita Shell uses ux0:appmeta to detect installed games, show them in its app list, and launch them. When enabled, Vita3K creates missing ux0:appmeta while scanning apps and after PKG installs." },
+            { "create_appmeta", "Create / refresh Appmeta folders" },
+            { "delete_appmeta", "Delete Appmeta folders" }
+        };
         std::map<std::string, std::string> deleting = {
             { "delete_app", "This application and all related data, including saved data, will be deleted." },
             { "delete_app_description", "Deleting an application may take a while,\ndepending on its size and your hardware." },
             { "delete_patch", "Do you want to delete this patch?" },
+            { "delete_update", "Do you want to delete this update?" },
             { "delete_addcont", "Do you want to delete this add-on data?" },
             { "delete_license", "Do you want to delete this license?" }
         };
@@ -294,12 +303,38 @@ struct LangState {
     };
     std::map<std::string, std::string> indicator = {
         { "app_added_home", "The application has been added to the home screen." },
+        { "cancel_download", "Cancel download" },
+        { "cancel_install", "Do you want to cancel this installation?\nIf you cancel, the files downloaded for this installation will also be deleted." },
         { "delete_all", "Delete All" },
         { "notif_deleted", "The notifications will be deleted." },
+        { "waiting_download", "Waiting to download" },
+        { "downloading_complete", "Update downloaded." },
         { "install_failed", "Could not install." },
+        { "player_is_online", "{} is now online." },
+        { "waiting_install", "Waiting to install" },
         { "install_complete", "Installation complete." },
         { "installing", "Installing..." },
-        { "no_notif", "There are no notifications." }
+        { "minutes_left", "{} minutes left" },
+        { "no_notif", "There are no notifications." },
+        { "commented_on_activity", "Someone commented on {}'s activity." },
+        { "commented_on_your_activity", "Someone commented on your activity." },
+        { "commented_and_likes_your_activity", "Someone commented on and likes your activity." },
+        { "likes_your_activity", "Someone likes your activity." },
+        { "pause_all", "Pause All" },
+        { "pause", "Pause" },
+        { "paused", "Paused" },
+        { "resume_all", "Resume All" },
+        { "resume", "Resume" },
+        { "seconds_left", "{} seconds left" },
+        { "friend_requests", "You have Friend requests." }
+    };
+    std::map<std::string, std::string> patch_check = {
+        { "new_app_version_available", "A new version of the application is available." },
+        { "latest_version_installed", "The latest version of the application is already installed." },
+        { "downloading_app_update", "Downloading the application update file...\nYou can check the progress of the download in the notification list." },
+        { "download", "Download" },
+        { "not_enough_space", "Could not download.\nThere is not enough free space on the memory card. Create at least {} free space on the memory card, and then try to download again." },
+        { "version", "Version {}" }
     };
     std::map<std::string, std::string> initial_setup = {
         { "back", "Back" },
@@ -333,6 +368,7 @@ struct LangState {
             { "firmware_installation", "Firmware Installation" },
             { "firmware_installing", "Installation in progress, please wait..." },
             { "successed_install_firmware", "Firmware successfully installed." },
+            { "failed_install_firmware", "Firmware installation failed. Check the log for details." },
             { "firmware_version", "Firmware version:" },
             { "no_font_exist", "No firmware font package present, please download and install it." },
             { "firmware_font_package_description", "Firmware font package is needed for some applications\nand also for Asian regional font support. (Generally Recommended)" },
@@ -405,6 +441,72 @@ struct LangState {
         { "copying", "Copying..." },
         { "minutes_left", "{} Minutes Left" },
         { "seconds_left", "{} Seconds Left" }
+    };
+    std::map<std::string, std::string> friends = {
+        { "accept", "Accept" },
+        { "players_blocked", "Players Blocked" },
+        { "friend_request_already_canceled", "This Friend request has already been canceled." },
+        { "search_for_player", "Search for a Vita3K Network player and view the player's profile, or send a Friend request." },
+        { "friend_requests", "Friend Requests" },
+        { "friends", "Friends" },
+        { "could_not_find_online_id", "Could not find the online ID." },
+        { "there_are_no_players", "There are no players." },
+        { "no_players_found", "No players found." },
+        { "online_id", "Online ID" },
+        { "enter_from_3_to_16_characters", "Enter from 3 to 16 characters." },
+        { "online_status", "Online Status" },
+        { "received", "Received" },
+        { "search", "Search" },
+        { "sent", "Sent" },
+        { "waiting_for_friend_response", "Waiting for Friend response." }
+    };
+    std::map<std::string, std::string> friend_profile = {
+        { "about_me", "About Me" },
+        { "accept", "Accept" },
+        { "activity", "Activity" },
+        { "warn_block_player", "If you block this player, you will no longer be able to receive messages from this player.\nDo you want to continue?" },
+        { "warn_block_friend", "If you block this player, the player will be removed from Friends. You will no longer be able to receive messages from this player.\nDo you want to continue?" },
+        { "block", "Block" },
+        { "blocked", "Blocked." },
+        { "cancel_friend_request", "Cancel Friend Request" },
+        { "friend_request_canceled", "The Friend request will be canceled." },
+        { "delete_request", "Delete Request" },
+        { "edit_profile", "Edit Profile" },
+        { "friend_request_already_canceled", "This Friend request has already been canceled." },
+        { "friends", "Friends" },
+        { "is_now_friends_with", "is now friends with {}" },
+        { "level", "Level" },
+        { "not_a_friend_yet", "Not a Friend yet." },
+        { "remove_from_friends", "Remove from Friends" },
+        { "player_removed_from_friends", "This player will be removed from Friends." },
+        { "send_friend_request", "Send Friend Request" },
+        { "send", "Send" },
+        { "trophies", "Trophies" },
+        { "unblock", "Unblock" },
+        { "unblock_player", "Unblock this player." },
+        { "waiting_friend_response", "Waiting for Friend response." },
+        { "friend_request_from_player", "You have a Friend request from this player." },
+        { "you_have_friend_requests", "You have Friend requests." }
+    };
+    std::map<std::string, std::string> contacts_pa = {
+        { "activities_of", "{}'s Activities" },
+        { "anyone", "Anyone" },
+        { "no_one", "No One" },
+        { "cannot_display", "Cannot display any more pages." },
+        { "friends_of_friends", "Friends of Friends" },
+        { "friends_only", "Friends Only" },
+        { "share_range", "Share Range : " }
+    };
+    std::map<std::string, std::string> messages_app = {
+        { "title", "Messages" },
+        { "create_message", "+ Create a message" },
+        { "uncheck_all", "Uncheck All" },
+        { "enter_online_id", "Enter the online ID." },
+        { "add", "Add" },
+        { "add_recipient", "Add a recipient" },
+        { "delete", "Delete" },
+        { "cancel", "Cancel" },
+        { "to", "To" }
     };
     std::map<std::string, std::string> message = { { "load_app_failed", "Failed to load \"{}\".\nCheck vita3k.log to see console output for details.\n1. Have you installed the firmware?\n2. Re-dump your own PS Vita app/game and install it on Vita3K.\n3. If you want to install or boot Vitamin, it is not supported." } };
     std::map<std::string, std::string> overlay = {
@@ -503,21 +605,31 @@ struct LangState {
             { "title", "Core" },
             { "modules_mode", "Modules Mode" },
             { "modules_list", "Modules List" },
+            { "shell_modules_mode", "Shell Modules Mode" },
+            { "shell_modules_list", "Shell Modules List" },
+            { "shell_select_modules", "Select the modules to enable for processes launched while Shell is running." },
             { "select_modules", "Select your desired modules." },
             { "search_modules", "Search Modules" },
             { "clear_list", "Clear List" },
             { "no_modules", "No modules present.\nPlease download and install the last PS Vita firmware." },
             { "refresh_list", "Refresh List" },
             { "automatic", "Automatic" },
+            { "unavailable_interface", "Unavailable interface" },
             { "automatic_description", "Select Automatic mode to use a preset list of modules." },
             { "auto_manual", "Auto & Manual" },
+            { "shell_automatic", "Shell Automatic" },
+            { "shell_auto_manual", "Shell Auto & Manual" },
+            { "shell_manual", "Shell Manual" },
+            { "shell_clear_list", "Clear Shell List" },
             { "auto_manual_description", "Select this mode to load Automatic module and selected modules from the list below." },
             { "manual", "Manual" },
             { "manual_description", "Select Manual mode to load selected modules from the list below." }
         };
         std::map<std::string, std::string> cpu = {
             { "cpu_opt", "Enable optimizations" },
-            { "cpu_opt_description", "Check the box to enable additional CPU JIT optimizations." }
+            { "cpu_opt_description", "Check the box to enable additional CPU JIT optimizations." },
+            { "thread_scheduler", "Use Vita thread scheduler" },
+            { "thread_scheduler_description", "Use Vita-like three-core priority scheduling. Changing this setting requires restarting the app." }
         };
         std::map<std::string, std::string> gpu = {
             { "reset", "Reset" },
@@ -650,6 +762,45 @@ struct LangState {
             { "case_insensitive", "Check to enable case-insensitive path finding on case sensitive filesystems.\nRESETS ON RESTART" },
             { "case_insensitive_description", "Allows emulator to attempt to search for files regardless of case\non non-Windows platforms." },
             { "emu_storage_folder", "Emulated System Storage Folder" },
+            { "import_savedata_identity", "Import Account ID and OpenPSID from Save SFO" },
+            { "import_savedata_identity_confirm", "Import the account ID and OpenPSID from this save? This changes the emulator's global account ID.\nThe current OpenPSID will be backed up. Existing saves will not be changed and may no longer be accessible. ux0:id.dat will be deleted and recreated by the shell." },
+            { "import_savedata_identity_running", "Close the running application before importing an identity." },
+            { "import_savedata_identity_success", "Account ID and OpenPSID imported. New saves will use the imported identity." },
+            { "import_savedata_identity_memory", "Cannot import savedata identity: out of memory." },
+            { "import_savedata_identity_action", "Import" },
+            { "import_savedata_identity_cancel", "Cancel" },
+            { "reset_savedata_identity", "Reset OpenPSID" },
+            { "reset_savedata_identity_confirm", "Generate a new OpenPSID? The account ID will not be changed.\nThe current OpenPSID will be backed up. Existing saves will not be changed and may no longer be accessible. ux0:id.dat will be deleted and recreated by the shell." },
+            { "reset_savedata_identity_action", "Reset" },
+            { "reset_savedata_identity_success", "OpenPSID reset. New saves will use the new OpenPSID; account ID is unchanged." },
+            { "reset_account_id", "Reset Account ID" },
+            { "reset_account_id_confirm", "Set the emulator's global Account ID to 0?" },
+            { "reset_account_id_action", "Reset" },
+            { "reset_account_id_success", "Account ID reset to 0." },
+            { "reset_console_id", "Reset Console ID" },
+            { "console_region", "Console Region" },
+            { "console_region_description", "Sets the emulated console's region. This selects region-specific registry defaults and is encoded in the Console ID." },
+            { "console_region_invalid", "Unknown region" },
+            { "console_region_japan", "00 - Japan (J1)" },
+            { "console_region_north_america", "01 - North America (UC2)" },
+            { "console_region_australia_new_zealand", "02 - Australia / New Zealand (AU3)" },
+            { "console_region_uk", "03 - United Kingdom / Ireland (CEK)" },
+            { "console_region_europe", "04 - Europe / Middle East / Africa (CEL)" },
+            { "console_region_south_korea", "05 - South Korea (KR2)" },
+            { "console_region_southeast_asia", "06 - Southeast Asia (E12)" },
+            { "console_region_taiwan", "07 - Taiwan (TW1)" },
+            { "console_region_russia", "08 - Russia / Ukraine / India / Central Asia (RU3)" },
+            { "console_region_china", "09 - China (CN9)" },
+            { "console_region_latin_america", "10 - Latin America (MX2)" },
+            { "console_region_uk_pstv", "16 - United Kingdom / Ireland (CEK, PS TV)" },
+            { "console_id_reset_confirm", "Generate a new ID for the emulated console?" },
+            { "console_id_reset_action", "Reset Console ID" },
+            { "console_id_reset_success", "Emulated Console ID regenerated." },
+            { "console_id_change_running", "Close the running application before changing the Console ID." },
+            { "console_id_reset_memory", "Cannot reset emulated Console ID: out of memory." },
+            { "identity_change_running", "Close the running application before changing the identity." },
+            { "identity_change_memory", "Cannot change savedata OpenPSID: out of memory." },
+            { "identity_change_failed", "The operation failed. See the emulator log for details." },
             { "current_emu_path", "Current emulator path:" },
             { "change_emu_path", "Change Emulator Path" },
             { "change_emu_path_description", "Change Vita3K emulator folder path.\nYou will need to move your old folder to the new location manually." },
@@ -705,10 +856,18 @@ struct LangState {
         };
         std::map<std::string, std::string> network = {
             { "title", "Network" },
+            { "host_interfaces", "Host Network Interfaces" },
+            { "host_interface", "Network interface" },
+            { "ethernet", "Ethernet" },
+            { "wifi", "Wi-Fi" },
+            { "none", "None" },
+            { "interface_selection_description", "None disconnects this virtual interface. Restart the emulator after changing these settings." },
+            { "no_ethernet_interfaces", "No Ethernet interfaces detected" },
+            { "no_wifi_interfaces", "No Wi-Fi interfaces detected" },
             { "psn_signed_in", "Signed in PSN" },
             { "psn_signed_in_description", "If checked, games will consider the user is connected to the PSN network (but offline)." },
             { "ip_address", "IP Address" },
-            { "ip_address_description", "Select the IP address to be used in adhoc." },
+            { "ip_address_description", "Select the IP address to be used in adhoc. The list includes addresses from all network interfaces." },
             { "subnet_mask", "Subnet Mask" },
             { "enable_http", "Enable HTTP" },
             { "enable_http_description", "Check this box to enable games to use the HTTP protocol on the internet." },
@@ -748,13 +907,17 @@ struct LangState {
     std::map<std::string, std::string> sys_apps_title = {
         { "browser", "Browser" },
         { "internet_browser", "Internet Browser" },
+        { "friends", "Friends" },
         { "trophies", "Trophies" },
         { "trophy_collection", "Trophy Collection" },
+        { "messages", "Messages" },
         { "settings", "Settings" },
         { "content_manager", "Content Manager" }
     };
     std::map<std::string, std::string> trophy_collection = {
         { "all_trophy_deleted", "All trophy information saved on this user will be deleted." },
+        { "delete_zero_progress", "Delete 0% trophy data" },
+        { "delete_zero_progress_confirmation", "Delete trophy data and configurations for {} titles with no unlocked trophies from ur0 and ux0?" },
         { "delete_trophy", "Delete Trophy" },
         { "trophy_deleted", "This trophy information saved on this user will be deleted." },
         { "locked", "Locked" },
@@ -764,13 +927,16 @@ struct LangState {
         { "no_trophies", "There are no trophies.\nYou can earn trophies by using an application that supports the trophy feature." },
         { "not_earned", "Not Earned" },
         { "original", "Original" },
+        { "restoring_trophy_info", "Restoring trophy information...\nDo not power off the system." },
         { "sort", "Sort" },
         { "trophies", "Trophies" },
         { "grade", "Grade" },
         { "progress", "Progress" },
         { "updated", "Updated" },
         { "advance", "Advance" },
-        { "show_hidden", "Show Hidden Trophies" }
+        { "show_hidden", "Show Hidden Trophies" },
+        { "sync_with_server", "Sync with Server" },
+        { "syncing_trophy", "Syncing trophy information with the server..." }
     };
     std::map<std::string, std::string> user_management = {
         { "select_user", "Select User" },
@@ -860,9 +1026,11 @@ struct LangState {
             "30", "31"
         };
         std::map<std::string, std::string> main = {
+            { "activities", "Activities" },
             { "close", "Close" },
             { "connecting_please_wait", "Connecting...\nPlease wait." },
             { "error", "Error" },
+            { "download_failed", "Could not download." },
             { "could_not_connect_server", "Could not connect to the server." },
             { "could_not_connect_internet", "Could not connect to the Internet." },
             { "vita3k_network_connection_lost", "The connection to Vita3K Network has been lost." },
@@ -871,6 +1039,8 @@ struct LangState {
             { "select_all", "Select All" },
             { "select", "Select" },
             { "hidden_trophy", "Hidden Trophy" },
+            { "has_earned_platinum_trophy", "has earned a platinum trophy in \"{}\"!" },
+            { "has_earned_trophy", "has earned a trophy in \"{}\"!" },
             { "one_hour_ago", "1 Hour Ago" },
             { "one_minute_ago", "1 Minute Ago" },
             { "bronze", "Bronze" },
@@ -878,7 +1048,17 @@ struct LangState {
             { "platinum", "Platinum" },
             { "silver", "Silver" },
             { "hours_ago", "{} Hours Ago" },
-            { "minutes_ago", "{} Minutes Ago" }
+            { "minutes_ago", "{} Minutes Ago" },
+            { "first_time_playing", "is playing \"{}\" for the first time." },
+            { "like", "Like" },
+            { "likes_this", "{} likes this." },
+            { "and_like_this", "{} and {} like this." },
+            { "people_like_this", "{} people like this." },
+            { "comments", "Comments {}" },
+            { "delete_activity", "This activity will be deleted." },
+            { "delete_comment", "This comment will be deleted." },
+            { "unlike", "Unlike" },
+            { "write_comment", "Write Comment" }
         };
     };
     Common common;

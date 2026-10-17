@@ -167,14 +167,19 @@ static bool is_svc_stub(const uint32_t *stub) {
 }
 
 // A NID names a function, not a library, so prefer the library-keyed export when we know the library.
-static Address find_export_address(KernelState &kernel, uint32_t library_nid, uint32_t func_nid) {
+static Address find_export_address(const ExportNids &exports, const LibExportNids &library_exports,
+    uint32_t library_nid, uint32_t func_nid) {
     if (library_nid) {
-        const auto lib_it = kernel.export_nids_by_lib.find(lib_export_key(library_nid, func_nid));
-        if (lib_it != kernel.export_nids_by_lib.end())
+        const auto lib_it = library_exports.find(lib_export_key(library_nid, func_nid));
+        if (lib_it != library_exports.end())
             return lib_it->second;
     }
-    const auto it = kernel.export_nids.find(func_nid);
-    return (it != kernel.export_nids.end()) ? it->second : 0;
+    const auto it = exports.find(func_nid);
+    return (it != exports.end()) ? it->second : 0;
+}
+
+static Address find_export_address(KernelState &kernel, uint32_t library_nid, uint32_t func_nid) {
+    return find_export_address(kernel.export_nids, kernel.export_nids_by_lib, library_nid, func_nid);
 }
 
 // Imports resolve through export_nids_by_lib first, so a redirection must move every alias of the export.
@@ -193,7 +198,7 @@ static Address find_import_stub_in_module(EmuEnvState &emuenv, const char *modul
     // Find the module UID
     SceUID mod_uid = -1;
     for (const auto &[uid, mod] : emuenv.kernel.loaded_modules) {
-        if (std::string(mod->info.module_name) == module_name) {
+        if (mod->address_space == &emuenv.mem && std::string(mod->info.module_name) == module_name) {
             mod_uid = uid;
             break;
         }
@@ -280,8 +285,8 @@ static SceUID create_hook(EmuEnvState &emuenv, TaihenState *state, SceUID thread
     stub[2] = arm::encode_arm_inst(arm::Instruction::BRANCH, 0, arm::REG_IP);
 
     // Invalidate JIT cache
-    emuenv.kernel.invalidate_jit_cache(target_addr, 12);
-    emuenv.kernel.invalidate_jit_cache(trampoline_addr, 12);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, target_addr, 12);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, trampoline_addr, 12);
 
     // Store hook info for release
     auto hook = std::make_unique<TaiHook>();
@@ -404,8 +409,8 @@ static SceUID create_inline_hook(EmuEnvState &emuenv, TaihenState *state, SceUID
             memcpy(&target[i], &arm::THUMB_NOP, sizeof(arm::THUMB_NOP));
     }
 
-    emuenv.kernel.invalidate_jit_cache(code_addr, copy_size);
-    emuenv.kernel.invalidate_jit_cache(trampoline_addr, trampoline_total);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, code_addr, copy_size);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, trampoline_addr, trampoline_total);
 
     auto hook = std::make_unique<TaiHook>();
     hook->uid = state->alloc_uid();
@@ -472,13 +477,13 @@ static SceUID create_export_hook(EmuEnvState &emuenv, TaihenState *state, SceUID
             Address current = decode_lle_stub_target(stub);
             if (current == original_addr) {
                 write_arm_stub(stub, hook_func);
-                emuenv.kernel.invalidate_jit_cache(stub_addr, 12);
+                emuenv.kernel.invalidate_jit_cache(emuenv.mem, stub_addr, 12);
                 patched_count++;
             }
         }
     }
 
-    emuenv.kernel.invalidate_jit_cache(trampoline_addr, 12);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, trampoline_addr, 12);
 
     auto hook = std::make_unique<TaiHook>();
     hook->uid = state->alloc_uid();
@@ -504,6 +509,8 @@ static SceUID create_export_hook(EmuEnvState &emuenv, TaihenState *state, SceUID
 
 EXPORT(SceUID, taiHookFunctionExportForUser, Ptr<uint32_t> p_hook, Ptr<void> args) {
     TRACY_FUNC(taiHookFunctionExportForUser, p_hook, args);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN export hook"))
+        return RET_ERROR(error);
     if (!p_hook || !args)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -549,6 +556,8 @@ EXPORT(SceUID, taiHookFunctionExportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
 
 EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> args) {
     TRACY_FUNC(taiHookFunctionImportForUser, p_hook, args);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN import hook"))
+        return RET_ERROR(error);
     if (!p_hook || !args)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -564,8 +573,7 @@ EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     // Find the import stub for this NID in the specified module
     Address stub_addr;
     {
-        const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);
-        const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
+        const std::scoped_lock lock(emuenv.kernel.export_nids_mutex, emuenv.kernel.mutex);
         stub_addr = find_import_stub_in_module(emuenv, module_name, func_nid);
     }
 
@@ -589,6 +597,8 @@ EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
 
 EXPORT(SceUID, taiHookFunctionOffsetForUser, Ptr<uint32_t> p_hook, Ptr<void> args) {
     TRACY_FUNC(taiHookFunctionOffsetForUser, p_hook, args);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN offset hook"))
+        return RET_ERROR(error);
     if (!p_hook || !args)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -608,7 +618,7 @@ EXPORT(SceUID, taiHookFunctionOffsetForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto mod_it = emuenv.kernel.loaded_modules.find(modid);
-        if (mod_it == emuenv.kernel.loaded_modules.end()) {
+        if (mod_it == emuenv.kernel.loaded_modules.end() || mod_it->second->address_space != &emuenv.mem) {
             LOG_WARN("taiHookFunctionOffsetForUser: module {} not found", modid);
             return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         }
@@ -641,6 +651,8 @@ EXPORT(SceUID, taiHookFunctionOffsetForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
 
 EXPORT(int, taiGetModuleInfo, const char *module, Ptr<void> info) {
     TRACY_FUNC(taiGetModuleInfo, module, info);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN module information"))
+        return RET_ERROR(error);
     if (!module || !info) {
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     }
@@ -662,11 +674,11 @@ EXPORT(int, taiGetModuleInfo, const char *module, Ptr<void> info) {
 
     // Search LLE loaded modules first
     {
-        const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
         const auto &loaded_modules = emuenv.kernel.loaded_modules;
         for (const auto &[uid, mod] : loaded_modules) {
-            // A module being unloaded may have freed its segments already
-            if (mod->state != ModuleState::none && std::string(mod->info.module_name) == module) {
+            // A module being unloaded may have freed its segments already.
+            if (mod->address_space == &emuenv.mem && mod->state != ModuleState::none && std::string(mod->info.module_name) == module) {
                 const uint32_t mod_nid = mod->info_segment_address ? module_nid(emuenv.mem, *mod) : 0;
                 fill_info(uid, mod->info.module_name, mod_nid,
                     mod->info.segments[0].vaddr.address(),
@@ -695,6 +707,8 @@ EXPORT(int, taiGetModuleInfo, const char *module, Ptr<void> info) {
 
 EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
     TRACY_FUNC(taiHookRelease, tai_uid, hook_ref);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN hook release"))
+        return RET_ERROR(error);
     auto *state = emuenv.kernel.obj_store.get<TaihenState>();
     if (!state)
         return SCE_KERNEL_ERROR_ERROR;
@@ -713,7 +727,7 @@ EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
         // Inline hook: restore original prologue bytes
         uint8_t *target = Ptr<uint8_t>(hook->target_addr).get(emuenv.mem);
         memcpy(target, hook->saved_bytes.data(), hook->saved_bytes.size());
-        emuenv.kernel.invalidate_jit_cache(hook->target_addr, hook->patch_size);
+        emuenv.kernel.invalidate_jit_cache(emuenv.mem, hook->target_addr, hook->patch_size);
 
         // Restore export_nids if we have a NID
         if (hook->func_nid != 0) {
@@ -725,7 +739,7 @@ EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
         // Import hook: restore original bytes at the patched stub
         uint8_t *target = Ptr<uint8_t>(hook->target_addr).get(emuenv.mem);
         memcpy(target, hook->saved_bytes.data(), hook->saved_bytes.size());
-        emuenv.kernel.invalidate_jit_cache(hook->target_addr, hook->saved_bytes.size());
+        emuenv.kernel.invalidate_jit_cache(emuenv.mem, hook->target_addr, hook->saved_bytes.size());
     } else {
         // Fallback export hook (stub patching): restore export_nids + import stubs
         if (hook->func_nid != 0) {
@@ -743,7 +757,7 @@ EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
                     Address current = decode_lle_stub_target(stub);
                     if (current == hook->hook_func) {
                         write_arm_stub(stub, original_addr);
-                        emuenv.kernel.invalidate_jit_cache(bi->second.entry_address, 12);
+                        emuenv.kernel.invalidate_jit_cache(emuenv.mem, bi->second.entry_address, 12);
                     }
                 }
             }
@@ -762,6 +776,8 @@ EXPORT(int, taiHookRelease, SceUID tai_uid, uint32_t hook_ref) {
 
 EXPORT(SceUID, taiInjectAbs, Ptr<void> dest, Ptr<const void> src, uint32_t size) {
     TRACY_FUNC(taiInjectAbs, dest, src, size);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN injection"))
+        return RET_ERROR(error);
     if (!dest || !src || size == 0) {
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     }
@@ -788,7 +804,7 @@ EXPORT(SceUID, taiInjectAbs, Ptr<void> dest, Ptr<const void> src, uint32_t size)
     std::memcpy(dest_ptr, src_ptr, size);
 
     // invalidate JIT cache
-    emuenv.kernel.invalidate_jit_cache(dest.address(), size);
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, dest.address(), size);
 
     SceUID uid = inject.uid;
     state->injections[uid] = std::move(inject);
@@ -811,6 +827,8 @@ struct TaiInjectArgs {
 
 EXPORT(SceUID, taiInjectDataForUser, Ptr<void> args) {
     TRACY_FUNC(taiInjectDataForUser, args);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN injection"))
+        return RET_ERROR(error);
     if (!args)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -829,7 +847,7 @@ EXPORT(SceUID, taiInjectDataForUser, Ptr<void> args) {
     {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto mod_it = emuenv.kernel.loaded_modules.find(modid);
-        if (mod_it == emuenv.kernel.loaded_modules.end()) {
+        if (mod_it == emuenv.kernel.loaded_modules.end() || mod_it->second->address_space != &emuenv.mem) {
             LOG_WARN("taiInjectDataForUser: module {} not found", modid);
             return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         }
@@ -849,6 +867,8 @@ EXPORT(SceUID, taiInjectDataForUser, Ptr<void> args) {
 
 EXPORT(int, taiInjectRelease, SceUID tai_uid) {
     TRACY_FUNC(taiInjectRelease, tai_uid);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN injection release"))
+        return RET_ERROR(error);
     auto *state = emuenv.kernel.obj_store.get<TaihenState>();
     if (!state)
         return SCE_KERNEL_ERROR_ERROR;
@@ -863,7 +883,7 @@ EXPORT(int, taiInjectRelease, SceUID tai_uid) {
     auto &inject = it->second;
     auto dest_ptr = Ptr<void>(inject.dest).get(emuenv.mem);
     std::memcpy(dest_ptr, inject.saved_data.data(), inject.saved_data.size());
-    emuenv.kernel.invalidate_jit_cache(inject.dest, static_cast<size_t>(inject.saved_data.size()));
+    emuenv.kernel.invalidate_jit_cache(emuenv.mem, inject.dest, static_cast<size_t>(inject.saved_data.size()));
 
     state->injections.erase(it);
 
@@ -873,14 +893,19 @@ EXPORT(int, taiInjectRelease, SceUID tai_uid) {
 
 EXPORT(int, taiGetModuleExportFunc, const char *modname, uint32_t libnid, uint32_t funcnid, Ptr<uint32_t> func) {
     TRACY_FUNC(taiGetModuleExportFunc, modname, libnid, funcnid, func);
-    if (!func)
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    if (!func || !func.valid(mem))
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
-    // Search runtime export_nids
+    // Resolve against the calling process: secondary address spaces have their own export tables.
     {
         const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);
-        if (const Address addr = find_export_address(emuenv.kernel, libnid, funcnid)) {
-            *func.get(emuenv.mem) = addr;
+        const auto bindings = emuenv.kernel.module_bindings(mem);
+        if (const Address addr = find_export_address(bindings.exports, bindings.library_exports, libnid, funcnid)) {
+            *func.get(mem) = addr;
             return 0;
         }
     }
@@ -895,6 +920,8 @@ EXPORT(SceUID, taiLoadKernelModule, const char *path, int flags, Ptr<void> opt) 
     TRACY_FUNC(taiLoadKernelModule, path, flags, opt);
     if (!path)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    if (const SceInt32 error = emuenv.kernel.check_primary_module_loader(thread_id))
+        return RET_ERROR(error);
 
     LOG_DEBUG("taiLoadKernelModule: path={}", path);
     return load_module(emuenv, path);
@@ -910,19 +937,19 @@ EXPORT(SceUID, taiLoadStartKernelModuleForUser, const char *path, Ptr<void> args
     TRACY_FUNC(taiLoadStartKernelModuleForUser, path, args);
     if (!path)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    if (const SceInt32 error = emuenv.kernel.check_primary_module_loader(thread_id))
+        return RET_ERROR(error);
 
     LOG_DEBUG("taiLoadStartKernelModuleForUser: path={}", path);
     SceUID uid = load_module(emuenv, path);
     if (uid < 0)
         return uid;
 
-    // The start thread takes the kernel lock, so it runs after the lookup lets it go
     const SceKernelModulePtr module = lock_and_find(uid, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
-    if (!module)
+    if (!module || module->address_space != &emuenv.mem)
         return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
-    // A start that fails unloads the module again
     if (const ModuleStatus status = start_module(emuenv, *module); !status) {
-        if (const int unload_error = unload_module(emuenv, uid); unload_error < 0)
+        if (const int unload_error = unload_module(emuenv, emuenv.mem, uid); unload_error < 0)
             return unload_error;
         return status.error();
     }
@@ -933,19 +960,19 @@ EXPORT(SceUID, taiLoadStartModuleForPidForUser, const char *path, Ptr<void> args
     TRACY_FUNC(taiLoadStartModuleForPidForUser, path, args);
     if (!path)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    if (const SceInt32 error = emuenv.kernel.check_primary_module_loader(thread_id))
+        return RET_ERROR(error);
 
     LOG_DEBUG("taiLoadStartModuleForPidForUser: path={}", path);
     SceUID uid = load_module(emuenv, path);
     if (uid < 0)
         return uid;
 
-    // The start thread takes the kernel lock, so it runs after the lookup lets it go
     const SceKernelModulePtr module = lock_and_find(uid, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
-    if (!module)
+    if (!module || module->address_space != &emuenv.mem)
         return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
-    // A start that fails unloads the module again
     if (const ModuleStatus status = start_module(emuenv, *module); !status) {
-        if (const int unload_error = unload_module(emuenv, uid); unload_error < 0)
+        if (const int unload_error = unload_module(emuenv, emuenv.mem, uid); unload_error < 0)
             return unload_error;
         return status.error();
     }
@@ -972,6 +999,8 @@ EXPORT(int, taiStopUnloadKernelModuleForUser, SceUID modid, Ptr<void> args, Ptr<
 
 EXPORT(int, taiMemcpyUserToKernel, Ptr<void> kernel_dst, Ptr<const void> user_src, uint32_t len) {
     TRACY_FUNC(taiMemcpyUserToKernel, kernel_dst, user_src, len);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN memory copy"))
+        return RET_ERROR(error);
     if (!kernel_dst || !user_src)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     // In emulator, user/kernel address space is the same
@@ -981,6 +1010,8 @@ EXPORT(int, taiMemcpyUserToKernel, Ptr<void> kernel_dst, Ptr<const void> user_sr
 
 EXPORT(int, taiMemcpyKernelToUser, Ptr<void> user_dst, Ptr<const void> kernel_src, uint32_t len) {
     TRACY_FUNC(taiMemcpyKernelToUser, user_dst, kernel_src, len);
+    if (const SceInt32 error = emuenv.kernel.check_primary_address_space_access(thread_id, "taiHEN memory copy"))
+        return RET_ERROR(error);
     if (!user_dst || !kernel_src)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     std::memcpy(user_dst.get(emuenv.mem), kernel_src.get(emuenv.mem), len);
@@ -1004,6 +1035,8 @@ EXPORT(int, taiReloadConfig) {
 EXPORT(SceUID, taiHookFunctionExportForKernel, SceUID pid, Ptr<uint32_t> p_hook,
     const char *module, uint32_t library_nid, uint32_t func_nid, Ptr<const void> hook_func) {
     TRACY_FUNC(taiHookFunctionExportForKernel, pid, p_hook);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN export hook"))
+        return RET_ERROR(error);
     if (!p_hook || !module)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1043,6 +1076,8 @@ EXPORT(SceUID, taiHookFunctionExportForKernel, SceUID pid, Ptr<uint32_t> p_hook,
 EXPORT(SceUID, taiHookFunctionImportForKernel, SceUID pid, Ptr<uint32_t> p_hook,
     const char *module, uint32_t import_library_nid, uint32_t import_func_nid, Ptr<const void> hook_func) {
     TRACY_FUNC(taiHookFunctionImportForKernel, pid, p_hook);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN import hook"))
+        return RET_ERROR(error);
     if (!p_hook || !module)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1052,8 +1087,7 @@ EXPORT(SceUID, taiHookFunctionImportForKernel, SceUID pid, Ptr<uint32_t> p_hook,
 
     Address stub_addr;
     {
-        const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);
-        const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
+        const std::scoped_lock lock(emuenv.kernel.export_nids_mutex, emuenv.kernel.mutex);
         stub_addr = find_import_stub_in_module(emuenv, module, import_func_nid);
     }
 
@@ -1077,6 +1111,8 @@ EXPORT(SceUID, taiHookFunctionImportForKernel, SceUID pid, Ptr<uint32_t> p_hook,
 EXPORT(SceUID, taiHookFunctionOffsetForKernel, SceUID pid, Ptr<uint32_t> p_hook,
     SceUID modid, int segidx, uint32_t offset, int thumb, Ptr<const void> hook_func) {
     TRACY_FUNC(taiHookFunctionOffsetForKernel, pid, p_hook);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN offset hook"))
+        return RET_ERROR(error);
     if (!p_hook)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1088,7 +1124,7 @@ EXPORT(SceUID, taiHookFunctionOffsetForKernel, SceUID pid, Ptr<uint32_t> p_hook,
     {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto mod_it = emuenv.kernel.loaded_modules.find(modid);
-        if (mod_it == emuenv.kernel.loaded_modules.end()) {
+        if (mod_it == emuenv.kernel.loaded_modules.end() || mod_it->second->address_space != &emuenv.mem) {
             LOG_WARN("taiHookFunctionOffsetForKernel: module {} not found", modid);
             return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         }
@@ -1115,7 +1151,8 @@ EXPORT(SceUID, taiHookFunctionOffsetForKernel, SceUID pid, Ptr<uint32_t> p_hook,
 
 EXPORT(int, taiGetModuleInfoForKernel, SceUID pid, const char *module, Ptr<void> info) {
     TRACY_FUNC(taiGetModuleInfoForKernel, pid, module, info);
-    // Delegate to the user version — in emulator there's no pid separation
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN module information"))
+        return RET_ERROR(error);
     return export_taiGetModuleInfo(emuenv, thread_id, export_name, module, info);
 }
 
@@ -1127,13 +1164,16 @@ EXPORT(int, taiHookReleaseForKernel, SceUID tai_uid, uint32_t hook_ref) {
 
 EXPORT(SceUID, taiInjectAbsForKernel, SceUID pid, Ptr<void> dest, Ptr<const void> src, uint32_t size) {
     TRACY_FUNC(taiInjectAbsForKernel, pid, dest, src, size);
-    // Delegate — no pid separation in emulator
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN injection"))
+        return RET_ERROR(error);
     return export_taiInjectAbs(emuenv, thread_id, export_name, dest, src, size);
 }
 
 EXPORT(SceUID, taiInjectDataForKernel, SceUID pid, SceUID modid, int segidx, uint32_t offset,
     Ptr<const void> data, uint32_t size) {
     TRACY_FUNC(taiInjectDataForKernel, pid, modid, segidx, offset);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN injection"))
+        return RET_ERROR(error);
     if (!data || size == 0)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1141,7 +1181,7 @@ EXPORT(SceUID, taiInjectDataForKernel, SceUID pid, SceUID modid, int segidx, uin
     {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto mod_it = emuenv.kernel.loaded_modules.find(modid);
-        if (mod_it == emuenv.kernel.loaded_modules.end()) {
+        if (mod_it == emuenv.kernel.loaded_modules.end() || mod_it->second->address_space != &emuenv.mem) {
             LOG_WARN("taiInjectDataForKernel: module {} not found", modid);
             return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         }
@@ -1183,6 +1223,8 @@ EXPORT(int, module_get_by_name_nid, SceUID pid, const char *name, uint32_t nid, 
 
 EXPORT(int, module_get_offset, SceUID pid, SceUID modid, int segidx, uint32_t offset, Ptr<uint32_t> addr) {
     TRACY_FUNC(module_get_offset, pid, modid, segidx, offset, addr);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN module offset"))
+        return RET_ERROR(error);
     if (!addr)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1190,7 +1232,7 @@ EXPORT(int, module_get_offset, SceUID pid, SceUID modid, int segidx, uint32_t of
     {
         const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
         const auto mod_it = emuenv.kernel.loaded_modules.find(modid);
-        if (mod_it == emuenv.kernel.loaded_modules.end()) {
+        if (mod_it == emuenv.kernel.loaded_modules.end() || mod_it->second->address_space != &emuenv.mem) {
             LOG_DEBUG("module_get_offset: module {} not found (may be HLE)", modid);
             return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         }
@@ -1209,6 +1251,8 @@ EXPORT(int, module_get_offset, SceUID pid, SceUID modid, int segidx, uint32_t of
 
 EXPORT(int, module_get_export_func, SceUID pid, const char *modname, uint32_t libnid, uint32_t funcnid, Ptr<uint32_t> func) {
     TRACY_FUNC(module_get_export_func, pid, modname, libnid, funcnid, func);
+    if (const SceInt32 error = emuenv.kernel.check_primary_process_target(thread_id, pid, "taiHEN export lookup"))
+        return RET_ERROR(error);
     if (!func)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
 
@@ -1242,7 +1286,7 @@ EXPORT(int, module_get_export_func, SceUID pid, const char *modname, uint32_t li
 
         // Register in export_nids so future lookups find it directly
         emuenv.kernel.export_nids.emplace(funcnid, stub_addr);
-        emuenv.kernel.invalidate_jit_cache(stub_addr, 12);
+        emuenv.kernel.invalidate_jit_cache(emuenv.mem, stub_addr, 12);
 
         *func.get(emuenv.mem) = stub_addr;
         LOG_INFO("module_get_export_func: created dynamic SVC stub for NID {} ({})", log_hex(funcnid), modname ? modname : "?");
@@ -1288,6 +1332,61 @@ void load_taihen_config(EmuEnvState &emuenv) {
     }
 }
 
+static Address register_hle_override(EmuEnvState &emuenv, uint32_t nid, Address plugin_entry) {
+    auto &kernel = emuenv.kernel;
+    MemState &mem = emuenv.mem;
+    const std::scoped_lock lock(kernel.export_nids_mutex, kernel.mutex);
+
+    const auto export_it = kernel.export_nids.find(nid);
+    const Address previous_entry = export_it != kernel.export_nids.end() ? export_it->second : plugin_entry;
+    if (previous_entry && !(previous_entry & 1) && is_svc_stub(Ptr<uint32_t>(previous_entry).get(mem)))
+        return previous_entry;
+
+    const Address stub_addr = alloc(mem, 12, "kubridge_hle_override");
+    if (!stub_addr) {
+        LOG_ERROR("taiHEN: failed to allocate the HLE override of NID {}", log_hex(nid));
+        return 0;
+    }
+
+    uint32_t *const stub = Ptr<uint32_t>(stub_addr).get(mem);
+    stub[0] = arm::ARM_SVC;
+    stub[1] = arm::ARM_MOV_PC_LR;
+    stub[2] = nid;
+    redirect_export(kernel, nid, previous_entry, stub_addr);
+    kernel.export_nids[nid] = stub_addr;
+    kernel.export_nid_owners.erase(nid);
+
+    const auto bindings = kernel.func_binding_infos.equal_range(nid);
+    for (auto it = bindings.first; it != bindings.second; ++it) {
+        const Address address = it->second.entry_address;
+        bool belongs_to_primary = false;
+        for (const auto &[uid, module] : kernel.loaded_modules) {
+            if (module->address_space != &mem)
+                continue;
+            for (const auto &segment : module->info.segments) {
+                const Address begin = segment.vaddr.address();
+                if (segment.memsz && address >= begin && address < begin + segment.memsz) {
+                    belongs_to_primary = true;
+                    break;
+                }
+            }
+            if (belongs_to_primary)
+                break;
+        }
+        if (!belongs_to_primary)
+            continue;
+
+        uint32_t *const caller_stub = Ptr<uint32_t>(address).get(mem);
+        caller_stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(stub_addr), arm::REG_IP);
+        caller_stub[1] = arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(stub_addr >> 16), arm::REG_IP);
+        caller_stub[2] = arm::encode_arm_inst(arm::Instruction::BRANCH, 0, arm::REG_IP);
+        kernel.invalidate_jit_cache(mem, address, 3 * sizeof(uint32_t));
+    }
+
+    LOG_INFO("taiHEN: registered HLE override for NID {} ({}) at {}", log_hex(nid), import_name(nid), log_hex(stub_addr));
+    return stub_addr;
+}
+
 // Points the functions of a kernel plugin that have an HLE implementation at SVC stubs, so that its
 // start registers the stubs. kubridge's functions use firmware offsets and MMU operations, which
 // don't run as LLE.
@@ -1299,20 +1398,13 @@ static void apply_plugin_hle_overrides(EmuEnvState &emuenv, KernelModule &module
             const uint32_t nid = functions.nids[i];
             // An SVC stub is ARM code, so a Thumb or null entry is never one
             const Address entry = functions.entries[i].address();
-            if (!has_hle_implementation(nid) || (entry && !(entry & 1) && is_svc_stub(Ptr<uint32_t>(entry).get(emuenv.mem))))
+            if (!has_hle_implementation(nid))
                 continue;
-            // svc #0, mov pc, lr and the NID
-            const Address stub_addr = alloc(emuenv.mem, 12, "kubridge_hle_override");
+            const Address stub_addr = register_hle_override(emuenv, nid, entry);
             if (!stub_addr) {
-                LOG_ERROR("taiHEN: failed to allocate the HLE override of NID {}", log_hex(nid));
                 continue;
             }
-            uint32_t *const stub = Ptr<uint32_t>(stub_addr).get(emuenv.mem);
-            stub[0] = arm::ARM_SVC;
-            stub[1] = arm::ARM_MOV_PC_LR;
-            stub[2] = nid;
             functions.entries[i] = Ptr<uint32_t>(stub_addr);
-            LOG_INFO("taiHEN: registered HLE override for NID {} ({}) at {}", log_hex(nid), import_name(nid), log_hex(stub_addr));
             count++;
         }
     }

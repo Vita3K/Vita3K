@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <kernel/types.h>
 #include <module/module.h>
 
 DECL_EXPORT(int, sceKernelGetMainModuleSdkVersion);
+DECL_EXPORT(SceInt32, ksceKernelGetBudgetInfo, SceUID budget_id, Ptr<SceKernelBudgetInfo> info);

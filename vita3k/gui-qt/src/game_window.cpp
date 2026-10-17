@@ -171,6 +171,9 @@ GameWindow::GameWindow(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui_set
 
 GameWindow::~GameWindow() {
     stop_ui_updates();
+    m_emuenv.touch.renderer_focused = false;
+    m_emuenv.touch.mouse_button_left = false;
+    m_emuenv.touch.mouse_button_right = false;
     destroy_render_context();
 }
 
@@ -549,8 +552,9 @@ void GameWindow::update_window_title() {
         : "";
     const auto x = m_emuenv.display.next_rendered_frame.image_size.x * cc.resolution_multiplier;
     const auto y = m_emuenv.display.next_rendered_frame.image_size.y * cc.resolution_multiplier;
+    const auto app_identity = app::get_running_app_identity(m_emuenv);
     const std::string title = fmt::format("{} ({}) | {} | {} FPS ({} ms) | {}x{}{} | {}",
-        m_emuenv.current_app_title, m_emuenv.io.title_id,
+        app_identity.title_name, app_identity.title_id,
         m_title_backend_renderer,
         m_emuenv.fps, m_emuenv.ms_per_frame,
         x, y, af, cc.screen_filter);

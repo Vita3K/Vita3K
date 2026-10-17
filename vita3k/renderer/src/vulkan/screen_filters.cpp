@@ -41,8 +41,9 @@ static constexpr uint32_t screen_vertex_count = 4;
 
 using screen_vertices_t = screen_vertex[screen_vertex_count];
 
-SinglePassScreenFilter::SinglePassScreenFilter(ScreenRenderer &screen)
-    : ScreenFilter(screen) {}
+SinglePassScreenFilter::SinglePassScreenFilter(ScreenRenderer &screen, bool alpha_blend)
+    : ScreenFilter(screen)
+    , alpha_blend(alpha_blend) {}
 
 SinglePassScreenFilter::~SinglePassScreenFilter() {
     vk::Device device = screen.state.device;
@@ -170,7 +171,13 @@ void SinglePassScreenFilter::create_graphics_pipeline() {
         .rasterizationSamples = vk::SampleCountFlagBits::e1
     };
     vk::PipelineColorBlendAttachmentState blend_attachment{
-        .blendEnable = VK_FALSE,
+        .blendEnable = alpha_blend ? VK_TRUE : VK_FALSE,
+        .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+        .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .colorBlendOp = vk::BlendOp::eAdd,
+        .srcAlphaBlendFactor = vk::BlendFactor::eOne,
+        .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .alphaBlendOp = vk::BlendOp::eAdd,
         .colorWriteMask = vkutil::default_color_mask
     };
     vk::PipelineColorBlendStateCreateInfo color_blending{};
@@ -210,7 +217,7 @@ std::string_view SinglePassScreenFilter::get_vertex_name() {
 }
 
 std::string_view SinglePassScreenFilter::get_fragment_name() {
-    return "render_main.frag.spv";
+    return alpha_blend ? "render_main_alpha.frag.spv" : "render_main.frag.spv";
 }
 
 void SinglePassScreenFilter::init() {
@@ -274,18 +281,25 @@ void SinglePassScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_im
         // set viewport and scissor
         vk::Rect2D vk_scissor{
             .offset = { 0, 0 },
-            .extent = screen.extent
+            .extent = screen.composing ? screen.composition_extent : screen.extent
         };
         screen.current_cmd_buffer.setScissor(0, vk_scissor);
         vk::Viewport vk_viewport{
             .minDepth = 0.0f,
             .maxDepth = 1.0f
         };
-        const DisplayRect rect = screen.state.display_rect(screen.frame_aspect, screen.extent.width, screen.extent.height);
-        vk_viewport.x = rect.x;
-        vk_viewport.y = rect.y;
-        vk_viewport.width = rect.w;
-        vk_viewport.height = rect.h;
+        if (screen.composing) {
+            vk_viewport.width = static_cast<float>(screen.composition_extent.width);
+            vk_viewport.height = static_cast<float>(screen.composition_extent.height);
+            vk_viewport.x = 0.0f;
+            vk_viewport.y = 0.0f;
+        } else {
+            const DisplayRect rect = screen.state.display_rect(screen.frame_aspect, screen.extent.width, screen.extent.height);
+            vk_viewport.x = rect.x;
+            vk_viewport.y = rect.y;
+            vk_viewport.width = rect.w;
+            vk_viewport.height = rect.h;
+        }
         screen.current_cmd_buffer.setViewport(0, vk_viewport);
     }
 
@@ -296,8 +310,10 @@ void SinglePassScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_im
         screen.current_cmd_buffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
         screen.current_cmd_buffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline_layout, 0, descriptor_sets[screen.swapchain_image_idx], {});
 
-        std::array<float, 2> inv_size = { 1.f / viewport.texture_width, 1.f / viewport.texture_height };
-        screen.current_cmd_buffer.pushConstants(pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0, 2 * sizeof(float), inv_size.data());
+        std::array<float, 2> constants = alpha_blend
+            ? std::array<float, 2>{ global_alpha, 0.f }
+            : std::array<float, 2>{ 1.f / viewport.texture_width, 1.f / viewport.texture_height };
+        screen.current_cmd_buffer.pushConstants(pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0, 2 * sizeof(float), constants.data());
 
         screen.current_cmd_buffer.draw(4, 1, 0, 0);
     }

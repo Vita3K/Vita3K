@@ -17,39 +17,60 @@
 
 #include "SceRtc.h"
 
+#include <emuenv/state.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
 #include <rtc/rtc.h>
 #include <util/tracy.h>
 
 TRACY_MODULE_NAME(SceRtc);
 
+int rtc_local_time_offset_minutes(EmuEnvState &emuenv) {
+    {
+        std::lock_guard lock(emuenv.rtc_config_mutex);
+        if (emuenv.rtc_config_initialized)
+            return emuenv.rtc_timezone_minutes + static_cast<int>(emuenv.rtc_daylight_saving_minutes);
+    }
+    return rtc_local_offset_minutes();
+}
+
+static void set_emulated_network_tick(SceRtcTick *tick, uint64_t base_tick) {
+    // Syscon's separate auxiliary network tick stores are not emulated.
+    tick->tick = rtc_get_ticks(base_tick);
+}
+
 EXPORT(int, _sceRtcConvertLocalTimeToUtc, Ptr<const SceRtcTick> pLocalTime, Ptr<SceRtcTick> pUtc) {
     TRACY_FUNC(_sceRtcConvertLocalTimeToUtc, pLocalTime, pUtc);
     if (!pUtc || !pLocalTime)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    // An input that can't be read leaves the output as it was
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     SceRtcTick local_time;
-    if (!copy_from_guest(emuenv.mem, &local_time, pLocalTime.address(), sizeof(local_time)))
+    if (!copy_from_guest(caller->cpu->mem, &local_time, pLocalTime.address(), sizeof(local_time)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
-    // The tick wraps like a 64 bit sum, with no clamp at tick 0
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_time_offset_minutes(emuenv)) * 60 * VITA_CLOCKS_PER_SEC;
+    // The tick wraps like a 64 bit sum, with no clamp at tick 0.
     const SceRtcTick utc = { local_time.tick - offset };
-    if (!copy_to_guest(emuenv.mem, pUtc.address(), &utc, sizeof(utc)))
+    if (!copy_to_guest(caller->cpu->mem, pUtc.address(), &utc, sizeof(utc)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
 EXPORT(int, _sceRtcConvertUtcToLocalTime, Ptr<const SceRtcTick> pUtc, Ptr<SceRtcTick> pLocalTime) {
     TRACY_FUNC(_sceRtcConvertUtcToLocalTime, pUtc, pLocalTime);
-    if (!pLocalTime || !pUtc)
+    if (!pUtc || !pLocalTime)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    // An input that can't be read leaves the output as it was
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     SceRtcTick utc;
-    if (!copy_from_guest(emuenv.mem, &utc, pUtc.address(), sizeof(utc)))
+    if (!copy_from_guest(caller->cpu->mem, &utc, pUtc.address(), sizeof(utc)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_time_offset_minutes(emuenv)) * 60 * VITA_CLOCKS_PER_SEC;
     const SceRtcTick local_time = { utc.tick + offset };
-    if (!copy_to_guest(emuenv.mem, pLocalTime.address(), &local_time, sizeof(local_time)))
+    if (!copy_to_guest(caller->cpu->mem, pLocalTime.address(), &local_time, sizeof(local_time)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
@@ -74,22 +95,33 @@ EXPORT(int, _sceRtcFormatRFC3339LocalTime) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceRtcGetCurrentAdNetworkTick) {
-    TRACY_FUNC(_sceRtcGetCurrentAdNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceRtcGetCurrentAdNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(_sceRtcGetCurrentAdNetworkTick, tick);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    if (!tick.valid(caller->cpu->mem))
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    auto *tick_ptr = tick.get(caller->cpu->mem);
+    if (!tick_ptr)
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    set_emulated_network_tick(tick_ptr, emuenv.kernel.base_tick.tick);
+    return 0;
 }
 
 EXPORT(int, _sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone) {
     TRACY_FUNC(_sceRtcGetCurrentClock, datePtr, iTimeZone);
-    if (!datePtr) {
+    if (!datePtr)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
 
     // The zone counts minutes and isn't range checked
     const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + static_cast<SceInt64>(iTimeZone) * 60 * VITA_CLOCKS_PER_SEC;
     SceDateTime date = {};
     __RtcTicksToPspTime(&date, tick);
-    if (!copy_to_guest(emuenv.mem, datePtr.address(), &date, sizeof(date)))
+    if (!copy_to_guest(caller->cpu->mem, datePtr.address(), &date, sizeof(date)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
@@ -97,22 +129,32 @@ EXPORT(int, _sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone) {
 
 EXPORT(int, _sceRtcGetCurrentClockLocalTime, Ptr<SceDateTime> datePtr) {
     TRACY_FUNC(_sceRtcGetCurrentClockLocalTime, datePtr);
-    if (!datePtr) {
+    if (!datePtr)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-
-    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_time_offset_minutes(emuenv)) * 60 * VITA_CLOCKS_PER_SEC;
     const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + offset;
     SceDateTime date = {};
     __RtcTicksToPspTime(&date, tick);
-    if (!copy_to_guest(emuenv.mem, datePtr.address(), &date, sizeof(date)))
+    if (!copy_to_guest(caller->cpu->mem, datePtr.address(), &date, sizeof(date)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
-EXPORT(int, _sceRtcGetCurrentDebugNetworkTick) {
-    TRACY_FUNC(_sceRtcGetCurrentDebugNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceRtcGetCurrentDebugNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(_sceRtcGetCurrentDebugNetworkTick, tick);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    if (!tick.valid(caller->cpu->mem))
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    auto *tick_ptr = tick.get(caller->cpu->mem);
+    if (!tick_ptr)
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    set_emulated_network_tick(tick_ptr, emuenv.kernel.base_tick.tick);
+    return 0;
 }
 
 EXPORT(int, _sceRtcGetCurrentGpsTick) {
@@ -122,30 +164,40 @@ EXPORT(int, _sceRtcGetCurrentGpsTick) {
 
 EXPORT(int, _sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(_sceRtcGetCurrentNetworkTick, tick);
-    if (!tick) {
+    if (!tick)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     const SceRtcTick now = { rtc_get_ticks(emuenv.kernel.base_tick.tick) };
-    if (!copy_to_guest(emuenv.mem, tick.address(), &now, sizeof(now)))
+    if (!copy_to_guest(caller->cpu->mem, tick.address(), &now, sizeof(now)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-
     return 0;
 }
 
-EXPORT(int, _sceRtcGetCurrentRetainedNetworkTick) {
-    TRACY_FUNC(_sceRtcGetCurrentRetainedNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceRtcGetCurrentRetainedNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(_sceRtcGetCurrentRetainedNetworkTick, tick);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    if (!tick.valid(caller->cpu->mem))
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    auto *tick_ptr = tick.get(caller->cpu->mem);
+    if (!tick_ptr)
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    set_emulated_network_tick(tick_ptr, emuenv.kernel.base_tick.tick);
+    return 0;
 }
 
 EXPORT(int, _sceRtcGetCurrentTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(_sceRtcGetCurrentTick, tick);
-    if (!tick) {
+    if (!tick)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     const SceRtcTick now = { rtc_get_ticks(emuenv.kernel.base_tick.tick) };
-    if (!copy_to_guest(emuenv.mem, tick.address(), &now, sizeof(now)))
+    if (!copy_to_guest(caller->cpu->mem, tick.address(), &now, sizeof(now)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;

@@ -21,6 +21,7 @@
 #include <camera/state.h>
 #include <cheat/functions.h>
 #include <compat/state.h>
+#include <config/config.h>
 #include <config/settings.h>
 #include <config/state.h>
 #include <config/version.h>
@@ -48,12 +49,17 @@
 #include <overlay/display_manager.h>
 #include <overlay/input.h>
 #include <overlay/trophy_notification.h>
+#include <packages/license.h>
 #include <packages/sfo.h>
-#include <regmgr/state.h>
+#include <regmgr/functions.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/texture_cache.h>
 #include <touch/state.h>
+#include <v3kn/friend.h>
+#include <v3kn/state.h>
+#include <v3kn/storage.h>
+#include <vfs/mounts.h>
 
 #include <interface.h>
 #include <util/fs.h>
@@ -239,6 +245,9 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
             break;
         case config::RestartRequiredSetting::DisableMaskBit:
             runtime_current.disable_mask_bit = previous_current.disable_mask_bit;
+            break;
+        case config::RestartRequiredSetting::ThreadScheduler:
+            runtime_current.thread_scheduler = previous_current.thread_scheduler;
             break;
         }
     }
@@ -432,6 +441,37 @@ bool init_paths(Root &root_paths) {
 
 bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
     state.cfg = std::move(cfg);
+    state.app.secondary_process_started_callback = [&state](const std::int32_t process_id,
+                                                       const std::string &app_path,
+                                                       const std::string &title_id,
+                                                       const std::string &title_name,
+                                                       const SfoFile *sfo) {
+        if (is_game_app_path(app_path)) {
+            v3kn::set_friend_presence_status(state.v3kn.friends_state, PresenceStatus::Online);
+            if (title_id.empty() || title_name.empty()) {
+                LOG_ERROR("Cannot set Now Playing without game metadata for '{}'", app_path);
+            } else {
+                std::lock_guard lock(state.app.appmgr_now_playing_mutex);
+                state.app.appmgr_now_playing_pid = process_id;
+                v3kn::set_friend_now_playing(state.v3kn.friends_state, title_id, title_name);
+            }
+            if (sfo)
+                v3kn::sync_game_stitle(state, title_id, *sfo);
+            else
+                LOG_WARN("Cannot sync V3KN short title info for '{}' without param.sfo", app_path);
+        }
+        update_last_time_app_used(state, app_path, title_id, title_name);
+    };
+    state.app.secondary_process_destroyed_callback = [&state](const std::int32_t process_id) {
+        {
+            std::lock_guard lock(state.app.appmgr_now_playing_mutex);
+            if (state.app.appmgr_now_playing_pid == process_id) {
+                state.app.appmgr_now_playing_pid = 0;
+                v3kn::set_friend_now_playing(state.v3kn.friends_state, {}, {});
+            }
+        }
+        v3kn::start_trophy_auto_sync(state);
+    };
 
     state.default_path = root_paths.get_vita_fs_path();
     state.log_path = root_paths.get_log_path();
@@ -470,6 +510,22 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
         return false;
     }
 
+    if (!migrate_legacy_licenses(state.vita_fs_path))
+        LOG_ERROR("Legacy license migration did not complete; it will be retried on the next startup.");
+
+    regmgr::init_regmgr(state.regmgr, state.vita_fs_path);
+    try {
+        recover_savedata_open_psid(state.vita_fs_path);
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot recover savedata identity at startup: {}", error.what());
+    }
+    SceUInt64 accountId = 0;
+    if (!regmgr::get_bin_value(state.regmgr, "/CONFIG/NP/", "account_id",
+            reinterpret_cast<std::uint8_t *>(&accountId), static_cast<std::uint32_t>(sizeof(accountId))))
+        accountId = 0;
+    npdrm::initialize_activation(state.vita_fs_path, accountId, console_region_product_code(state.cfg.console_region),
+        state.cfg.pstv_mode ? 0x0201 : 0x0014);
+
 #if USE_DISCORD
     if (state.cfg.discord_rich_presence && discordrpc::init()) {
         discordrpc::update_presence();
@@ -486,42 +542,65 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
 }
 
 void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
+    LOG_DEBUG("Runtime shutdown: stopping audio ports");
     state.audio.stop_all_ports();
 
+    LOG_DEBUG("Runtime shutdown: shutting down GXM");
     gxm::shutdown(state);
 
+    LOG_DEBUG("Runtime shutdown: aborting network sockets");
     state.net.abort_all();
+    LOG_DEBUG("Runtime shutdown: shutting down HTTP connections");
     state.http.shutdown_connections();
 
+    LOG_DEBUG("Runtime shutdown: exiting kernel processes");
     state.kernel.process_exit();
 
+    LOG_DEBUG("Runtime shutdown: resetting motion and audio");
     state.motion.reset_runtime();
 
     state.audio.deinit();
 
+    LOG_DEBUG("Runtime shutdown: closing renderer");
     state.renderer->preclose_action();
+    LOG_DEBUG("Runtime shutdown: stopping render thread");
     renderer::stop_render_thread(*state.renderer);
     state.renderer->overlay_manager = nullptr;
+    LOG_DEBUG("Runtime shutdown: destroying GXM contexts");
     gxm::destroy_all_contexts(state, true);
+    LOG_DEBUG("Runtime shutdown: destroying GXM render targets");
     gxm::destroy_all_render_targets(state, true);
+    LOG_DEBUG("Runtime shutdown: destroying GXM mappings");
+    gxm::destroy_process_mappings(state);
+    LOG_DEBUG("Runtime shutdown: deinitializing GXM and overlay");
     state.gxm.deinit();
     state.overlay_manager.reset();
 
+    LOG_DEBUG("Runtime shutdown: deinitializing display");
     state.display.deinit(state.kernel);
 
+    LOG_DEBUG("Runtime shutdown: deinitializing NetCtl");
     state.netctl.deinit();
 
+    LOG_DEBUG("Runtime shutdown: deinitializing NGS");
     ngs::deinit(state.ngs, state.mem);
 
     // trophy (maybe namespace this?)
+    LOG_DEBUG("Runtime shutdown: deinitializing NP");
     deinit(state.np);
 
+    LOG_DEBUG("Runtime shutdown: deinitializing HTTP");
     state.http.deinit();
 
+    LOG_DEBUG("Runtime shutdown: deinitializing network");
     state.net.deinit();
 
+    LOG_DEBUG("Runtime shutdown: deinitializing IO and mounts");
     io_deinit(state.io);
+    const auto runtime_process_identity = state.kernel.get_process_identity(state.mem);
+    vfs::clear_all_mounts(state.io, runtime_process_identity ? runtime_process_identity->pid : 0);
 
+    LOG_DEBUG("Runtime shutdown: deinitializing camera and dialogs");
     state.camera.deinit();
 
     state.common_dialog.deinit();
@@ -538,13 +617,10 @@ void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
 
     state.app_info = {};
 
-    state.regmgr.system_dreg.clear();
-    state.regmgr.system_dreg_path.clear();
-    state.regmgr.reg_category_template.clear();
-    state.regmgr.reg_template.clear();
-
+    LOG_DEBUG("Runtime shutdown: deinitializing kernel");
     state.kernel.deinit(state.mem);
 
+    LOG_DEBUG("Runtime shutdown: cleaning up renderer");
     if (preserve_renderer) {
         state.renderer->cleanup(true);
     } else {
@@ -552,7 +628,9 @@ void shutdown_app_runtime(EmuEnvState &state, const bool preserve_renderer) {
         state.renderer.reset();
     }
 
+    LOG_DEBUG("Runtime shutdown: deinitializing memory");
     deinit_mem(state.mem);
+    LOG_DEBUG("Runtime shutdown: complete");
 }
 
 void reset_app_state(EmuEnvState &state, const bool update_discord_presence) {
@@ -607,9 +685,11 @@ static bool alloc_timer_block(EmuEnvState &state) {
 bool late_init(EmuEnvState &state) {
     // note: mem is not initialized yet but that's not an issue
     // the renderer is not using it yet, just storing it for later uses
-    state.renderer->late_init(state.cfg, state.app_path, state.mem);
+    state.renderer->late_init(state.cfg, state.io.app_path, state.mem);
 
-    const bool need_page_table = state.renderer->mapping_method == MappingMethod::PageTable || state.renderer->mapping_method == MappingMethod::NativeBuffer;
+    const bool need_page_table = state.renderer->mapping_method == MappingMethod::PageTable
+        || state.renderer->mapping_method == MappingMethod::NativeBuffer
+        || state.io.app_path == "vs0:vsh/shell";
     if (!init(state.mem, need_page_table)) {
         LOG_ERROR("Failed to initialize memory for emulator state!");
         return false;
@@ -762,6 +842,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
         || (!active_app_path.empty() && config::has_custom_config(emuenv.config_path, active_app_path));
 
     const auto previous_current = emuenv.cfg.current_config;
+    const int previous_console_region = emuenv.cfg.console_region;
 
     if (scope_is_custom) {
         const bool had_custom_config = config::has_custom_config(emuenv.config_path, scope_app_path);
@@ -769,7 +850,13 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
         Config persisted_cfg;
         persisted_cfg = emuenv.cfg;
         persisted_cfg.current_config = desired_cfg.current_config;
+        persisted_cfg.ethernet_addr = desired_cfg.ethernet_addr;
+        persisted_cfg.wifi_addr = desired_cfg.wifi_addr;
+        persisted_cfg.dolce_addr = desired_cfg.dolce_addr;
         config::save_current_config(persisted_cfg, emuenv.config_path, scope_app_path, true);
+        emuenv.cfg.ethernet_addr = persisted_cfg.ethernet_addr;
+        emuenv.cfg.wifi_addr = persisted_cfg.wifi_addr;
+        emuenv.cfg.dolce_addr = persisted_cfg.dolce_addr;
 
         result.custom_config_created = !had_custom_config;
         result.active_source_is_custom = true;
@@ -794,6 +881,14 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
     persisted_cfg.current_config = desired_cfg.current_config;
     config::save_current_config(persisted_cfg, emuenv.config_path, {}, false);
     emuenv.cfg = persisted_cfg;
+    if (emuenv.cfg.console_region != previous_console_region) {
+        const int region_no = console_region_number(emuenv.cfg.console_region);
+        if (region_no < 0) {
+            LOG_ERROR("Cannot update /REGISTRY/region_no for invalid console region {}.", emuenv.cfg.console_region);
+        } else if (const SceInt32 error = regmgr::set_region_no(emuenv.regmgr, region_no); error < 0) {
+            LOG_ERROR("Cannot update /REGISTRY/region_no to {}: 0x{:08X}.", region_no, static_cast<uint32_t>(error));
+        }
+    }
 
     if (!active_profile) {
         emuenv.cfg.current_config = previous_current;

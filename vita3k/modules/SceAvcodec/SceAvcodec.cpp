@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <module/module.h>
+#include <modules/module_parent.h>
 
 EXPORT(int, _sceAudiodecClearContext) {
     return UNIMPLEMENTED();
@@ -555,4 +556,10 @@ EXPORT(int, _sceVideoencQueryMemSizeInternal) {
 
 EXPORT(int, _sceVideoencTermLibrary) {
     return UNIMPLEMENTED();
+}
+
+EXPORT(int, SceAvcodecForDriver_C84AFFC4, Ptr<void> callback) {
+    if (!register_driver_callback(emuenv, thread_id, 0xC84AFFC4, callback))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    return SCE_KERNEL_OK;
 }

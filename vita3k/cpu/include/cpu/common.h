@@ -37,7 +37,7 @@ struct MemState;
 
 using CPUStatePtr = std::unique_ptr<CPUState>;
 
-inline constexpr std::size_t MAX_CORE_COUNT = 150;
+inline constexpr std::size_t MAX_CORE_COUNT = 512;
 
 // Why guest code stopped
 struct GuestExit {
@@ -50,6 +50,8 @@ struct GuestExit {
         stopped,
         // Guest code fetched from memory it may not run
         fault,
+        // A temporary Silent Hill diagnostic needs to wait outside the JIT
+        silent_hill_intro_wait,
     };
     Kind kind;
     uint32_t value = 0;
@@ -73,6 +75,7 @@ struct CPUContext {
     uint32_t cpsr = 0;
     uint32_t fpscr = 0;
     uint32_t tpidrurw = 0;
+    uint32_t tpidrprw = 0;
 
     // The registers as 32-bit words: r0 to r15, cpsr, s0 to s63, then fpscr. A d register is two
     // words and a q register four.

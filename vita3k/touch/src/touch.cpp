@@ -216,9 +216,6 @@ void touch_vsync_update(EmuEnvState &emuenv) {
                     }
                 }
 
-                if (!emuenv.touch.touch_mode[port]) {
-                    data->reportNum = 0;
-                }
             } else {
                 touch.is_touched[port] = false;
             }
@@ -356,17 +353,65 @@ int toggle_touchscreen(TouchState &state) {
     return 0;
 }
 
+struct TouchReadState {
+    SceUID pid = 0;
+    bool valid_process = false;
+    bool sampling_enabled = false;
+    bool privileged = false;
+};
+
+static TouchReadState get_touch_read_state(EmuEnvState &emuenv, SceUID thread_id, SceUInt32 port) {
+    const auto pid = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!pid)
+        return {};
+
+    auto *process_state = emuenv.kernel.obj_store.get<TouchProcessStateRegistry>();
+    const std::lock_guard lock(process_state->mutex);
+    const auto process = process_state->processes.find(*pid);
+    if (process == process_state->processes.end())
+        return { *pid, true, false, false };
+    return { *pid, true, process->second.sampling[port] == SCE_TOUCH_SAMPLING_STATE_START, process->second.privilege != 0 };
+}
+
+static bool touch_process_can_read(EmuEnvState &emuenv, const TouchReadState &read_state) {
+    if (!read_state.valid_process || !read_state.sampling_enabled)
+        return false;
+    if (read_state.privileged)
+        return true;
+
+    std::array<int32_t, 16> priorities{};
+    uint32_t priority_count = 0;
+    {
+        const std::lock_guard lock(emuenv.touch.process_priority_mutex);
+        if (!emuenv.touch.process_priority_enabled)
+            return true;
+        priority_count = std::min<uint32_t>(emuenv.touch.process_priority_count, priorities.size());
+        std::copy_n(emuenv.touch.process_priorities.begin(), priority_count, priorities.begin());
+    }
+
+    // The current emulator has one global touch region, so its first configured process owns it.
+    for (uint32_t i = 0; i < priority_count; ++i) {
+        if (priorities[i] == -1)
+            continue;
+        return priorities[i] == read_state.pid;
+    }
+    return false;
+}
+
 int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, SceTouchData *pData, SceUInt32 nBufs, bool is_peek) {
+    if (!pData || port >= SCE_TOUCH_PORT_MAX_NUM || nBufs == 0 || nBufs > MAX_TOUCH_BUFFER_SAVED)
+        return static_cast<int>(SCE_TOUCH_ERROR_INVALID_ARG);
     memset(pData, 0, sizeof(SceTouchData) * nBufs);
     // vitasdk says sceTouchGet/Peek should return 1 thru nBufs or < 0 on error
     if (emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed))
         return 1;
 
+    const auto read_state = get_touch_read_state(emuenv, thread_id, port);
     const int port_idx = static_cast<int>(port);
 
     int nb_returned_data = 1;
     if (is_peek) {
-        if (emuenv.touch.touch_mode[port])
+        if (read_state.sampling_enabled)
             nb_returned_data = nBufs;
         else
             nb_returned_data = 1;
@@ -406,6 +451,13 @@ int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port
         if (!is_peek) {
             corr_buffer_idx++;
             corr_buffer_idx %= MAX_TOUCH_BUFFER_SAVED;
+        }
+    }
+
+    if (!touch_process_can_read(emuenv, read_state)) {
+        for (int32_t i = 0; i < nb_returned_data; i++) {
+            pData[i].reportNum = 0;
+            std::memset(pData[i].report, 0, sizeof(pData[i].report));
         }
     }
 

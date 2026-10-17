@@ -28,6 +28,7 @@
 #include <cpu/state.h>
 #include <kernel/memory.h>
 #include <kernel/state.h>
+#include <kernel/sysmem_state.h>
 #include <mem/functions.h>
 #include <util/align.h>
 #include <util/log.h>

@@ -67,6 +67,19 @@ uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, 
     }
 }
 
+static uint64_t hash_unprotected_texture_data(const SceGxmTexture &texture, uint32_t texture_size,
+    Address protect_begin, Address protect_end, const MemState &mem) {
+    const Address address = texture.data_addr << 2;
+    if (!address)
+        return 0;
+
+    uint64_t hash = hash_texture_data(texture, protect_begin - address, mem);
+    const uint32_t tail_size = address + texture_size - protect_end;
+    if (tail_size)
+        hash ^= std::rotl(hash_data(Ptr<const void>(protect_end).get(mem), tail_size), 1);
+    return hash;
+}
+
 // Function to hash an arbitrary swizzled texture in the most optimized way possible
 // this is a recursive function which calls itself on the 4 higher block making the sizzle
 // once a block entirely in the swizzle is found, it stops and hash it
@@ -380,8 +393,14 @@ bool TextureCache::init(const bool hashless_texture_cache, const fs::path &textu
         sampler_lookup.reserve(sampler_cache_size);
     }
 
-    export_folder = texture_folder / "export" / std::string(game_id);
-    import_folder = texture_folder / "import" / std::string(game_id);
+    const fs::path app_stem = fs::path(std::string(game_id)).stem();
+    if (app_stem.empty()) {
+        LOG_ERROR("Cannot initialize texture folders for empty app path");
+        return false;
+    }
+
+    export_folder = texture_folder / "export" / app_stem;
+    import_folder = texture_folder / "import" / app_stem;
 
     refresh_available_textures();
 
@@ -755,12 +774,34 @@ static constexpr TextureGxmDataRepr strided_texture_mask = {
     0xF3FFFFFF
 };
 
-void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
+static TextureCacheKey make_texture_cache_key(const TextureGxmDataRepr &texture_repr, const MemState *address_space) {
+    return { texture_repr[0], texture_repr[1], texture_repr[2], texture_repr[3],
+        static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(address_space)) };
+}
+
+bool TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
     size_t index = 0;
     bool configure = false;
     bool upload = false;
+
+    const Address texture_address = gxm_texture.data_addr << 2;
+    const uint64_t texture_size = gxm::texture_size(gxm_texture);
+    const uint64_t texture_end = uint64_t{ texture_address } + texture_size;
+    if (texture_end > UINT32_MAX - (mem.host_page_size - 1)
+        || (texture_address && !is_valid_addr_len(mem, texture_address, static_cast<uint32_t>(texture_size)))) {
+        LOG_ERROR("Texture mip/face range is invalid: address 0x{:X}, size 0x{:X}", texture_address, texture_size);
+        return false;
+    }
+
+    const auto base_format = gxm::get_base_format(gxm::get_format(gxm_texture));
+    const uint32_t palette_size = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? 16 * sizeof(uint32_t)
+        : base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P8                         ? 256 * sizeof(uint32_t)
+                                                                                : 0;
+    const uint64_t alias_generation = writable_memory_alias_generation(mem);
+    const bool writable_alias = has_writable_memory_alias(mem, texture_address, static_cast<uint32_t>(texture_size))
+        || (palette_size && has_writable_memory_alias(mem, gxm_texture.palette_addr << 6, palette_size));
 
     // Try to find GXM texture in cache.
     int cached_gxm_texture_index = -1;
@@ -771,7 +812,8 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         for (int i = 0; i < 4; i++)
             texture_repr[i] &= mask[i];
     }
-    auto gxm_it = texture_lookup.find(texture_repr);
+    const TextureCacheKey texture_key = make_texture_cache_key(texture_repr, &mem);
+    auto gxm_it = texture_lookup.find(texture_key);
     if (gxm_it != texture_lookup.end())
         // we found the texture in the cache
         cached_gxm_texture_index = gxm_it->second->index;
@@ -788,24 +830,25 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         if (info->texture_size > 0) {
             // Cache is full.
             LOG_WARN_ONCE("Texture cache is full. Starting to replace textures");
-            texture_lookup.erase(std::bit_cast<TextureGxmDataRepr>(info->texture));
+            texture_lookup.erase(make_texture_cache_key(std::bit_cast<TextureGxmDataRepr>(info->texture), info->address_space));
         }
-        texture_lookup[texture_repr] = info;
+        texture_lookup[texture_key] = info;
 
         configure = true;
         upload = true;
-        // only hash the first mips, assume no game would modify other mips (and faces) without modifying the first one
-        info->texture_size = gxm::texture_size_first_mip(gxm_texture);
+        info->texture_size = static_cast<uint32_t>(texture_size);
+        info->writable_alias_generation = alias_generation;
         // use the texture_repr representation, it contains everything we need and we can use it to erase the key
         // from texture_lookup later
         info->texture = std::bit_cast<SceGxmTexture>(texture_repr);
+        info->address_space = &mem;
 
         // To prevent protecting too commonly accessed data that belongs to the page where the texture also resides
         // (for example, uniform buffer value and texture data got mixed, so page faults are triggered too many, it's not always good).
         // This works under the assumption that once this big enough texture decided to modify. It will have to modify either all of its data,
         // or replace with an entire new texture.
         bool should_use_hash = true;
-        if (use_protect && info->texture_size >= mem.host_page_size * 4) {
+        if (use_protect && !writable_alias && info->texture_size >= mem.host_page_size * 4) {
             range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
             range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
 
@@ -816,11 +859,12 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 
         info->use_hash = should_use_hash;
         if (info->use_hash) {
+            info->data_hash = hash_texture_data(gxm_texture, info->texture_size, mem);
             if (import_textures || export_textures)
                 info->hash = hash_texture_nostride(gxm_texture, mem);
             else
                 // the xor 1 is to make sure it won't be the same as hash_texture_nostride
-                info->hash = hash_texture_data(gxm_texture, info->texture_size, mem) ^ 1;
+                info->hash = info->data_hash ^ 1;
             info->hashed_generation = hash_generation;
         }
     } else {
@@ -828,25 +872,47 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         index = cached_gxm_texture_index;
         info = gxm_it->second;
         configure = false;
-        if (info->use_hash && info->hashed_generation == hash_generation) {
+        const bool alias_changed = info->writable_alias_generation != alias_generation;
+        info->writable_alias_generation = alias_generation;
+        if (writable_alias && !info->use_hash) {
+            // A different view can be modified without faulting this process's protected pages.
+            info->use_hash = true;
+            info->data_hash = hash_texture_data(gxm_texture, info->texture_size, mem);
+            info->hash = (import_textures || export_textures) ? hash_texture_nostride(gxm_texture, mem) : info->data_hash ^ 1;
+            info->hashed_generation = hash_generation;
+            upload = true;
+        } else if (info->use_hash && !writable_alias && !alias_changed && info->hashed_generation == hash_generation) {
             // already hashed and uploaded since guest memory last changed
             upload = false;
         } else if (info->use_hash) {
             info->hashed_generation = hash_generation;
-            const uint64_t previous_hash = info->hash;
+            const uint64_t previous_hash = info->data_hash;
+            info->data_hash = hash_texture_data(gxm_texture, info->texture_size, mem);
             if (import_textures || export_textures)
                 info->hash = hash_texture_nostride(gxm_texture, mem);
             else
-                info->hash = hash_texture_data(gxm_texture, info->texture_size, mem) ^ 1;
+                info->hash = info->data_hash ^ 1;
 
-            upload = previous_hash != info->hash;
+            upload = previous_hash != info->data_hash;
         } else {
             range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
             range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
-            upload = info->dirty;
+            upload = info->dirty || alias_changed;
         }
     }
+    if (!info->use_hash) {
+        // Partial boundary pages are intentionally not protected; later mips may live there.
+        const uint64_t previous_hash = info->data_hash;
+        info->data_hash = hash_unprotected_texture_data(gxm_texture, info->texture_size, range_protect_begin, range_protect_end, mem);
+        upload |= previous_hash != info->data_hash;
+    }
     current_info = info;
+
+    if (info->address_space != &mem) {
+        configure = true;
+        upload = true;
+        info->address_space = &mem;
+    }
 
     if (gxm_texture.data_addr == 0) {
         upload = false;
@@ -903,8 +969,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
                     info->dirty = true;
                 }
 
-                return true;
-            });
+                return true; }, true);
         }
 
         upload_done();
@@ -921,9 +986,10 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
     // retrieve the appropriate sampler if needed
     if (use_sampler_cache)
         cache_and_bind_sampler(gxm_texture, false, info->is_imported ? info->mip_count > 1 : has_uploaded_mipmaps(gxm_texture));
+    return true;
 }
 
-int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth, bool has_mipmaps) {
+int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool no_linear, bool has_mipmaps) {
     uint32_t compact_repr = 0;
     if (gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         compact_repr = 0b01
@@ -943,9 +1009,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
             | (gxm_texture.mag_filter << 8);
     }
 
-    // the depth part only matters if we can't apply linear filtering to it
-    is_depth &= !support_depth_linear_filtering;
-    compact_repr |= (static_cast<uint32_t>(is_depth) << 23);
+    compact_repr |= (static_cast<uint32_t>(no_linear) << 23);
     // anisotropic filtering is only applied to mipmapped textures
     compact_repr |= (static_cast<uint32_t>(has_mipmaps) << 24);
 
@@ -967,7 +1031,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
     sampler_lookup[compact_repr] = info;
 
     info->value = compact_repr;
-    configure_sampler(info->index, gxm_texture, is_depth, has_mipmaps);
+    configure_sampler(info->index, gxm_texture, no_linear, has_mipmaps);
     last_bound_sampler_index = info->index;
     return last_bound_sampler_index;
 }

@@ -20,6 +20,10 @@
 #include <io/types.h>
 #include <module/module.h>
 
+DECL_EXPORT(int, sceIoClose, SceUID fd);
+DECL_EXPORT(int, sceIoRead, SceUID fd, Ptr<uint8_t> data, SceSize size);
+DECL_EXPORT(int, sceIoWrite, SceUID fd, Ptr<const uint8_t> data, SceSize size);
+
 typedef struct _sceIoLseekOpt {
     SceOff offset;
     SceIoSeekMode whence;
@@ -62,3 +66,21 @@ DECL_EXPORT(int, _sceIoRemove, Ptr<const char> path, Ptr<const _sceIoPathOpt> op
 DECL_EXPORT(int, _sceIoRename, Ptr<const char> old_name, Ptr<const char> new_name, Ptr<const _sceIoRenameOpt> opt);
 DECL_EXPORT(int, _sceIoRmdir, Ptr<const char> path, Ptr<const _sceIoPathOpt> opt);
 DECL_EXPORT(int, _sceIoSync, Ptr<const char> device, const SceUInt32 flag, Ptr<const _sceIoPathOpt> opt);
+// The devctl and dread behind both the user exports and their syscalls
+// The host pointer of a guest buffer of size bytes, or nullptr when it isn't all mapped
+template <typename T>
+T *mapped_buffer(const MemState &mem, Ptr<T> buf, SceSize size) {
+    return is_valid_addr_len(mem, buf.address(), size) ? buf.get(mem) : nullptr;
+}
+
+// The chstat calls behind both the user exports and their syscalls, which read the stat first
+int chstat(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, Ptr<const char> path, Ptr<const SceIoStat> stat, int bits);
+int chstat_by_fd(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, SceUID fd, Ptr<const SceIoStat> stat, int bits);
+int devctl(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen);
+int ioctl(IOState &io, MemState &mem, const char *export_name, SceUID fd, int cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen);
+DECL_EXPORT(SceOff, _sceIoLseek, const SceUID fd, Ptr<const _sceIoLseekOpt> opt);
+DECL_EXPORT(int, sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat);
+DECL_EXPORT(SceOff, sceIoLseek, SceUID fd, SceOff offset, SceIoSeekMode whence);
+DECL_EXPORT(int, sceIoMkdir, Ptr<const char> dir, SceMode mode);
+DECL_EXPORT(int, sceIoRemove, Ptr<const char> path);
+DECL_EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname);

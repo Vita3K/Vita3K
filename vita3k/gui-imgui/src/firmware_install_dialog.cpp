@@ -100,7 +100,7 @@ void draw_firmware_install_dialog(GuiState &gui, EmuEnvState &emuenv) {
         if (ImGui::BeginPopupModal("firmware_installation", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration)) {
             ImGui::SetWindowFontScale(RES_SCALE.x);
             const auto POS_BUTTON = (WINDOW_SIZE.x / 2.f) - (BUTTON_SIZE.x / 2.f) + (10.f * SCALE.x);
-            TextColoredCentered(GUI_COLOR_TEXT_TITLE, lang["successed_install_firmware"].c_str());
+            TextColoredCentered(GUI_COLOR_TEXT_TITLE, lang[fw_version.empty() ? "failed_install_firmware" : "successed_install_firmware"].c_str());
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
@@ -110,7 +110,7 @@ void draw_firmware_install_dialog(GuiState &gui, EmuEnvState &emuenv) {
             ImGui::Separator();
             ImGui::Spacing();
             const auto fw_font_package{ emuenv.vita_fs_path / "sa0" };
-            if (!fs::exists(fw_font_package) || fs::is_empty(fw_font_package)) {
+            if (!fw_version.empty() && (!fs::exists(fw_font_package) || fs::is_empty(fw_font_package))) {
                 ImGui::TextColored(GUI_COLOR_TEXT, "%s", lang["no_font_exist"].c_str());
                 if (ImGui::Button(gui.lang.welcome["download_firmware_font_package"].c_str()))
                     open_path("https://bit.ly/2P2rb0r");
@@ -119,19 +119,20 @@ void draw_firmware_install_dialog(GuiState &gui, EmuEnvState &emuenv) {
                 ImGui::Separator();
                 ImGui::Spacing();
             }
-            ImGui::Checkbox(lang["delete_firmware"].c_str(), &delete_pup_file);
+            if (!fw_version.empty())
+                ImGui::Checkbox(lang["delete_firmware"].c_str(), &delete_pup_file);
             ImGui::Spacing();
             ImGui::SetCursorPos(ImVec2(POS_BUTTON, ImGui::GetWindowSize().y - BUTTON_SIZE.y - (20.f * SCALE.y)));
             if (ImGui::Button(::lang::get(::lang::str::ok).c_str(), BUTTON_SIZE)) {
-                if (delete_pup_file) {
+                if (!fw_version.empty() && delete_pup_file) {
                     fs::remove(pup_path);
-                    delete_pup_file = false;
                 }
-                refresh_modules_list(emuenv);
-                if (emuenv.cfg.initial_setup)
-                    init_theme(gui, emuenv, emuenv.app.user_list.users[emuenv.cfg.user_id].theme_id);
-                else {
-                    if (bgm_player::init_bgm(emuenv.vita_fs_path, true))
+                delete_pup_file = false;
+                if (!fw_version.empty()) {
+                    refresh_modules_list(emuenv);
+                    if (emuenv.cfg.initial_setup)
+                        init_theme(gui, emuenv, emuenv.app.user_list.users[emuenv.cfg.user_id].theme_id);
+                    else if (bgm_player::init_bgm(emuenv.vita_fs_path, true))
                         bgm_player::switch_bgm_state(false);
                 }
                 fw_version.clear();

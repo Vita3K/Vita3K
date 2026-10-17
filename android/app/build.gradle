@@ -62,8 +62,10 @@ android {
 			}
 			minifyEnabled = false
 			shrinkResources = false
-			applicationIdSuffix = '.debug'
-			signingConfig = signingConfigs.debug
+			if (!hasCiSigning) {
+				applicationIdSuffix = '.debug'
+			}
+			signingConfig = hasCiSigning ? signingConfigs.ci : signingConfigs.debug
 		}
 
 		release {

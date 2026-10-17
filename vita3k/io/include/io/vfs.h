@@ -20,6 +20,9 @@
 #include <util/fs.h>
 #include <util/types.h>
 
+#include <array>
+#include <optional>
+
 enum class VitaIoDevice : int;
 
 namespace vfs {
@@ -27,6 +30,13 @@ namespace vfs {
 using FileBuffer = std::vector<SceUInt8>;
 
 bool read_file(VitaIoDevice device, FileBuffer &buf, const fs::path &vita_fs_path, const fs::path &vfs_file_path);
-bool read_app_file(FileBuffer &buf, const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_file_path);
+fs::path get_app_base_path(const fs::path &vita_fs_path, const std::string &app_path);
+// Host paths cannot provide decrypted PFS contents; use read_app_file for those resources.
+fs::path resolve_app_path(const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_file_path,
+    const std::string &title_id = {}, bool use_appmeta = true);
+bool read_app_file(FileBuffer &buf, const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_file_path,
+    const std::string &title_id = {}, bool use_shell_cache = false, const fs::path &license_file = {},
+    const std::string &content_id = {}, const std::optional<std::array<uint8_t, 16>> &license_key = std::nullopt);
+bool app_dir_has_entries(const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_dir_path, const std::string &title_id = {});
 SceSize get_directory_used_size(const VitaIoDevice device, const std::string &vfs_path, const fs::path &vita_fs_path);
 } // namespace vfs

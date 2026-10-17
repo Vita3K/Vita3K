@@ -103,7 +103,8 @@ void sync_depth_bias(VKContext &context) {
     if (!context.is_recording)
         return;
 
-    context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope));
+    // The slope factor applies per raster pixel
+    context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope) * context.state.res_multiplier);
 }
 
 // clears must stay inside the render area, which the framebuffer can make smaller than the render target
@@ -217,10 +218,13 @@ void sync_visibility_buffer(VKContext &context, Ptr<uint32_t> buffer, uint32_t s
 
     auto ite = context.visibility_buffers.find(buffer.address());
     if (ite == context.visibility_buffers.end()) {
-        context.visibility_buffers[buffer.address()] = { buffer.address(), nullptr, 0, static_cast<uint32_t>(stride / sizeof(uint32_t)) };
-        ite = context.visibility_buffers.find(buffer.address());
-
-        std::tie(ite->second.gpu_buffer, ite->second.buffer_offset) = context.state.get_matching_mapping(buffer.cast<void>());
+        const auto [gpu_buffer, buffer_offset] = context.state.get_matching_mapping(context.mem, buffer.cast<void>());
+        if (!gpu_buffer) {
+            LOG_ERROR("Cannot use visibility buffer {}: no Vulkan mapping for this process", log_hex(buffer.address()));
+            context.current_visibility_buffer = nullptr;
+            return;
+        }
+        ite = context.visibility_buffers.emplace(buffer.address(), VisibilityBuffer{ buffer.address(), gpu_buffer, buffer_offset, static_cast<uint32_t>(stride / sizeof(uint32_t)) }).first;
     }
 
     context.current_visibility_buffer = &ite->second;

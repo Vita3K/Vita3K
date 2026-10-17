@@ -26,236 +26,598 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <cassert>
+#include <climits>
 #include <cstring>
 
-static void copy_yuv(const AVFrame *frame, uint8_t *dest, int width, int height, int pitch, bool planar) {
-    av_image_copy_plane(dest, pitch, frame->data[0], frame->linesize[0], width, height);
-    dest += pitch * height;
+std::optional<uint32_t> avc_library_memory_size(uint32_t width, uint32_t height, uint32_t references, uint32_t streams) {
+    if (width < 64 || width > 1920 || height < 64 || height > 1088 || references > 16 || streams > 4)
+        return std::nullopt;
 
-    const int chroma_pitch = pitch / 2;
-    if (planar) {
-        for (int plane = 1; plane <= 2; ++plane) {
-            av_image_copy_plane(dest, chroma_pitch, frame->data[plane], frame->linesize[plane], width / 2, height / 2);
-            dest += chroma_pitch * (height / 2);
+    references = std::max(references, 1u);
+    streams = std::max(streams, 1u);
+    const uint64_t frame_size_twice = static_cast<uint64_t>(width) * height * 3;
+    const uint64_t frame_size = frame_size_twice / 2;
+    const uint64_t reference_size = frame_size_twice * references / 2;
+    if (reference_size > 0xc00000)
+        return std::nullopt;
+
+    uint32_t per_stream;
+    if (frame_size <= 0x4a400 && reference_size <= 0x1bd800)
+        per_stream = 0x240000;
+    else if (frame_size <= 0x151800 && reference_size <= 0x697800)
+        per_stream = 0x580000;
+    else
+        per_stream = 0x980000;
+    return per_stream * streams;
+}
+
+std::optional<std::vector<uint8_t>> h264_nal_to_annexb(std::span<const uint8_t> payload,
+    std::span<const uint8_t> extra0, std::span<const uint8_t> extra1, uint32_t length_size) {
+    if (length_size < 1 || length_size > 4)
+        return std::nullopt;
+
+    std::vector<uint8_t> result;
+    const auto append_nal = [&result](std::span<const uint8_t> nal) {
+        if (!nal.empty()) {
+            result.insert(result.end(), { 0, 0, 0, 1 });
+            result.insert(result.end(), nal.begin(), nal.end());
         }
-    } else {
-        for (int row = 0; row < height / 2; ++row) {
-            const auto *u = frame->data[1] + row * frame->linesize[1];
-            const auto *v = frame->data[2] + row * frame->linesize[2];
-            for (int x = 0; x < width / 2; ++x) {
-                dest[2 * x] = u[x];
-                dest[2 * x + 1] = v[x];
-            }
-            dest += 2 * chroma_pitch;
+    };
+    const auto is_zero_padding = [](std::span<const uint8_t> bytes) {
+        return std::all_of(bytes.begin(), bytes.end(), [](uint8_t byte) { return byte == 0; });
+    };
+    append_nal(extra0);
+    append_nal(extra1);
+    size_t offset = 0;
+    while (!payload.empty()) {
+        if (payload.size() < length_size) {
+            if (is_zero_padding(payload))
+                break;
+            LOG_ERROR("Truncated AVC NAL length field at byte {} with {} trailing bytes", offset, payload.size());
+            return std::nullopt;
+        }
+        uint32_t nal_size = 0;
+        for (uint32_t i = 0; i < length_size; ++i)
+            nal_size = (nal_size << 8) | payload[i];
+        payload = payload.subspan(length_size);
+        offset += length_size;
+        if (nal_size == 0) {
+            if (is_zero_padding(payload))
+                break;
+            LOG_ERROR("Zero-length AVC NAL at byte {}", offset - length_size);
+            return std::nullopt;
+        }
+        if (nal_size > payload.size()) {
+            LOG_ERROR("AVC NAL at byte {} declares {} bytes, only {} remain", offset - length_size, nal_size, payload.size());
+            return std::nullopt;
+        }
+        append_nal(payload.first(nal_size));
+        payload = payload.subspan(nal_size);
+        offset += nal_size;
+    }
+    return result;
+}
+
+static AVPixelFormat csc_pixel_format(H264OutputFormat format) {
+    switch (format) {
+    case H264OutputFormat::yuv420p: return AV_PIX_FMT_YUV420P;
+    case H264OutputFormat::nv12: return AV_PIX_FMT_NV12;
+    case H264OutputFormat::rgba: return AV_PIX_FMT_RGBA;
+    case H264OutputFormat::bgra: return AV_PIX_FMT_BGRA;
+    }
+    return AV_PIX_FMT_NONE;
+}
+
+static bool csc_surface_planes(const VideoCscSurface &surface, uint8_t *planes[4], int strides[4]) {
+    if (!surface.width || !surface.height || surface.width > surface.pitch || surface.width > 1920 || surface.height > 1088 || surface.pitch > 2048 || ((surface.width | surface.height | surface.pitch) & 1))
+        return false;
+    const bool rgb = surface.format == H264OutputFormat::rgba || surface.format == H264OutputFormat::bgra;
+    const size_t luma_size = static_cast<size_t>(surface.pitch) * surface.height;
+    const size_t required = rgb ? luma_size * 4 : luma_size * 3 / 2;
+    if (surface.data.size() < required || csc_pixel_format(surface.format) == AV_PIX_FMT_NONE)
+        return false;
+    planes[0] = surface.data.data();
+    strides[0] = static_cast<int>(surface.pitch * (rgb ? 4 : 1));
+    if (!rgb) {
+        planes[1] = planes[0] + luma_size;
+        strides[1] = static_cast<int>(surface.format == H264OutputFormat::nv12 ? surface.pitch : surface.pitch / 2);
+        if (surface.format == H264OutputFormat::yuv420p) {
+            planes[2] = planes[1] + luma_size / 4;
+            strides[2] = strides[1];
         }
     }
+    return true;
+}
+
+bool video_convert_surface(const VideoCscSurface &source, const VideoCscSurface &destination,
+    uint32_t coefficient, uint8_t alpha) {
+    uint8_t *source_planes[4]{}, *destination_planes[4]{};
+    int source_strides[4]{}, destination_strides[4]{};
+    if (coefficient > 2 || !csc_surface_planes(source, source_planes, source_strides) || !csc_surface_planes(destination, destination_planes, destination_strides)) {
+        LOG_ERROR("Invalid video colour conversion surfaces or coefficient");
+        return false;
+    }
+    const AVPixelFormat source_format = csc_pixel_format(source.format);
+    const AVPixelFormat destination_format = csc_pixel_format(destination.format);
+    uint8_t *input[4]{}, *output[4]{};
+    int input_strides[4]{}, output_strides[4]{};
+    if (av_image_alloc(input, input_strides, source.width, source.height, source_format, 32) < 0) {
+        LOG_ERROR("Unable to allocate video conversion input");
+        return false;
+    }
+    if (av_image_alloc(output, output_strides, destination.width, destination.height, destination_format, 32) < 0) {
+        LOG_ERROR("Unable to allocate video conversion output");
+        av_freep(&input[0]);
+        return false;
+    }
+    const uint8_t *input_planes[] = { source_planes[0], source_planes[1], source_planes[2], nullptr };
+    av_image_copy(input, input_strides, input_planes, source_strides, source_format, source.width, source.height);
+    SwsContext *sws = sws_getContext(source.width, source.height, source_format,
+        destination.width, destination.height, destination_format, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    bool success = sws != nullptr;
+    if (success && coefficient) {
+        const int *coefficients = sws_getCoefficients(coefficient == 2 ? SWS_CS_ITU709 : SWS_CS_ITU601);
+        success = sws_setColorspaceDetails(sws, coefficients, 0, coefficients, 0, 0, 1 << 16, 1 << 16) >= 0;
+    }
+    if (success)
+        success = sws_scale(sws, input, input_strides, 0, source.height, output, output_strides) == static_cast<int>(destination.height);
+    if (success) {
+        const uint8_t *output_planes[] = { output[0], output[1], output[2], nullptr };
+        av_image_copy(destination_planes, destination_strides, output_planes, output_strides,
+            destination_format, destination.width, destination.height);
+        if (destination.format == H264OutputFormat::rgba || destination.format == H264OutputFormat::bgra)
+            for (uint32_t y = 0; y < destination.height; ++y)
+                for (uint32_t x = 0; x < destination.width; ++x)
+                    destination_planes[0][static_cast<size_t>(y) * destination_strides[0] + x * 4 + 3] = alpha;
+    } else {
+        LOG_ERROR("Unable to convert video colour surfaces");
+    }
+    sws_freeContext(sws);
+    av_freep(&input[0]);
+    av_freep(&output[0]);
+    return success;
+}
+
+bool h264_render_frame(const H264DecodedFrame &frame, std::span<uint8_t> destination,
+    uint32_t pitch, uint32_t surface_height, uint32_t width, uint32_t height,
+    H264OutputFormat format, uint8_t alpha) {
+    if (!frame.width || !frame.height || !width || !height || width > pitch || height > surface_height || frame.width > 1920 || frame.height > 1088 || pitch > 2048 || surface_height > 1088)
+        return false;
+    const size_t source_y = static_cast<size_t>(frame.width) * frame.height;
+    const size_t source_uv = static_cast<size_t>((frame.width + 1) / 2) * ((frame.height + 1) / 2);
+    if (frame.yuv420.size() != source_y + 2 * source_uv)
+        return false;
+
+    const bool rgb = format == H264OutputFormat::rgba || format == H264OutputFormat::bgra;
+    const size_t luma_size = static_cast<size_t>(pitch) * surface_height;
+    const size_t destination_size = rgb ? 4 * luma_size : luma_size * 3 / 2;
+    if ((!rgb && ((pitch | surface_height) & 1)) || destination.size() < destination_size)
+        return false;
+    if (rgb) {
+        std::fill_n(destination.begin(), destination_size, 0);
+        for (size_t offset = 3; offset < destination_size; offset += 4)
+            destination[offset] = alpha;
+    } else {
+        std::fill_n(destination.begin(), luma_size, 16);
+        std::fill(destination.begin() + luma_size, destination.begin() + destination_size, 128);
+    }
+    AVPixelFormat pixel_format;
+    switch (format) {
+    case H264OutputFormat::yuv420p: pixel_format = AV_PIX_FMT_YUV420P; break;
+    case H264OutputFormat::nv12: pixel_format = AV_PIX_FMT_NV12; break;
+    case H264OutputFormat::rgba: pixel_format = AV_PIX_FMT_RGBA; break;
+    case H264OutputFormat::bgra: pixel_format = AV_PIX_FMT_BGRA; break;
+    default: return false;
+    }
+    uint8_t *source[4]{};
+    int source_pitches[4]{};
+    uint8_t *planes[4]{};
+    int pitches[4]{};
+    if (av_image_alloc(source, source_pitches, frame.width, frame.height, AV_PIX_FMT_YUV420P, 32) < 0) {
+        LOG_ERROR("Unable to allocate AVC source conversion buffer");
+        return false;
+    }
+    if (av_image_alloc(planes, pitches, width, height, pixel_format, 32) < 0) {
+        LOG_ERROR("Unable to allocate AVC output conversion buffer");
+        av_freep(&source[0]);
+        return false;
+    }
+    const uint8_t *input[] = { frame.yuv420.data(), frame.yuv420.data() + source_y,
+        frame.yuv420.data() + source_y + source_uv, nullptr };
+    const int input_pitches[] = { static_cast<int>(frame.width), static_cast<int>((frame.width + 1) / 2),
+        static_cast<int>((frame.width + 1) / 2), 0 };
+    av_image_copy(source, source_pitches, input, input_pitches, AV_PIX_FMT_YUV420P, frame.width, frame.height);
+    SwsContext *sws = sws_getContext(frame.width, frame.height, AV_PIX_FMT_YUV420P,
+        width, height, pixel_format, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) {
+        LOG_ERROR("Unable to create AVC output conversion");
+        av_freep(&source[0]);
+        av_freep(&planes[0]);
+        return false;
+    }
+    const int rows = sws_scale(sws, source, source_pitches, 0, frame.height, planes, pitches);
+    sws_freeContext(sws);
+    av_freep(&source[0]);
+    if (rows != static_cast<int>(height)) {
+        LOG_ERROR("Unable to convert AVC output: {} of {} rows", rows, height);
+        av_freep(&planes[0]);
+        return false;
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        uint8_t *row = destination.data() + static_cast<size_t>(y) * pitch * (rgb ? 4 : 1);
+        std::memcpy(row, planes[0] + static_cast<size_t>(y) * pitches[0], width * (rgb ? 4 : 1));
+        if (rgb && alpha != 255)
+            for (uint32_t x = 0; x < width; ++x)
+                row[x * 4 + 3] = alpha;
+    }
+    if (!rgb) {
+        const uint32_t chroma_width = (width + 1) / 2;
+        const uint32_t chroma_height = (height + 1) / 2;
+        const size_t chroma_pitch = format == H264OutputFormat::yuv420p ? pitch / 2 : pitch;
+        const size_t row_size = format == H264OutputFormat::yuv420p ? chroma_width : chroma_width * 2;
+        for (uint32_t y = 0; y < chroma_height; ++y) {
+            std::memcpy(destination.data() + luma_size + y * chroma_pitch, planes[1] + y * pitches[1], row_size);
+            if (format == H264OutputFormat::yuv420p)
+                std::memcpy(destination.data() + luma_size + luma_size / 4 + y * chroma_pitch, planes[2] + y * pitches[2], row_size);
+        }
+    }
+    av_freep(&planes[0]);
+    return true;
+}
+
+bool h264_frame_to_yuv420(const AVFrame &frame, H264DecodedFrame &output) {
+    if (frame.width <= 0 || frame.height <= 0 || frame.width > 1920 || frame.height > 1088) {
+        LOG_ERROR("Unsupported AVC frame dimensions {}x{}", frame.width, frame.height);
+        return false;
+    }
+
+    AVPixelFormat source_format = static_cast<AVPixelFormat>(frame.format);
+    bool full_range = frame.color_range == AVCOL_RANGE_JPEG;
+    switch (source_format) {
+    case AV_PIX_FMT_YUVJ420P:
+        source_format = AV_PIX_FMT_YUV420P;
+        full_range = true;
+        break;
+    case AV_PIX_FMT_YUVJ422P:
+        source_format = AV_PIX_FMT_YUV422P;
+        full_range = true;
+        break;
+    case AV_PIX_FMT_YUVJ444P:
+        source_format = AV_PIX_FMT_YUV444P;
+        full_range = true;
+        break;
+    case AV_PIX_FMT_YUVJ440P:
+        source_format = AV_PIX_FMT_YUV440P;
+        full_range = true;
+        break;
+    case AV_PIX_FMT_YUVJ411P:
+        source_format = AV_PIX_FMT_YUV411P;
+        full_range = true;
+        break;
+    default: break;
+    }
+
+    output.width = static_cast<uint32_t>(frame.width);
+    output.height = static_cast<uint32_t>(frame.height);
+    output.pts = frame.pts == AV_NOPTS_VALUE ? ~0ull : static_cast<uint64_t>(frame.pts);
+    output.interlaced = (frame.flags & AV_FRAME_FLAG_INTERLACED) != 0;
+    const uint32_t chroma_width = (output.width + 1) / 2;
+    const uint32_t chroma_height = (output.height + 1) / 2;
+    const size_t luma_size = static_cast<size_t>(output.width) * output.height;
+    const size_t chroma_size = static_cast<size_t>(chroma_width) * chroma_height;
+    output.yuv420.resize(luma_size + 2 * chroma_size);
+    uint8_t *planes[4]{};
+    int pitches[4]{};
+    if (av_image_alloc(planes, pitches, frame.width, frame.height, AV_PIX_FMT_YUV420P, 32) < 0) {
+        LOG_ERROR("Unable to allocate AVC frame conversion buffer");
+        return false;
+    }
+    SwsContext *sws = sws_getContext(frame.width, frame.height, source_format,
+        frame.width, frame.height, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!sws) {
+        LOG_ERROR("Unable to convert AVC frame format {} to YUV420", frame.format);
+        av_freep(&planes[0]);
+        return false;
+    }
+    if (full_range) {
+        const int *coefficients = sws_getCoefficients(SWS_CS_DEFAULT);
+        if (sws_setColorspaceDetails(sws, coefficients, 1, coefficients, 1, 0, 1 << 16, 1 << 16) < 0) {
+            LOG_ERROR("Unable to configure the AVC full-range conversion");
+            sws_freeContext(sws);
+            av_freep(&planes[0]);
+            return false;
+        }
+    }
+    const int rows = sws_scale(sws, frame.data, frame.linesize, 0, frame.height, planes, pitches);
+    sws_freeContext(sws);
+    if (rows != static_cast<int>(output.height)) {
+        LOG_ERROR("Unable to convert the complete AVC frame: {} of {} rows", rows, output.height);
+        av_freep(&planes[0]);
+        return false;
+    }
+    for (uint32_t y = 0; y < output.height; ++y)
+        std::memcpy(output.yuv420.data() + static_cast<size_t>(y) * output.width, planes[0] + static_cast<size_t>(y) * pitches[0], output.width);
+    for (uint32_t y = 0; y < chroma_height; ++y) {
+        std::memcpy(output.yuv420.data() + luma_size + static_cast<size_t>(y) * chroma_width, planes[1] + static_cast<size_t>(y) * pitches[1], chroma_width);
+        std::memcpy(output.yuv420.data() + luma_size + chroma_size + static_cast<size_t>(y) * chroma_width, planes[2] + static_cast<size_t>(y) * pitches[2], chroma_width);
+    }
+    av_freep(&planes[0]);
+    if (full_range) {
+        // swscale can bypass range conversion when the source and destination formats match.
+        for (size_t i = 0; i < output.yuv420.size(); ++i) {
+            const uint32_t scale = i < luma_size ? 219 : 224;
+            output.yuv420[i] = static_cast<uint8_t>(16 + (output.yuv420[i] * scale + 127) / 255);
+        }
+    }
+    return true;
+}
+
+H264AsyncResult H264DecoderState::collect_frames(size_t &produced) {
+    constexpr size_t max_queued_frames = 16;
+    while (decoded_frames.size() < max_queued_frames) {
+        AVFrame *frame = av_frame_alloc();
+        if (!frame) {
+            LOG_ERROR("Unable to allocate an AVC output frame");
+            return H264AsyncResult::decode_error;
+        }
+        const int error = avcodec_receive_frame(context, frame);
+        if (error == AVERROR(EAGAIN) || error == AVERROR_EOF) {
+            av_frame_free(&frame);
+            return H264AsyncResult::success;
+        }
+        if (error < 0) {
+            LOG_ERROR("Unable to receive an AVC frame: {}", codec_error_name(error));
+            av_frame_free(&frame);
+            return H264AsyncResult::decode_error;
+        }
+        H264DecodedFrame output;
+        const bool converted = h264_frame_to_yuv420(*frame, output);
+        av_frame_free(&frame);
+        if (!converted)
+            return H264AsyncResult::decode_error;
+        decoded_frames.push_back(std::move(output));
+        ++produced;
+    }
+    return H264AsyncResult::success;
+}
+
+H264AsyncResult H264DecoderState::send_nal(std::span<const uint8_t> payload, std::span<const uint8_t> extra0,
+    std::span<const uint8_t> extra1, uint32_t length_size, uint64_t pts, uint64_t dts, size_t &produced) {
+    produced = 0;
+    auto packet_data = h264_nal_to_annexb(payload, extra0, extra1, length_size);
+    if (!packet_data || packet_data->size() > INT_MAX) {
+        LOG_ERROR("Invalid length-prefixed AVC NAL input");
+        return H264AsyncResult::invalid_input;
+    }
+    if (packet_data->empty())
+        return H264AsyncResult::success;
+
+    std::lock_guard<std::mutex> lock(codec_mutex);
+    if (decoded_frames.size() >= 16)
+        return H264AsyncResult::full;
+    if (nal_drained) {
+        avcodec_flush_buffers(context);
+        nal_drained = false;
+    }
+    AVPacket *packet = av_packet_alloc();
+    if (!packet) {
+        LOG_ERROR("Unable to allocate an AVC input packet");
+        return H264AsyncResult::decode_error;
+    }
+    int error = av_new_packet(packet, static_cast<int>(packet_data->size()));
+    if (error >= 0) {
+        std::memcpy(packet->data, packet_data->data(), packet_data->size());
+        packet->pts = pts == ~0ull ? AV_NOPTS_VALUE : static_cast<int64_t>(pts);
+        packet->dts = dts == ~0ull ? AV_NOPTS_VALUE : static_cast<int64_t>(dts);
+        error = avcodec_send_packet(context, packet);
+    }
+    av_packet_free(&packet);
+    if (error < 0) {
+        LOG_ERROR("Unable to submit an AVC NAL packet: {}", codec_error_name(error));
+        return H264AsyncResult::decode_error;
+    }
+    is_stopped = false;
+    return collect_frames(produced);
+}
+
+H264AsyncResult H264DecoderState::drain_nal(size_t &produced) {
+    produced = 0;
+    std::lock_guard<std::mutex> lock(codec_mutex);
+    if (decoded_frames.size() >= 16)
+        return H264AsyncResult::full;
+    const int error = avcodec_send_packet(context, nullptr);
+    if (error < 0 && error != AVERROR_EOF) {
+        LOG_ERROR("Unable to drain the AVC decoder: {}", codec_error_name(error));
+        return H264AsyncResult::decode_error;
+    }
+    is_stopped = true;
+    nal_drained = true;
+    return collect_frames(produced);
+}
+
+bool H264DecoderState::take_frame(H264DecodedFrame &frame) {
+    std::lock_guard<std::mutex> lock(codec_mutex);
+    if (decoded_frames.empty())
+        return false;
+    frame = std::move(decoded_frames.front());
+    decoded_frames.pop_front();
+    return true;
+}
+
+void H264DecoderState::clear_frames() {
+    std::lock_guard<std::mutex> lock(codec_mutex);
+    decoded_frames.clear();
+    nal_drained = false;
 }
 
 void copy_yuv_data_from_frame(AVFrame *frame, uint8_t *dest, const uint32_t width, const uint32_t height, bool is_p3) {
-    copy_yuv(frame, dest, width, height, width, is_p3);
+    const uint32_t copy_width = std::min(width, static_cast<uint32_t>(frame->width));
+    const uint32_t copy_height = std::min(height, static_cast<uint32_t>(frame->height));
+    const size_t luma_size = static_cast<size_t>(width) * height;
+    const size_t chroma_plane_size = luma_size / 4;
+
+    std::fill_n(dest, luma_size, 16);
+    for (size_t i = 0; i < copy_height; i++) {
+        memcpy(dest + width * i, &frame->data[0][frame->linesize[0] * i], copy_width);
+    }
+    dest += luma_size;
+
+    if (is_p3) {
+        std::fill_n(dest, chroma_plane_size, 128);
+        for (size_t i = 0; i < copy_height / 2; i++) {
+            memcpy(dest + width / 2 * i, &frame->data[1][frame->linesize[1] * i], copy_width / 2);
+        }
+        dest += chroma_plane_size;
+        std::fill_n(dest, chroma_plane_size, 128);
+        for (size_t i = 0; i < copy_height / 2; i++) {
+            memcpy(dest + width / 2 * i, &frame->data[2][frame->linesize[2] * i], copy_width / 2);
+        }
+    } else {
+        // p2 format, U and V are interleaved
+        std::fill_n(dest, chroma_plane_size * 2, 128);
+        for (size_t i = 0; i < copy_height / 2; i++) {
+            const uint8_t *src_u = &frame->data[1][frame->linesize[1] * i];
+            const uint8_t *src_v = &frame->data[2][frame->linesize[2] * i];
+            uint8_t *dest_row = dest + width * i;
+            for (size_t j = 0; j < copy_width / 2; j++) {
+                dest_row[2 * j] = src_u[j];
+                dest_row[2 * j + 1] = src_v[j];
+            }
+        }
+    }
 }
 
 uint32_t H264DecoderState::buffer_size(DecoderSize size) {
     return size.width * size.height * 3 / 2;
 }
 
-uint32_t H264DecoderState::available_size() {
-    std::lock_guard<std::mutex> lock(mutex);
-    return buffer_size({ { static_cast<uint32_t>(context->width), static_cast<uint32_t>(context->height) } });
+uint32_t H264DecoderState::get(DecoderQuery query) {
+    switch (query) {
+    case DecoderQuery::WIDTH: return context->width;
+    case DecoderQuery::HEIGHT: return context->height;
+    default: return 0;
+    }
+}
+
+bool H264DecoderState::send(const uint8_t *data, uint32_t size) {
+    std::lock_guard<std::mutex> lock(codec_mutex);
+
+    if (nal_drained) {
+        avcodec_flush_buffers(context);
+        nal_drained = false;
+        decoded_frames.clear();
+    }
+    int error = 0;
+
+    std::vector<uint8_t> au_frame(size + AV_INPUT_BUFFER_PADDING_SIZE);
+    memcpy(au_frame.data(), data, size);
+
+    AVPacket *packet = av_packet_alloc();
+    if (!packet) {
+        LOG_ERROR("Error allocating H264 packet.");
+        return false;
+    }
+    error = av_parser_parse2(
+        parser, // AVCodecParserContext *s,
+        context, // AVCodecContext *avctx,
+        &packet->data, // uint8_t **poutbuf,
+        &packet->size, // int *poutbuf_size,
+        au_frame.data(), // const uint8_t *buf,
+        size, // int buf_size,
+        pts == ~0ull ? AV_NOPTS_VALUE : pts, // int64_t pts,
+        dts == ~0ull ? AV_NOPTS_VALUE : dts, // int64_t dts,
+        0 // int64_t pos
+    );
+    if (error < 0) {
+        LOG_WARN("Error parsing H264 packet: {}.", codec_error_name(error));
+        av_packet_free(&packet);
+        return false;
+    }
+
+    packet->pts = parser->pts;
+    packet->dts = parser->dts;
+
+    error = avcodec_send_packet(context, packet);
+    av_packet_free(&packet);
+    if (error < 0) {
+        LOG_WARN("Error sending H264 packet: {}.", codec_error_name(error));
+        return false;
+    }
+
+    return true;
+}
+
+bool H264DecoderState::receive(uint8_t *data, DecoderSize *size) {
+    AVFrame *frame = av_frame_alloc();
+
+    int error = avcodec_receive_frame(context, frame);
+    if (error < 0) {
+        LOG_WARN("Error receiving H264 frame: {}.", codec_error_name(error));
+        av_frame_free(&frame);
+        return false;
+    }
+
+    if (data) {
+        copy_yuv_data_from_frame(frame, data, width_in, height_in, output_yuvp3);
+    }
+
+    if (size) {
+        *size = { { static_cast<uint32_t>(context->width), static_cast<uint32_t>(context->height) } };
+    }
+
+    width_out = frame->width;
+    height_out = frame->height;
+
+    pts_out = frame->pts;
+
+    av_frame_free(&frame);
+    return true;
+}
+
+void H264DecoderState::configure(void *options) {
+    auto *opt = static_cast<H264DecoderOptions *>(options);
+
+    pts = static_cast<uint64_t>(opt->pts_upper) << 32u | static_cast<uint64_t>(opt->pts_lower);
+    dts = static_cast<uint64_t>(opt->dts_upper) << 32u | static_cast<uint64_t>(opt->dts_lower);
+}
+
+void H264DecoderState::set_res(const uint32_t width, const uint32_t height) {
+    width_in = width;
+    height_in = height;
+}
+
+void H264DecoderState::get_res(uint32_t &width, uint32_t &height) {
+    width = width_out;
+    height = height_out;
+}
+
+void H264DecoderState::get_pts(uint32_t &upper, uint32_t &lower) {
+    upper = pts_out >> 32u;
+    lower = pts_out & 0xFFFFFFFF;
+}
+
+void H264DecoderState::set_output_format(bool is_yuv_p3) {
+    this->output_yuvp3 = is_yuv_p3;
 }
 
 H264DecoderState::H264DecoderState(uint32_t width, uint32_t height) {
     const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-    if (!codec)
-        return;
-    parser = av_parser_init(codec->id);
-    packet = av_packet_alloc();
-    frame = av_frame_alloc();
-    context = avcodec_alloc_context3(codec);
-    if (!parser || !packet || !frame || !context)
-        return;
+    assert(codec);
 
+    parser = av_parser_init(codec->id);
+    assert(parser);
     parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
+
+    context = avcodec_alloc_context3(codec);
+    assert(context);
     context->width = width;
     context->height = height;
-    context->pkt_timebase = { 1, 90000 };
-    context->apply_cropping = 0;
-    const int result = avcodec_open2(context, codec, nullptr);
-    if (result < 0)
-        LOG_ERROR("Error opening H264 decoder: {}", codec_error_name(result));
-}
 
-bool H264DecoderState::initialized() const {
-    return context && avcodec_is_open(context);
+    int result = avcodec_open2(context, codec, nullptr);
+    assert(result == 0);
 }
 
 H264DecoderState::~H264DecoderState() {
-    sws_freeContext(scaler);
-    av_frame_free(&scaled);
-    av_frame_free(&frame);
-    av_packet_free(&packet);
     av_parser_close(parser);
-    avcodec_free_context(&context);
-}
-
-int H264DecoderState::send(const uint8_t *data, int size, uint64_t pts, uint64_t dts) {
-    // av_new_packet provides the zero padding required by the parser and a buffer
-    // the decoder can retain when it queues the AU.
-    int result = av_new_packet(packet, size);
-    if (result < 0)
-        return result;
-    std::memcpy(packet->data, data, size);
-
-    uint8_t *parsed_data;
-    int parsed_size;
-    result = av_parser_parse2(parser, context, &parsed_data, &parsed_size, packet->data, size,
-        AV_NOPTS_VALUE, has_sei_clock ? AV_NOPTS_VALUE : 0, parser->cur_offset);
-    if (result != size || parsed_size != size) {
-        av_packet_unref(packet);
-        return result < 0 ? result : AVERROR_INVALIDDATA;
-    }
-
-    if (!started)
-        origin = dts;
-    // Keep a relative HRD clock. A later explicit timestamp tags just that
-    // picture, and must not move the SEI timeline for subsequent pictures.
-    if (parser->dts_sync_point >= 0 && parser->dts != AV_NOPTS_VALUE && context->framerate.num > 0 && context->framerate.den > 0) {
-        has_sei_clock = true;
-        if (origin == UINT64_MAX)
-            origin = av_rescale_q(1, av_inv_q(context->framerate), context->pkt_timebase);
-        if (pts == UINT64_MAX && parser->pts != AV_NOPTS_VALUE)
-            pts = origin + parser->pts;
-        if (dts == UINT64_MAX)
-            dts = origin + parser->dts;
-    }
-    packet->pts = pts == UINT64_MAX ? AV_NOPTS_VALUE : static_cast<int64_t>(pts);
-    packet->dts = dts == UINT64_MAX ? AV_NOPTS_VALUE : static_cast<int64_t>(dts);
-    result = avcodec_send_packet(context, packet);
-    av_packet_unref(packet);
-    return result;
-}
-
-int H264DecoderState::receive(const H264Output &output, H264Picture &picture) {
-    if (!frame->buf[0]) {
-        const int result = avcodec_receive_frame(context, frame);
-        if (result < 0)
-            return result;
-    }
-
-    // A fresh receive would drop this picture if an output allocation needs to be retried.
-    const int result = copy_picture(output, picture);
-    if (result != AVERROR(ENOMEM))
-        av_frame_unref(frame);
-    return result;
-}
-
-int H264DecoderState::copy_picture(const H264Output &output, H264Picture &picture) {
-    const int width = std::min(frame->width, output.width);
-    const int height = std::min(frame->height, output.height);
-    const auto format = static_cast<AVPixelFormat>(frame->format);
-    const AVFrame *source = frame;
-    if (width != frame->width || height != frame->height || (format != AV_PIX_FMT_YUV420P && format != AV_PIX_FMT_YUVJ420P)) {
-        const auto dest_format = format == AV_PIX_FMT_YUVJ420P ? format : AV_PIX_FMT_YUV420P;
-        scaler = sws_getCachedContext(scaler, frame->width, frame->height, format, width, height, dest_format, SWS_BILINEAR, nullptr, nullptr, nullptr);
-        if (!scaler)
-            return AVERROR(ENOMEM);
-
-        // Scale into aligned host memory so SIMD stores cannot touch guest row padding.
-        if (!scaled)
-            scaled = av_frame_alloc();
-        if (!scaled)
-            return AVERROR(ENOMEM);
-        if (!scaled->data[0] || scaled->width != width || scaled->height != height || scaled->format != dest_format) {
-            av_frame_unref(scaled);
-            scaled->width = width;
-            scaled->height = height;
-            scaled->format = dest_format;
-            const int alloc_result = av_frame_get_buffer(scaled, 0);
-            if (alloc_result < 0)
-                return alloc_result;
-        }
-        const int rows = sws_scale(scaler, frame->data, frame->linesize, 0, frame->height, scaled->data, scaled->linesize);
-        if (rows != height)
-            return rows == AVERROR(ENOMEM) ? rows : AVERROR_INVALIDDATA;
-        source = scaled;
-    }
-
-    copy_yuv(source, output.data, width, height, output.pitch, output.planar);
-    picture.width = frame->width;
-    picture.height = frame->height;
-    picture.crop_left = static_cast<uint32_t>(frame->crop_left);
-    picture.crop_right = static_cast<uint32_t>(frame->crop_right);
-    picture.crop_top = static_cast<uint32_t>(frame->crop_top);
-    picture.crop_bottom = static_cast<uint32_t>(frame->crop_bottom);
-    picture.pts = frame->pts == AV_NOPTS_VALUE ? UINT64_MAX : static_cast<uint64_t>(frame->pts);
-    return 0;
-}
-
-static H264Result decode_error(int result) {
-    LOG_WARN("Error decoding H264 picture: {}", codec_error_name(result));
-    return result == AVERROR(ENOMEM) ? H264Result::OutOfMemory : H264Result::InvalidStream;
-}
-
-static H264Result picture_result(int result) {
-    if (result >= 0)
-        return H264Result::Picture;
-    if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
-        return H264Result::NoPicture;
-    return decode_error(result);
-}
-
-H264Result H264DecoderState::decode(const uint8_t *data, int size, uint64_t pts, uint64_t dts, const H264Output &output, H264Picture &picture) {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (draining && !frame->buf[0])
-        reset();
-
-    // If output is already available, the caller can collect it and retry
-    // the same AU. Only parse that AU once the decoder needs input.
-    const int pending = receive(output, picture);
-    if (pending == 0)
-        return H264Result::RetryWithPicture;
-    if (pending != AVERROR(EAGAIN))
-        return picture_result(pending);
-
-    const int result = send(data, size, pts, dts);
-    if (result < 0)
-        return decode_error(result);
-    started = true;
-    return picture_result(receive(output, picture));
-}
-
-H264Result H264DecoderState::stop(const H264Output &output, H264Picture &picture) {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (!started)
-        return H264Result::NoPicture;
-    if (!draining) {
-        const int result = avcodec_send_packet(context, nullptr);
-        if (result == AVERROR_EOF) {
-            reset();
-            return H264Result::NoPicture;
-        }
-        if (result < 0 && result != AVERROR(EAGAIN))
-            return decode_error(result);
-        draining = result == 0;
-    }
-    const int result = receive(output, picture);
-    if (result == AVERROR_EOF)
-        reset();
-    return picture_result(result);
-}
-
-void H264DecoderState::reset() {
-    avcodec_flush_buffers(context);
-    av_frame_unref(frame);
-    started = false;
-    draining = false;
-    // Re-seeding the complete-AU parser on the next timed picture preserves
-    // SPS/PPS for a new GOP which does not repeat its parameter sets.
-    has_sei_clock = false;
-    origin = UINT64_MAX;
-}
-
-void H264DecoderState::flush() {
-    std::lock_guard<std::mutex> lock(mutex);
-    reset();
 }

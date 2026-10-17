@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+struct MemState;
+
 #define SCE_HTTP_DEFAULT_RESPONSE_HEADER_MAX 5000U
 #define SCE_HTTP_USERNAME_MAX_SIZE 256
 #define SCE_HTTP_PASSWORD_MAX_SIZE 256
@@ -252,6 +254,11 @@ struct SceRequestResponse {
     uint8_t *body = nullptr;
 };
 
+struct SceHttpGuestPointer {
+    Ptr<void> address;
+    MemState *mem;
+};
+
 struct SceRequest {
     int connId;
     int method;
@@ -261,7 +268,7 @@ struct SceRequest {
     SceULong64 contentLength;
     HeadersMapType headers;
     SceRequestResponse res;
-    std::vector<Ptr<void>> guestPointers;
+    std::vector<SceHttpGuestPointer> guestPointers;
 };
 
 struct HTTPState {
@@ -274,7 +281,7 @@ struct HTTPState {
     std::map<SceInt, SceTemplate> templates;
     std::map<SceInt, SceConnection> connections;
     std::map<SceInt, SceRequest> requests;
-    std::vector<Ptr<void>> guestPointers;
+    std::vector<SceHttpGuestPointer> guestPointers;
     void *ssl_ctx = nullptr;
 
     void shutdown_connections();

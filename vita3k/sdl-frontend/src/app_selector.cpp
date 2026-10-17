@@ -435,8 +435,8 @@ static SDL_Texture *get_app_icon(EmuEnvState &emuenv, SDL_Renderer *renderer, co
 static const vita_shell::ThemeState &get_theme_state(EmuEnvState &emuenv,
     const std::string &content_id, bool reload = false) {
     const auto &theme = vita_shell::get_theme_state();
-    if (reload || !theme.loaded || theme.content_id != content_id)
-        vita_shell::load_theme(emuenv.vita_fs_path, emuenv.static_assets_path, content_id);
+    if (reload || !theme.loaded || theme.user_id != emuenv.io.user_id || theme.content_id != content_id)
+        vita_shell::load_theme(emuenv.vita_fs_path, emuenv.static_assets_path, emuenv.io.user_id, content_id);
     return vita_shell::get_theme_state();
 }
 

@@ -16,16 +16,29 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "../SceRtc/SceRtc.h"
+#include <module/guest_string.h>
 #include <module/module.h>
 
 #include <kernel/state.h>
+#include <kernel/thread/lightweight.h>
+#include <kernel/thread/thread_state.h>
 #include <rtc/rtc.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <new>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceRtcUser);
@@ -320,23 +333,69 @@ int parse_date_time(const char *p, SceRtcTick *out) {
 
 } // namespace
 
-EXPORT(int, sceRtcCheckValid, const SceDateTime *pTime) {
+template <typename Time>
+static SceInt32 get_time_guest(MemState &mem, Ptr<const SceDateTime> date, Ptr<Time> output) {
+    if (!date || !output)
+        return static_cast<SceInt32>(SCE_RTC_ERROR_INVALID_POINTER);
+    try {
+        const std::array ranges{ GuestMemoryRange{ date.address(), sizeof(SceDateTime) },
+            GuestMemoryRange{ output.address(), sizeof(Time) } };
+        const uint64_t pin = pin_guest_memory(mem, ranges);
+        if (!pin)
+            return static_cast<SceInt32>(SCE_RTC_ERROR_INVALID_POINTER);
+        struct PinGuard {
+            MemState &mem;
+            uint64_t pin;
+            ~PinGuard() { unpin_guest_memory(mem, pin); }
+        } guard{ mem, pin };
+        SceDateTime value{};
+        if (!threadmgr::copy_sync_guest_bytes(mem, date.address(), &value, sizeof(value), false))
+            return static_cast<SceInt32>(SCE_RTC_ERROR_INVALID_POINTER);
+        if (const int err = rtc_check_date(&value))
+            return err;
+        const uint64_t ticks = __RtcPspTimeToTicks(&value);
+        if (ticks < RTC_OFFSET)
+            return SCE_RTC_ERROR_INVALID_YEAR;
+        Time result = static_cast<Time>((ticks - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
+        if (!threadmgr::copy_sync_guest_bytes(mem, output.address(), &result, sizeof(result), true))
+            return static_cast<SceInt32>(SCE_RTC_ERROR_INVALID_POINTER);
+        return 0;
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot pin guest arguments for RTC time conversion");
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    }
+}
+
+template <typename T>
+T *get_caller_pointer(const ThreadStatePtr &caller, Ptr<T> pointer) {
+    if (!caller || !caller->cpu || !pointer.valid(caller->cpu->mem))
+        return nullptr;
+    return pointer.get(caller->cpu->mem);
+}
+
+EXPORT(int, sceRtcCheckValid, Ptr<const SceDateTime> pTime) {
     TRACY_FUNC(sceRtcCheckValid, pTime);
-    if (pTime == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    const auto *date = get_caller_pointer(caller, pTime);
+    if (!date)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-    if (const int err = rtc_check_date(pTime)) {
+    if (const int err = rtc_check_date(date))
         return RET_ERROR(err);
-    }
     return 0;
 }
 
-EXPORT(int, sceRtcCompareTick, const SceRtcTick *tick1, const SceRtcTick *tick2) {
+EXPORT(int, sceRtcCompareTick, Ptr<const SceRtcTick> tick1, Ptr<const SceRtcTick> tick2) {
     TRACY_FUNC(sceRtcCompareTick, tick1, tick2);
-    if (tick1 == nullptr || tick2 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    const auto *first = get_caller_pointer(caller, tick1);
+    const auto *second = get_caller_pointer(caller, tick2);
+    if (!first || !second)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-    return (tick1->tick < tick2->tick) ? -1 : ((tick1->tick > tick2->tick) ? 1 : 0);
+    return (first->tick < second->tick) ? -1 : ((first->tick > second->tick) ? 1 : 0);
 }
 
 EXPORT(int, sceRtcConvertLocalTimeToUtc, Ptr<const SceRtcTick> pLocalTime, Ptr<SceRtcTick> pUtc) {
@@ -349,38 +408,46 @@ EXPORT(int, sceRtcConvertUtcToLocalTime, Ptr<const SceRtcTick> pUtc, Ptr<SceRtcT
     return CALL_EXPORT(_sceRtcConvertUtcToLocalTime, pUtc, pLocalTime);
 }
 
-EXPORT(int, sceRtcFormatRFC2822, char *pszDateTime, const SceRtcTick *utc, int iTimeZoneMinutes) {
-    TRACY_FUNC(sceRtcFormatRFC2822, pszDateTime, utc, iTimeZoneMinutes);
-    if (const int err = format_rfc2822(emuenv, pszDateTime, utc, iTimeZoneMinutes)) {
-        return RET_ERROR(err);
-    }
+static int format_guest_date(EmuEnvState &emuenv, SceUID thread_id, Ptr<char> text, Ptr<const SceRtcTick> utc, int zone, bool rfc3339) {
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread || !thread->cpu || !text)
+        return SCE_RTC_ERROR_INVALID_POINTER;
+    MemState &mem = thread->cpu->mem;
+    SceRtcTick tick{};
+    if (utc && !read_guest_memory(mem, utc.address(), &tick, sizeof(tick)))
+        return SCE_RTC_ERROR_INVALID_POINTER;
+    char formatted[32]{};
+    const int err = rfc3339 ? format_rfc3339(emuenv, formatted, utc ? &tick : nullptr, zone)
+                            : format_rfc2822(emuenv, formatted, utc ? &tick : nullptr, zone);
+    if (err)
+        return err;
+    if (!write_guest_memory(mem, text.address(), formatted, static_cast<uint32_t>(std::strlen(formatted) + 1)))
+        return SCE_RTC_ERROR_INVALID_POINTER;
     return 0;
 }
 
-EXPORT(int, sceRtcFormatRFC2822LocalTime, char *pszDateTime, const SceRtcTick *utc) {
-    TRACY_FUNC(sceRtcFormatRFC2822LocalTime, pszDateTime, utc);
-    // The zone is the sum the local time conversions apply
-    if (const int err = format_rfc2822(emuenv, pszDateTime, utc, rtc_local_offset_minutes())) {
-        return RET_ERROR(err);
-    }
-    return 0;
+EXPORT(int, sceRtcFormatRFC2822, Ptr<char> text, Ptr<const SceRtcTick> utc, int zone) {
+    TRACY_FUNC(sceRtcFormatRFC2822, text, utc, zone);
+    const int err = format_guest_date(emuenv, thread_id, text, utc, zone, false);
+    return err ? RET_ERROR(err) : 0;
 }
 
-EXPORT(int, sceRtcFormatRFC3339, char *pszDateTime, const SceRtcTick *utc, int iTimeZoneMinutes) {
-    TRACY_FUNC(sceRtcFormatRFC3339, pszDateTime, utc, iTimeZoneMinutes);
-    if (const int err = format_rfc3339(emuenv, pszDateTime, utc, iTimeZoneMinutes)) {
-        return RET_ERROR(err);
-    }
-    return 0;
+EXPORT(int, sceRtcFormatRFC2822LocalTime, Ptr<char> text, Ptr<const SceRtcTick> utc) {
+    TRACY_FUNC(sceRtcFormatRFC2822LocalTime, text, utc);
+    const int err = format_guest_date(emuenv, thread_id, text, utc, rtc_local_time_offset_minutes(emuenv), false);
+    return err ? RET_ERROR(err) : 0;
 }
 
-EXPORT(int, sceRtcFormatRFC3339LocalTime, char *pszDateTime, const SceRtcTick *utc) {
-    TRACY_FUNC(sceRtcFormatRFC3339LocalTime, pszDateTime, utc);
-    // The zone is the sum the local time conversions apply
-    if (const int err = format_rfc3339(emuenv, pszDateTime, utc, rtc_local_offset_minutes())) {
-        return RET_ERROR(err);
-    }
-    return 0;
+EXPORT(int, sceRtcFormatRFC3339, Ptr<char> text, Ptr<const SceRtcTick> utc, int zone) {
+    TRACY_FUNC(sceRtcFormatRFC3339, text, utc, zone);
+    const int err = format_guest_date(emuenv, thread_id, text, utc, zone, true);
+    return err ? RET_ERROR(err) : 0;
+}
+
+EXPORT(int, sceRtcFormatRFC3339LocalTime, Ptr<char> text, Ptr<const SceRtcTick> utc) {
+    TRACY_FUNC(sceRtcFormatRFC3339LocalTime, text, utc);
+    const int err = format_guest_date(emuenv, thread_id, text, utc, rtc_local_time_offset_minutes(emuenv), true);
+    return err ? RET_ERROR(err) : 0;
 }
 
 EXPORT(int, sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone) {
@@ -393,9 +460,9 @@ EXPORT(int, sceRtcGetCurrentClockLocalTime, Ptr<SceDateTime> datePtr) {
     return CALL_EXPORT(_sceRtcGetCurrentClockLocalTime, datePtr);
 }
 
-EXPORT(int, sceRtcGetCurrentAdNetworkTick) {
-    TRACY_FUNC(sceRtcGetCurrentAdNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, sceRtcGetCurrentAdNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(sceRtcGetCurrentAdNetworkTick, tick);
+    return CALL_EXPORT(_sceRtcGetCurrentAdNetworkTick, tick);
 }
 
 EXPORT(int, sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick) {
@@ -403,9 +470,9 @@ EXPORT(int, sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick) {
     return CALL_EXPORT(_sceRtcGetCurrentNetworkTick, tick);
 }
 
-EXPORT(int, sceRtcGetCurrentDebugNetworkTick) {
-    TRACY_FUNC(sceRtcGetCurrentDebugNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, sceRtcGetCurrentDebugNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(sceRtcGetCurrentDebugNetworkTick, tick);
+    return CALL_EXPORT(_sceRtcGetCurrentDebugNetworkTick, tick);
 }
 
 EXPORT(int, sceRtcGetCurrentTick, Ptr<SceRtcTick> tick) {
@@ -418,9 +485,9 @@ EXPORT(int, sceRtcGetCurrentGpsTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceRtcGetCurrentRetainedNetworkTick) {
-    TRACY_FUNC(sceRtcGetCurrentRetainedNetworkTick);
-    return UNIMPLEMENTED();
+EXPORT(int, sceRtcGetCurrentRetainedNetworkTick, Ptr<SceRtcTick> tick) {
+    TRACY_FUNC(sceRtcGetCurrentRetainedNetworkTick, tick);
+    return CALL_EXPORT(_sceRtcGetCurrentRetainedNetworkTick, tick);
 }
 
 EXPORT(int, sceRtcGetDayOfWeek, int year, int month, int day) {
@@ -497,19 +564,20 @@ EXPORT(int, sceRtcGetDaysInMonth, int year, int month) {
     return 31;
 }
 
-EXPORT(int, sceRtcGetDosTime, const SceDateTime *datePtr, uint32_t *dosTimePtr) {
+EXPORT(int, sceRtcGetDosTime, Ptr<const SceDateTime> datePtr, Ptr<uint32_t> dosTimePtr) {
     TRACY_FUNC(sceRtcGetDosTime, datePtr, dosTimePtr);
-    if (datePtr == nullptr || dosTimePtr == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    const auto *date = get_caller_pointer(caller, datePtr);
+    auto *dos_time = get_caller_pointer(caller, dosTimePtr);
+    if (!date || !dos_time)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-    // A DOS time holds the years 1980 to 2107
-    if (datePtr->year < 1980 || datePtr->year > 2107) {
+    if (date->year < 1980 || date->year > 2107)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_YEAR);
-    }
-
-    const uint32_t ymd = ((datePtr->year - 1980) << 9) | ((datePtr->month & 0xF) << 5) | (datePtr->day & 0x1F);
-    const uint32_t hms = ((datePtr->hour & 0x1F) << 11) | ((datePtr->minute & 0x3F) << 5) | ((datePtr->second >> 1) & 0x1F);
-    *dosTimePtr = (ymd << 16) | hms;
+    const uint32_t ymd = ((date->year - 1980) << 9) | ((date->month & 0xF) << 5) | (date->day & 0x1F);
+    const uint32_t hms = ((date->hour & 0x1F) << 11) | ((date->minute & 0x3F) << 5) | ((date->second >> 1) & 0x1F);
+    *dos_time = (ymd << 16) | hms;
     return 0;
 }
 
@@ -523,16 +591,20 @@ EXPORT(int, sceRtcGetLastReincarnatedTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceRtcGetTick, const SceDateTime *datePtr, SceRtcTick *pTick) {
+EXPORT(int, sceRtcGetTick, Ptr<const SceDateTime> datePtr, Ptr<SceRtcTick> pTick) {
     TRACY_FUNC(sceRtcGetTick, datePtr, pTick);
-    if (datePtr == nullptr || pTick == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !caller->cpu)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto &mem = caller->cpu->mem;
+    SceDateTime date{};
+    if (!datePtr || !pTick || !read_guest_memory(mem, datePtr.address(), &date, sizeof(date)))
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-    if (const int err = rtc_check_date(datePtr)) {
+    if (const int err = rtc_check_date(&date))
         return RET_ERROR(err);
-    }
-
-    pTick->tick = __RtcPspTimeToTicks(datePtr);
+    const SceRtcTick tick{ __RtcPspTimeToTicks(&date) };
+    if (!write_guest_memory(mem, pTick.address(), &tick, sizeof(tick)))
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     return 0;
 }
 
@@ -541,55 +613,46 @@ EXPORT(unsigned int, sceRtcGetTickResolution) {
     return VITA_CLOCKS_PER_SEC;
 }
 
-EXPORT(int, sceRtcGetTime_t, const SceDateTime *datePtr, uint32_t *timePtr) {
+EXPORT(int, sceRtcGetTime_t, Ptr<const SceDateTime> datePtr, Ptr<uint32_t> timePtr) {
     TRACY_FUNC(sceRtcGetTime_t, datePtr, timePtr);
-    if (datePtr == nullptr || timePtr == nullptr) {
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("{}: unknown thread {}", export_name, thread_id);
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
-    if (const int err = rtc_check_date(datePtr)) {
-        return RET_ERROR(err);
-    }
-    const uint64_t ticks = __RtcPspTimeToTicks(datePtr);
-    if (ticks < RTC_OFFSET) {
-        return RET_ERROR(SCE_RTC_ERROR_INVALID_YEAR);
-    }
-
-    *timePtr = static_cast<uint32_t>((ticks - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
-    return 0;
+    return get_time_guest(thread->cpu->mem, datePtr, timePtr);
 }
 
-EXPORT(int, sceRtcGetTime64_t, const SceDateTime *datePtr, uint64_t *timePtr) {
+EXPORT(int, sceRtcGetTime64_t, Ptr<const SceDateTime> datePtr, Ptr<uint64_t> timePtr) {
     TRACY_FUNC(sceRtcGetTime64_t, datePtr, timePtr);
-    if (datePtr == nullptr || timePtr == nullptr) {
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("{}: unknown thread {}", export_name, thread_id);
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
-    if (const int err = rtc_check_date(datePtr)) {
-        return RET_ERROR(err);
-    }
-    const uint64_t ticks = __RtcPspTimeToTicks(datePtr);
-    if (ticks < RTC_OFFSET) {
-        return RET_ERROR(SCE_RTC_ERROR_INVALID_YEAR);
-    }
-
-    *timePtr = static_cast<uint64_t>((ticks - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
-    return 0;
+    return get_time_guest(thread->cpu->mem, datePtr, timePtr);
 }
 
 // This is the # of microseconds between January 1, 0001 and January 1, 1601 (for Win32 FILETIME.)
 constexpr uint64_t rtcFiletimeOffset = 50491123200000000ULL;
 
-EXPORT(int, sceRtcGetWin32FileTime, const SceDateTime *datePtr, SceUInt64 *win32TimePtr) {
+EXPORT(int, sceRtcGetWin32FileTime, Ptr<const SceDateTime> datePtr, Ptr<SceUInt64> win32TimePtr) {
     TRACY_FUNC(sceRtcGetWin32FileTime, datePtr, win32TimePtr);
-    if (!datePtr || !win32TimePtr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    const auto *date = get_caller_pointer(caller, datePtr);
+    auto *win32_time = get_caller_pointer(caller, win32TimePtr);
+    if (!date || !win32_time) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    auto ticks = __RtcPspTimeToTicks(datePtr);
+    auto ticks = __RtcPspTimeToTicks(date);
     if (ticks < rtcFiletimeOffset) {
-        *win32TimePtr = 0;
+        *win32_time = 0;
         return RET_ERROR(SCE_RTC_ERROR_INVALID_VALUE);
     }
-    *win32TimePtr = (ticks - rtcFiletimeOffset) * 10;
+    *win32_time = (ticks - rtcFiletimeOffset) * 10;
     return 0;
 }
 
@@ -601,134 +664,248 @@ EXPORT(int, sceRtcIsLeapYear, int year) {
     return rtc_is_leap_year(year) ? 1 : 0;
 }
 
-EXPORT(int, sceRtcParseDateTime, SceRtcTick *utc, const char *pszDateTime) {
-    TRACY_FUNC(sceRtcParseDateTime, utc, pszDateTime);
-    if (utc == nullptr || pszDateTime == nullptr) {
+EXPORT(int, sceRtcParseRFC3339, Ptr<SceRtcTick> tick, Ptr<const char> str) {
+    TRACY_FUNC(sceRtcParseRFC3339, tick.address(), str.address());
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+    if (!tick || !str)
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+
+    MemState &mem = thread->cpu->mem;
+    constexpr size_t max_input_size = 128;
+    std::array<char, max_input_size + 8> input_buffer{};
+    uint32_t input_length = 0;
+    try {
+        if (module::bounded_guest_string_length(mem, str.address(), max_input_size, input_length)
+            != module::GuestStringError::none)
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        if (input_length >= max_input_size) {
+            LOG_WARN("sceRtcParseRFC3339 rejected input of {} bytes from thread {}", input_length, thread_id);
+            return RET_ERROR(SCE_RTC_ERROR_BAD_PARSE);
+        }
+
+        const std::array ranges{ GuestMemoryRange{ tick.address(), sizeof(SceRtcTick) },
+            GuestMemoryRange{ str.address(), input_length + 1 } };
+        const uint64_t pin = pin_guest_memory(mem, ranges);
+        if (!pin)
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        struct PinGuard {
+            MemState &mem;
+            uint64_t pin;
+            ~PinGuard() { unpin_guest_memory(mem, pin); }
+        } guard{ mem, pin };
+
+        if (!threadmgr::copy_sync_guest_bytes(mem, str.address(), input_buffer.data(), input_length + 1, false))
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        input_buffer[input_length] = '\0';
+
+        SceRtcTick result{};
+        if (const int err = parse_rfc3339(input_buffer.data(), &result))
+            return RET_ERROR(err);
+        if (!threadmgr::copy_sync_guest_bytes(mem, tick.address(), &result, sizeof(result), true))
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        return 0;
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot pin guest arguments for sceRtcParseRFC3339");
+        return SCE_KERNEL_ERROR_NO_MEMORY;
     }
-    if (const int err = parse_date_time(pszDateTime, utc)) {
-        return RET_ERROR(err);
-    }
-    return 0;
 }
 
-EXPORT(int, sceRtcParseRFC3339, SceRtcTick *utc, const char *pszDateTime) {
-    TRACY_FUNC(sceRtcParseRFC3339, utc, pszDateTime);
-    if (utc == nullptr || pszDateTime == nullptr) {
+EXPORT(int, sceRtcParseDateTime, Ptr<SceRtcTick> tick, Ptr<const char> str) {
+    TRACY_FUNC(sceRtcParseDateTime, tick.address(), str.address());
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread || !tick || !str)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+
+    MemState &mem = thread->cpu->mem;
+    constexpr size_t max_input_size = 128;
+    std::array<char, max_input_size + 8> input_buffer{};
+    uint32_t input_length = 0;
+    try {
+        if (module::bounded_guest_string_length(mem, str.address(), max_input_size, input_length)
+            != module::GuestStringError::none)
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        if (input_length >= max_input_size)
+            return RET_ERROR(SCE_RTC_ERROR_BAD_PARSE);
+
+        const std::array ranges{ GuestMemoryRange{ tick.address(), sizeof(SceRtcTick) },
+            GuestMemoryRange{ str.address(), input_length + 1 } };
+        const uint64_t pin = pin_guest_memory(mem, ranges);
+        if (!pin)
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        struct PinGuard {
+            MemState &mem;
+            uint64_t pin;
+            ~PinGuard() { unpin_guest_memory(mem, pin); }
+        } guard{ mem, pin };
+
+        if (!threadmgr::copy_sync_guest_bytes(mem, str.address(), input_buffer.data(), input_length + 1, false))
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        input_buffer[input_length] = '\0';
+        SceRtcTick result{};
+        if (const int err = parse_date_time(input_buffer.data(), &result))
+            return RET_ERROR(err);
+        if (!threadmgr::copy_sync_guest_bytes(mem, tick.address(), &result, sizeof(result), true))
+            return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+        return 0;
+    } catch (const std::bad_alloc &) {
+        LOG_ERROR("Cannot pin guest arguments for sceRtcParseDateTime");
+        return SCE_KERNEL_ERROR_NO_MEMORY;
     }
-    if (const int err = parse_rfc3339(pszDateTime, utc)) {
-        return RET_ERROR(err);
-    }
-    return 0;
 }
 
-EXPORT(int, sceRtcSetDosTime, SceDateTime *datePtr, uint32_t dosTime) {
+EXPORT(int, sceRtcSetDosTime, Ptr<SceDateTime> datePtr, uint32_t dosTime) {
     TRACY_FUNC(sceRtcSetDosTime, datePtr, dosTime);
-    if (datePtr == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    SceDateTime date{};
+    date.year = 1980 + (dosTime >> 25);
+    date.month = (dosTime >> 21) & 0xF;
+    date.day = (dosTime >> 16) & 0x1F;
+    date.hour = (dosTime >> 11) & 0x1F;
+    date.minute = (dosTime >> 5) & 0x3F;
+    date.second = (dosTime & 0x1F) * 2;
+    if (!datePtr || !write_guest_memory(caller->cpu->mem, datePtr.address(), &date, sizeof(date)))
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-
-    datePtr->year = 1980 + (dosTime >> 25);
-    datePtr->month = (dosTime >> 21) & 0xF;
-    datePtr->day = (dosTime >> 16) & 0x1F;
-    datePtr->hour = (dosTime >> 11) & 0x1F;
-    datePtr->minute = (dosTime >> 5) & 0x3F;
-    datePtr->second = (dosTime & 0x1F) * 2;
-    datePtr->microsecond = 0;
     return 0;
 }
 
-EXPORT(int, sceRtcSetTick, SceDateTime *datePtr, const SceRtcTick *pTick) {
+EXPORT(int, sceRtcSetTick, Ptr<SceDateTime> datePtr, Ptr<const SceRtcTick> pTick) {
     TRACY_FUNC(sceRtcSetTick, datePtr, pTick);
-    if (datePtr == nullptr || pTick == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *date = get_caller_pointer(caller, datePtr);
+    const auto *tick = get_caller_pointer(caller, pTick);
+    if (!date || !tick) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    __RtcTicksToPspTime(datePtr, pTick->tick);
+    __RtcTicksToPspTime(date, tick->tick);
     return 0;
 }
 
-EXPORT(int, sceRtcSetTime64_t, SceDateTime *datePtr, uint64_t iTime) {
+EXPORT(int, sceRtcSetTime64_t, Ptr<SceDateTime> datePtr, uint64_t iTime) {
     TRACY_FUNC(sceRtcSetTime64_t, datePtr, iTime);
-    if (datePtr == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *date = get_caller_pointer(caller, datePtr);
+    if (!date) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    uint64_t ticks = RTC_OFFSET + static_cast<uint64_t>(iTime) * VITA_CLOCKS_PER_SEC;
-    __RtcTicksToPspTime(datePtr, ticks);
+    uint64_t ticks = RTC_OFFSET + iTime * VITA_CLOCKS_PER_SEC;
+    __RtcTicksToPspTime(date, ticks);
     return 0;
 }
 
-EXPORT(int, sceRtcSetTime_t, SceDateTime *datePtr, uint32_t iTime) {
+EXPORT(int, sceRtcSetTime_t, Ptr<SceDateTime> datePtr, uint32_t iTime) {
     TRACY_FUNC(sceRtcSetTime_t, datePtr, iTime);
-    if (datePtr == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *date = get_caller_pointer(caller, datePtr);
+    if (!date) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
     uint64_t ticks = RTC_OFFSET + static_cast<uint64_t>(iTime) * VITA_CLOCKS_PER_SEC;
-    __RtcTicksToPspTime(datePtr, ticks);
+    __RtcTicksToPspTime(date, ticks);
     return 0;
 }
 
-EXPORT(int, sceRtcSetWin32FileTime, SceDateTime *datePtr, SceUInt64 win32Time) {
+EXPORT(int, sceRtcSetWin32FileTime, Ptr<SceDateTime> datePtr, SceUInt64 win32Time) {
     TRACY_FUNC(sceRtcSetWin32FileTime, datePtr, win32Time);
-    if (datePtr == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    if (!datePtr) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
     // A Win32 file time counts 100 ns from 1601-01-01
-    __RtcTicksToPspTime(datePtr, rtcFiletimeOffset + win32Time / 10);
+    SceDateTime date{};
+    __RtcTicksToPspTime(&date, rtcFiletimeOffset + win32Time / 10);
+    if (!write_guest_memory(caller->cpu->mem, datePtr.address(), &date, sizeof(date)))
+        return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddDays, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceInt lAdd) {
+EXPORT(int, sceRtcTickAddDays, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceInt lAdd) {
     TRACY_FUNC(sceRtcTickAddDays, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 86400ull);
+    tick0->tick = tick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 86400ull);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddHours, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceInt lAdd) {
+EXPORT(int, sceRtcTickAddHours, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceInt lAdd) {
     TRACY_FUNC(sceRtcTickAddHours, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 3600ull);
+    tick0->tick = tick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 3600ull);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddMicroseconds, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceLong64 lAdd) {
+EXPORT(int, sceRtcTickAddMicroseconds, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceLong64 lAdd) {
     TRACY_FUNC(sceRtcTickAddMicroseconds, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd;
+    tick0->tick = tick1->tick + lAdd;
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddMinutes, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceLong64 lAdd) {
+EXPORT(int, sceRtcTickAddMinutes, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceLong64 lAdd) {
     TRACY_FUNC(sceRtcTickAddMinutes, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 60);
+    tick0->tick = tick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 60);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddMonths, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceInt iAdd) {
+EXPORT(int, sceRtcTickAddMonths, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceInt iAdd) {
     TRACY_FUNC(sceRtcTickAddMonths, pTick0, pTick1, iAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
     SceDateTime t{};
-    __RtcTicksToPspTime(&t, pTick1->tick);
+    __RtcTicksToPspTime(&t, tick1->tick);
     if (t.day == 0) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_VALUE);
     }
@@ -743,47 +920,67 @@ EXPORT(int, sceRtcTickAddMonths, SceRtcTick *pTick0, const SceRtcTick *pTick1, S
     t.month = static_cast<decltype(t.month)>(months % 12 + 1);
     const int days_in_month = rtc_days_in_month(t.year, t.month);
     t.day = std::min<decltype(t.day)>(t.day, days_in_month);
-    pTick0->tick = __RtcPspTimeToTicks(&t);
+    tick0->tick = __RtcPspTimeToTicks(&t);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddSeconds, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceLong64 lAdd) {
+EXPORT(int, sceRtcTickAddSeconds, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceLong64 lAdd) {
     TRACY_FUNC(sceRtcTickAddSeconds, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd * VITA_CLOCKS_PER_SEC;
+    tick0->tick = tick1->tick + lAdd * VITA_CLOCKS_PER_SEC;
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddTicks, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceLong64 lAdd) {
+EXPORT(int, sceRtcTickAddTicks, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceLong64 lAdd) {
     TRACY_FUNC(sceRtcTickAddTicks, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd;
+    tick0->tick = tick1->tick + lAdd;
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddWeeks, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceInt lAdd) {
+EXPORT(int, sceRtcTickAddWeeks, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceInt lAdd) {
     TRACY_FUNC(sceRtcTickAddWeeks, pTick0, pTick1, lAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    pTick0->tick = pTick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 604800ull);
+    tick0->tick = tick1->tick + lAdd * (VITA_CLOCKS_PER_SEC * 604800ull);
     return 0;
 }
 
-EXPORT(int, sceRtcTickAddYears, SceRtcTick *pTick0, const SceRtcTick *pTick1, SceInt iAdd) {
+EXPORT(int, sceRtcTickAddYears, Ptr<SceRtcTick> pTick0, Ptr<const SceRtcTick> pTick1, SceInt iAdd) {
     TRACY_FUNC(sceRtcTickAddYears, pTick0, pTick1, iAdd);
-    if (pTick0 == nullptr || pTick1 == nullptr) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    auto *tick0 = get_caller_pointer(caller, pTick0);
+    const auto *tick1 = get_caller_pointer(caller, pTick1);
+    if (!tick0 || !tick1) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
     SceDateTime t{};
-    __RtcTicksToPspTime(&t, pTick1->tick);
+    __RtcTicksToPspTime(&t, tick1->tick);
     if (t.day == 0) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_VALUE);
     }
@@ -797,6 +994,6 @@ EXPORT(int, sceRtcTickAddYears, SceRtcTick *pTick0, const SceRtcTick *pTick1, Sc
     const int days_in_month = rtc_days_in_month(t.year, t.month);
     if (t.day > days_in_month)
         t.day = days_in_month;
-    pTick0->tick = __RtcPspTimeToTicks(&t);
+    tick0->tick = __RtcPspTimeToTicks(&t);
     return 0;
 }

@@ -75,7 +75,7 @@ public:
 private:
     friend class Ref<ThreadEventHandler>;
 
-    ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common);
+    ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common, MemState *address_space);
 
 public:
     // Whether the handler runs on the thread for an event of type
@@ -86,6 +86,7 @@ public:
     const SceUInt32 mask;
     const Address handler;
     const Address common;
+    MemState *const address_space;
 
     // Set by an unregister or by a run that returned nonzero. No new run starts, and the handler
     // is unlisted once no run of it is left.

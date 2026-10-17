@@ -19,11 +19,8 @@ download_android_strings android/app/src/main/res
 
 chmod +x android/gradlew
 
-if [[ -e "${SIGNING_STORE_PATH:-}" ]]; then
-    BUILD_TYPE="Release"
-else
-    BUILD_TYPE="Reldebug"
-fi
+# Keep Android CI builds attachable even when they use the CI signing key.
+BUILD_TYPE="Reldebug"
 
 pushd android > /dev/null
 ./gradlew --stacktrace ":app:assemble${BUILD_TYPE}"

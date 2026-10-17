@@ -28,6 +28,7 @@
 #include <config/state.h>
 #include <config/version.h>
 #include <display/state.h>
+#include <mem/functions.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
 #include <util/android_driver.h>
@@ -38,6 +39,7 @@
 #include <overlay/display_manager.h>
 
 #include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <set>
 #include <string_view>
@@ -656,6 +658,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
         // use these features (because they are used by the vita GPU) if they are available
         vk::PhysicalDeviceFeatures enabled_features{
+            .independentBlend = physical_device_features.independentBlend,
             .fillModeNonSolid = physical_device_features.fillModeNonSolid,
             .wideLines = physical_device_features.wideLines,
             .samplerAnisotropy = physical_device_features.samplerAnisotropy,
@@ -668,6 +671,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         // look for optional extensions
         std::vector<const char *> device_extensions(required_device_extensions);
         bool temp_bool;
+        bool support_get_memory_requirements2 = false;
         bool support_global_priority = false;
         bool support_buffer_device_address = false;
         bool support_external_memory = false;
@@ -677,9 +681,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_depth_range_unrestricted = false;
         bool support_depth_clamp_zero_one = false;
         bool support_float_controls = false;
-        const std::map<std::string_view, bool *> optional_extensions = {
-            { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
+        std::map<std::string_view, bool *> optional_extensions = {
             // can be used by vma to improve performance
+            { vk::KHRGetMemoryRequirements2ExtensionName, &support_get_memory_requirements2 },
             { vk::KHRDedicatedAllocationExtensionName, &support_dedicated_allocations },
             // used to tell the driver this application is high priority
             { vk::EXTGlobalPriorityExtensionName, &support_global_priority },
@@ -723,6 +727,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 #endif
         };
 
+        if (config.validation_layer)
+            optional_extensions.emplace(vk::NVDeviceDiagnosticCheckpointsExtensionName, &support_gpu_checkpoints);
+
         for (const vk::ExtensionProperties &ext : physical_device.enumerateDeviceExtensionProperties()) {
             auto it = optional_extensions.find(ext.extensionName.data());
             if (it != optional_extensions.end()) {
@@ -730,6 +737,14 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                 *it->second = true;
                 device_extensions.push_back(it->first.data());
             }
+        }
+
+        if (support_dedicated_allocations && !support_get_memory_requirements2) {
+            LOG_WARN("Disabling Vulkan dedicated allocations: VK_KHR_get_memory_requirements2 is unavailable");
+            support_dedicated_allocations = false;
+            std::erase_if(device_extensions, [](const char *name) {
+                return std::string_view(name) == vk::KHRDedicatedAllocationExtensionName;
+            });
         }
 
         support_unclamped_depth = support_depth_clip_enable && support_depth_range_unrestricted && support_depth_clamp_zero_one;
@@ -912,6 +927,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             device = physical_device.createDevice(device_info.get());
         }
         VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
+        device_lost_reported = false;
+        LOG_INFO("Vulkan GPU diagnostic checkpoints: {}", support_gpu_checkpoints ? "enabled (validation requested)" : "unavailable or disabled");
     }
 
     // Get Queues
@@ -982,6 +999,36 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         };
         cmd_buffer.clearColorImage(default_image.image, vk::ImageLayout::eTransferDstOptimal, white, vkutil::color_subresource_range);
         default_image.transition_to(cmd_buffer, vkutil::ImageLayout::StorageImage);
+        default_cube_image = vkutil::Image(1, 1, vk::Format::eR8G8B8A8Unorm);
+        const vk::ImageCreateInfo cube_info{
+            .flags = vk::ImageCreateFlagBits::eCubeCompatible,
+            .imageType = vk::ImageType::e2D,
+            .format = default_cube_image.format,
+            .extent = { 1, 1, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 6,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst
+        };
+        std::tie(default_cube_image.image, default_cube_image.allocation) = allocator.createImage(cube_info, vkutil::vma_auto_alloc);
+        const vk::ImageSubresourceRange cube_range{ vk::ImageAspectFlagBits::eColor, 0, 1, 0, 6 };
+        const vk::ImageViewCreateInfo cube_view{
+            .image = default_cube_image.image,
+            .viewType = vk::ImageViewType::eCube,
+            .format = default_cube_image.format,
+            .subresourceRange = cube_range
+        };
+        default_cube_image.view = device.createImageView(cube_view);
+        default_cube_image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst, cube_range);
+        cmd_buffer.clearColorImage(default_cube_image.image, vk::ImageLayout::eTransferDstOptimal, white, cube_range);
+        default_cube_image.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage, cube_range);
+        default_raw_image = vkutil::Image(1, 1, vk::Format::eR16G16B16A16Uint);
+        default_raw_image.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eInputAttachment | vk::ImageUsageFlagBits::eTransferDst);
+        default_raw_image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
+        const vk::ClearColorValue raw_zero{ .uint32 = std::array<uint32_t, 4>{} };
+        cmd_buffer.clearColorImage(default_raw_image.image, vk::ImageLayout::eTransferDstOptimal, raw_zero, vkutil::color_subresource_range);
+        default_raw_image.transition_to(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
         vkutil::end_single_time_command(device, general_queue, general_command_pool, cmd_buffer);
 
         // the mask of the render targets that don't need one
@@ -1005,6 +1052,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             .maxLod = 0.0f,
         };
         default_image.sampler = device.createSampler(sampler_info);
+        default_cube_image.sampler = device.createSampler(sampler_info);
     }
 
     // create the frame objects
@@ -1039,20 +1087,62 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     return init();
 }
 
+vk::Result VKState::wait_for_fences(vk::ArrayProxy<const vk::Fence> fences, uint64_t timeout) {
+    try {
+        return device.waitForFences(fences, vk::True, timeout);
+    } catch (const vk::DeviceLostError &) {
+        report_device_lost("waitForFences");
+        throw;
+    }
+}
+
+void VKState::report_device_lost(std::string_view operation) {
+    std::lock_guard<std::mutex> lock(queue_mutex);
+    if (device_lost_reported)
+        return;
+    device_lost_reported = true;
+
+    LOG_CRITICAL_SYNC("Vulkan device lost during {}", operation);
+    if (!support_gpu_checkpoints) {
+        LOG_ERROR_SYNC("Vulkan GPU diagnostic checkpoints are unavailable or disabled");
+        return;
+    }
+
+    const auto report_queue = [](vk::Queue queue, std::string_view name) {
+        const auto checkpoints = queue.getCheckpointDataNV();
+        if (checkpoints.empty())
+            LOG_ERROR_SYNC("Vulkan GPU checkpoint: queue={}, no checkpoint data reported", name);
+        for (const auto &checkpoint : checkpoints) {
+            LOG_ERROR_SYNC("Vulkan GPU checkpoint: queue={}, stage={}, pipeline marker={}",
+                name, vk::to_string(checkpoint.stage), fmt::ptr(checkpoint.pCheckpointMarker));
+        }
+    };
+    report_queue(general_queue, "graphics");
+    if (transfer_queue != general_queue)
+        report_queue(transfer_queue, "transfer");
+}
+
 void VKState::late_init(const Config &cfg, const std::string_view game_id, MemState &mem) {
     this->mem = &mem;
 
-    // cleanup(true) aborts the queue to stop the previous app's GPU wait thread.
-    // That thread is joined when its VKContext is destroyed; allow the next
-    // app's context to use the persistent renderer queue again.
+    // cleanup(true) stops the previous app's GPU wait thread and aborts the queue.
+    // Allow the next app's context to use the persistent renderer queue again.
     request_queue.reset();
 
     const bool use_high_accuracy = cfg.current_config.high_accuracy;
     features.emulate_vita_precision = use_high_accuracy;
     // Recompute session features from device capabilities, not the previous game's choices.
     features.support_shader_interlock = supports_shader_interlock && use_high_accuracy;
+    features.preserve_f16_nan_as_u16 = features.support_shader_interlock && physical_device_features.independentBlend;
     features.direct_fragcolor = !features.support_shader_interlock;
     features.use_texture_viewport = support_standard_layout && !use_high_accuracy;
+
+    LOG_INFO("Vulkan rendering settings for {}: accuracy={}, shader interlock={}, texture viewport={}",
+        game_id, use_high_accuracy ? "High" : "Standard", features.support_shader_interlock, features.use_texture_viewport);
+    LOG_INFO("Vulkan RGBA4444 render surfaces: {}",
+        features.support_shader_interlock ? "RGBA8 fallback (typed storage image required by shader interlock)"
+                                          : (support_native_rgba4_surface ? "native" : "RGBA8 fallback (native surface usages unsupported)"));
+    LOG_INFO("Vulkan raw F16 render surfaces: {}", features.preserve_f16_nan_as_u16);
 
     // shader interlock is more accurate but slower
     if (features.support_shader_interlock) {
@@ -1167,21 +1257,30 @@ void VKState::cleanup(const bool preserve_frontend) {
 
     texture_cache.cleanup();
 
-    for (auto &[addr, mapping] : mapped_memories) {
-        if (auto *ext = std::get_if<ExternalBuffer>(&mapping.buffer_impl)) {
-            device.destroyBuffer(mapping.buffer);
-            device.freeMemory(ext->memory);
+    const auto release_mappings = [&](auto &mappings) {
+        for (auto &[addr, mapping] : mappings) {
+            if (auto *ext = std::get_if<ExternalBuffer>(&mapping.buffer_impl)) {
+                device.destroyBuffer(mapping.buffer);
+                device.freeMemory(ext->memory);
 #ifdef __ANDROID__
-            if (mapping_method == MappingMethod::NativeBuffer && ext->extra) {
-                AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
-                _AHardwareBuffer_unlock(hardware_buffer, nullptr);
-                if (support_android_buffer_import)
-                    _AHardwareBuffer_release(hardware_buffer);
-            }
+                if (mapping_method == MappingMethod::NativeBuffer && ext->extra) {
+                    AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
+                    _AHardwareBuffer_unlock(hardware_buffer, nullptr);
+                    if (support_android_buffer_import)
+                        _AHardwareBuffer_release(hardware_buffer);
+                }
 #endif
+            }
         }
+        mappings.clear();
+    };
+    release_mappings(mapped_memories);
+    for (auto &[_, mappings] : process_mapped_memories) {
+        if (!mappings.empty())
+            LOG_ERROR("Releasing {} process GPU mappings left during renderer cleanup", mappings.size());
+        release_mappings(mappings);
     }
-    mapped_memories.clear();
+    process_mapped_memories.clear();
     buffer_trapping.trapped_buffers.clear();
 
     // These fallback resources belong to the persistent Vulkan device and are
@@ -1189,6 +1288,8 @@ void VKState::cleanup(const bool preserve_frontend) {
     if (!preserve_frontend) {
         default_image.destroy();
         default_mask.destroy();
+        default_cube_image.destroy();
+        default_raw_image.destroy();
         default_buffer.destroy();
     }
 
@@ -1257,10 +1358,91 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     should_display = false;
 
     DisplayFrameInfo frame;
+    DisplayFrameInfo background;
+    DisplayMergeConfig merge_config;
+    SceUID active_display_pid;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
         frame = display.next_rendered_frame;
+        background = display.background_frame;
+        merge_config = display.merge_configs[0];
+        active_display_pid = display.active_display_pid;
     }
+
+    static std::set<std::pair<SceUID, uint64_t>> logged_display_frames;
+    if (!frame.base) {
+        logged_display_frames.clear();
+    } else {
+        const uint64_t frame_base = frame.base.address();
+        if (logged_display_frames.emplace(frame.owner_pid, frame_base).second) {
+            const uint64_t frame_bytes = uint64_t(frame.pitch) * frame.image_size.y * 4;
+            LOG_DEBUG("Presentation framebuffer: owner PID {}, base {:#x}, pitch {}, size {}x{}, bytes {}",
+                frame.owner_pid, frame_base, frame.pitch, frame.image_size.x, frame.image_size.y, frame_bytes);
+        }
+    }
+
+    static bool has_logged_display_selection = false;
+    static SceUID last_active_display_pid = -1;
+    static SceUID last_foreground_pid = -1;
+    static SceUID last_background_pid = -1;
+    static int last_foreground_width = 0;
+    static int last_foreground_height = 0;
+    static int last_background_width = 0;
+    static int last_background_height = 0;
+    static bool last_foreground_software = false;
+    static bool last_background_software = false;
+    static SceUInt32 last_merge_alpha = 0;
+    const int foreground_width = frame.image_size.x;
+    const int foreground_height = frame.image_size.y;
+    const int background_width = background.image_size.x;
+    const int background_height = background.image_size.y;
+    const bool foreground_software = static_cast<bool>(frame.software_pixels);
+    const bool background_software = static_cast<bool>(background.software_pixels);
+    if (!has_logged_display_selection || last_active_display_pid != active_display_pid
+        || last_foreground_pid != frame.owner_pid || last_background_pid != background.owner_pid
+        || last_foreground_width != foreground_width || last_foreground_height != foreground_height
+        || last_background_width != background_width || last_background_height != background_height
+        || last_foreground_software != foreground_software || last_background_software != background_software
+        || last_merge_alpha != merge_config.alpha) {
+        LOG_INFO("Display composition selection: active PID {}, foreground PID {} {}x{} software={}, "
+                 "background PID {} {}x{} software={}, merge alpha={}/256",
+            active_display_pid, frame.owner_pid, foreground_width, foreground_height, foreground_software,
+            background.owner_pid, background_width, background_height, background_software, merge_config.alpha);
+        has_logged_display_selection = true;
+        last_active_display_pid = active_display_pid;
+        last_foreground_pid = frame.owner_pid;
+        last_background_pid = background.owner_pid;
+        last_foreground_width = foreground_width;
+        last_foreground_height = foreground_height;
+        last_background_width = background_width;
+        last_background_height = background_height;
+        last_foreground_software = foreground_software;
+        last_background_software = background_software;
+        last_merge_alpha = merge_config.alpha;
+    }
+
+    const uint32_t max_image_size = physical_device.getProperties().limits.maxImageDimension2D;
+    const auto valid_dimensions = [max_image_size](const DisplayFrameInfo &info) {
+        return info.image_size.x > 0 && info.image_size.y > 0
+            && info.image_size.x <= 1920 && info.image_size.y <= 1088
+            && static_cast<uint32_t>(info.image_size.x) <= max_image_size
+            && static_cast<uint32_t>(info.image_size.y) <= max_image_size;
+    };
+    const auto valid_software_frame = [&valid_dimensions](const DisplayFrameInfo &info) {
+        if (!info.software_pixels || !valid_dimensions(info))
+            return false;
+        const uint64_t bytes = uint64_t(info.image_size.x) * uint64_t(info.image_size.y) * 4;
+        return bytes <= info.software_pixels->size();
+    };
+    const bool has_background = valid_software_frame(background);
+    if (background.software_pixels && !has_background)
+        LOG_ERROR_ONCE("Ignoring invalid captured background framebuffer");
+    const bool has_frame = frame.software_pixels ? valid_software_frame(frame)
+                                                 : bool(frame.base) && valid_dimensions(frame) && frame.pitch >= static_cast<uint32_t>(frame.image_size.x)
+            && frame.pitch - static_cast<uint32_t>(frame.image_size.x) < 512;
+    if ((frame.software_pixels || frame.base) && !has_frame)
+        LOG_ERROR_ONCE("Ignoring invalid captured foreground framebuffer");
+    const bool display_off = display.power_display_off.load(std::memory_order_acquire);
 
     update_overlays();
     bool has_overlays = false;
@@ -1270,19 +1452,27 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         overlay_manager->unlock_shared();
     }
 
-    if (!frame.base && !has_overlays)
+    const bool invalid_frame = (frame.software_pixels || frame.base) && !has_frame;
+    if (!display_off && !has_frame && !has_background && !has_overlays && !invalid_frame)
         return;
 
     if (!screen_renderer.acquire_swapchain_image())
         return;
 
+    if (display_off) {
+        screen_renderer.begin_default_render_pass();
+        should_display = true;
+        return;
+    }
+
     // store viewport for touch
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
-        display.viewport_frame_size = frame.image_size;
+        const SceIVector2 frame_size = has_frame ? frame.image_size : background.image_size;
+        display.viewport_frame_size = frame_size;
         display.viewport_drawable_w = static_cast<int>(screen_renderer.extent.width);
         display.viewport_drawable_h = static_cast<int>(screen_renderer.extent.height);
-        const DisplayRect rect = display_rect(display_aspect_ratio(frame.image_size.x, frame.image_size.y), screen_renderer.extent.width, screen_renderer.extent.height);
+        const DisplayRect rect = display_rect(display_aspect_ratio(frame_size.x, frame_size.y), screen_renderer.extent.width, screen_renderer.extent.height);
         display.viewport_x = rect.x;
         display.viewport_y = rect.y;
         display.viewport_w = rect.w;
@@ -1296,70 +1486,81 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             screen_renderer.swapchain_image_idx);
     }
 
-    // a frame larger than the device can create as an image can't be shown, it is left black
-    const uint32_t max_image_dimension = physical_device_properties.limits.maxImageDimension2D;
-    const bool frame_too_large = frame.base && (static_cast<uint32_t>(frame.image_size.x) > max_image_dimension || static_cast<uint32_t>(frame.image_size.y) > max_image_dimension);
-
-    if (frame.base && !frame_too_large) {
+    vk::ImageView surface_handle;
+    vk::ImageLayout layout = vk::ImageLayout::eGeneral;
+    Viewport viewport{};
+    if (has_frame) {
         // Check if the surface exists
-        Viewport viewport;
         viewport.width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
         viewport.height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
 
-        vk::ImageLayout layout = vk::ImageLayout::eGeneral;
-        vk::ImageView surface_handle = surface_cache.sourcing_color_surface_for_presentation(
-            frame.base, frame.pitch, viewport);
+        if (!frame.software_pixels)
+            surface_handle = surface_cache.sourcing_color_surface_for_presentation(mem, frame.base, frame.pitch, viewport);
+    }
 
-        // the frame is uploaded through the staging buffer, a frame that doesn't fit in it is left black
-        const bool fits_in_staging = static_cast<uint64_t>(frame.pitch) * static_cast<uint64_t>(frame.image_size.y) * 4 <= ScreenRenderer::STAGING_SIZE;
+    const bool upload_foreground = has_frame && !surface_handle;
+    const vk::DeviceSize background_size = has_background
+        ? vk::DeviceSize(background.image_size.x) * background.image_size.y * 4
+        : 0;
+    const uint32_t upload_pitch = frame.software_pixels ? static_cast<uint32_t>(frame.image_size.x) : frame.pitch;
+    const vk::DeviceSize foreground_size = upload_foreground ? vk::DeviceSize(upload_pitch) * frame.image_size.y * 4 : 0;
+    if (has_frame)
+        screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
+    else if (has_background)
+        screen_renderer.frame_aspect = display_aspect_ratio(background.image_size.x, background.image_size.y);
+    if (background_size || foreground_size) {
+        screen_renderer.ensure_surface_staging_capacity(background_size + foreground_size);
+        auto &buffer = screen_renderer.vita_surface_staging[screen_renderer.swapchain_image_idx];
+        auto *staging = static_cast<uint8_t *>(buffer.mapped_data);
+        if (has_background)
+            std::memcpy(staging, background.software_pixels->data(), static_cast<size_t>(background_size));
+        if (upload_foreground) {
+            const void *pixels = frame.software_pixels ? frame.software_pixels->data() : frame.base.get(mem);
+            std::memcpy(staging + background_size, pixels, static_cast<size_t>(foreground_size));
+        }
+        allocator.flushAllocation(buffer.allocation, 0, background_size + foreground_size);
+    }
 
-        if (!surface_handle && fits_in_staging) {
-            vkutil::Image &vita_surface = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
-            if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
-                // re-create the image
-                vita_surface.destroy();
-                vita_surface = vkutil::Image(frame.image_size.x, frame.image_size.y, vk::Format::eR8G8B8A8Unorm);
-                vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
-            }
-
-            // copy surface to staging buffer
-            const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
-
-            // copy staging buffer to image
-            auto &cmd_buffer = screen_renderer.current_cmd_buffer;
-            vita_surface.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
-            vk::BufferImageCopy region{
-                .bufferOffset = 0,
-                .bufferRowLength = frame.pitch,
-                .bufferImageHeight = static_cast<uint32_t>(frame.image_size.y),
-                .imageSubresource = vkutil::color_subresource_layer,
-                .imageOffset = { 0, 0, 0 },
-                .imageExtent = { static_cast<uint32_t>(frame.image_size.x), static_cast<uint32_t>(frame.image_size.y), 1 }
-            };
-            cmd_buffer.copyBufferToImage(screen_renderer.vita_surface_staging, vita_surface.image, vk::ImageLayout::eTransferDstOptimal, region);
-
-            vita_surface.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
-
-            surface_handle = vita_surface.view;
-            viewport = {
-                .offset_x = 0,
-                .offset_y = 0,
-                .width = static_cast<uint32_t>(frame.image_size.x),
-                .height = static_cast<uint32_t>(frame.image_size.y),
-                .texture_width = static_cast<uint32_t>(frame.image_size.x),
-                .texture_height = static_cast<uint32_t>(frame.image_size.y)
-            };
-            layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    const auto upload = [&](const DisplayFrameInfo &info, vkutil::Image &image, uint32_t pitch, vk::DeviceSize offset) {
+        if (!image.image || info.image_size.x != image.width || info.image_size.y != image.height) {
+            image.destroy();
+            image = vkutil::Image(info.image_size.x, info.image_size.y, vk::Format::eR8G8B8A8Unorm);
+            image.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
         }
 
-        if (surface_handle) {
-            screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
-            screen_renderer.render(surface_handle, layout, viewport);
-        } else {
-            screen_renderer.begin_default_render_pass();
-        }
-    } else if (has_overlays || frame_too_large) {
+        auto &cmd_buffer = screen_renderer.current_cmd_buffer;
+        image.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
+        vk::BufferImageCopy region{
+            .bufferOffset = offset,
+            .bufferRowLength = pitch,
+            .bufferImageHeight = static_cast<uint32_t>(info.image_size.y),
+            .imageSubresource = vkutil::color_subresource_layer,
+            .imageOffset = { 0, 0, 0 },
+            .imageExtent = { static_cast<uint32_t>(info.image_size.x), static_cast<uint32_t>(info.image_size.y), 1 }
+        };
+        cmd_buffer.copyBufferToImage(screen_renderer.vita_surface_staging[screen_renderer.swapchain_image_idx].buffer,
+            image.image, vk::ImageLayout::eTransferDstOptimal, region);
+        image.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
+        return Viewport{
+            .offset_x = 0, .offset_y = 0, .width = static_cast<uint32_t>(info.image_size.x), .height = static_cast<uint32_t>(info.image_size.y), .texture_width = static_cast<uint32_t>(info.image_size.x), .texture_height = static_cast<uint32_t>(info.image_size.y)
+        };
+    };
+
+    if (upload_foreground) {
+        auto &image = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
+        viewport = upload(frame, image, upload_pitch, background_size);
+        surface_handle = image.view;
+        layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    }
+
+    if (has_background) {
+        auto &image = screen_renderer.background_surface[screen_renderer.swapchain_image_idx];
+        const Viewport background_viewport = upload(background, image, static_cast<uint32_t>(background.image_size.x), 0);
+        screen_renderer.compose(image.view, background_viewport, surface_handle, layout, viewport,
+            merge_config.alpha / 256.0f);
+    } else if (has_frame) {
+        screen_renderer.render(surface_handle, layout, viewport);
+    } else {
         screen_renderer.begin_default_render_pass();
     }
 
@@ -1384,16 +1585,32 @@ void VKState::swap_window() {
     }
 }
 
-std::vector<uint32_t> VKState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {
+std::vector<uint32_t> VKState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height, bool include_background) {
     DisplayFrameInfo frame;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
-        frame = display.next_rendered_frame;
+        frame = include_background && display.background_frame.software_pixels ? display.background_frame : display.next_rendered_frame;
     }
 
+    if (frame.software_pixels) {
+        if (frame.image_size.x <= 0 || frame.image_size.y <= 0) {
+            width = height = 0;
+            return {};
+        }
+        const uint64_t count = uint64_t(frame.image_size.x) * uint64_t(frame.image_size.y);
+        if (count > frame.software_pixels->size() / sizeof(uint32_t)) {
+            width = height = 0;
+            return {};
+        }
+        width = static_cast<uint32_t>(frame.image_size.x);
+        height = static_cast<uint32_t>(frame.image_size.y);
+        std::vector<uint32_t> pixels(static_cast<size_t>(count));
+        std::memcpy(pixels.data(), frame.software_pixels->data(), pixels.size() * sizeof(uint32_t));
+        return pixels;
+    }
     width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
     height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
-    return surface_cache.dump_frame(frame.base, width, height, frame.pitch);
+    return surface_cache.dump_frame(*mem, frame.base, width, height, frame.pitch);
 }
 
 uint32_t VKState::get_features_mask() {
@@ -1408,6 +1625,7 @@ uint32_t VKState::get_features_mask() {
             bool use_unclamped_depth : 1;
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
+            bool preserve_f16_nan_as_u16 : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1423,6 +1641,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_unclamped_depth = support_unclamped_depth;
     features_mask.f16_float_controls = features.f16_float_controls;
     features_mask.emulate_vita_precision = features.emulate_vita_precision;
+    features_mask.preserve_f16_nan_as_u16 = features.preserve_f16_nan_as_u16;
 
     return features_mask.value;
 }
@@ -1448,6 +1667,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     assert(features.enable_memory_mapping);
     // the address should be 4K aligned
     assert((address.address() & 4095) == 0);
+    auto &mappings = &mem == this->mem ? mapped_memories : process_mapped_memories[&mem];
     constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
 
     auto find_mem_type_with_flag = [&](const vk::MemoryPropertyFlags flags, uint32_t hardware_types) {
@@ -1558,10 +1778,18 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         };
         const uintptr_t buffer_address = device.getBufferAddress(address_info);
 
-        add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location));
-        mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
+        if (!add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location))) {
+            device.destroyBuffer(mapped_buffer);
+            device.freeMemory(device_memory);
+            _AHardwareBuffer_unlock(buffer, nullptr);
+            if (support_android_buffer_import)
+                _AHardwareBuffer_release(buffer);
+            return false;
+        }
+        mappings[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
 #else
         LOG_CRITICAL("Native buffer is only supported on Android!\n");
+        return false;
 #endif
         break;
     }
@@ -1589,8 +1817,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info) + buffer_offset;
         const vk::Buffer mapped_buffer = buffer.buffer;
 
-        add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
+        if (!add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data)))
+            return false;
+        mappings[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
         break;
     }
 
@@ -1653,38 +1882,51 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         };
         const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
 
-        mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, nullptr }, mapped_buffer, size, buffer_address };
+        mappings[address.address()] = { address.address(), ExternalBuffer{ device_memory, nullptr }, mapped_buffer, size, buffer_address };
         break;
     }
 
     case MappingMethod::DoubleBuffer: {
         vkutil::Buffer buffer(size + KiB(4));
-        buffer.init_buffer(mapped_memory_flags, vkutil::vma_mapped_alloc);
+        constexpr vma::AllocationCreateInfo double_buffer_alloc{
+            .flags = vma::AllocationCreateFlagBits::eHostAccessRandom | vma::AllocationCreateFlagBits::eMapped,
+            .usage = vma::MemoryUsage::eAutoPreferHost,
+            .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent,
+            .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached
+        };
+        buffer.init_buffer(mapped_memory_flags, double_buffer_alloc);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
         };
         const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
         const vk::Buffer mapped_buffer = buffer.buffer;
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        mappings[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
         break;
     }
 
     default:
         LOG_CRITICAL("Mapping method not handled, report it to the devs!");
-        break;
+        return false;
     }
 
     return true;
 }
 
-void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
+bool VKState::unmap_memory(MemState &mem, Ptr<void> address) {
     assert(features.enable_memory_mapping);
 
-    auto ite = mapped_memories.find(address.address());
-    if (ite == mapped_memories.end()) {
+    const bool primary = &mem == this->mem;
+    auto process_it = process_mapped_memories.find(&mem);
+    if (!primary && process_it == process_mapped_memories.end()) {
+        LOG_CRITICAL("Could not find mapped memory for process");
+        return false;
+    }
+    auto &mappings = primary ? mapped_memories : process_it->second;
+    auto ite = mappings.find(address.address());
+    if (ite == mappings.end()) {
         LOG_CRITICAL("Could not find mapped memory to erase");
-        return;
+        return false;
     }
 
     // we need to wait in case the buffer is being used
@@ -1697,14 +1939,17 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         break;
 
     case MappingMethod::DoubleBuffer:
-        remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
-        // remove all the trapping related to these locations
-        buffer_trapping.remove_range(address.address(), address.address() + ite->second.size);
+        if (primary) {
+            remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
+            // remove all the trapping related to these locations
+            buffer_trapping.remove_range(address.address(), address.address() + ite->second.size);
+        }
         break;
 
 #ifdef __ANDROID__
     case MappingMethod::NativeBuffer: {
-        remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
+        if (!remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size))
+            return false;
         device.destroyBuffer(ite->second.buffer);
         ExternalBuffer &buffer = std::get<ExternalBuffer>(ite->second.buffer_impl);
         device.freeMemory(buffer.memory);
@@ -1719,20 +1964,30 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 #endif
 
     case MappingMethod::PageTable:
-        remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size);
+        if (!remove_external_mapping(mem, address.cast<uint8_t>().get(mem), ite->second.size))
+            return false;
         break;
 
     default:
         LOG_CRITICAL("Mapping method not handled, report it to the devs!");
-        break;
+        return false;
     }
-    mapped_memories.erase(ite);
+    mappings.erase(ite);
+    if (!primary && mappings.empty())
+        process_mapped_memories.erase(process_it);
+    return true;
 }
 
-std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> address) {
-    auto mapped_memory = mapped_memories.lower_bound(address.address());
-    if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address.address()) {
+std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(MemState &mem, const Ptr<void> address) {
+    const auto process = process_mapped_memories.find(&mem);
+    if (&mem != this->mem && process == process_mapped_memories.end()) {
+        LOG_ERROR("No Vulkan memory mappings for the calling process");
+        return { nullptr, 0 };
+    }
+    const auto &mappings = &mem == this->mem ? mapped_memories : process->second;
+    auto mapped_memory = mappings.lower_bound(address.address());
+    if (mapped_memory == mappings.end()
+        || uint64_t(mapped_memory->first) + mapped_memory->second.size <= address.address()) {
         LOG_ERROR("Could not find matching mapped buffer for vertex stream");
         return { nullptr, 0 };
     }
@@ -1741,10 +1996,16 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
-uintptr_t VKState::get_matching_device_address(const Address address) {
-    auto mapped_memory = mapped_memories.lower_bound(address);
-    if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address) {
+uint64_t VKState::get_matching_device_address(MemState &mem, const Address address) {
+    const auto process = process_mapped_memories.find(&mem);
+    if (&mem != this->mem && process == process_mapped_memories.end()) {
+        LOG_ERROR("No Vulkan memory mappings for the calling process");
+        return 0;
+    }
+    const auto &mappings = &mem == this->mem ? mapped_memories : process->second;
+    auto mapped_memory = mappings.lower_bound(address);
+    if (mapped_memory == mappings.end()
+        || uint64_t(mapped_memory->first) + mapped_memory->second.size <= address) {
         LOG_ERROR("Could not find matching mapped buffer for vertex stream");
         return 0;
     }
@@ -1934,7 +2195,7 @@ void VKState::precompile_shader(const ShadersHash &hash, const Config &) {
     }
 
     programs_count_pre_compiled++;
-    LOG_INFO("Program Compiled {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
+    LOG_TRACE("Program Compiled {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
 }
 
 void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &, const PrecompileProgress &on_progress) {
@@ -2012,6 +2273,61 @@ BufferTrapping::BufferTrapping(VKState &state)
     : state(state) {}
 
 TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap, bool cover_everything) {
+    if (&mem != state.mem) {
+        temp_buffer.size = 0;
+        temp_buffer.extra = ~0;
+        const auto process = state.process_mapped_memories.find(&mem);
+        if (process == state.process_mapped_memories.end()) {
+            LOG_ERROR("No Vulkan buffer mappings for secondary process");
+            return &temp_buffer;
+        }
+        const auto mapping = process->second.lower_bound(addr);
+        if (mapping == process->second.end() || uint64_t(mapping->first) + mapping->second.size <= addr) {
+            LOG_ERROR("Secondary Vulkan buffer at {} is not mapped", log_hex(addr));
+            return &temp_buffer;
+        }
+        const uint64_t available = uint64_t(mapping->first) + mapping->second.size - addr;
+        if (size > available) {
+            LOG_ERROR("Secondary Vulkan buffer at {} needs {} bytes, only {} are mapped", log_hex(addr), size, available);
+            return &temp_buffer;
+        }
+        auto *buffer = std::get_if<vkutil::Buffer>(&mapping->second.buffer_impl);
+        if (!buffer || !buffer->mapped_data || !size) {
+            LOG_ERROR("Secondary Vulkan buffer at {} cannot be uploaded", log_hex(addr));
+            return &temp_buffer;
+        }
+        const GuestMemoryRange range{ addr, size };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&range, 1));
+        if (!pin) {
+            LOG_ERROR("Secondary Vulkan buffer at {} is no longer allocated", log_hex(addr));
+            return &temp_buffer;
+        }
+        temp_buffer.mapped_location = static_cast<uint8_t *>(buffer->mapped_data) + addr - mapping->first;
+        bool readable = true;
+        {
+            const std::lock_guard lock(mem.protect_mutex);
+            const uint64_t end = uint64_t(addr) + size;
+            for (const auto &[start, segment] : mem.protect_tree) {
+                if ((segment.perm == MemPerm::None || segment.perm == MemPerm::WriteOnly) && uint64_t(start) < end && uint64_t(start) + segment.size > addr)
+                    readable = false;
+            }
+            if (readable) {
+                for (uint32_t offset = 0; offset < size;) {
+                    const Address current = addr + offset;
+                    const uint32_t chunk = std::min<uint32_t>(size - offset, KiB(4) - current % KiB(4));
+                    memcpy(temp_buffer.mapped_location + offset, Ptr<const uint8_t>(current).get(mem), chunk);
+                    offset += chunk;
+                }
+            }
+        }
+        unpin_guest_memory(mem, pin);
+        if (!readable) {
+            LOG_ERROR("Secondary Vulkan buffer at {} is not readable", log_hex(addr));
+            return &temp_buffer;
+        }
+        temp_buffer.size = size;
+        return &temp_buffer;
+    }
     // The declared size is an upper bound, not what the game allocated: copy the part that is
     // mapped rather than refusing the whole buffer
     {

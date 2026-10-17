@@ -127,6 +127,7 @@ ProgramInput get_program_input(const SceGxmProgram &program) {
                 source.index = parameter.resource_index;
                 source.semantic = parameter.semantic;
                 source.regformat = (vertex_varyings_ptr->untyped_pa_regs & ((uint64_t)1 << parameter.resource_index)) != 0;
+                source.is_used = gxp::is_attribute_used(program, parameter);
 
                 item.source = source;
                 program_input.inputs.push_back(item);
@@ -202,11 +203,11 @@ ProgramInput get_program_input(const SceGxmProgram &program) {
             } else {
                 auto &buffer = uniform_buffers.at(parameter.resource_index);
                 buffer.size = std::max((parameter.array_size + 3) / 4, buffer.size);
-                if (container) {
+                if (buffer.reg_block_size == 0 && container) {
                     buffer.reg_block_size = container->size_in_f32;
                     buffer.reg_start_offset = container->base_sa_offset;
-                    buffer.size = std::max(buffer.size, buffer.reg_block_size);
                 }
+                buffer.size = std::max(buffer.size, buffer.reg_block_size);
             }
             break;
         }

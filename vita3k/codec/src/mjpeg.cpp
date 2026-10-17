@@ -28,6 +28,7 @@ extern "C" {
 #include <util/log.h>
 
 #include <cassert>
+#include <limits>
 
 void convert_yuv_to_rgb(const uint8_t *yuv, uint8_t *rgba, uint32_t frame_width, const DecoderColorSpace color_space, const bool is_bgra, MJpegPitch pitch[4]) {
     AVPixelFormat format = AV_PIX_FMT_YUVJ444P;
@@ -362,6 +363,10 @@ bool MjpegDecoderState::send(const uint8_t *data, uint32_t size) {
 }
 
 bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
+    return receive(data, size, std::numeric_limits<size_t>::max());
+}
+
+bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size, size_t capacity) {
     AVFrame *frame = av_frame_alloc();
     int error = avcodec_receive_frame(context, frame);
     if (error < 0) {
@@ -383,6 +388,13 @@ bool MjpegDecoderState::receive(uint8_t *data, DecoderSize *size) {
     calculate_pitch_info(frame->width, frame->height, this->downscale_ratio, this->color_space_out, this->use_standard_decoder, this->pitch);
 
     if (data) {
+        uint64_t output_size = 0;
+        for (const auto &plane : this->pitch)
+            output_size += uint64_t(plane.x) * plane.y;
+        if (output_size > capacity) {
+            av_frame_free(&frame);
+            return false;
+        }
         MJpegPitch original_pitch[4];
         calculate_pitch_info(original_width, original_height, 1, this->color_space_out, this->use_standard_decoder, original_pitch);
 

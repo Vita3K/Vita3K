@@ -476,7 +476,7 @@ void VitaThemesDialog::build_ui() {
     register_description(
         m_delete_button,
         tr("Delete"),
-        tr("Remove the selected installed Vita theme from ux0/theme."));
+        tr("Remove the selected installed Vita theme from ux0/theme or ux0/custom_theme."));
 
     m_apply_button = new QPushButton(tr("Apply"), buttons);
     m_apply_button->setDefault(true);
@@ -864,7 +864,7 @@ void VitaThemesDialog::sync_metadata() {
     const auto *theme = current_theme();
     if (!theme) {
         m_theme_title->setText(tr("No themes installed"));
-        m_theme_provider->setText(tr("Install or copy a Vita theme into ux0/theme to get started."));
+        m_theme_provider->setText(tr("Import a theme archive, or copy a loose theme folder into ux0/custom_theme."));
         m_version_value->clear();
         m_theme_id_value->clear();
         m_size_value->clear();
@@ -1020,7 +1020,7 @@ void VitaThemesDialog::delete_selected_theme() {
     const auto result = QMessageBox::question(
         this,
         tr("Delete Theme"),
-        tr("Delete \"%1\" from ux0/theme?").arg(to_qstring(theme->title)),
+        tr("Delete \"%1\" from its installed theme folder?").arg(to_qstring(theme->title)),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
     if (result != QMessageBox::Yes)

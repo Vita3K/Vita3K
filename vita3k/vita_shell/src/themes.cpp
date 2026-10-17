@@ -8,16 +8,23 @@
 
 #include <vita_shell/functions.h>
 
+#include <io/functions.h>
 #include <util/fs.h>
 #include <util/log.h>
 #include <util/string_utils.h>
+#include <vfs/mounts.h>
 
 #include <pugixml.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,11 +34,232 @@ namespace vita_shell {
 
 static ThemeState current_theme;
 
-constexpr std::array<std::string_view, 4> system_app_ids = {
+static bool is_custom_theme_directory(const fs::path &path) {
+    const auto parent = path.parent_path();
+    return parent.filename() == "custom_theme"
+        || (path.filename() == "custom_theme"
+            && (parent.filename() == "ux0" || (parent.filename() == "theme" && parent.parent_path().filename() == "ux0")));
+}
+
+std::optional<fs::path> find_installed_theme_directory(const fs::path &vita_fs_path, const std::string &theme_id) {
+    const fs::path component = fs_utils::utf8_to_path(theme_id);
+    if (theme_id.empty() || component.has_root_path() || component.has_parent_path()
+        || component == "." || component == "..")
+        return std::nullopt;
+
+    const auto ux0_root = vita_fs_path / "ux0";
+    const auto themes_root = ux0_root / "theme";
+    const auto custom_root = ux0_root / "custom_theme";
+    const auto legacy_custom_root = themes_root / "custom_theme";
+    std::vector<fs::path> candidates;
+    if (component == "custom_theme") {
+        if (fs::is_regular_file(custom_root / "theme.xml"))
+            candidates.push_back(custom_root);
+        if (fs::is_regular_file(legacy_custom_root / "theme.xml"))
+            candidates.push_back(legacy_custom_root);
+    }
+    candidates.push_back(custom_root / component);
+    candidates.push_back(legacy_custom_root / component);
+    candidates.push_back(themes_root / component);
+    constexpr std::string_view legacy_custom_prefix = "custom_";
+    if (theme_id.starts_with(legacy_custom_prefix) && theme_id.size() > legacy_custom_prefix.size()) {
+        const auto legacy_component = fs_utils::utf8_to_path(theme_id.substr(legacy_custom_prefix.size()));
+        if (!legacy_component.has_root_path() && !legacy_component.has_parent_path()
+            && legacy_component != "." && legacy_component != "..") {
+            candidates.push_back(custom_root / legacy_component);
+            candidates.push_back(legacy_custom_root / legacy_component);
+        }
+    }
+
+    for (const auto &theme_path : candidates) {
+        std::error_code error;
+        const auto status = fs::symlink_status(theme_path, error);
+        if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory)
+            continue;
+        if (error) {
+            LOG_ERROR("Cannot inspect installed theme directory '{}': {}", theme_path, error.message());
+            return std::nullopt;
+        }
+        if (fs::is_directory(status) && fs_utils::is_plain_component(theme_path))
+            return theme_path;
+    }
+    return std::nullopt;
+}
+
+bool apply_shell_theme(IOState &io, const fs::path &vita_fs_path, const std::string &content_id) {
+    static std::mutex mutex;
+    static std::atomic_uint64_t sequence{ 0 };
+    const std::lock_guard lock(mutex);
+    const fs::path user_id(io.user_id);
+    if (io.user_id.empty() || user_id.has_root_path() || user_id.has_parent_path() || user_id == "." || user_id == "..") {
+        LOG_ERROR("Invalid user ID '{}' for theme '{}'", io.user_id, content_id);
+        return false;
+    }
+    const auto ur0 = vita_fs_path / "ur0";
+    const auto users = ur0 / "user";
+    const auto user = users / user_id;
+    const auto shell = user / "shell";
+    const auto target = shell / "theme";
+    fs::path staging;
+    fs::path backup;
+    bool published = false;
+    bool backed_up = false;
+    const auto apply = [&]() -> bool {
+        for (const auto &directory : { ur0, users, user, shell }) {
+            fs::create_directory(directory);
+            if (!fs::is_directory(directory) || !fs_utils::is_plain_component(directory)) {
+                LOG_ERROR("Invalid user shell directory '{}' for theme '{}'", directory, content_id);
+                return false;
+            }
+        }
+        const auto status = fs::symlink_status(target);
+        if (fs::exists(status) && (!fs::is_directory(status) || !fs_utils::is_plain_component(target))) {
+            LOG_ERROR("Invalid active theme directory '{}'", target);
+            return false;
+        }
+        for (int attempt = 0; attempt < 128; ++attempt) {
+            const auto candidate = shell / (".vita3k-theme-" + std::to_string(sequence++));
+            if (fs::create_directory(candidate)) {
+                staging = candidate;
+                break;
+            }
+        }
+        if (staging.empty()) {
+            LOG_ERROR("Cannot create staging directory for theme '{}'", content_id);
+            return false;
+        }
+        if (content_id != "default") {
+            const auto source = find_installed_theme_directory(vita_fs_path, content_id);
+            if (!source) {
+                LOG_ERROR("Cannot locate installed theme '{}'", content_id);
+                return false;
+            }
+            const bool custom = is_custom_theme_directory(*source);
+            if (custom) {
+                if (!fs_utils::copy_directory_contents(*source, staging)) {
+                    LOG_ERROR("Cannot copy custom theme '{}'", content_id);
+                    return false;
+                }
+            } else if (!vfs::copy_theme_data(io, vita_fs_path, content_id, staging)) {
+                LOG_ERROR("Cannot copy mounted theme '{}'", content_id);
+                return false;
+            }
+            pugi::xml_document document;
+            if (!document.load_file((staging / "theme.xml").c_str()) || !document.child("theme")) {
+                LOG_ERROR("Invalid decrypted theme.xml for '{}'", content_id);
+                return false;
+            }
+            const auto xml_id = document.child("theme").child("InfomationProperty").child("m_contentId").text().as_string();
+            if (*xml_id && !custom && content_id != xml_id) {
+                LOG_ERROR("Theme content ID '{}' does not match selected directory '{}'", xml_id, content_id);
+                return false;
+            }
+        }
+        if (fs::exists(status)) {
+            backup = staging;
+            backup += "-backup";
+            if (!fs::create_directory(backup)) {
+                LOG_ERROR("Cannot reserve theme backup directory '{}'", backup);
+                return false;
+            }
+            fs::rename(target, backup / "previous");
+            backed_up = true;
+        }
+        if (content_id != "default") {
+            fs::rename(staging, target);
+            staging.clear();
+            published = true;
+        }
+        if (!staging.empty()) {
+            std::error_code cleanup_error;
+            fs::remove(staging, cleanup_error);
+            if (cleanup_error)
+                LOG_WARN("Cannot remove theme staging directory '{}': {}", staging, cleanup_error.message());
+            staging.clear();
+        }
+        if (!backup.empty()) {
+            std::error_code cleanup_error;
+            fs::remove_all(backup, cleanup_error);
+            if (cleanup_error)
+                LOG_WARN("Cannot remove theme backup '{}': {}", backup, cleanup_error.message());
+        }
+        return true;
+    };
+    try {
+        if (apply())
+            return true;
+    } catch (const std::runtime_error &error) {
+        LOG_ERROR("Cannot apply theme '{}' for the Vita Shell: {}", content_id, error.what());
+    }
+    std::error_code cleanup_error;
+    if (published) {
+        fs::remove_all(target, cleanup_error);
+        if (cleanup_error)
+            LOG_ERROR("Cannot remove failed active theme '{}': {}", target, cleanup_error.message());
+    }
+    if (backed_up) {
+        std::error_code restore_error;
+        fs::rename(backup / "previous", target, restore_error);
+        if (restore_error)
+            LOG_ERROR("Cannot restore active theme; original retained at '{}': {}", backup / "previous", restore_error.message());
+    }
+    if (!staging.empty()) {
+        fs::remove_all(staging, cleanup_error);
+        if (cleanup_error)
+            LOG_WARN("Cannot remove theme staging directory '{}': {}", staging, cleanup_error.message());
+    }
+    if (!backup.empty()) {
+        cleanup_error.clear();
+        fs::remove(backup, cleanup_error);
+        if (cleanup_error)
+            LOG_WARN("Theme backup retained at '{}': {}", backup, cleanup_error.message());
+    }
+    return false;
+}
+
+ThemeReader::ThemeReader(const fs::path &directory, const fs::path &vita_fs_path, bool read_pfs, IOState *io)
+    : directory_(directory)
+    , vita_fs_path_(vita_fs_path) {
+    if (!read_pfs)
+        return;
+    if (!io || !vfs::mount_theme_data(*io, directory, mount_point_, protected_)) {
+        LOG_ERROR("Cannot mount theme '{}'", directory);
+        valid_ = false;
+        return;
+    }
+    io_ = io;
+    owns_mount_ = true;
+}
+
+ThemeReader::~ThemeReader() {
+    if (owns_mount_ && !vfs::unmount_theme_data(*io_, mount_point_))
+        LOG_WARN("Cannot unmount temporary theme '{}'", mount_point_);
+}
+
+bool ThemeReader::read(const fs::path &relative_path, std::vector<uint8_t> &data) const {
+    data.clear();
+    const auto path = relative_path.lexically_normal();
+    if (!valid_ || path.empty() || path.has_root_path() || path == "." || *path.begin() == "..") {
+        LOG_WARN("Invalid or unavailable theme resource '{}'.", relative_path);
+        return false;
+    }
+    if (!io_)
+        return fs_utils::read_data(directory_ / path, data);
+    std::string name = mount_point_;
+    for (const auto &part : path)
+        name += "/" + fs_utils::path_to_utf8(part);
+    const size_t max_size = protected_ ? 64 * 1024 * 1024 : std::numeric_limits<size_t>::max();
+    return read_file_to_buffer(*io_, name.c_str(), vita_fs_path_, data, "theme", max_size);
+}
+
+constexpr std::array<std::string_view, 7> system_app_ids = {
     "NPXS10003",
+    "NPXS10006",
     "NPXS10008",
+    "NPXS10014",
     "NPXS10015",
-    "NPXS10026"
+    "NPXS10026",
+    "NPXS19999"
 };
 
 static std::optional<Color> parse_color(std::string value, std::string_view context) {
@@ -130,7 +358,7 @@ static std::optional<std::filesystem::path> resolve_asset_path(const std::filesy
 
     const auto relative_path = fs_utils::utf8_to_path(raw_path).lexically_normal();
     if (relative_path.empty() || relative_path.is_absolute() || relative_path.has_root_path()
-        || relative_path == "." || relative_path == ".." || relative_path.generic_string().starts_with("../"))
+        || relative_path == "." || *relative_path.begin() == "..")
         return std::nullopt;
     return (theme_directory / relative_path).lexically_normal();
 }
@@ -176,7 +404,7 @@ ThemeState load_theme_directory(const std::filesystem::path &theme_directory,
     state.name = state.content_id;
 
     const auto theme_xml_path = theme_directory / "theme.xml";
-    std::vector<char> xml_buffer;
+    std::vector<uint8_t> xml_buffer;
     if (!fs_utils::read_data(theme_xml_path, xml_buffer)) {
         LOG_WARN("Failed to read Vita theme metadata from '{}'.", theme_xml_path);
         return state;
@@ -212,10 +440,13 @@ ThemeState load_theme_directory(const std::filesystem::path &theme_directory,
     if (const auto path = resolve_asset_path(theme_directory, preview_image); path && fs::exists(*path))
         state.package_thumbnail_path = *path;
 
-    const std::array<std::pair<std::string_view, std::string_view>, 4> system_icon_paths = { { { "NPXS10003", "m_browser" },
+    const std::array<std::pair<std::string_view, std::string_view>, 7> system_icon_paths = { { { "NPXS10003", "m_browser" },
+        { "NPXS10006", "m_friend" },
         { "NPXS10008", "m_trophy" },
+        { "NPXS10014", "m_message" },
         { "NPXS10015", "m_settings" },
-        { "NPXS10026", "m_hostCollabo" } } };
+        { "NPXS10026", "m_hostCollabo" },
+        { "NPXS19999", "m_power" } } };
     for (const auto &[title_id, node_name] : system_icon_paths) {
         const auto icon_name = child_text(home.child(node_name.data()), "m_iconFilePath");
         if (icon_name.empty())
@@ -229,11 +460,37 @@ ThemeState load_theme_directory(const std::filesystem::path &theme_directory,
         }
     }
 
+    const auto load_page_indicator = [&](const std::string_view node_name, std::filesystem::path &target) {
+        const auto icon_name = child_text(home, node_name.data());
+        if (icon_name.empty())
+            return;
+        if (const auto path = resolve_asset_path(theme_directory, icon_name); path && fs::is_regular_file(*path))
+            target = *path;
+        else
+            LOG_WARN("Theme page indicator '{}' was not found for '{}'.", icon_name, state.content_id);
+    };
+    load_page_indicator("m_basePageFilePath", state.page_indicators.base);
+    load_page_indicator("m_curPageFilePath", state.page_indicators.current);
+
     const auto bgm_name = child_text(home, "m_bgmFilePath");
     if (!bgm_name.empty()) {
         if (const auto path = resolve_asset_path(theme_directory, bgm_name)) {
             state.bgm.device = "ux0";
-            state.bgm.device_path = std::filesystem::path("theme") / theme_directory.filename() / fs_utils::utf8_to_path(bgm_name);
+            const bool is_custom_root = theme_directory.filename() == "custom_theme";
+            const bool under_custom_theme_root = is_custom_root
+                ? theme_directory.parent_path().filename() == "ux0"
+                : theme_directory.parent_path().filename() == "custom_theme"
+                    && theme_directory.parent_path().parent_path().filename() == "ux0";
+            state.bgm.device_path = under_custom_theme_root ? fs::path("custom_theme") : fs::path("theme");
+            if (is_custom_root) {
+                if (!under_custom_theme_root)
+                    state.bgm.device_path /= "custom_theme";
+            } else {
+                if (theme_directory.parent_path().filename() == "custom_theme" && !under_custom_theme_root)
+                    state.bgm.device_path /= "custom_theme";
+                state.bgm.device_path /= theme_directory.filename();
+            }
+            state.bgm.device_path /= fs_utils::utf8_to_path(bgm_name);
             if (fs::is_regular_file(*path))
                 state.bgm.path = *path;
             else
@@ -300,13 +557,49 @@ ThemeState load_theme_directory(const std::filesystem::path &theme_directory,
 std::vector<ThemeState> enumerate_themes(const std::filesystem::path &themes_root,
     const std::string &preferred_locale) {
     std::vector<ThemeState> themes;
-    if (!fs::exists(themes_root) || !fs::is_directory(themes_root))
-        return themes;
-
     std::vector<std::filesystem::path> theme_paths;
-    for (fs::directory_iterator it(themes_root), end; it != end; ++it) {
-        if (fs::is_directory(it->path()))
-            theme_paths.push_back(it->path());
+    std::set<std::string> theme_ids;
+    std::error_code error;
+    for (const auto &custom_themes_root : { themes_root.parent_path() / "custom_theme", themes_root / "custom_theme" }) {
+        error.clear();
+        if (fs::is_directory(custom_themes_root, error) && !error) {
+            if (fs::is_regular_file(custom_themes_root / "theme.xml", error) && !error) {
+                const auto id = fs_utils::path_to_utf8(custom_themes_root.filename());
+                if (theme_ids.insert(id).second)
+                    theme_paths.push_back(custom_themes_root);
+            }
+            if (error && error != std::errc::no_such_file_or_directory) {
+                LOG_ERROR("Cannot inspect custom theme metadata '{}': {}", custom_themes_root / "theme.xml", error.message());
+                return themes;
+            }
+            error.clear();
+            for (fs::directory_iterator it(custom_themes_root, error), end; !error && it != end; it.increment(error)) {
+                if (!it->is_directory(error))
+                    continue;
+                const auto id = fs_utils::path_to_utf8(it->path().filename());
+                if (theme_ids.insert(id).second)
+                    theme_paths.push_back(it->path());
+            }
+            if (error) {
+                LOG_ERROR("Cannot enumerate custom themes '{}': {}", custom_themes_root, error.message());
+                return themes;
+            }
+        } else if (error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) {
+            LOG_ERROR("Cannot inspect custom theme directory '{}': {}", custom_themes_root, error.message());
+            return themes;
+        }
+    }
+    error.clear();
+    for (fs::directory_iterator it(themes_root, error), end; !error && it != end; it.increment(error)) {
+        if (it->is_directory(error) && it->path().filename() != "custom_theme") {
+            const auto id = fs_utils::path_to_utf8(it->path().filename());
+            if (theme_ids.insert(id).second)
+                theme_paths.push_back(it->path());
+        }
+    }
+    if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) {
+        LOG_ERROR("Cannot enumerate themes '{}': {}", themes_root, error.message());
+        return themes;
     }
     std::ranges::sort(theme_paths, [](const auto &lhs, const auto &rhs) {
         return fs_utils::path_to_utf8(lhs.filename()) < fs_utils::path_to_utf8(rhs.filename());
@@ -314,6 +607,8 @@ std::vector<ThemeState> enumerate_themes(const std::filesystem::path &themes_roo
 
     for (const auto &theme_path : theme_paths) {
         auto theme = load_theme_directory(theme_path, preferred_locale);
+        if (theme_path.filename() == "custom_theme" || theme_path.parent_path().filename() == "custom_theme")
+            theme.content_id = fs_utils::path_to_utf8(theme_path.filename());
         if (theme.loaded && (!theme.backgrounds.empty() || !theme.start_screen_background.empty()))
             themes.push_back(std::move(theme));
     }
@@ -321,9 +616,10 @@ std::vector<ThemeState> enumerate_themes(const std::filesystem::path &themes_roo
 }
 
 static ThemeState build_theme_state(const std::filesystem::path &vita_fs_path,
-    const std::filesystem::path &static_assets_path, const std::string &content_id) {
+    const std::filesystem::path &static_assets_path, const std::string &user_id, const std::string &content_id) {
     ThemeState state;
     state.loaded = true;
+    state.user_id = user_id;
     state.content_id = content_id;
     state.name = content_id == "default" ? "Default" : content_id;
     set_bgm(state, vita_fs_path, "pd0", "data/systembgm/home.at9");
@@ -357,16 +653,28 @@ static ThemeState build_theme_state(const std::filesystem::path &vita_fs_path,
         return state;
     }
 
-    const auto theme_directory = vita_fs_path / "ux0/theme" / fs_utils::utf8_to_path(content_id);
-    const auto parsed_theme = load_theme_directory(theme_directory);
+    const auto theme_directory = vita_fs_path / "ur0/user" / user_id / "shell/theme";
+    auto parsed_theme = load_theme_directory(theme_directory);
+    state.loaded = parsed_theme.loaded;
+    const auto installed_theme = find_installed_theme_directory(vita_fs_path, content_id);
+    const bool custom = installed_theme && is_custom_theme_directory(*installed_theme);
+    if (state.loaded && !custom
+        && !parsed_theme.content_id.empty() && parsed_theme.content_id != content_id) {
+        LOG_WARN("Active theme copy contains '{}' but '{}' was requested", parsed_theme.content_id, content_id);
+        state.loaded = false;
+    }
     state.name = parsed_theme.name.empty() ? state.name : parsed_theme.name;
     state.provider = parsed_theme.provider;
     state.content_version = parsed_theme.content_version;
     state.installed_path = parsed_theme.installed_path;
     state.package_thumbnail_path = parsed_theme.package_thumbnail_path;
     state.backgrounds = parsed_theme.backgrounds;
-    if (parsed_theme.bgm.device == "ux0")
+    state.page_indicators = parsed_theme.page_indicators;
+    if (!parsed_theme.bgm.path.empty()) {
         state.bgm = parsed_theme.bgm;
+        state.bgm.device = "ur0";
+        state.bgm.device_path = fs::path("user") / user_id / "shell/theme" / parsed_theme.bgm.path.lexically_relative(theme_directory);
+    }
     state.information_bar = parsed_theme.information_bar;
     state.start_screen_background = parsed_theme.start_screen_background;
     state.start_date_color = parsed_theme.start_date_color;
@@ -394,8 +702,17 @@ static ThemeState build_theme_state(const std::filesystem::path &vita_fs_path,
 }
 
 void load_theme(const std::filesystem::path &vita_fs_path,
-    const std::filesystem::path &static_assets_path, const std::string &content_id) {
-    current_theme = build_theme_state(vita_fs_path, static_assets_path, content_id);
+    const std::filesystem::path &static_assets_path, const std::string &user_id, const std::string &content_id) {
+    current_theme = build_theme_state(vita_fs_path, static_assets_path, user_id, content_id);
+}
+
+ThemeState prepare_theme(const std::filesystem::path &vita_fs_path,
+    const std::filesystem::path &static_assets_path, const std::string &user_id, const std::string &content_id) {
+    return build_theme_state(vita_fs_path, static_assets_path, user_id, content_id);
+}
+
+void clear_theme() {
+    current_theme = {};
 }
 
 const ThemeState &get_theme_state() {

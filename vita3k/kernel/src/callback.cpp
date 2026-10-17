@@ -29,12 +29,13 @@ void Callback::note(SceInt32 arg, SceUID notifier_id) {
     ++pending.count;
 }
 
-ThreadEventHandler::ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common)
+ThreadEventHandler::ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common, MemState *address_space)
     : WithClass(name)
     , target(target)
     , mask(mask)
     , handler(handler)
-    , common(common) {}
+    , common(common)
+    , address_space(address_space) {}
 
 bool ThreadEventHandler::runs_for(SceUID thread_id, SceUInt32 type) const {
     return !deleted && (mask & type) && (target == thread_id || target == SCE_KERNEL_THREAD_ID_PROCESS_ALL_ID);

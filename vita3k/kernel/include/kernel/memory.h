@@ -26,14 +26,45 @@
 struct MemState;
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <expected>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 struct KernelState;
+struct MemState;
+struct MemBlockOpenLease;
+struct SecondarySharedMemBlock;
+struct SecondaryMemblockState;
+
+struct KernelHeapSegment {
+    Address backing;
+    Address space;
+    SceSize size;
+    bool owns_backing = true;
+};
+
+struct KernelHeap {
+    MemState *mem;
+    SceSize initial_size;
+    SceSize max_size;
+    bool has_max_size;
+    bool auto_extend;
+    std::string name;
+    std::vector<KernelHeapSegment> segments;
+    std::shared_ptr<MemBlockOpenLease> memblock_lease;
+};
+
+struct MemBlockClientInfo {
+    SceUInt32 open_flags = 0;
+    std::array<SceUInt32, 8> capabilities{};
+};
 
 // Fields of a memory block type code
 // The memory attributes of its pages, from the ARM TEX, C and B bits, which the info calls report the
@@ -53,6 +84,7 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
 // size and the base of an app's block are multiples of its unit.
 constexpr SceSize MEMBLOCK_CDRAM_UNIT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_UNIT = MiB(1);
+constexpr SceSize MEMBLOCK_UNIT = KiB(4);
 
 // The most alignment a block gets from its size
 constexpr SceSize MEMBLOCK_SIZE_MAX_ALIGNMENT = MiB(1);
@@ -102,6 +134,33 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_UNCHECKED = 0x01000000;
 // Not cleared when allocated
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_NO_CLEAR = 0x20000000;
 
+struct SceKernelHeapCreateOpt {
+    SceSize size;
+    SceUInt32 attr;
+    SceSize max_size;
+    SceUID mem_block;
+    SceUInt32 memtype;
+    SceUID pid;
+    Ptr<void> heap;
+};
+static_assert(sizeof(SceKernelHeapCreateOpt) == 0x1C);
+
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_AUTO_EXTEND = 0x00000001;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MAX_SIZE = 0x00000100;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MEMBLOCK = 0x00000200;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_MEMORY_TYPE = 0x00000400;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_PID = 0x00000800;
+constexpr SceUInt32 SCE_KERNEL_HEAP_ATTR_HAS_HEAP = 0x00001000;
+
+struct SceAllocOpt {
+    SceSize size;
+    SceUInt32 mmap_kind;
+    SceSize align;
+    Ptr<void> mmap_base;
+    SceSize mmap_size;
+};
+static_assert(sizeof(SceAllocOpt) == 0x14);
+
 struct SceKernelAllocMemBlockOptKernel {
     SceSize size;
     SceUInt32 unk_4;
@@ -136,6 +195,7 @@ constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT = 0x00000004;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW = 0x00000008;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH = 0x00000010;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20 = 0x00000020;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_CLIENT_INFO = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE = 0x00000040;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PID = 0x00000080;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASENAME = 0x00000200;
@@ -164,6 +224,8 @@ constexpr SceUInt32 MEMBLOCK_ATTR_PHYCONT = 0x00000100;
 // The flags of sceKernelOpenMemBlock: the opened block is read only, or has the access of its original
 constexpr SceUInt32 MEMBLOCK_OPEN_RO = 0x10;
 constexpr SceUInt32 MEMBLOCK_OPEN_RW = 0x30;
+constexpr SceUInt32 SCE_KERNEL_MEMBLOCK_OPEN_RO = MEMBLOCK_OPEN_RO;
+constexpr SceUInt32 SCE_KERNEL_MEMBLOCK_OPEN_RW = MEMBLOCK_OPEN_RW;
 
 // A row of the memory block type table
 struct MemBlockTypeInfo {
@@ -264,6 +326,9 @@ public:
     // The open flags an open may ask for, and the capability bits an opener must have
     SceUInt32 open_flags = 0;
     std::array<SceUInt32, 8> capabilities{};
+    std::optional<MemBlockClientInfo> client_info;
+    std::atomic<SceUInt32> open_clients{ 0 };
+    bool counted = true;
 };
 
 using MemBlockRef = Ref<MemBlock>;
@@ -307,6 +372,8 @@ struct SysmemState {
     // The blocks that own their pages, by base address. An opened block isn't here, it has the address
     // of its original.
     std::map<Address, MemBlockRef> blocks;
+    std::vector<std::weak_ptr<SecondarySharedMemBlock>> secondary_shared_blocks;
+    std::map<SceUID, KernelHeap> heaps;
 
     // The bytes the blocks take from each physical part
     std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
@@ -355,7 +422,7 @@ SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &
 // Opens the openable block with this name, which gives the app the UID of a new block at the address
 // of the original, with flags MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It has no pages of its own, so it
 // takes no memory and its free leaves the original as it is. Gives the error that stopped it.
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags);
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
 // Takes a lock ref on the block that holds addr, also one the app has no UID for. Nothing for an
@@ -363,7 +430,7 @@ std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid
 std::optional<MemBlockLock> lock_block_at(SysmemState &state, Address addr);
 // Whether the app may run the size bytes at addr: each of them is in the mapped part of a block the
 // app may read and run but not write
-bool is_executable_range(SysmemState &state, Address addr, SceSize size);
+bool is_executable_range(SysmemState &state, Address addr, SceSize size, SecondaryMemblockState *secondary = nullptr);
 // Takes the pages of a locked block away from the app. They keep their contents, and the find and the
 // info of an address in them give VA2PA_FAULT. Does nothing for a block that isn't mapped.
 void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock);

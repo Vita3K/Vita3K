@@ -19,4 +19,8 @@
 
 #include <module/module.h>
 
-DECL_EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize);
+#include <string>
+
+int apputil_copy_system_username(const std::string &user_name, SceChar8 *buf, SceSize bufSize);
+
+DECL_EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, Ptr<SceChar8> buf, SceSize bufSize);

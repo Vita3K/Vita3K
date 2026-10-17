@@ -17,6 +17,7 @@
 
 #include <module/module.h>
 
+#include <appmgr/functions.h>
 #include <emuenv/app_util.h>
 #include <emuenv/state.h>
 #include <io/state.h>
@@ -26,7 +27,15 @@ EXPORT(int, sceAppUtilCacheGetDevInfo) {
 }
 
 EXPORT(int, sceAppUtilCacheMount) {
-    const auto cache_path = "cache/" + emuenv.io.title_id;
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return RET_ERROR(context.error());
+    IOState &io = *context->io;
+    if (io.title_id.empty()) {
+        LOG_ERROR("{}: cannot mount a cache without a process title ID", export_name);
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
+    }
+    const auto cache_path = "cache/" + io.title_id;
     std::error_code ec;
     fs::create_directories(emuenv.vita_fs_path / "ux0" / cache_path, ec);
     if (ec) {
@@ -34,14 +43,18 @@ EXPORT(int, sceAppUtilCacheMount) {
         return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
     }
 
-    emuenv.io.device_paths.cache0 = cache_path;
+    io.device_paths.cache0 = cache_path;
     return 0;
 }
 
 EXPORT(int, sceAppUtilCacheUmount) {
-    if (emuenv.io.device_paths.cache0.empty())
+    const auto context = get_process_io_context(emuenv, thread_id, export_name);
+    if (!context)
+        return RET_ERROR(context.error());
+    IOState &io = *context->io;
+    if (io.device_paths.cache0.empty())
         return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
 
-    emuenv.io.device_paths.cache0.clear();
+    io.device_paths.cache0.clear();
     return 0;
 }

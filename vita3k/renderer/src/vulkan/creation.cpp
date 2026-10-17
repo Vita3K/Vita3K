@@ -24,6 +24,7 @@
 
 #include <gxm/types.h>
 
+#include <util/log.h>
 #include <vkutil/vkutil.h>
 
 #include <mutex>
@@ -70,6 +71,10 @@ VKContext::VKContext(VKState &state, MemState &mem)
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
+
+        // also initialize the gpu wait thread
+        if (!state.gpu_request_wait_thread.joinable())
+            state.gpu_request_wait_thread = std::thread(&VKState::wait_thread_function, &state, std::cref(*state.mem));
     } else {
         // these are not needed when using memory mapping
         vertex_stream_ring_buffer.create();
@@ -161,10 +166,14 @@ VKContext::VKContext(VKState &state, MemState &mem)
 }
 
 VKContext::~VKContext() {
-    // The GPU may still run these submissions, and they use this context's descriptor sets and buffers
-    for (const PendingSubmission &submission : pending_submissions) {
-        if (state.device.waitForFences(1, &submission.fence, VK_TRUE, std::numeric_limits<uint64_t>::max()) != vk::Result::eSuccess)
-            LOG_ERROR("Could not wait for a submission before destroying the context");
+    // Context-owned descriptor sets and buffers may still be referenced by submitted draws.
+    try {
+        std::lock_guard<std::mutex> lock(state.queue_mutex);
+        state.device.waitIdle();
+    } catch (const vk::DeviceLostError &) {
+        state.report_device_lost("context destruction");
+    } catch (const vk::SystemError &error) {
+        LOG_ERROR("Failed to wait for Vulkan device during context destruction: {}", error.what());
     }
     std::erase(state.contexts, this);
     for (auto pool : visibility_query_pools)
@@ -195,13 +204,31 @@ VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &p
 
     depthstencil.init_image(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment);
 
-    // transition images to their right state
-    vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(state.device, state.general_command_pool);
-    // depth stencil
-    depthstencil.transition_to_discard(cmd_buffer, vkutil::ImageLayout::DepthStencilAttachment, vkutil::ds_subresource_range);
-    {
+    if (state.features.use_mask_bit) {
+        mask = vkutil::Image(depthstencil.width, depthstencil.height, vk::Format::eR8G8B8A8Unorm);
+        mask.init_image(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+
+        vk::FramebufferCreateInfo mask_info{
+            .renderPass = state.pipeline_cache.retrieve_mask_render_pass(),
+            .width = mask.width,
+            .height = mask.height,
+            .layers = 1
+        };
+        mask_info.setAttachments(mask.view);
+        mask_framebuffer = device.createFramebuffer(mask_info);
+    }
+
+    try {
+        // Presentation records from general_command_pool on another thread.
+        std::lock_guard<std::mutex> pool_lock(state.multithread_pool_mutex);
+        vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(state.device, state.multithread_command_pool);
+        depthstencil.transition_to_discard(cmd_buffer, vkutil::ImageLayout::DepthStencilAttachment, vkutil::ds_subresource_range);
+
         std::lock_guard<std::mutex> lock(state.queue_mutex);
-        vkutil::end_single_time_command(state.device, state.general_queue, state.general_command_pool, cmd_buffer);
+        vkutil::end_single_time_command(state.device, state.general_queue, state.multithread_command_pool, cmd_buffer);
+    } catch (const vk::DeviceLostError &) {
+        state.report_device_lost("render target initialization");
+        throw;
     }
 
     constexpr uint16_t SCE_GXM_MAX_SCENES_PER_RENDERTARGET = 8;

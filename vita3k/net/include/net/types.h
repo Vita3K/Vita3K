@@ -21,15 +21,30 @@
 #include <mem/ptr.h>
 #include <np/common.h>
 
+#include <cstdint>
+
 #define SCE_NET_ADHOC_PORT 3658
 
 #define SCE_NET_AF_INET 2
+#define SCE_NET_AF_ROUTE 17
+#define SCE_NET_AF_LINK 18
+#define SCE_NET_AF_INET6 28
 
 // Define our own htonll and ntohll because its not available in some systems/platforms
+#ifndef HTONLL
 #define HTONLL(x) ((((uint64_t)htonl((x) & 0xFFFFFFFFUL)) << 32) | htonl((uint32_t)((x) >> 32)))
+#endif
+#ifndef NTOHLL
 #define NTOHLL(x) ((((uint64_t)ntohl((x) & 0xFFFFFFFFUL)) << 32) | ntohl((uint32_t)((x) >> 32)))
+#endif
 
 typedef SceUInt32 SceNetSocklen_t;
+
+enum NetPsInterfaceIndex : int32_t {
+    NETPS_INTERFACE_INDEX_LOOPBACK = 1,
+    NETPS_INTERFACE_INDEX_ETHERNET = 2,
+    NETPS_INTERFACE_INDEX_WIFI = 3
+};
 
 enum SceNetProtocol : uint32_t {
     SCE_NET_IPPROTO_IP = 0,
@@ -59,6 +74,7 @@ enum SceNetSocketType : uint32_t {
     SCE_NET_SOCK_DGRAM = 2,
     SCE_NET_SOCK_RAW = 3,
     SCE_NET_SOCK_DGRAM_P2P = 6,
+    SCE_NET_SOCK_ARP = 7,
     SCE_NET_SOCK_STREAM_P2P = 10
 };
 
@@ -88,6 +104,10 @@ enum SceNetSocketOption : uint32_t {
     SCE_NET_SO_ONESBCAST = 0x00000800,
     SCE_NET_SO_USECRYPTO = 0x00001000,
     SCE_NET_SO_USESIGNATURE = 0x00002000,
+    SCE_NET_SO_OPTION_8000 = 0x00008000,
+    SCE_NET_SO_OPTION_10000 = 0x00010000,
+    SCE_NET_SO_OPTION_20000 = 0x00020000,
+    SCE_NET_SO_OPTION_40000 = 0x00040000,
     SCE_NET_SO_SNDBUF = 0x1001,
     SCE_NET_SO_RCVBUF = 0x1002,
     SCE_NET_SO_SNDLOWAT = 0x1003,
@@ -329,7 +349,9 @@ enum SceNetEpollControlFlag : int32_t {
 enum SceNetEpollEventType {
     SCE_NET_EPOLLIN = 1,
     SCE_NET_EPOLLOUT = 2,
-    SCE_NET_EPOLLERR = 8
+    SCE_NET_EPOLLERR = 8,
+    SCE_NETPS_EPOLL_NOTICE = 0x20000,
+    SCE_NETPS_EPOLL_CONNECTED = 0x40000
 };
 
 struct SceNetEtherAddr {
@@ -358,6 +380,55 @@ struct SceNetSockaddrIn {
     char sin_zero[6];
 };
 static_assert(sizeof(SceNetSockaddrIn) == 16, "SceNetSockaddrIn has incorrect size");
+
+enum SceNetSockInfoState : int32_t {
+    SCE_NET_SOCKINFO_STATE_UNKNOWN = 0,
+    SCE_NET_SOCKINFO_STATE_CLOSED = 1,
+    SCE_NET_SOCKINFO_STATE_OPENED = 2,
+    SCE_NET_SOCKINFO_STATE_LISTEN = 3,
+    SCE_NET_SOCKINFO_STATE_SYN_SENT = 4,
+    SCE_NET_SOCKINFO_STATE_SYN_RECEIVED = 5,
+    SCE_NET_SOCKINFO_STATE_ESTABLISHED = 6,
+    SCE_NET_SOCKINFO_STATE_FIN_WAIT_1 = 7,
+    SCE_NET_SOCKINFO_STATE_FIN_WAIT_2 = 8,
+    SCE_NET_SOCKINFO_STATE_CLOSE_WAIT = 9,
+    SCE_NET_SOCKINFO_STATE_CLOSING = 10,
+    SCE_NET_SOCKINFO_STATE_LAST_ACK = 11,
+    SCE_NET_SOCKINFO_STATE_TIME_WAIT = 12
+};
+
+enum SceNetSockInfoFlag : int32_t {
+    SCE_NET_SOCKINFO_F_SELF = 0x00000001,
+    SCE_NET_SOCKINFO_F_KERNEL = 0x00000002,
+    SCE_NET_SOCKINFO_F_OTHERS = 0x00000004,
+    SCE_NET_SOCKINFO_F_RECV_WAIT = 0x00010000,
+    SCE_NET_SOCKINFO_F_SEND_WAIT = 0x00020000,
+    SCE_NET_SOCKINFO_F_RECV_EWAIT = 0x00040000,
+    SCE_NET_SOCKINFO_F_SEND_EWAIT = 0x00080000,
+    SCE_NET_SOCKINFO_F_WAKEUP_SIGNAL = 0x00100000,
+    SCE_NET_SOCKINFO_F_ALL = 0x001F0007
+};
+
+struct SceNetSockInfo {
+    char name[32];
+    int32_t pid;
+    int32_t s;
+    int8_t socket_type;
+    int8_t policy;
+    int16_t reserved16;
+    int32_t recv_queue_length;
+    int32_t send_queue_length;
+    SceNetInAddr local_adr;
+    SceNetInAddr remote_adr;
+    uint16_t local_port;
+    uint16_t remote_port;
+    uint16_t local_vport;
+    uint16_t remote_vport;
+    int32_t state;
+    int32_t flags;
+    int32_t reserved[8];
+};
+static_assert(sizeof(SceNetSockInfo) == 108, "SceNetSockInfo has incorrect size");
 
 struct SceNetSockaddr {
     unsigned char sa_len;

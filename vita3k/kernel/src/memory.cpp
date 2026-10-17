@@ -18,6 +18,7 @@
 #include <kernel/memory.h>
 
 #include <kernel/state.h>
+#include <kernel/sysmem_state.h>
 #include <mem/functions.h>
 #include <util/align.h>
 
@@ -30,6 +31,10 @@
 
 // The rows of the types an app may name, and of USER_RX for the blocks for code
 static constexpr MemBlockTypeInfo TYPE_INFOS[] = {
+    { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RX, 0x0AB0D050, 0x03100001, MiB(16) },
+    { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RW, 0x0AB0D060, 0x03100001, MiB(16) },
+    { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RX, 0x0A90D050, 0x03100001, MiB(16) },
+    { SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RW, 0x0A90D060, 0x03100001, MiB(16) },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 0x09C08060, 0x09100081, MiB(128) },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R, 0x09C08040, 0x09100081, MiB(128) },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW, 0x09C04060, 0x09100081, MiB(128) },
@@ -74,8 +79,10 @@ bool is_visible_type(SceKernelMemBlockType type) {
 
 SceInt32 check_user_type(SceKernelMemBlockType type, const MemBlockTypeInfo *&info) {
     info = find_type_info(type);
-    // USER_RX blocks are only for code, which has its own call
-    if (!info || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_RX)
+    // Code and shared module blocks are allocated by the kernel, not by applications.
+    if (!info || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_RX
+        || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RX || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RW
+        || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RX || type == SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RW)
         return type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RX_UNCACHE ? SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE : SCE_KERNEL_ERROR_ILLEGAL_BLOCK_TYPE;
     return info->attr & MEMBLOCK_TYPE_ATTR_TOOL_ONLY ? SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE : 0;
 }
@@ -322,6 +329,8 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     } else if (block->openable) {
         block->open_flags = MEMBLOCK_OPEN_RW;
     }
+    if (block->openable)
+        block->client_info = MemBlockClientInfo{ block->open_flags, block->capabilities };
     list_block(state, block);
     return block;
 }
@@ -348,7 +357,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0, 0);
     // An app opens it by its name
     block->openable = true;
-    block->open_flags = MEMBLOCK_OPEN_RW;
+    block->open_flags = MEMBLOCK_OPEN_RO;
     list_block(state, block);
     return block;
 }
@@ -362,13 +371,14 @@ SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &
 
 // Whether the app holds a capability a block asks of its openers. Only capabilities 1 and 0x85 can be
 // checked, so an open that asks for any other one is refused.
-static bool has_open_capability(const KernelState &kernel, unsigned int bit) {
+static bool has_open_capability(const std::optional<ProcessIdentity> &identity, unsigned int bit) {
     if (bit != 1 && bit != 0x85)
         return false;
-    return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
+    return identity && identity->self_auth_info && has_self_capability(*identity->self_auth_info, bit);
 }
 
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags) {
+    const auto identity = kernel.get_process_identity(mem);
     // Under the state's mutex, so the original keeps its UID until the opened block has one
     const std::lock_guard<std::mutex> guard(state.mutex);
     const Ref<KernelObject> object = kernel.objects.find_openable(name);
@@ -379,7 +389,7 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemSta
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_UID_CLASS);
     for (unsigned int word = 0; word < original->capabilities.size(); word++) {
         for (SceUInt32 mask = original->capabilities[word]; mask; mask &= mask - 1) {
-            if (!has_open_capability(kernel, word * 32 + std::countr_zero(mask)))
+            if (!has_open_capability(identity, word * 32 + std::countr_zero(mask)))
                 return std::unexpected(SCE_ERROR_ERRNO_ENOSYS);
         }
     }
@@ -475,24 +485,48 @@ std::optional<MemBlockLock> lock_block_at(SysmemState &state, Address addr) {
     return MemBlockLock(std::move(block));
 }
 
-bool is_executable_range(SysmemState &state, Address addr, SceSize size) {
+bool is_executable_range(SysmemState &state, Address addr, SceSize size, SecondaryMemblockState *secondary) {
     const Address last = addr + size - 1;
     // Nothing, or past the end of the address space
     if (!size || last < addr)
         return false;
     // The map, the unmap and the free of a block hold the state's mutex too, so the blocks of the
     // range are all seen as they are at one time
-    const std::lock_guard<std::mutex> guard(state.mutex);
+    std::unique_lock<std::mutex> guard(state.mutex, std::defer_lock);
+    std::unique_lock<std::mutex> secondary_guard;
+    if (secondary) {
+        secondary_guard = std::unique_lock<std::mutex>(secondary->mutex, std::defer_lock);
+        std::lock(guard, secondary_guard);
+    } else {
+        guard.lock();
+    }
     // Each block that holds a part of the range, from its start
     for (Address cur = addr;;) {
         const MemBlockRef block = state.find_containing(cur);
-        if (!block || cur - block->mapped_base() >= block->mapped_size() || !(block->attr & MEMBLOCK_ATTR_MAPPED))
-            return false;
-        const SceUInt32 access = (block->type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
+        SceKernelMemBlockType type;
+        SceSize left;
+        if (block) {
+            if (cur - block->mapped_base() >= block->mapped_size() || !(block->attr & MEMBLOCK_ATTR_MAPPED))
+                return false;
+            type = block->type;
+            left = block->mapped_size() - (cur - block->mapped_base());
+        } else {
+            if (!secondary)
+                return false;
+            const auto found = std::find_if(secondary->blocks.begin(), secondary->blocks.end(), [cur](const auto &entry) {
+                const auto &info = entry.second.info;
+                return cur >= info.mappedBase.address() && cur - info.mappedBase.address() < info.mappedSize;
+            });
+            if (found == secondary->blocks.end())
+                return false;
+            const auto &info = found->second.info;
+            type = info.type;
+            left = info.mappedSize - (cur - info.mappedBase.address());
+        }
+        const SceUInt32 access = (type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
         if (access != (SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_X))
             return false;
         // The mapped bytes of the block from cur on, the rest of the range goes on in the next block
-        const SceSize left = block->mapped_size() - (cur - block->mapped_base());
         if (last - cur < left)
             return true;
         cur += left;
@@ -530,7 +564,7 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
 
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     const std::lock_guard<std::mutex> block_guard(block->mutex);
-    if (block->lock_ref)
+    if (block->lock_ref || block->open_clients.load(std::memory_order_relaxed))
         return;
     const std::lock_guard<std::mutex> guard(state.mutex);
     unlist_block(mem, state, block);
@@ -556,6 +590,8 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
     {
         const std::lock_guard<std::mutex> block_guard((*block)->mutex);
         const std::lock_guard<std::mutex> guard(state.mutex);
+        if ((*block)->open_clients.load(std::memory_order_relaxed))
+            return SCE_KERNEL_ERROR_BLOCK_IN_USE;
         // Another thread freed it first
         if (!kernel.objects.remove<MemBlock>(uid, thread_id))
             return SCE_KERNEL_ERROR_INVALID_UID;

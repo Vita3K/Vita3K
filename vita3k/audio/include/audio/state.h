@@ -51,6 +51,7 @@ struct AudioOutPort {
     int len = 0;
     int freq = 0;
     int mode = 0;
+    int32_t owner_pid = 0;
 };
 
 typedef std::shared_ptr<AudioOutPort> AudioOutPortPtr;
@@ -92,6 +93,7 @@ struct AudioState {
     AudioOutPortPtrs out_ports;
     AudioInPort in_port;
     std::string audio_backend;
+    int adopt_mode = 0;
     float global_volume = 1;
 
     bool init(const std::string &adapter_name);

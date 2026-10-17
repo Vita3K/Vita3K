@@ -32,9 +32,11 @@
 #include <gui-qt/theme_manager.h>
 #include <io/state.h>
 #include <kernel/state.h>
+#include <packages/sfo.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <util/log.h>
+#include <util/net_utils.h>
 #include <util/system.h>
 
 #include <QApplication>
@@ -64,6 +66,8 @@
 #include <QtGlobal>
 
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -126,10 +130,12 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
     m_ui->modules_list->setSelectionMode(QAbstractItemView::NoSelection);
     m_ui->modules_list->setFocusPolicy(Qt::NoFocus);
     m_ui->modules_list->setAlternatingRowColors(true);
+    m_ui->shell_modules_list->setSelectionMode(QAbstractItemView::NoSelection);
+    m_ui->shell_modules_list->setFocusPolicy(Qt::NoFocus);
+    m_ui->shell_modules_list->setAlternatingRowColors(true);
     m_ui->tracy_modules_list->setSelectionMode(QAbstractItemView::NoSelection);
     m_ui->tracy_modules_list->setFocusPolicy(Qt::NoFocus);
     m_ui->tracy_modules_list->setAlternatingRowColors(true);
-
     for (int i = 0; i < m_ui->tab_widget_settings->count(); ++i) {
         auto *item = new QListWidgetItem(m_ui->tab_widget_settings->tabText(i), m_ui->settingsCategory);
         item->setSizeHint(QSize(0, 34));
@@ -141,7 +147,7 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
     if (!m_app_path.empty()) {
         QString title_name = QString::fromStdString(m_app_path);
         for (const auto &app : emuenv.app.apps_list.apps) {
-            if (app.title_id == m_app_path) {
+            if (app.path == m_app_path || app.title_id == m_app_path) {
                 title_name = QString::fromStdString(app.title);
                 break;
             }
@@ -164,7 +170,8 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
         for (int i = tabs->count() - 1; i >= 0; --i) {
             QWidget *page = tabs->widget(i);
             if (page == m_ui->camera_tab
-                || page == m_ui->gui_tab) {
+                || page == m_ui->gui_tab
+                || page == m_ui->shell_tab) {
                 tabs->setTabVisible(i, false);
                 if (auto *item = m_ui->settingsCategory->item(i))
                     item->setHidden(true);
@@ -286,6 +293,20 @@ void SettingsDialog::load_config() {
         break;
     }
     populate_modules_list();
+
+    switch (emuenv.cfg.shell_modules_mode) {
+    case ModulesMode::AUTOMATIC:
+        m_ui->rb_shell_modules_automatic->setChecked(true);
+        break;
+    case ModulesMode::AUTO_MANUAL:
+        m_ui->rb_shell_modules_auto_manual->setChecked(true);
+        break;
+    case ModulesMode::MANUAL:
+        m_ui->rb_shell_modules_manual->setChecked(true);
+        break;
+    }
+    m_ui->gb_advanced_shell_modules_section->setVisible(m_app_path.empty());
+    populate_shell_modules_list();
 
     m_ui->cpu_opt->setChecked(m_config.cpu_opt);
 
@@ -421,6 +442,7 @@ void SettingsDialog::load_config() {
 
     m_ui->boot_apps_fullscreen->setChecked(emuenv.cfg.boot_apps_full_screen);
     m_ui->show_live_area_screen->setChecked(emuenv.cfg.show_live_area_screen);
+    m_ui->auto_create_appmeta->setChecked(emuenv.cfg.auto_create_appmeta);
     m_ui->gui_backend_box->clear();
     m_ui->gui_backend_box->addItems({ QStringLiteral("ImGui"), QStringLiteral("Qt") });
     m_ui->gui_backend_box->setCurrentIndex(emuenv.cfg.gui_backend == "Qt" ? 1 : 0);
@@ -487,6 +509,13 @@ void SettingsDialog::load_config() {
         tr("English (GB)"), tr("Turkish") });
     m_ui->sys_lang_box->setCurrentIndex(m_config.sys_lang);
 
+    m_ui->console_region_box->clear();
+    for (const auto &option : console_region_options)
+        m_ui->console_region_box->addItem(tr(option.label), static_cast<int>(option.region));
+    m_ui->console_region_box->setCurrentIndex(m_ui->console_region_box->findData(emuenv.cfg.console_region));
+    m_ui->console_region_box->setEnabled(m_app_path.empty());
+    m_ui->console_region_box->setToolTip(tr("Sets the emulated console's region. This selects region-specific registry defaults and is encoded in the Console ID."));
+
     m_ui->sys_date_format_box->clear();
     m_ui->sys_date_format_box->addItems({ tr("YYYY/MM/DD"), tr("DD/MM/YYYY"), tr("MM/DD/YYYY") });
     m_ui->sys_date_format_box->setCurrentIndex(m_config.sys_date_format);
@@ -542,6 +571,7 @@ void SettingsDialog::load_config() {
     m_ui->http_read_end_attempts->setValue(emuenv.cfg.http_read_end_attempts);
     m_ui->http_read_end_sleep->setValue(emuenv.cfg.http_read_end_sleep_ms);
     update_http_retry_labels();
+    populate_network_interface_lists();
     populate_adhoc_list();
 
     m_ui->show_welcome->setChecked(emuenv.cfg.show_welcome);
@@ -621,6 +651,20 @@ void SettingsDialog::build_desired_config(Config &desired) const {
             current.lle_modules.push_back(item->text().toStdString());
     }
 
+    if (m_ui->rb_shell_modules_automatic->isChecked())
+        desired.shell_modules_mode = ModulesMode::AUTOMATIC;
+    else if (m_ui->rb_shell_modules_auto_manual->isChecked())
+        desired.shell_modules_mode = ModulesMode::AUTO_MANUAL;
+    else
+        desired.shell_modules_mode = ModulesMode::MANUAL;
+
+    desired.shell_lle_modules.clear();
+    for (int i = 0; i < m_ui->shell_modules_list->count(); ++i) {
+        auto *item = m_ui->shell_modules_list->item(i);
+        if (item->checkState() == Qt::Checked)
+            desired.shell_lle_modules.push_back(item->text().toStdString());
+    }
+
     current.cpu_opt = m_ui->cpu_opt->isChecked();
     current.backend_renderer = m_ui->backend_renderer_box->currentText().toStdString();
     current.high_accuracy = m_ui->renderer_accuracy_box->currentIndex() == 1;
@@ -669,6 +713,8 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     desired.boot_apps_full_screen = m_ui->boot_apps_fullscreen->isChecked();
     desired.show_live_area_screen = m_ui->show_live_area_screen->isChecked();
     if (m_app_path.empty())
+        desired.auto_create_appmeta = m_ui->auto_create_appmeta->isChecked();
+    if (m_app_path.empty())
         desired.gui_backend = m_ui->gui_backend_box->currentText().toStdString();
     desired.show_compile_shaders = m_ui->show_compile_shaders->isChecked();
     desired.check_for_updates_mode = m_ui->check_for_updates_mode->currentData().toInt();
@@ -691,6 +737,8 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     current.sys_lang = m_ui->sys_lang_box->currentIndex();
     current.sys_date_format = m_ui->sys_date_format_box->currentIndex();
     current.sys_time_format = m_ui->sys_time_format_box->currentIndex();
+    if (m_app_path.empty())
+        desired.console_region = m_ui->console_region_box->currentData().toInt();
 
     current.ime_langs.clear();
     for (int i = 0; i < m_ui->ime_langs_list->count(); ++i) {
@@ -709,6 +757,12 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     desired.http_timeout_sleep_ms = m_ui->http_timeout_sleep->value();
     desired.http_read_end_attempts = m_ui->http_read_end_attempts->value();
     desired.http_read_end_sleep_ms = m_ui->http_read_end_sleep->value();
+    if (!m_ui->pstv_mode->isChecked() && m_ui->dolce_interface_combo->currentIndex() >= 0)
+        desired.dolce_addr = m_ui->dolce_interface_combo->currentData().toInt();
+    if (m_ui->pstv_mode->isChecked() && m_ui->ethernet_interfaces_combo->isEnabled() && m_ui->ethernet_interfaces_combo->currentIndex() >= 0)
+        desired.ethernet_addr = m_ui->ethernet_interfaces_combo->currentData().toInt();
+    if (m_ui->pstv_mode->isChecked() && m_ui->wifi_interfaces_combo->isEnabled() && m_ui->wifi_interfaces_combo->currentIndex() >= 0)
+        desired.wifi_addr = m_ui->wifi_interfaces_combo->currentData().toInt();
     desired.adhoc_addr = m_ui->adhoc_address_box->currentIndex();
     desired.show_welcome = m_ui->show_welcome->isChecked();
     desired.warn_missing_firmware = m_ui->warn_missing_firmware->isChecked();
@@ -802,8 +856,10 @@ bool SettingsDialog::commit_changes(bool close_after) {
     build_desired_config(desired);
     const auto result = app::commit_settings(emuenv, desired, m_app_path);
     m_config = desired.current_config;
-    if (storage_path_changed)
+    if (storage_path_changed) {
         populate_modules_list();
+        populate_shell_modules_list();
+    }
 
     if (desired.log_level != previous_log_level)
         logging::set_level(static_cast<spdlog::level::level_enum>(desired.log_level));
@@ -870,6 +926,25 @@ void SettingsDialog::update_modules_list_enabled() {
     m_ui->refresh_modules_list->setEnabled(!automatic);
 }
 
+void SettingsDialog::populate_shell_modules_list() {
+    m_ui->shell_modules_list->clear();
+    const auto modules = config::get_modules_list(emuenv.vita_fs_path, emuenv.cfg.shell_lle_modules);
+    for (const auto &[name, enabled] : modules) {
+        auto *item = new QListWidgetItem(QString::fromStdString(name), m_ui->shell_modules_list);
+        item->setFlags((item->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsSelectable);
+        item->setCheckState(enabled ? Qt::Checked : Qt::Unchecked);
+    }
+    update_shell_modules_list_enabled();
+}
+
+void SettingsDialog::update_shell_modules_list_enabled() {
+    const bool automatic = m_ui->rb_shell_modules_automatic->isChecked();
+    m_ui->shell_modules_list->setEnabled(!automatic);
+    m_ui->shell_modules_search_bar->setEnabled(!automatic);
+    m_ui->clear_shell_modules_list->setEnabled(!automatic);
+    m_ui->refresh_shell_modules_list->setEnabled(!automatic);
+}
+
 void SettingsDialog::populate_cameras_list() {
     m_ui->front_camera_box->clear();
     m_ui->back_camera_box->clear();
@@ -933,6 +1008,81 @@ void SettingsDialog::populate_adhoc_list() {
         m_ui->adhoc_address_box->setCurrentIndex(emuenv.cfg.adhoc_addr);
         m_ui->subnet_mask_box->setCurrentIndex(emuenv.cfg.adhoc_addr);
     }
+}
+
+void SettingsDialog::populate_network_interface_lists() {
+    const auto addresses = net_utils::get_all_assigned_addrs();
+    const auto ethernet_interfaces = net_utils::get_assigned_addrs_by_type(addresses, net_utils::InterfaceType::Ethernet);
+    const auto wifi_interfaces = net_utils::get_assigned_addrs_by_type(addresses, net_utils::InterfaceType::Wifi);
+
+    const auto populate = [&addresses](QComboBox *combo, const std::vector<net_utils::AssignedAddr> &interfaces, int selected_index, const char *type_name) {
+        combo->clear();
+        combo->addItem(tr("None"), net_utils::NO_NETWORK_INTERFACE);
+        combo->setToolTip(tr("This selection is global, including in app-specific settings. None disconnects this virtual interface. Restart the emulator after changing these settings."));
+
+        if (selected_index < net_utils::NO_NETWORK_INTERFACE)
+            selected_index = net_utils::NO_NETWORK_INTERFACE;
+
+        for (size_t interface_index = 0; interface_index < interfaces.size(); ++interface_index) {
+            const auto &interface = interfaces[interface_index];
+            QStringList interface_addresses;
+            for (const auto &address : addresses) {
+                if (address.type != interface.type || !net_utils::is_same_host_interface(address, interface))
+                    continue;
+                const auto ip_address = QString::fromStdString(address.addr);
+                if (!interface_addresses.contains(ip_address))
+                    interface_addresses.push_back(ip_address);
+            }
+            const bool duplicate_name = std::count_if(interfaces.begin(), interfaces.end(), [&](const auto &entry) {
+                return entry.name == interface.name;
+            }) > 1;
+            QString label = QStringLiteral("%1 (%2)").arg(QString::fromStdString(interface.addr), QString::fromStdString(interface.name));
+            if (duplicate_name)
+                label += QStringLiteral(" [%1]").arg(interface.adapter_id.empty()
+                        ? QString::number(interface.interface_index)
+                        : QString::fromStdString(interface.adapter_id));
+            const int index = combo->count();
+            combo->addItem(label, static_cast<int>(interface_index));
+            combo->setItemData(index, interface_addresses.join(QStringLiteral(", ")), Qt::ToolTipRole);
+        }
+
+        if (selected_index >= static_cast<int>(interfaces.size()))
+            combo->addItem(tr("Unavailable interface (%1)").arg(selected_index), selected_index);
+
+        combo->setEnabled(true);
+        int combo_index = combo->findData(selected_index);
+        if (combo_index < 0) {
+            LOG_WARN("Invalid {} interface index {}, showing no network interface", type_name, selected_index);
+            combo_index = combo->findData(net_utils::NO_NETWORK_INTERFACE);
+        }
+        combo->setCurrentIndex(combo_index);
+    };
+
+    populate(m_ui->ethernet_interfaces_combo, ethernet_interfaces, emuenv.cfg.ethernet_addr, "Ethernet");
+    populate(m_ui->wifi_interfaces_combo, wifi_interfaces, emuenv.cfg.wifi_addr, "Wi-Fi");
+
+    auto *dolce_combo = m_ui->dolce_interface_combo;
+    dolce_combo->clear();
+    dolce_combo->addItem(tr("None"), net_utils::NO_NETWORK_INTERFACE);
+    if (emuenv.cfg.dolce_addr < net_utils::NO_NETWORK_INTERFACE)
+        emuenv.cfg.dolce_addr = net_utils::NO_NETWORK_INTERFACE;
+    for (size_t i = 0; i < addresses.size(); ++i) {
+        const auto &address = addresses[i];
+        if (address.name == "localhost" && address.addr == "127.0.0.1")
+            continue;
+        dolce_combo->addItem(QStringLiteral("%1 (%2)").arg(QString::fromStdString(address.addr), QString::fromStdString(address.name)), static_cast<int>(i));
+    }
+    int selected = dolce_combo->findData(emuenv.cfg.dolce_addr);
+    if (selected < 0 && emuenv.cfg.dolce_addr >= 0) {
+        dolce_combo->addItem(tr("Unavailable interface (%1)").arg(emuenv.cfg.dolce_addr), emuenv.cfg.dolce_addr);
+        selected = dolce_combo->count() - 1;
+    }
+    dolce_combo->setCurrentIndex(selected >= 0 ? selected : 0);
+    dolce_combo->setToolTip(tr("This selection is global, including in app-specific settings. None disconnects this virtual interface. Restart the emulator after changing these settings."));
+    const bool pstv_mode = m_ui->pstv_mode->isChecked();
+    m_ui->gb_dolce_interface->setVisible(!pstv_mode);
+    m_ui->gb_ethernet_interfaces->setVisible(pstv_mode);
+    m_ui->gb_wifi_interfaces->setVisible(pstv_mode);
 }
 
 void SettingsDialog::update_camera_widgets() {
@@ -1005,6 +1155,11 @@ void SettingsDialog::update_http_retry_labels() {
 }
 
 void SettingsDialog::setup_connections() {
+    connect(m_ui->pstv_mode, &QCheckBox::toggled, this, [this](bool pstv_mode) {
+        m_ui->gb_dolce_interface->setVisible(!pstv_mode);
+        m_ui->gb_ethernet_interfaces->setVisible(pstv_mode);
+        m_ui->gb_wifi_interfaces->setVisible(pstv_mode);
+    });
     for (auto *bb : m_button_boxes) {
         connect(bb->button(QDialogButtonBox::Save), &QPushButton::clicked,
             this, &SettingsDialog::on_save_clicked);
@@ -1035,11 +1190,24 @@ void SettingsDialog::setup_connections() {
         this, &SettingsDialog::update_modules_list_enabled);
     connect(m_ui->rb_modules_manual, &QRadioButton::toggled,
         this, &SettingsDialog::update_modules_list_enabled);
+    connect(m_ui->rb_shell_modules_automatic, &QRadioButton::toggled,
+        this, &SettingsDialog::update_shell_modules_list_enabled);
+    connect(m_ui->rb_shell_modules_auto_manual, &QRadioButton::toggled,
+        this, &SettingsDialog::update_shell_modules_list_enabled);
+    connect(m_ui->rb_shell_modules_manual, &QRadioButton::toggled,
+        this, &SettingsDialog::update_shell_modules_list_enabled);
 
     connect(m_ui->resolution_upscale, &QSlider::valueChanged,
         this, &SettingsDialog::update_resolution_label);
     connect(m_ui->resolution_upscale_reset, &QPushButton::clicked, this, [this] {
         m_ui->resolution_upscale->setValue(4); // 1.0x
+    });
+
+    connect(m_ui->shell_modules_search_bar, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int i = 0; i < m_ui->shell_modules_list->count(); ++i) {
+            auto *item = m_ui->shell_modules_list->item(i);
+            item->setHidden(!item->text().contains(text, Qt::CaseInsensitive));
+        }
     });
 
     connect(m_ui->anisotropic_filter, &QSlider::valueChanged,
@@ -1095,6 +1263,12 @@ void SettingsDialog::setup_connections() {
     });
     connect(m_ui->refresh_modules_list, &QPushButton::clicked,
         this, &SettingsDialog::populate_modules_list);
+    connect(m_ui->clear_shell_modules_list, &QPushButton::clicked, this, [this] {
+        for (int i = 0; i < m_ui->shell_modules_list->count(); ++i)
+            m_ui->shell_modules_list->item(i)->setCheckState(Qt::Unchecked);
+    });
+    connect(m_ui->refresh_shell_modules_list, &QPushButton::clicked,
+        this, &SettingsDialog::populate_shell_modules_list);
 
     connect(m_ui->front_camera_box, &QComboBox::currentIndexChanged,
         this, &SettingsDialog::update_camera_widgets);
@@ -1153,6 +1327,129 @@ void SettingsDialog::setup_connections() {
     connect(m_ui->reset_emu_path, &QPushButton::clicked, this, [this] {
         if (emuenv.default_path != m_pending_vita_fs_path)
             set_pending_vita_fs_path(emuenv.default_path);
+    });
+
+    connect(m_ui->import_savedata_identity, &QPushButton::clicked, this, [this] {
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, tr("Import Savedata Identity"), tr("Close the running application before importing an identity."));
+            return;
+        }
+        const QString file = QFileDialog::getOpenFileName(this, tr("Select a savedata param.sfo"), {}, tr("SFO files (*.sfo);;All files (*)"));
+        if (file.isEmpty())
+            return;
+        if (QMessageBox::question(this, tr("Import Savedata Identity"),
+                tr("Import the account ID and OpenPSID from this save? This changes the emulator's global account ID.\nThe current OpenPSID will be backed up. Existing saves will not be changed and may no longer be accessible. ux0:id.dat will be deleted and recreated by the shell."))
+            != QMessageBox::Yes)
+            return;
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, tr("Import Savedata Identity"), tr("Close the running application before changing the identity."));
+            return;
+        }
+        try {
+            std::string identity_error;
+            const auto identity = sfo::read_savedata_identity(gui::utils::to_fs_path(file), identity_error);
+            if (!identity) {
+                QMessageBox::critical(this, tr("Import Savedata Identity"), QString::fromStdString(identity_error));
+                return;
+            }
+            if (!app::import_savedata_identity(emuenv.vita_fs_path, emuenv.regmgr, *identity)) {
+                QMessageBox::critical(this, tr("Import Savedata Identity"), tr("The operation failed. See the emulator log for details."));
+                return;
+            }
+            QMessageBox::information(this, tr("Import Savedata Identity"), tr("Account ID and OpenPSID imported. New saves will use the imported identity."));
+        } catch (const std::runtime_error &error) {
+            LOG_ERROR("Cannot import savedata identity: {}", error.what());
+            QMessageBox::critical(this, tr("Import Savedata Identity"), tr("The operation failed. See the emulator log for details."));
+        } catch (const std::bad_alloc &) {
+            LOG_ERROR("Cannot import savedata identity: out of memory");
+            QMessageBox::critical(this, tr("Import Savedata Identity"), tr("Out of memory."));
+        }
+    });
+
+    connect(m_ui->reset_savedata_identity, &QPushButton::clicked, this, [this] {
+        const auto title = tr("Reset Savedata OpenPSID");
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the OpenPSID."));
+            return;
+        }
+        if (QMessageBox::question(this, title,
+                tr("Generate a new OpenPSID? The account ID will not be changed.\nThe current OpenPSID will be backed up. Existing saves will not be changed and may no longer be accessible. ux0:id.dat will be deleted and recreated by the shell."))
+            != QMessageBox::Yes)
+            return;
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the OpenPSID."));
+            return;
+        }
+        try {
+            if (!app::reset_savedata_open_psid(emuenv.vita_fs_path)) {
+                QMessageBox::critical(this, title, tr("The operation failed. See the emulator log for details."));
+                return;
+            }
+            QMessageBox::information(this, title, tr("OpenPSID reset. New saves will use the new OpenPSID; account ID is unchanged."));
+        } catch (const std::runtime_error &error) {
+            LOG_ERROR("Cannot reset savedata OpenPSID: {}", error.what());
+            QMessageBox::critical(this, title, tr("The operation failed. See the emulator log for details."));
+        } catch (const std::bad_alloc &) {
+            LOG_ERROR("Cannot reset savedata OpenPSID: out of memory");
+            QMessageBox::critical(this, title, tr("Out of memory."));
+        }
+    });
+
+    connect(m_ui->reset_account_id, &QPushButton::clicked, this, [this] {
+        const auto title = tr("Reset Account ID");
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the Account ID."));
+            return;
+        }
+        if (QMessageBox::question(this, title,
+                tr("Set the emulator's global Account ID to 0?"))
+            != QMessageBox::Yes)
+            return;
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the Account ID."));
+            return;
+        }
+        try {
+            if (!app::reset_account_id(emuenv.regmgr)) {
+                QMessageBox::critical(this, title, tr("The operation failed. See the emulator log for details."));
+                return;
+            }
+            QMessageBox::information(this, title, tr("Account ID reset to 0."));
+        } catch (const std::bad_alloc &) {
+            LOG_ERROR("Cannot reset Account ID: out of memory");
+            QMessageBox::critical(this, title, tr("Out of memory."));
+        }
+    });
+
+    connect(m_ui->reset_console_id, &QPushButton::clicked, this, [this] {
+        const auto title = tr("Reset Console ID");
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the Console ID."));
+            return;
+        }
+        if (QMessageBox::question(this, title,
+                tr("Generate a new ID for the emulated console?"))
+            != QMessageBox::Yes)
+            return;
+        if (!emuenv.io.app_path.empty()) {
+            QMessageBox::warning(this, title, tr("Close the running application before changing the Console ID."));
+            return;
+        }
+        try {
+            const auto product_code = m_app_path.empty() ? m_ui->console_region_box->currentData().toInt() : emuenv.cfg.console_region;
+            const uint16_t product_sub_code = emuenv.cfg.pstv_mode ? 0x0201 : 0x0014;
+            if (!app::reset_console_id(emuenv.vita_fs_path, console_region_product_code(product_code), product_sub_code)) {
+                QMessageBox::critical(this, title, tr("The operation failed. See the emulator log for details."));
+                return;
+            }
+            QMessageBox::information(this, title, tr("Emulated Console ID regenerated."));
+        } catch (const std::runtime_error &error) {
+            LOG_ERROR("Cannot reset emulated Console ID: {}", error.what());
+            QMessageBox::critical(this, title, tr("The operation failed. See the emulator log for details."));
+        } catch (const std::bad_alloc &) {
+            LOG_ERROR("Cannot reset emulated Console ID: out of memory");
+            QMessageBox::critical(this, title, tr("Out of memory."));
+        }
     });
 
     connect(m_ui->clear_custom_config, &QPushButton::clicked, this, [this] {
@@ -1268,6 +1565,8 @@ void SettingsDialog::setup_connections() {
         // Emulator
         { m_ui->boot_apps_fullscreen, tr("Boot Games in Fullscreen"), m_tooltips->boot_fullscreen },
         { m_ui->show_live_area_screen, tr("Show Live Area Before Booting"), m_tooltips->show_live_area },
+        // Shell
+        { m_ui->auto_create_appmeta, tr("Automatically create Appmeta"), m_tooltips->auto_create_appmeta },
         { m_ui->show_compile_shaders, tr("Show Shader Compilation Hint"), m_tooltips->show_compile_shaders },
         { m_ui->check_for_updates_mode, tr("Update Check Mode"), m_tooltips->check_for_updates },
         { m_ui->log_compat_warn, tr("Log Compatibility Warnings"), m_tooltips->log_compat_warn },

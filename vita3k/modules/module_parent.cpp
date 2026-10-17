@@ -19,6 +19,7 @@
 #include "io/io.h"
 
 #include <modules/module_parent.h>
+#include <modules/secondary_imports.h>
 
 #include <cpu/arm.h>
 #include <cpu/state.h>
@@ -28,6 +29,8 @@
 #include <io/vfs.h>
 #include <kernel/load_self.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
 #include <module/load_module.h>
 #include <nids/functions.h>
 #include <packages/license.h>
@@ -37,9 +40,88 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
+#include <array>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string_view>
 #include <unordered_set>
 
 static constexpr bool LOG_UNK_NIDS_ALWAYS = false;
+static constexpr bool STOP_ON_UNISOLATED_SECONDARY_IMPORT = false;
+static std::mutex driver_callbacks_mutex;
+static std::map<std::pair<KernelState *, uint32_t>, GuestCallbackRegistration> driver_callbacks;
+
+static SceKernelModulePtr find_loaded_module_by_id(KernelState &kernel, const MemState &mem, SceUID module_id) {
+    const SceKernelModulePtr module = lock_and_find(module_id, kernel.loaded_modules, kernel.mutex);
+    return module && module->address_space == &mem ? module : SceKernelModulePtr{};
+}
+
+static SceKernelModulePtr find_loaded_module_by_path(KernelState &kernel, const MemState &mem, const std::string &path) {
+    const std::lock_guard<std::mutex> lock(kernel.mutex);
+    for (const auto &[module_id, module] : kernel.loaded_modules) {
+        if (module->address_space == &mem && module->info.path == path)
+            return module;
+    }
+    return {};
+}
+
+static constexpr uint32_t sce_np_activity_post_status_nid = 0xBC7FDC77;
+
+struct PromoterUtilTraceExport {
+    PromoterUtilTraceFunction function;
+    uint32_t nid;
+    const char *name;
+};
+
+static constexpr std::array promoter_util_trace_exports{
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::Init, 0x93451536, "scePromoterUtilityInit" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::Exit, 0xC95D24A6, "scePromoterUtilityExit" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::PromotePkg, 0x716C81F4, "scePromoterUtilityPromotePkg" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::PromotePkgWithRif, 0x86641BC6, "scePromoterUtilityPromotePkgWithRif" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::GetState, 0xABEC74D2, "scePromoterUtilityGetState" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::GetResult, 0x49B473F0, "scePromoterUtilityGetResult" },
+    PromoterUtilTraceExport{ PromoterUtilTraceFunction::PromoteImport, 0x4B37808F, "scePromoterUtilityPromoteImport" },
+};
+
+static void set_np_activity_post_status_trace_target(MemState &mem, const SceKernelModulePtr &module) {
+    if (!mem.trace_np_activity_post_status || !module || std::string_view(module->info.module_name) != "SceNpActivity")
+        return;
+
+    const Address entry = find_module_export(mem, *module, sce_np_activity_post_status_nid) & ~Address{ 1 };
+    if (!entry) {
+        LOG_WARN("[NpActivity LLE] sceNpActivityPostStatus export not found in module {}", module->info.path);
+        return;
+    }
+
+    mem.trace_np_activity_post_status_pc = entry;
+}
+
+static void set_promoter_util_trace_targets(MemState &mem, const SceKernelModulePtr &module) {
+    if (!mem.trace_promoter_util || !module)
+        return;
+
+    const std::string_view module_name = module->info.module_name;
+    if (module_name == "SceShell") {
+        mem.trace_promoter_shell = true;
+        LOG_INFO("[Promoter Shell] Enabled server trace for {}", module->info.path);
+        return;
+    }
+    if (module_name != "ScePromoterUtil")
+        return;
+
+    for (const auto &trace_export : promoter_util_trace_exports) {
+        const auto index = static_cast<size_t>(trace_export.function);
+        const Address entry = find_module_export(mem, *module, trace_export.nid) & ~Address{ 1 };
+        mem.trace_promoter_util_entries[index] = entry;
+        if (!entry) {
+            LOG_WARN("[Promoter LLE] {} export not found in module {}", trace_export.name, module->info.path);
+            continue;
+        }
+        LOG_INFO("[Promoter LLE] Tracing {} at 0x{:08X}", trace_export.name, entry);
+    }
+}
 
 #define LIBRARY(name) extern const LibraryInitFn import_library_init_##name;
 #include <modules/library_init_list.inc>
@@ -76,7 +158,7 @@ struct VarExport {
     ImportVarFactory factory;
 };
 
-void init_exported_vars(EmuEnvState &emuenv) {
+bool init_exported_vars(EmuEnvState &emuenv, MemState &mem) {
     const auto var_exports = std::to_array<VarExport>({
 #define NID(name, nid)
 #define VAR_NID(name, nid) \
@@ -89,10 +171,14 @@ void init_exported_vars(EmuEnvState &emuenv) {
 #undef NID
     });
 
+    std::vector<ExportedVariableDefinition> definitions;
+    definitions.reserve(var_exports.size());
     for (const auto &var : var_exports) {
-        auto addr = var.factory(emuenv);
-        emuenv.kernel.export_nids.emplace(var.nid, addr);
+        definitions.push_back({ var.nid, [&emuenv, factory = var.factory](MemState &target_mem, std::span<const Address> preferred_addresses) {
+                                   return factory(emuenv, target_mem, preferred_addresses);
+                               } });
     }
+    return initialize_exported_variables(emuenv.kernel, mem, definitions);
 }
 
 Ptr<void> create_vtable(const std::vector<uint32_t> &nids, MemState &mem) {
@@ -149,7 +235,38 @@ static void log_import_call(char emulation_level, uint32_t nid, SceUID thread_id
     }
 }
 
+bool register_driver_callback(EmuEnvState &emuenv, SceUID thread_id, uint32_t nid, Ptr<void> callback, Ptr<void> argument) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("Cannot register driver callback {} from unknown thread {}", log_hex(nid), thread_id);
+        return false;
+    }
+
+    const std::lock_guard lock(driver_callbacks_mutex);
+    driver_callbacks[{ &emuenv.kernel, nid }] = { &caller->cpu->mem, callback.address(), argument.address() };
+    return true;
+}
+
 CallResult call_import(EmuEnvState &emuenv, CPUState &cpu, uint32_t nid, SceUID thread_id) {
+    const ImportFn *fn = resolve_import(nid);
+    if (fn && !emuenv.kernel.is_primary_address_space(cpu.mem)
+        && !secondary_import_allowed(nid, cpu.get_reg(0), cpu.get_reg(1), cpu.get_reg(2))) {
+        if (STOP_ON_UNISOLATED_SECONDARY_IMPORT) {
+            LOG_ERROR("Stopping secondary thread {}: HLE import {} ({}) is not isolated (r0={}, r1={}, r2={}, r3={})",
+                thread_id, import_name(nid), log_hex(nid), log_hex(cpu.get_reg(0)), log_hex(cpu.get_reg(1)),
+                log_hex(cpu.get_reg(2)), log_hex(cpu.get_reg(3)));
+            const auto thread = emuenv.kernel.get_thread(thread_id);
+            if (thread)
+                thread->exit(static_cast<SceInt32>(SCE_KERNEL_ERROR_NOT_IMPLEMENTED));
+            return { .regs = { static_cast<uint32_t>(SCE_KERNEL_ERROR_NOT_IMPLEMENTED) }, .count = 1 };
+        }
+        const uint64_t occurrence = cpu.mem.record_secondary_import_warning(nid);
+        if (secondary_import_should_log(occurrence)) {
+            LOG_WARN("Executing non-isolated HLE import {} ({}) on secondary thread {} (r0={}, r1={}, r2={}, r3={}); further occurrences suppressed for this process",
+                import_name(nid), log_hex(nid), thread_id, log_hex(cpu.get_reg(0)), log_hex(cpu.get_reg(1)),
+                log_hex(cpu.get_reg(2)), log_hex(cpu.get_reg(3)));
+        }
+    }
     // HLE - call our C++ function
     if (emuenv.kernel.debugger.watch_import_calls) {
         const std::unordered_set<uint32_t> hle_nid_blacklist = {
@@ -160,13 +277,15 @@ CallResult call_import(EmuEnvState &emuenv, CPUState &cpu, uint32_t nid, SceUID 
         auto lr = cpu.get_lr();
         log_import_call('H', nid, thread_id, hle_nid_blacklist, lr);
     }
-    const ImportFn *fn = resolve_import(nid);
     if (fn)
         return (*fn)(emuenv, cpu, thread_id);
 
     if (!emuenv.missing_nids.contains(nid) || LOG_UNK_NIDS_ALWAYS) {
-        const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-        LOG_ERROR("Import function for NID {} not found (thread name: {}, thread ID: {})", log_hex(nid), thread->name, thread_id);
+        const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
+        if (!thread)
+            return { .regs = { static_cast<uint32_t>(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID) }, .count = 1 };
+        LOG_ERROR("Import function for NID {} not found (thread name: {}, thread ID: {}, PC: {}, LR: {})",
+            log_hex(nid), thread->name, thread_id, log_hex(cpu.get_pc()), log_hex(cpu.get_lr()));
         if (!LOG_UNK_NIDS_ALWAYS)
             emuenv.missing_nids.insert(nid);
     }
@@ -187,39 +306,109 @@ struct SceKernelBootimageInfo {
 
 constexpr uint32_t nid_sceKernelBootimageInfo = 0x9C08E88A;
 
-SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t flags) {
+SceUID load_hle_module_stub(EmuEnvState &emuenv, MemState &mem, const std::string &module_path, uint32_t module_load_flags) {
+    if (const auto loaded = find_loaded_module_by_path(emuenv.kernel, mem, module_path))
+        return loaded->info.modid;
+
+    const auto module_name = fs::path(module_path).stem().string();
+    const SceKernelModulePtr kernel_module = std::make_shared<KernelModule>(mem);
+    kernel_module->set_state(ModuleState::loaded);
+    kernel_module->module_flags = (module_load_flags & 0x8000) != 0 ? 0x1000 : 0;
+    auto *module_info = &kernel_module->info;
+    module_info->size = sizeof(*module_info);
+    strncpy(module_info->path, module_path.c_str(), sizeof(module_info->path) - 1);
+    strncpy(module_info->module_name, module_name.c_str(), 28);
+
+    const SceUID uid = emuenv.kernel.get_next_uid();
+    module_info->modid = uid;
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        emuenv.kernel.loaded_modules[uid] = kernel_module;
+    }
+    return uid;
+}
+
+SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t flags, bool is_shared) {
+    const std::optional<uint16_t> module_flags = flags ? std::optional<uint16_t>(flags) : std::nullopt;
+    return load_module(emuenv, emuenv.mem, emuenv.io, module_path, nullptr, !is_shared, is_shared ? 0x8000u : 0u, is_shared, module_flags);
+}
+
+static bool is_shared_firmware_preload(std::string_view path) {
+    return path == "vs0:sys/external/libshellsvc.suprx"
+        || path == "vs0:sys/external/libcdlg.suprx"
+        || path == "vs0:sys/external/libdbg.suprx"
+        || path == "vs0:sys/external/libSceFt2.suprx"
+        || path == "vs0:sys/external/libpvf.suprx";
+}
+
+SceUID load_module(EmuEnvState &emuenv, MemState &mem, IOState &io, const std::string &module_path, const uint8_t *license_key, bool allow_process_tls, uint32_t module_load_flags, bool is_shared, std::optional<uint16_t> module_flags) {
+    const auto apply_module_flags = [&](SceUID module_id) -> SceUID {
+        if (module_id < 0 || !module_flags)
+            return module_id;
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        const auto it = emuenv.kernel.loaded_modules.find(module_id);
+        if (it == emuenv.kernel.loaded_modules.end() || it->second->address_space != &mem) {
+            LOG_ERROR("Cannot apply flags {} to loaded module {}", log_hex(*module_flags), module_id);
+            return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
+        }
+        it->second->flags = *module_flags;
+        return module_id;
+    };
+
+    if (const auto loaded = find_loaded_module_by_path(emuenv.kernel, mem, module_path)) {
+        set_np_activity_post_status_trace_target(mem, loaded);
+        set_promoter_util_trace_targets(mem, loaded);
+        return apply_module_flags(loaded->info.modid);
+    }
+
+    if (is_shared) {
+        if (const auto shared_module = load_shared_self(emuenv.kernel, mem, module_path, allow_process_tls, module_load_flags)) {
+            const SceUID module_id = *shared_module;
+            if (module_id < 0) {
+                if (module_id != SCE_KERNEL_ERROR_NO_MEMORY)
+                    return module_id;
+                LOG_WARN("Shared module {} cannot use its source addresses; retrying with the target process image", module_path);
+            } else {
+                const SceUID flagged_module_id = apply_module_flags(module_id);
+                if (flagged_module_id < 0)
+                    return flagged_module_id;
+                const auto module = lock_and_find(module_id, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
+                set_np_activity_post_status_trace_target(mem, module);
+                set_promoter_util_trace_targets(mem, module);
+                LOG_INFO("Shared module {} (at \"{}\") loaded", module->info.module_name, module_path);
+                return module_id;
+            }
+        }
+    }
+
     LOG_INFO("Loading module \"{}\"", module_path);
-    if (module_path.starts_with("vs0:sys/external/")) {
+    const auto app_device = device::get_device(io.app_path);
+    const bool is_firmware_app = app_device == VitaIoDevice::vs0 || app_device == VitaIoDevice::pd0;
+    if (!is_firmware_app && module_path.starts_with("vs0:sys/external/")) {
         // check if module is LLEd or not
         // check only for this path because app modules are always LLEd and os0 modules can be loaded only by developer.
         const auto module_name = fs::path(module_path).stem().string();
         if (!is_lle_module(module_name, emuenv)) {
             LOG_INFO("Module {} is HLE. Skipping load.", module_name);
-            const SceKernelModulePtr kernelModuleInfo = std::make_shared<KernelModule>();
-
-            auto *sceKernelModuleInfo = &kernelModuleInfo->info;
-            sceKernelModuleInfo->size = sizeof(*sceKernelModuleInfo);
-            strncpy(sceKernelModuleInfo->path, module_path.c_str(), sizeof(sceKernelModuleInfo->path) - 1);
-            // module_name is stubbed.
-            strncpy(sceKernelModuleInfo->module_name, module_name.c_str(), 28);
-            kernelModuleInfo->flags = flags;
-            kernelModuleInfo->set_state(ModuleState::loaded);
-
-            const SceUID uid = emuenv.kernel.get_next_uid();
-            sceKernelModuleInfo->modid = uid;
-            {
-                const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-                emuenv.kernel.loaded_modules[uid] = kernelModuleInfo;
-            }
-            return uid;
+            return apply_module_flags(load_hle_module_stub(emuenv, mem, module_path, module_load_flags));
         }
     }
 
     const auto load_module_data = [&](const void *module_data) -> SceUID {
-        SceUID module_id = load_self(emuenv.kernel, emuenv.mem, module_data, module_path, emuenv.log_path / "elfdumps" / emuenv.io.title_id, flags);
+        const bool shell_original = emuenv.kernel.is_primary_address_space(mem)
+            && (module_path == "vs0:sys/external/libpaf.suprx"
+                || (emuenv.io.app_path == "vs0:vsh/shell" && is_shared_firmware_preload(module_path)));
+        const bool capture_shared_initial_segments = is_shared || shell_original;
+        SceUID module_id = load_self(emuenv.kernel, mem, module_data, module_path, emuenv.log_path / "elfdumps" / io.title_id, capture_shared_initial_segments, allow_process_tls, module_load_flags, module_flags.value_or(0));
+
+        if (module_id >= 0) {
+            module_id = apply_module_flags(module_id);
+        }
 
         if (module_id >= 0) {
             const auto module = lock_and_find(module_id, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
+            set_np_activity_post_status_trace_target(mem, module);
+            set_promoter_util_trace_targets(mem, module);
             LOG_INFO("Module {} (at \"{}\") loaded", module->info.module_name, module_path);
         } else {
             LOG_ERROR("Failed to load module {}", module_path);
@@ -228,30 +417,28 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
         return module_id;
     };
 
-    VitaIoDevice device = device::get_device(module_path);
-    auto device_for_icase = device;
-    fs::path translated_module_path = translate_path(module_path.c_str(), device, emuenv.io.device_paths);
-    auto system_path = device::construct_emulated_path(device, translated_module_path, emuenv.vita_fs_path, emuenv.io.redirect_stdio);
+    const auto system_path = expand_path(io, module_path.c_str(), emuenv.vita_fs_path);
 
     if (module_path.starts_with("os0:kd/")) {
         if (!fs::exists(system_path)) {
-            // The boot image module's info isn't exported until its start
-            Address bootimage_info_address = 0;
-            {
-                const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-                for (const auto &[_, module] : emuenv.kernel.loaded_modules) {
-                    if (module->state != ModuleState::none && std::string_view(module->info.path) == "os0:kd/bootimage.skprx")
-                        bootimage_info_address = find_module_export(emuenv.mem, *module, nid_sceKernelBootimageInfo);
-                }
+            const auto bootimage = find_loaded_module_by_path(emuenv.kernel, mem, "os0:kd/bootimage.skprx");
+            if (!bootimage) {
+                LOG_ERROR("Cannot load {} from bootimage: bootimage is not loaded", module_path);
+                return SCE_ERROR_ERRNO_ENOENT;
             }
-            SceKernelBootimageInfo *bootimage_info = Ptr<SceKernelBootimageInfo>(bootimage_info_address).get(emuenv.mem);
+            const Address bootimage_address = find_module_export(mem, *bootimage, nid_sceKernelBootimageInfo);
+            if (!bootimage_address) {
+                LOG_ERROR("Cannot load {} from bootimage: SceKernelBootimageInfo export was not found", module_path);
+                return SCE_ERROR_ERRNO_ENOENT;
+            }
+            SceKernelBootimageInfo *bootimage_info = Ptr<SceKernelBootimageInfo>(bootimage_address).get(mem);
             if (bootimage_info) {
                 for (SceSize i = 0; i < bootimage_info->number; i++) {
-                    const SceKernelBootimageModules &module_content = bootimage_info->list.get(emuenv.mem)[i];
+                    const SceKernelBootimageModules &module_content = bootimage_info->list.get(mem)[i];
                     if (module_content.path && module_content.data && module_content.size > 0) {
-                        if (module_content.path.get(emuenv.mem) == module_path) {
+                        if (module_content.path.get(mem) == module_path) {
                             // Load the module from the boot image
-                            return load_module_data(module_content.data.get(emuenv.mem));
+                            return load_module_data(module_content.data.get(mem));
                         }
                     }
                 }
@@ -259,76 +446,239 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
         }
     }
 
-    if (emuenv.io.case_isens_find_enabled && !fs::exists(system_path)) {
-        // Attempt a case-insensitive file search.
-        const auto original_translated_module_path = translated_module_path;
-        const auto cached_path = find_in_cache(emuenv.io, string_utils::tolower(translated_module_path.string()));
-        if (!cached_path.empty()) {
-            translated_module_path = cached_path;
-            LOG_TRACE("Found cached filepath at {}", translated_module_path);
-        } else {
-            const bool path_found = find_case_isens_path(emuenv.io, device_for_icase, translated_module_path, system_path);
-            translated_module_path = find_in_cache(emuenv.io, string_utils::tolower(system_path.string()));
-            if (!translated_module_path.empty() && path_found) {
-                LOG_TRACE("Found file on case-sensitive filesystem at {}", translated_module_path);
-                translated_module_path = translated_module_path.string().substr(emuenv.vita_fs_path.string().length());
-                translated_module_path = translated_module_path.string().substr(translated_module_path.string().find('/') + 1);
-            } else {
-                LOG_ERROR("Missing file at {} (target path: {})", original_translated_module_path.string(), module_path);
-                return SCE_ERROR_ERRNO_ENOENT;
-            }
-        }
-    }
-
     vfs::FileBuffer module_buffer;
-    bool res;
-    if (device == VitaIoDevice::app0)
-        res = vfs::read_app_file(module_buffer, emuenv.vita_fs_path, emuenv.io.app_path, translated_module_path);
-    else
-        res = vfs::read_file(device, module_buffer, emuenv.vita_fs_path, translated_module_path);
-    if (!res) {
+    const bool read_module = (module_path.starts_with("app0:") && io.virtual_pfs_mounts.contains(vfs::application_game_data_base_key)) || module_path.starts_with("addcont0:")
+        ? read_file_to_buffer(io, module_path.c_str(), emuenv.vita_fs_path, module_buffer, "load_module")
+        : fs_utils::read_data(system_path, module_buffer);
+    if (!read_module) {
         LOG_ERROR("Failed to read module file {}", module_path);
         return SCE_ERROR_ERRNO_ENOENT;
     }
 
-    // Decrypt module file if necessary
+    const auto identity = emuenv.kernel.get_process_identity(mem);
+    const uint8_t *key = license_key;
+    if (!key && identity && identity->self_license_key)
+        key = identity->self_license_key->data();
+    if (!key && emuenv.kernel.is_primary_address_space(mem)) {
+        const auto license = emuenv.license.rif.find(io.title_id);
+        if (license != emuenv.license.rif.end())
+            key = reinterpret_cast<const uint8_t *>(license->second.key1);
+    }
+    const auto module_name_start = module_path.find_last_of(":/");
+    const auto module_name = module_path.substr(module_name_start == std::string::npos ? 0 : module_name_start + 1);
+    const bool is_main_executable = identity && module_name == identity->self_name;
     std::optional<SceSelfAuthInfo> auth_info;
-    module_buffer = decrypt_fself(module_buffer, emuenv.license.rif[emuenv.io.title_id].key,
-        flags & SCE_KERNEL_MODULE_FLAG_MAIN ? &auth_info : nullptr);
+    std::optional<SceSelfEbootParam> eboot_param;
+    module_buffer = decrypt_fself(module_buffer, key, is_main_executable ? &auth_info : nullptr,
+        is_main_executable ? &eboot_param : nullptr);
     if (module_buffer.empty()) {
         LOG_ERROR("Failed to decrypt module file {}", module_path);
         return SCE_ERROR_ERRNO_ENOENT;
     }
 
     const SceUID module_id = load_module_data(module_buffer.data());
-    if (module_id >= 0 && (flags & SCE_KERNEL_MODULE_FLAG_MAIN))
-        emuenv.kernel.self_auth_info = std::move(auth_info);
+    if (module_id < 0)
+        return module_id;
+    if (is_main_executable) {
+        if (eboot_param) {
+            if (!emuenv.kernel.set_process_identity_eboot_param(mem, *eboot_param)) {
+                LOG_ERROR("Failed to register SELF eboot parameters for {}", module_path);
+            } else {
+                const auto updated_identity = emuenv.kernel.get_process_identity(mem);
+                if (!updated_identity) {
+                    LOG_ERROR("Process identity disappeared after loading SELF parameters for {}", module_path);
+                } else {
+                    LOG_DEBUG("Loaded SELF eboot parameters (attribute={}, app_mem_size={} KiB, budget type {}, budget ID {}) for process {}",
+                        log_hex(eboot_param->attribute), eboot_param->app_mem_size_kb, updated_identity->budget_name(),
+                        log_hex(updated_identity->budget_id), updated_identity->pid);
+                }
+            }
+        } else {
+            LOG_WARN("SELF eboot parameters were not available for main executable {}", module_path);
+        }
+        if (!auth_info) {
+            LOG_WARN("SELF authentication info was not available for main executable {}", module_path);
+        } else if (!emuenv.kernel.set_process_identity_auth_info(mem, *auth_info)) {
+            LOG_ERROR("Failed to register SELF authentication info for {}", module_path);
+        } else {
+            LOG_DEBUG("Loaded SELF authentication info for process {}", identity->pid);
+        }
+    }
+
     return module_id;
 }
 
+bool preload_process_modules(EmuEnvState &emuenv, MemState &mem, IOState &io, const uint8_t *license_key) {
+    SceUInt32 disabled = 0;
+    const auto process_param = emuenv.kernel.get_process_param(mem);
+    if (process_param) {
+        constexpr Address process_preload_disabled_offset = static_cast<Address>(offsetof(SceProcessParam, process_preload_disabled));
+        if (process_param.address() > std::numeric_limits<Address>::max() - process_preload_disabled_offset) {
+            LOG_ERROR("Invalid process parameter address {}", log_hex(process_param.address()));
+            return false;
+        }
+        const Address address = process_param.address() + process_preload_disabled_offset;
+        const GuestMemoryRange param_range{ address, sizeof(SceUInt32) };
+        const auto param_pin = pin_guest_memory(mem, std::span(&param_range, 1));
+        if (!param_pin) {
+            LOG_ERROR("Invalid process preload parameters at {}", log_hex(address));
+            return false;
+        }
+        SceUInt32 disabled_address = 0;
+        for (size_t i = 0; i < sizeof(disabled_address); ++i)
+            disabled_address |= static_cast<SceUInt32>(*Ptr<const uint8_t>(address + static_cast<Address>(i)).get(mem)) << (i * 8);
+        unpin_guest_memory(mem, param_pin);
+        if (disabled_address) {
+            const GuestMemoryRange disabled_range{ disabled_address, sizeof(disabled) };
+            const auto disabled_pin = pin_guest_memory(mem, std::span(&disabled_range, 1));
+            if (!disabled_pin) {
+                LOG_ERROR("Invalid process preload flags at {}", log_hex(disabled_address));
+                return false;
+            }
+            for (size_t i = 0; i < sizeof(disabled); ++i)
+                disabled |= static_cast<SceUInt32>(*Ptr<const uint8_t>(disabled_address + static_cast<Address>(i)).get(mem)) << (i * 8);
+            unpin_guest_memory(mem, disabled_pin);
+        }
+    }
+
+    std::vector<std::string> paths;
+    const auto add = [&](SceUInt32 flag, SceSysmoduleModuleId id, const char *name, bool from_app) {
+        if (disabled & flag)
+            return;
+        if (is_lle_module(name, emuenv)) {
+            const auto filename = fmt::format("{}.suprx", name);
+            const auto app_path = fmt::format("app0:sce_module/{}", filename);
+            if (from_app && fs::exists(expand_path(io, app_path.c_str(), emuenv.vita_fs_path)))
+                paths.push_back(app_path);
+            else if (fs::exists(emuenv.vita_fs_path / "vs0/sys/external" / filename))
+                paths.push_back(fmt::format("vs0:sys/external/{}", filename));
+        }
+        if (id != SCE_SYSMODULE_INVALID) {
+            const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+            emuenv.kernel.loaded_sysmodules[&mem][id] = {};
+        }
+    };
+    const auto app_device = device::get_device(io.app_path);
+    paths.emplace_back("os0:kd/bootimage.skprx");
+    // paths.emplace_back("os0:kd/smsc_proxy.skprx");
+    // paths.emplace_back("os0:kd/authmgr.skprx");
+    paths.emplace_back("os0:kd/npdrm.skprx");
+    paths.emplace_back("os0:kd/sysmodule.skprx");
+    paths.emplace_back("os0:kd/processmgr.skprx");
+    paths.emplace_back("os0:kd/rtc.skprx");
+    // paths.emplace_back("os0:kd/appmgr.skprx");
+    // paths.emplace_back("os0:kd/regmgr.skprx");
+    paths.emplace_back("os0:kd/ss_mgr.skprx");
+    // paths.emplace_back("os0:kd/update_mgr.skprx");
+    add(0x00010000, SCE_SYSMODULE_INVALID, "libc", true);
+    add(0x00020000, SCE_SYSMODULE_DBG, "libdbg", false);
+    bool success = true;
+    if (emuenv.io.app_path == "vs0:vsh/shell" && io.app_path != "vs0:vsh/shell") {
+        add(0x00080000, SCE_SYSMODULE_INVALID, "libshellsvc", false);
+        add(0x00100000, SCE_SYSMODULE_INVALID, "libcdlg", false);
+        /*constexpr char nonpdrm_path[] = "ur0:taiHen/NoNpDrm.skprx";
+        const SceUID module_id = load_hle_module_stub(emuenv, emuenv.mem, nonpdrm_path);
+        if (module_id < 0) {
+            LOG_ERROR("Failed to preload HLE module stub {}", nonpdrm_path);
+            success = false;
+        } else {
+            LOG_INFO("Preloaded HLE module stub {} with UID {}", nonpdrm_path, module_id);
+        }*/
+    }
+    add(0x00200000, SCE_SYSMODULE_FIOS2, "libfios2", true);
+    add(0x00400000, SCE_SYSMODULE_APPUTIL, "apputil", false);
+    add(0x00800000, SCE_SYSMODULE_INVALID, "libSceFt2", false);
+    add(0x01000000, SCE_SYSMODULE_INVALID, "libpvf", false);
+    add(0x02000000, SCE_SYSMODULE_PERF, "libperf", false);
+
+    const auto identity = emuenv.kernel.get_process_identity(mem);
+    for (const auto &path : paths) {
+        if (identity)
+            LOG_INFO("Process {} preloading module {}", identity->pid, path);
+        const uint16_t module_flags = path.starts_with("os0:kd/") ? 0 : SCE_KERNEL_MODULE_FLAG_PRELOAD;
+        const bool shared_preload = emuenv.io.app_path == "vs0:vsh/shell"
+            && !emuenv.kernel.is_primary_address_space(mem) && is_shared_firmware_preload(path);
+        const auto result = load_module(emuenv, mem, io, path, license_key, true, shared_preload ? 0x8000u : 0u, shared_preload, module_flags);
+        if (result < 0) {
+            LOG_ERROR("Failed to load preloaded module {}", path);
+            if (!path.starts_with("os0:kd/"))
+                success = false;
+            continue;
+        }
+        if (path == "os0:kd/bootimage.skprx") {
+            const auto bootimage = find_loaded_module_by_id(emuenv.kernel, mem, result);
+            if (!bootimage) {
+                LOG_ERROR("Loaded bootimage module {} is not registered", result);
+                success = false;
+                continue;
+            }
+            const ModuleStatus status = start_module(emuenv, *bootimage);
+            if (!status || *status != SCE_KERNEL_START_SUCCESS) {
+                LOG_ERROR("Failed to initialize bootimage before loading its embedded modules: {}",
+                    status ? log_hex(*status) : log_hex(status.error()));
+                success = false;
+            }
+        }
+    }
+    return success;
+}
+
 int unload_module(EmuEnvState &emuenv, SceUID module_id) {
-    const auto module = lock_and_find(module_id, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
+    return unload_module(emuenv, emuenv.mem, module_id);
+}
+
+int unload_module(EmuEnvState &emuenv, MemState &mem, SceUID module_id) {
+    const auto module = find_loaded_module_by_id(emuenv.kernel, mem, module_id);
     if (!module) {
         const char *export_name = __FUNCTION__;
         return RET_ERROR(SCE_KERNEL_ERROR_MODULEMGR_NO_MOD);
     }
+    ModuleState previous_state;
     {
         // Only a module that isn't started can go
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        const auto it = emuenv.kernel.loaded_modules.find(module_id);
+        if (it == emuenv.kernel.loaded_modules.end() || it->second != module)
+            return SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
         if (module->state != ModuleState::loaded && module->state != ModuleState::stopped)
             return SCE_KERNEL_ERROR_MODULEMGR_NOT_STOPPED;
+        previous_state = module->state;
         module->set_state(ModuleState::none);
     }
     LOG_INFO("Unloading module {} ({})", module_id, module->info.module_name);
+    int result;
     if (module->info.segments[0].memsz == 0) {
-        LOG_WARN("Module {} has no segments, skipping unload", module->info.module_name);
-        {
-            const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-            emuenv.kernel.loaded_modules.erase(module->info.modid);
+        const std::lock_guard<std::mutex> linker_lock(emuenv.kernel.module_linker_mutex);
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        const auto it = emuenv.kernel.loaded_modules.find(module_id);
+        if (it == emuenv.kernel.loaded_modules.end() || it->second != module) {
+            LOG_ERROR("Cannot unload module {} because it is no longer registered", module_id);
+            result = SCE_KERNEL_ERROR_MODULEMGR_NO_MOD;
+        } else if (module->startup_references.load() != 0) {
+            LOG_ERROR("Cannot unload module {} while process startup is using it", module_id);
+            result = SCE_KERNEL_ERROR_MODULEMGR_IN_USE;
+        } else {
+            LOG_WARN("Module {} has no segments, skipping unload", module->info.module_name);
+            emuenv.kernel.loaded_modules.erase(it);
+            return 0;
         }
-        return 0;
+    } else {
+        result = unload_self(emuenv.kernel, mem, *module);
     }
-    return unload_self(emuenv.kernel, emuenv.mem, *module);
+    if (result < 0) {
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        const auto it = emuenv.kernel.loaded_modules.find(module_id);
+        if (it != emuenv.kernel.loaded_modules.end() && it->second == module && module->state == ModuleState::none)
+            module->set_state(previous_state);
+        return result;
+    }
+    if (result == 0 && std::string_view(module->info.module_name) == "SceNpActivity")
+        mem.trace_np_activity_post_status_pc = 0;
+    if (result == 0 && std::string_view(module->info.module_name) == "ScePromoterUtil")
+        mem.trace_promoter_util_entries.fill(0);
+    if (result == 0 && std::string_view(module->info.module_name) == "SceShell")
+        mem.trace_promoter_shell = false;
+    return result;
 }
 
 // Tells if a program's modules get the game stack size, a retail game or an unsafe homebrew
@@ -337,21 +687,23 @@ static bool is_game_program(uint64_t auth_id) {
 }
 
 // Runs a module's start or stop function on a thread of its own and returns what it returned
-static ModuleStatus run_module_entry(EmuEnvState &emuenv, const KernelModule &module, Ptr<const void> entry, Address thread_param, SceSize args, Ptr<const void> argp) {
+static ModuleStatus run_module_entry(EmuEnvState &emuenv, const KernelModule &module, MemState &mem, Ptr<const void> entry, Address thread_param, SceSize args, Ptr<const void> argp) {
     const std::string name = fmt::format("{} EntryCall", module.info.module_name);
     // Only a game's own modules get the bigger stack
-    const bool game_stack = is_game_program(emuenv.kernel.auth_id) && !(module.flags & SCE_KERNEL_MODULE_FLAG_PRELOAD);
+    const auto identity = emuenv.kernel.get_process_identity(mem);
+    const uint64_t auth_id = identity && identity->self_auth_info ? identity->self_auth_info->programAuthorityId : emuenv.kernel.auth_id;
+    const bool game_stack = is_game_program(auth_id) && !(module.flags & SCE_KERNEL_MODULE_FLAG_PRELOAD);
     SceInt32 priority = SCE_KERNEL_DEFAULT_PRIORITY_USER;
     SceSize stack_size = game_stack ? SCE_KERNEL_MODULE_ENTRY_STACK_SIZE_GAME : SCE_KERNEL_MODULE_ENTRY_STACK_SIZE;
     SceInt32 affinity = SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT;
     // The module's own thread parameters replace all three, a block that can't be read is ignored
-    if (thread_param && is_valid_addr_len(emuenv.mem, thread_param, sizeof(SceKernelModuleThreadParam))) {
-        const SceKernelModuleThreadParam &param = *Ptr<const SceKernelModuleThreadParam>(thread_param).get(emuenv.mem);
+    if (thread_param && is_valid_addr_len(mem, thread_param, sizeof(SceKernelModuleThreadParam))) {
+        const SceKernelModuleThreadParam &param = *Ptr<const SceKernelModuleThreadParam>(thread_param).get(mem);
         if (param.size == 4) {
             priority = param.priority;
             stack_size = param.stack_size;
             affinity = param.cpu_affinity_mask;
-            if (!is_user_priority(priority))
+            if (!is_user_priority(priority, identity && identity->is_game_budget()))
                 return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_PRIORITY);
             if (affinity & ~SCE_KERNEL_CPU_MASK_USER_ALL)
                 return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_CPU_AFFINITY_MASK);
@@ -359,12 +711,118 @@ static ModuleStatus run_module_entry(EmuEnvState &emuenv, const KernelModule &mo
                 return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
         }
     }
-    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name, entry, priority, affinity, stack_size, SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS);
+    const auto thread = emuenv.kernel.create_thread(mem, name, entry, priority, affinity, stack_size, SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS);
     if (!thread)
         return std::unexpected(thread.error());
+
     const ModuleStatus status = (*thread)->start_and_wait(args, argp.cast<void>());
     (*thread)->remove();
     return status;
+}
+
+static bool is_skipped(uint8_t index);
+static bool is_sysmodule_dependency_referenced(KernelState &kernel, const MemState &mem, SceUID uid);
+
+bool load_sys_module(EmuEnvState &emuenv, MemState &mem, IOState &io, SceSysmoduleModuleId module_id) {
+    const auto &id = sysmodule_ids[module_id];
+    std::vector<SceUID> loaded_uids;
+    std::vector<SceUID> started_uids;
+    const auto rollback = [&] {
+        for (auto it = started_uids.rbegin(); it != started_uids.rend(); ++it) {
+            if (is_sysmodule_dependency_referenced(emuenv.kernel, mem, *it))
+                continue;
+            if (const auto module = find_loaded_module_by_id(emuenv.kernel, mem, *it)) {
+                if (const ModuleStatus status = stop_module(emuenv, *module); !status)
+                    LOG_WARN("Could not stop system module dependency {} during rollback: {}", *it, status.error());
+            }
+        }
+        for (auto it = loaded_uids.rbegin(); it != loaded_uids.rend(); ++it) {
+            if (is_sysmodule_dependency_referenced(emuenv.kernel, mem, *it))
+                continue;
+            if (unload_module(emuenv, mem, *it) < 0)
+                LOG_ERROR("Could not unload system module dependency {}", *it);
+        }
+    };
+
+    for (size_t i = 0; i < id.modules.size(); ++i) {
+        const uint8_t index = id.modules[id.modules.size() - i - 1];
+        if (is_skipped(index))
+            continue;
+        const SysmoduleModule &module_info = sysmodule_modules[index];
+        if (!is_lle_module(module_info.name, emuenv))
+            continue;
+        const char *prefix = (module_info.flags & SYSMODULE_MODULE_APP0) ? "app0:sce_module/" : "vs0:sys/external/";
+        std::string module_path = fmt::format("{}{}.suprx", prefix, module_info.name);
+        const bool is_shared = (module_info.flags & SYSMODULE_MODULE_SHARED) != 0;
+        SceUID uid = load_module(emuenv, mem, io, module_path, nullptr, !is_shared, is_shared ? 0x8000u : 0u, is_shared);
+        if (uid == SCE_ERROR_ERRNO_ENOENT && module_id == SCE_SYSMODULE_ULT && prefix[0] == 'a')
+            uid = load_module(emuenv, mem, io, fmt::format("vs0:sys/external/{}.suprx", module_info.name));
+        if (uid < 0) {
+            rollback();
+            return false;
+        }
+        if (std::ranges::find(loaded_uids, uid) != loaded_uids.end())
+            continue;
+        const auto module = find_loaded_module_by_id(emuenv.kernel, mem, uid);
+        if (!module) {
+            rollback();
+            return false;
+        }
+        if (is_sysmodule_dependency_referenced(emuenv.kernel, mem, uid)) {
+            loaded_uids.push_back(uid);
+            continue;
+        }
+        {
+            const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+            if (module->state == ModuleState::resident)
+                continue;
+        }
+        loaded_uids.push_back(uid);
+        const ModuleStatus status = start_module(emuenv, *module);
+        if (!status || *status != SCE_KERNEL_START_SUCCESS) {
+            rollback();
+            return false;
+        }
+        started_uids.push_back(uid);
+    }
+
+    std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    emuenv.kernel.loaded_sysmodules[&mem][module_id] = std::move(loaded_uids);
+    return true;
+}
+
+int unload_sys_module(EmuEnvState &emuenv, MemState &mem, SceSysmoduleModuleId module_id) {
+    const char *export_name = __FUNCTION__;
+    std::vector<SceUID> loaded_uids;
+    {
+        std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+        const auto process = emuenv.kernel.loaded_sysmodules.find(&mem);
+        if (process == emuenv.kernel.loaded_sysmodules.end())
+            return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
+        const auto it = process->second.find(module_id);
+        if (it == process->second.end())
+            return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
+        loaded_uids = std::move(it->second);
+        process->second.erase(it);
+    }
+    std::ranges::reverse(loaded_uids);
+    for (const SceUID uid : loaded_uids) {
+        if (is_sysmodule_dependency_referenced(emuenv.kernel, mem, uid))
+            continue;
+        const auto module = find_loaded_module_by_id(emuenv.kernel, mem, uid);
+        if (!module)
+            return RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+        const ModuleStatus status = stop_module(emuenv, *module);
+        if (!status)
+            return RET_ERROR(status.error());
+    }
+    for (const SceUID uid : loaded_uids) {
+        if (is_sysmodule_dependency_referenced(emuenv.kernel, mem, uid))
+            continue;
+        if (unload_module(emuenv, mem, uid) < 0)
+            return RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+    }
+    return 0;
 }
 
 // Sets a module's state under the kernel lock
@@ -374,6 +832,7 @@ static void set_module_state(EmuEnvState &emuenv, KernelModule &module, ModuleSt
 }
 
 ModuleStatus start_module(EmuEnvState &emuenv, KernelModule &module, SceSize args, Ptr<const void> argp) {
+    MemState &mem = *module.address_space;
     {
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
         switch (module.state) {
@@ -389,7 +848,7 @@ ModuleStatus start_module(EmuEnvState &emuenv, KernelModule &module, SceSize arg
         module.set_state(ModuleState::starting);
     }
     // The libraries registered before one that fails stay registered
-    if (const int error = link_module(emuenv.kernel, emuenv.mem, module); error < 0) {
+    if (const int error = link_module(emuenv.kernel, mem, module); error < 0) {
         LOG_ERROR("Module {} can't link: {}", module.info.module_name, log_hex(error));
         set_module_state(emuenv, module, ModuleState::loaded);
         return std::unexpected(error);
@@ -397,10 +856,10 @@ ModuleStatus start_module(EmuEnvState &emuenv, KernelModule &module, SceSize arg
     ModuleStatus status = SCE_KERNEL_START_SUCCESS;
     if (module.info.start_entry && !(module.flags & SCE_KERNEL_MODULE_FLAG_MAIN)) {
         LOG_DEBUG("Running module_start of library: {} at address {}", module.info.module_name, log_hex(module.info.start_entry.address()));
-        status = run_module_entry(emuenv, module, module.info.start_entry, module.start_thread_param, args, argp);
+        status = run_module_entry(emuenv, module, mem, module.info.start_entry, module.start_thread_param, args, argp);
         if (!status) {
             LOG_ERROR("Module {} can't run its module_start: {}", module.info.module_name, log_hex(status.error()));
-            unlink_module(emuenv.kernel, emuenv.mem, module, true);
+            unlink_module(emuenv.kernel, mem, module, true);
             set_module_state(emuenv, module, ModuleState::loaded);
             return status;
         }
@@ -410,20 +869,21 @@ ModuleStatus start_module(EmuEnvState &emuenv, KernelModule &module, SceSize arg
     // take its libraries even with strong imports linked to them.
     if (*status == SCE_KERNEL_START_FAILED) {
         LOG_ERROR("Module {} did not start successfully!", module.info.module_name);
-        unlink_module(emuenv.kernel, emuenv.mem, module, true);
+        unlink_module(emuenv.kernel, mem, module, true);
         set_module_state(emuenv, module, ModuleState::loaded);
         return std::unexpected(SCE_KERNEL_ERROR_MODULEMGR_START_FAILED);
     }
     if (*status == SCE_KERNEL_START_NO_RESIDENT) {
-        unlink_module(emuenv.kernel, emuenv.mem, module, true);
+        unlink_module(emuenv.kernel, mem, module, true);
         set_module_state(emuenv, module, ModuleState::stopped);
-        unload_module(emuenv, module.info.modid);
+        unload_module(emuenv, mem, module.info.modid);
     } else
         set_module_state(emuenv, module, ModuleState::resident);
     return status;
 }
 
 ModuleStatus stop_module(EmuEnvState &emuenv, KernelModule &module, SceSize args, Ptr<const void> argp) {
+    MemState &mem = *module.address_space;
     {
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
         switch (module.state) {
@@ -439,7 +899,7 @@ ModuleStatus stop_module(EmuEnvState &emuenv, KernelModule &module, SceSize args
     ModuleStatus status = SCE_KERNEL_STOP_SUCCESS;
     if (module.info.stop_entry) {
         LOG_DEBUG("Running module_stop of library: {} at address {}", module.info.module_name, log_hex(module.info.stop_entry.address()));
-        status = run_module_entry(emuenv, module, module.info.stop_entry, module.stop_thread_param, args, argp);
+        status = run_module_entry(emuenv, module, mem, module.info.stop_entry, module.stop_thread_param, args, argp);
         if (!status) {
             LOG_ERROR("Module {} can't run its module_stop: {}", module.info.module_name, log_hex(status.error()));
             set_module_state(emuenv, module, ModuleState::resident);
@@ -455,7 +915,7 @@ ModuleStatus stop_module(EmuEnvState &emuenv, KernelModule &module, SceSize args
     }
     // A library a strong import links to keeps the module started, the libraries before it stay
     // unregistered
-    if (const int error = unlink_module(emuenv.kernel, emuenv.mem, module, false); error < 0) {
+    if (const int error = unlink_module(emuenv.kernel, mem, module, false); error < 0) {
         LOG_ERROR("Module {} can't unlink: {}", module.info.module_name, log_hex(error));
         set_module_state(emuenv, module, ModuleState::resident);
         return std::unexpected(error);
@@ -513,13 +973,21 @@ SceUID kernel_load_start_module(EmuEnvState &emuenv, const char *export_name, co
     return module_id;
 }
 
-int kernel_stop_unload_module(EmuEnvState &emuenv, const char *export_name, SceUID module_id, SceSize args, Ptr<const void> argp, SceInt32 *status) {
-    if (const int error = kernel_stop_module(emuenv, export_name, module_id, args, argp, status); error < 0)
-        return error;
-    return unload_module(emuenv, module_id);
+int kernel_stop_unload_module(EmuEnvState &emuenv, MemState &mem, const char *export_name, SceUID module_id, SceSize args, Ptr<const void> argp, SceInt32 *status) {
+    if (status)
+        *status = 0;
+    const auto module = find_loaded_module_by_id(emuenv.kernel, mem, module_id);
+    if (!module)
+        return RET_ERROR(SCE_KERNEL_ERROR_MODULEMGR_NO_MOD);
+    const ModuleStatus result = stop_module(emuenv, *module, args, argp);
+    if (!result)
+        return result.error();
+    if (status)
+        *status = *result;
+    return unload_module(emuenv, mem, module_id);
 }
 
-// Modules sysmodule skips, those for development mode or dipsw settings. Vita3K is a retail Vita
+// Modules sysmodule skips, those for development mode or dipsw settings. Vita3K is a retail
 // with no dipsw set, and takes every game as built with 1.80 or later, which skips the
 // np_message_padding module.
 static bool is_skipped(uint8_t index) {
@@ -528,6 +996,16 @@ static bool is_skipped(uint8_t index) {
     if (index == NP_MESSAGE_PADDING || (module.flags == SYSMODULE_MODULE_NONE && !module.name))
         return true;
     return module.flags & (SYSMODULE_MODULE_DEVELOPMENT | SYSMODULE_MODULE_DIPSW_D4 | SYSMODULE_MODULE_DIPSW_C2);
+}
+
+static bool is_sysmodule_dependency_referenced(KernelState &kernel, const MemState &mem, SceUID uid) {
+    const std::lock_guard<std::mutex> guard(kernel.mutex);
+    const auto process = kernel.loaded_sysmodules.find(&mem);
+    if (process == kernel.loaded_sysmodules.end())
+        return false;
+    return std::ranges::any_of(process->second, [uid](const auto &sysmodule) {
+        return std::ranges::find(sysmodule.second, uid) != sysmodule.second.end();
+    });
 }
 
 // Loads and starts the modules of an id that aren't loaded yet. A failure keeps the modules loaded
@@ -552,7 +1030,8 @@ static SceInt32 load_sysmodule_id(EmuEnvState &emuenv, const SysmoduleId &id, Sy
         } else {
             const SysmoduleModule &module = sysmodule_modules[index];
             const char *const prefix = (module.flags & SYSMODULE_MODULE_APP0) ? "app0:sce_module/" : "vs0:sys/external/";
-            const SceUID uid = load_module(emuenv, fmt::format("{}{}.suprx", prefix, module.name), SCE_KERNEL_MODULE_FLAG_PRELOAD);
+            const bool is_shared = (module.flags & SYSMODULE_MODULE_SHARED) != 0;
+            const SceUID uid = load_module(emuenv, fmt::format("{}{}.suprx", prefix, module.name), SCE_KERNEL_MODULE_FLAG_PRELOAD, is_shared);
             if (uid < 0)
                 return uid;
             const auto loaded = lock_and_find(uid, emuenv.kernel.loaded_modules, emuenv.kernel.mutex);
@@ -632,7 +1111,17 @@ SceInt32 load_sys_module_internal_with_arg(EmuEnvState &emuenv, SceSysmoduleInte
     const std::lock_guard<std::mutex> lock(sysmodules.mutex);
     if (retcode)
         *retcode = 0;
-    return load_sysmodule_id(emuenv, sysmodule_internal_ids[index], sysmodules.internal_ids[index], args, argp, retcode);
+    const SysmoduleId &id = sysmodule_internal_ids[index];
+    SysmoduleSlot &slot = sysmodules.internal_ids[index];
+    const SceInt32 result = load_sysmodule_id(emuenv, id, slot, args, argp, retcode);
+    if (module_id == SCE_SYSMODULE_INTERNAL_PAF && result < 0) {
+        LOG_ERROR("Internal PAF sysmodule load failed with {} after {}/{} dependencies", log_hex(static_cast<uint32_t>(result)), slot.progress, id.modules.size());
+        if (slot.progress < id.modules.size()) {
+            const uint8_t failed_index = id.modules[id.modules.size() - slot.progress - 1];
+            LOG_ERROR("Internal PAF sysmodule failed at dependency {} ({})", failed_index, sysmodule_modules[failed_index].name);
+        }
+    }
+    return result;
 }
 
 SceInt32 unload_sys_module_internal(EmuEnvState &emuenv, SceSysmoduleInternalModuleId module_id) {
@@ -647,6 +1136,70 @@ bool is_sys_module_internal_loaded(EmuEnvState &emuenv, SceSysmoduleInternalModu
     Sysmodules &sysmodules = emuenv.kernel.sysmodules;
     const std::lock_guard<std::mutex> lock(sysmodules.mutex);
     return is_sysmodule_id_loaded(sysmodule_internal_ids[index], sysmodules.internal_ids[index]);
+}
+
+bool load_sys_module_internal_with_arg(EmuEnvState &emuenv, MemState &mem, IOState &io, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, int *retcode) {
+    const uint16_t index = static_cast<uint16_t>(module_id) & 0xFFFF;
+    if (index >= SYSMODULE_INTERNAL_COUNT)
+        return false;
+    const SysmoduleId &id = sysmodule_internal_ids[index];
+    std::vector<SceUID> loaded_uids;
+    std::vector<SceUID> started_uids;
+    if (retcode)
+        *retcode = 0;
+    const auto rollback = [&] {
+        for (auto it = started_uids.rbegin(); it != started_uids.rend(); ++it) {
+            if (const auto module = find_loaded_module_by_id(emuenv.kernel, mem, *it)) {
+                if (const ModuleStatus status = stop_module(emuenv, *module); !status)
+                    LOG_WARN("Could not stop internal system module {} during rollback: {}", *it, status.error());
+            }
+        }
+        for (auto it = loaded_uids.rbegin(); it != loaded_uids.rend(); ++it) {
+            if (unload_module(emuenv, mem, *it) < 0)
+                LOG_ERROR("Could not unload internal system module {} after a load failure", *it);
+        }
+    };
+
+    for (size_t i = 0; i < id.modules.size(); ++i) {
+        const uint8_t module_index = id.modules[id.modules.size() - i - 1];
+        if (is_skipped(module_index))
+            continue;
+        const auto &module_info = sysmodule_modules[module_index];
+        if (!is_lle_module(module_info.name, emuenv))
+            continue;
+        std::string module_path = fmt::format("{}{}.suprx",
+            (module_info.flags & SYSMODULE_MODULE_APP0) ? "app0:sce_module/" : "vs0:sys/external/", module_info.name);
+        const bool is_shared = (module_info.flags & SYSMODULE_MODULE_SHARED) != 0;
+        const auto loaded_module_uid = load_module(emuenv, mem, io, module_path, nullptr, !is_shared, is_shared ? 0x8000u : 0u, is_shared);
+
+        if (loaded_module_uid < 0) {
+            rollback();
+            return false;
+        }
+        if (std::ranges::find(loaded_uids, loaded_module_uid) != loaded_uids.end())
+            continue;
+        loaded_uids.push_back(loaded_module_uid);
+        const auto module = find_loaded_module_by_id(emuenv.kernel, mem, loaded_module_uid);
+        if (!module) {
+            LOG_ERROR("Loaded internal system module {} is not registered", loaded_module_uid);
+            rollback();
+            return false;
+        }
+        const ModuleStatus status = start_module(emuenv, *module, args, argp);
+        if (!status || *status != SCE_KERNEL_START_SUCCESS) {
+            rollback();
+            return false;
+        }
+        if (*status == SCE_KERNEL_START_SUCCESS)
+            started_uids.push_back(loaded_module_uid);
+        if (retcode)
+            *retcode = static_cast<int>(*status);
+    }
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+        emuenv.kernel.loaded_internal_sysmodules[&mem].push_back(module_id);
+    }
+    return true;
 }
 
 void init_libraries(EmuEnvState &emuenv) {

@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -62,6 +63,14 @@ struct VirtualKeyboardState {
 
 struct CtrlState {
     std::mutex mutex;
+    std::mutex power_callback_mutex;
+    std::map<SceUID, bool> power_callbacks;
+    std::atomic<bool> shell_session_active{ false };
+    std::atomic<bool> ps_alt_key_pressed{ false };
+    std::atomic<bool> ps_alt_key_press_pending{ false };
+    std::chrono::steady_clock::time_point ps_press_started{};
+    bool ps_pressed = false;
+    bool ps_hold_sent = false;
     ControllerList controllers;
     int controllers_num = 0;
     float analog_multiplier = 1.0f;
@@ -74,6 +83,8 @@ struct CtrlState {
     uint64_t last_vcount[5] = {}; // sceCtrl ports.
 
     VirtualKeyboardState keyboard_state;
+    VirtualKeyboardState keyboard_press_latch;
+    std::chrono::steady_clock::time_point keyboard_press_latch_until{};
 
     std::atomic<bool> overlay_input_intercepted{ false };
 
@@ -90,8 +101,17 @@ struct CtrlState {
         // continue polling them without waiting for another SDL add event.
         input_mode = SCE_CTRL_MODE_DIGITAL;
         input_mode_ext = SCE_CTRL_MODE_DIGITAL;
+        power_callbacks.clear();
+        shell_session_active.store(false, std::memory_order_relaxed);
+        ps_alt_key_pressed.store(false, std::memory_order_relaxed);
+        ps_alt_key_press_pending.store(false, std::memory_order_relaxed);
+        ps_press_started = {};
+        ps_pressed = false;
+        ps_hold_sent = false;
         std::fill_n(last_vcount, 5, 0);
         keyboard_state = {};
+        keyboard_press_latch = {};
+        keyboard_press_latch_until = {};
         overlay_input_intercepted.store(false, std::memory_order_relaxed);
         overlay_mouse.x.store(0.f, std::memory_order_relaxed);
         overlay_mouse.y.store(0.f, std::memory_order_relaxed);

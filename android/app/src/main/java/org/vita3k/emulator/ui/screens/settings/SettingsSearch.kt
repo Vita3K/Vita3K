@@ -93,6 +93,9 @@ internal fun rememberSettingsSearchEntries(
             add(entry(SettingsCategory.System, R.string.settings_system_demo_mode, R.string.settings_system_demo_mode_desc, scope = SettingsScope.Global))
         }
         add(entry(SettingsCategory.System, R.string.settings_system_enter_button, R.string.settings_system_enter_button_desc))
+        if (!isPerApp) {
+            add(entry(SettingsCategory.System, R.string.settings_console_region, R.string.settings_console_region_desc, scope = SettingsScope.Global, keywords = "CID sku product code region"))
+        }
         add(entry(SettingsCategory.System, R.string.settings_system_language, R.string.settings_system_language_desc))
         add(entry(SettingsCategory.System, R.string.settings_system_date_format, R.string.settings_system_date_format_desc))
         add(entry(SettingsCategory.System, R.string.settings_system_time_format, R.string.settings_system_time_format_desc))
@@ -136,6 +139,9 @@ internal fun rememberSettingsSearchEntries(
         if (!isPerApp) {
             add(entry(SettingsCategory.Interface, R.string.settings_emulator_ui_language, R.string.settings_emulator_ui_language_desc, scope = SettingsScope.Global, keywords = "interface ui app language locale"))
             add(entry(SettingsCategory.Emulator, R.string.settings_emulator_storage_folder, R.string.settings_emulator_storage_folder_desc, scope = SettingsScope.Global, keywords = "storage folder path data directory"))
+            add(entry(SettingsCategory.Emulator, R.string.settings_identity_title, R.string.settings_identity_description, scope = SettingsScope.Global, keywords = "savedata identity sfo account openpsid"))
+            add(entry(SettingsCategory.Emulator, R.string.settings_identity_reset, R.string.settings_identity_reset_confirm, scope = SettingsScope.Global, keywords = "savedata identity reset account openpsid"))
+            add(entry(SettingsCategory.Emulator, R.string.settings_console_id_reset, R.string.settings_console_id_reset_confirm, scope = SettingsScope.Global, keywords = "console id cid reset identity"))
             add(entry(SettingsCategory.Emulator, R.string.settings_emulator_show_compile_shaders, R.string.settings_emulator_show_compile_shaders_desc, scope = SettingsScope.Global))
             add(entry(SettingsCategory.Emulator, R.string.settings_emulator_check_updates, R.string.settings_emulator_check_updates_desc, scope = SettingsScope.Global))
             add(entry(SettingsCategory.Emulator, R.string.settings_emulator_archive_log, R.string.settings_emulator_archive_log_desc, scope = SettingsScope.Global))

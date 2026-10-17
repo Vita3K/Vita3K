@@ -19,12 +19,14 @@
 
 #include <cstdint>
 #include <ctime>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
 struct EmuEnvState;
+struct SfoFile;
 
 namespace app {
 
@@ -96,4 +98,8 @@ struct AppsListState {
 struct AppState {
     app::AppsListState apps_list;
     app::UserListState user_list;
+    std::mutex appmgr_now_playing_mutex;
+    std::int32_t appmgr_now_playing_pid = 0;
+    std::function<void(std::int32_t, const std::string &, const std::string &, const std::string &, const SfoFile *)> secondary_process_started_callback;
+    std::function<void(std::int32_t)> secondary_process_destroyed_callback;
 };

@@ -88,20 +88,42 @@ static int run_frontend_loop(EmuEnvState &emuenv, MainWindow &main_window) {
     };
 #if USE_DISCORD
     bool discord_rich_presence_old = false;
+    bool discord_presence_initialized = false;
+    std::string discord_presence_state;
+    std::string discord_presence_details;
+    std::int32_t discord_presence_process_id = 0;
     const auto sync_discord = [&]() {
-        if (!discordrpc::update_init_status(emuenv.cfg.discord_rich_presence, &discord_rich_presence_old))
+        const bool just_connected = discordrpc::update_init_status(emuenv.cfg.discord_rich_presence, &discord_rich_presence_old);
+        if (!emuenv.cfg.discord_rich_presence || !discordrpc::is_running()) {
+            discord_presence_initialized = false;
             return;
-        if (session.has_active_session())
-            discordrpc::update_presence(emuenv.io.title_id, emuenv.current_app_title);
-        else
-            discordrpc::update_presence();
+        }
+
+        std::string state;
+        std::string details = "Idle";
+        std::int32_t process_id = 0;
+        if (session.has_active_session()) {
+            const auto app_identity = app::get_running_app_identity(emuenv);
+            state = app_identity.title_id;
+            details = app_identity.title_name;
+            process_id = app_identity.process_id;
+        }
+
+        if (just_connected || !discord_presence_initialized || state != discord_presence_state
+            || details != discord_presence_details || process_id != discord_presence_process_id) {
+            discordrpc::update_presence(state, details);
+            discord_presence_state = std::move(state);
+            discord_presence_details = std::move(details);
+            discord_presence_process_id = process_id;
+            discord_presence_initialized = true;
+        }
     };
     hooks.on_update = sync_discord;
 #endif
 
     if (emuenv.cfg.run_app_path) {
         const auto result = run(emuenv, session, *window,
-            AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path }, hooks);
+            AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path, .self_path = emuenv.cfg.self_path }, hooks);
         if (result.window_closed || result.app_exited || result.exit_code != Success)
             return result.exit_code;
         sdl::update_viewport(window, emuenv.cfg.current_config.stretch_the_display_area,

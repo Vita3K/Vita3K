@@ -680,7 +680,10 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
     } else {
         state.complete_readbacks_overlapping(mem, data_addr, data_addr + renderer::texture::texture_source_size(texture));
         if (config.texture_cache) {
-            state.texture_cache.cache_and_bind_texture(texture, mem);
+            if (!state.texture_cache.cache_and_bind_texture(texture, mem)) {
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+            }
         } else {
             texture::bind_texture_without_cache(state.texture_cache, texture, mem);
         }

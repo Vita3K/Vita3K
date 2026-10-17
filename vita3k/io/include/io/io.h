@@ -25,6 +25,7 @@ constexpr int SCE_ERROR_ERRNO_EBADF = 0x80010009; // Bad file descriptor
 constexpr int SCE_ERROR_ERRNO_ENOMEM = 0x8001000C; // Not enough memory
 constexpr int SCE_ERROR_ERRNO_EACCES = 0x8001000D; // Permission denied
 constexpr int SCE_ERROR_ERRNO_EFAULT = 0x8001000E; // Bad address
+constexpr int SCE_ERROR_ERRNO_EBUSY = 0x80010010; // Resource is busy
 constexpr int SCE_ERROR_ERRNO_EEXIST = 0x80010011; // File exists
 constexpr int SCE_ERROR_ERRNO_ENODEV = 0x80010013; // No such device
 constexpr int SCE_ERROR_ERRNO_ENOTDIR = 0x80010014; // Not a directory

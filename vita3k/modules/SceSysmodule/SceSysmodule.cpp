@@ -17,11 +17,18 @@
 
 #include <module/module.h>
 
+#include <cpu/state.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <module/load_module.h>
 #include <modules/module_parent.h>
 #include <util/tracy.h>
 #include <util/vector_utils.h>
+
+#include <string>
+
+#include "../SceAppMgr/SceAppMgr.h"
+#include <appmgr/functions.h>
 
 TRACY_MODULE_NAME(SceSysmodule);
 
@@ -165,42 +172,60 @@ std::string to_debug_str<SceSysmoduleInternalModuleId>(const MemState &mem, SceS
 }
 
 static bool is_module_enabled(EmuEnvState &emuenv, SceSysmoduleModuleId module_id) {
-    if (emuenv.cfg.current_config.modules_mode == ModulesMode::MANUAL)
-        return !emuenv.cfg.current_config.lle_modules.empty() && is_lle_module(module_id, emuenv);
-    else
-        return is_lle_module(module_id, emuenv);
+    return is_lle_module(module_id, emuenv);
 }
 
-static bool has_capability(const KernelState &kernel, unsigned int bit) {
-    return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
-}
+struct SysmoduleProcessKind {
+    bool system = false;
+    bool non_game = false;
+    bool psm = false;
+    bool development = false;
+};
 
-// Checks whether the process can use an ID based on its flags and SELF capabilities.
-// Internal calls can also use non-game, PSM and internal IDs, subject to the system and development checks.
-static bool can_use(const KernelState &kernel, uint16_t flags, bool internal) {
-    const bool system = kernel.self_auth_info && is_system_access_level(get_self_access_level(*kernel.self_auth_info));
-    const bool non_game = has_capability(kernel, 3);
-    const bool psm = kernel.auth_id == 0x2800c0101cd2000bULL || kernel.auth_id - 0x210000101cd20007ULL < 4;
-    if (flags & SYSMODULE_ID_DEVELOPMENT)
+static bool has_process_capability(const ProcessIdentity *identity, unsigned int bit) {
+    if (!identity || !identity->self_auth_info)
         return false;
-    if ((flags & SYSMODULE_ID_SYSTEM) && !system)
+    return has_self_capability(*identity->self_auth_info, bit);
+}
+
+static SysmoduleProcessKind get_process_kind(EmuEnvState &emuenv, SceUID thread_id) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return {};
+    const auto identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+    const ProcessIdentity *const process = identity ? &*identity : nullptr;
+    const uint64_t auth_id = process && process->self_auth_info    ? process->self_auth_info->programAuthorityId
+        : emuenv.kernel.is_primary_address_space(caller->cpu->mem) ? emuenv.kernel.auth_id
+                                                                   : 0;
+    return {
+        process && (process->is_firmware_app() || (process->self_auth_info && is_system_access_level(get_self_access_level(*process->self_auth_info)))),
+        has_process_capability(process, 3),
+        auth_id == 0x2800c0101cd2000bULL || auth_id - 0x210000101cd20007ULL < 4,
+        false
+    };
+}
+
+static bool can_use(uint16_t flags, bool internal, const SysmoduleProcessKind &process) {
+    if (flags & SYSMODULE_ID_DEVELOPMENT)
+        return process.development;
+    if ((flags & SYSMODULE_ID_SYSTEM) && !process.system)
         return false;
     if (flags & SYSMODULE_ID_NON_GAME)
-        return internal || system || non_game;
+        return internal || process.system || process.non_game;
     if (flags & SYSMODULE_ID_PSM)
-        return internal || system || psm;
+        return internal || process.system || process.psm;
     if (flags & SYSMODULE_ID_INTERNAL)
-        return internal || system;
+        return internal || process.system;
     return flags & SYSMODULE_ID_GAME;
 }
 
-static bool is_public_id_usable(const KernelState &kernel, SceSysmoduleModuleId module_id, bool internal) {
-    return module_id < SYSMODULE_COUNT && can_use(kernel, sysmodule_ids[module_id].flags, internal);
+static bool is_public_id_usable(EmuEnvState &emuenv, SceUID thread_id, SceSysmoduleModuleId module_id, bool internal) {
+    return module_id < SYSMODULE_COUNT && can_use(sysmodule_ids[module_id].flags, internal, get_process_kind(emuenv, thread_id));
 }
 
-static bool is_internal_id_usable(const KernelState &kernel, SceSysmoduleInternalModuleId module_id) {
+static bool is_internal_id_usable(EmuEnvState &emuenv, SceUID thread_id, SceSysmoduleInternalModuleId module_id) {
     const uint16_t index = module_id & 0xFFFF;
-    return index < SYSMODULE_INTERNAL_COUNT && can_use(kernel, sysmodule_internal_ids[index].flags, true);
+    return index < SYSMODULE_INTERNAL_COUNT && can_use(sysmodule_internal_ids[index].flags, true, get_process_kind(emuenv, thread_id));
 }
 
 static bool is_internal_table(SceSysmoduleInternalModuleId module_id) {
@@ -243,90 +268,227 @@ static SceInt32 unload_public_sys_module(EmuEnvState &emuenv, SceSysmoduleModule
 
 EXPORT(int, sceSysmoduleIsLoaded, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleIsLoaded, module_id);
-    if (!is_public_id_usable(emuenv.kernel, module_id, false))
+    if (!is_public_id_usable(emuenv, thread_id, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (!is_sys_module_loaded(emuenv, module_id))
-        return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
-    return SCE_SYSMODULE_LOADED;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const MemState &mem = caller->cpu->mem;
+    const bool loaded = emuenv.kernel.is_primary_address_space(mem)
+        ? is_sys_module_loaded(emuenv, module_id)
+        : is_module_loaded(emuenv.kernel, mem, module_id);
+    if (loaded)
+        return SCE_SYSMODULE_LOADED;
+    return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
 }
 
 EXPORT(int, sceSysmoduleIsLoadedInternal, SceSysmoduleInternalModuleId module_id) {
     TRACY_FUNC(sceSysmoduleIsLoadedInternal, module_id);
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(emuenv.kernel, public_id, true))
+        if (!is_public_id_usable(emuenv, thread_id, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-        if (!is_sys_module_loaded(emuenv, public_id))
+        const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+        if (!caller)
+            return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+        const MemState &mem = caller->cpu->mem;
+        const bool loaded = emuenv.kernel.is_primary_address_space(mem)
+            ? is_sys_module_loaded(emuenv, public_id)
+            : is_module_loaded(emuenv.kernel, mem, public_id);
+        if (!loaded)
             return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
         return SCE_SYSMODULE_LOADED;
     }
-    if (!is_internal_id_usable(emuenv.kernel, module_id))
+    if (!is_internal_id_usable(emuenv, thread_id, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (!is_sys_module_internal_loaded(emuenv, module_id))
-        return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
-    return SCE_SYSMODULE_LOADED;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (emuenv.kernel.is_primary_address_space(caller->cpu->mem))
+        return is_sys_module_internal_loaded(emuenv, module_id) ? SCE_SYSMODULE_LOADED : RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
+    std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const auto process = emuenv.kernel.loaded_internal_sysmodules.find(&caller->cpu->mem);
+    if (process != emuenv.kernel.loaded_internal_sysmodules.end() && std::ranges::contains(process->second, module_id))
+        return SCE_SYSMODULE_LOADED;
+    return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
+}
+
+static int load_public_sysmodule_for_process(EmuEnvState &emuenv, SceUID thread_id, SceSysmoduleModuleId module_id) {
+    const char *export_name = __FUNCTION__;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        if (const SceInt32 error = load_public_sys_module(emuenv, module_id); error < 0)
+            return RET_ERROR(error);
+        return SCE_SYSMODULE_LOADED;
+    }
+    LOG_INFO("Loading module ID: {}", to_debug_str(mem, module_id));
+    if (is_module_loaded(emuenv.kernel, mem, module_id))
+        return SCE_SYSMODULE_LOADED;
+    if (is_module_enabled(emuenv, module_id)) {
+        IOState *io = &emuenv.io;
+        struct LoadReservation {
+            EmuEnvState &emuenv;
+            MemState &mem;
+            SceSysmoduleModuleId module_id;
+            bool active{ false };
+            ~LoadReservation() {
+                if (active)
+                    end_secondary_sysmodule_load(emuenv, mem, module_id);
+            }
+        } reservation{ emuenv, mem, module_id };
+        if (!emuenv.kernel.is_primary_address_space(mem)) {
+            io = begin_secondary_sysmodule_load(emuenv, mem, module_id);
+            if (!io)
+                return RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+            reservation.active = true;
+        }
+        const bool loaded = load_sys_module(emuenv, mem, *io, module_id);
+        if (loaded)
+            return SCE_SYSMODULE_LOADED;
+        else
+            return RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+    } else {
+        std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+        emuenv.kernel.loaded_sysmodules[&mem][module_id] = {};
+        return SCE_SYSMODULE_LOADED;
+    }
 }
 
 EXPORT(int, sceSysmoduleLoadModule, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleLoadModule, module_id);
-    if (!is_public_id_usable(emuenv.kernel, module_id, false))
+    if (!is_public_id_usable(emuenv, thread_id, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = load_public_sys_module(emuenv, module_id); error < 0)
-        return RET_ERROR(error);
-    return SCE_SYSMODULE_LOADED;
+    return load_public_sysmodule_for_process(emuenv, thread_id, module_id);
+}
+
+static bool load_internal_sysmodule(EmuEnvState &emuenv, MemState &mem, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, int *retcode) {
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return load_sys_module_internal_with_arg(emuenv, module_id, args, argp, retcode) >= 0;
+
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+        const auto process = emuenv.kernel.loaded_internal_sysmodules.find(&mem);
+        if (process != emuenv.kernel.loaded_internal_sysmodules.end() && std::ranges::contains(process->second, module_id))
+            return true;
+    }
+
+    IOState *io = &emuenv.io;
+    struct LoadReservation {
+        EmuEnvState &emuenv;
+        MemState &mem;
+        SceSysmoduleInternalModuleId module_id;
+        bool active{ false };
+        ~LoadReservation() {
+            if (active)
+                end_secondary_sysmodule_load(emuenv, mem, module_id);
+        }
+    } reservation{ emuenv, mem, module_id };
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        io = begin_secondary_sysmodule_load(emuenv, mem, module_id);
+        if (!io)
+            return false;
+        reservation.active = true;
+    }
+    return load_sys_module_internal_with_arg(emuenv, mem, *io, module_id, args, argp, retcode);
 }
 
 EXPORT(int, sceSysmoduleLoadModuleInternal, SceSysmoduleInternalModuleId module_id) {
     TRACY_FUNC(sceSysmoduleLoadModuleInternal, module_id);
-    LOG_TRACE("sceSysmoduleLoadModuleInternal(module_id:{})", to_debug_str(emuenv.mem, module_id));
-    // An id without the internal bit is a public one, with the checks of an internal call
+    const bool is_common_gui_dialog = module_id == SCE_SYSMODULE_INTERNAL_COMMON_GUI_DIALOG;
+    if (is_common_gui_dialog)
+        LOG_INFO("Loading CommonGuiDialog internal sysmodule from thread {}", thread_id);
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(emuenv.kernel, public_id, true))
+        if (!is_public_id_usable(emuenv, thread_id, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-        if (const SceInt32 error = load_public_sys_module(emuenv, public_id); error < 0)
+        return load_public_sysmodule_for_process(emuenv, thread_id, public_id);
+    }
+    if (!is_internal_id_usable(emuenv, thread_id, module_id)) {
+        if (is_common_gui_dialog)
+            LOG_ERROR("CommonGuiDialog sysmodule is not usable from thread {}", thread_id);
+        return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
+    }
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        if (is_common_gui_dialog)
+            LOG_ERROR("CommonGuiDialog sysmodule load has no caller thread {}", thread_id);
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    }
+    MemState &mem = caller->cpu->mem;
+    LOG_TRACE("sceSysmoduleLoadModuleInternal(module_id:{})", to_debug_str(mem, module_id));
+    const bool loaded = load_internal_sysmodule(emuenv, mem, module_id, 0, Ptr<void>(), nullptr);
+    if (is_common_gui_dialog)
+        LOG_INFO("CommonGuiDialog internal sysmodule load {}", loaded ? "succeeded" : "failed");
+    return loaded ? SCE_SYSMODULE_LOADED : RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+}
+
+EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, Ptr<const SceSysmoduleOpt> option) {
+    TRACY_FUNC(sceSysmoduleLoadModuleInternalWithArg, module_id, args, argp, option);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    LOG_TRACE("sceSysmoduleLoadModuleInternalWithArg(module_id:{}, args:{}, argp:{},option:{})", to_debug_str(mem, module_id),
+        to_debug_str(mem, args), to_debug_str(mem, argp), to_debug_str(mem, option));
+    if (option && !is_valid_addr_len(mem, option.address(), sizeof(SceSysmoduleOpt)))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const auto *opt = option ? option.get(mem) : nullptr;
+    if (!is_internal_table(module_id) || !is_internal_id_usable(emuenv, thread_id, module_id))
+        return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
+    const bool loaded = load_internal_sysmodule(emuenv, mem, module_id, args, argp, opt ? opt->result.get(mem) : nullptr);
+    return loaded ? SCE_SYSMODULE_LOADED : RET_ERROR(SCE_SYSMODULE_ERROR_FATAL);
+}
+
+static int unload_public_sysmodule_for_process(EmuEnvState &emuenv, SceUID thread_id, SceSysmoduleModuleId module_id) {
+    const char *export_name = __FUNCTION__;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        if (const SceInt32 error = unload_public_sys_module(emuenv, module_id); error < 0)
             return RET_ERROR(error);
         return SCE_SYSMODULE_LOADED;
     }
-    if (!is_internal_id_usable(emuenv.kernel, module_id))
-        return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, 0, Ptr<void>(), nullptr); error < 0)
-        return RET_ERROR(error);
-    return SCE_SYSMODULE_LOADED;
-}
+    if (is_module_enabled(emuenv, module_id)) {
+        LOG_ERROR("Unloading an LLE system module in a secondary address space is not implemented");
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_IMPLEMENTED);
+    }
+    std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const auto process = emuenv.kernel.loaded_sysmodules.find(&mem);
+    if (process != emuenv.kernel.loaded_sysmodules.end())
+        process->second.erase(module_id);
 
-EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, const SceSysmoduleOpt *option) {
-    TRACY_FUNC(sceSysmoduleLoadModuleInternalWithArg, module_id, args, argp, option);
-    LOG_TRACE("sceSysmoduleLoadModuleInternalWithArg(module_id:{}, args:{}, argp:{},option:{})", to_debug_str(emuenv.mem, module_id),
-        to_debug_str(emuenv.mem, args), to_debug_str(emuenv.mem, argp), to_debug_str(emuenv.mem, option));
-    if (!is_internal_table(module_id) || !is_internal_id_usable(emuenv.kernel, module_id))
-        return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, option ? option->result.get(emuenv.mem) : nullptr); error < 0)
-        return RET_ERROR(error);
-    return SCE_SYSMODULE_LOADED;
+    return 0;
 }
 
 EXPORT(int, sceSysmoduleUnloadModule, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleUnloadModule, module_id);
-    if (!is_public_id_usable(emuenv.kernel, module_id, false))
+    if (!is_public_id_usable(emuenv, thread_id, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = unload_public_sys_module(emuenv, module_id); error < 0)
-        return RET_ERROR(error);
-    return SCE_SYSMODULE_LOADED;
+    return unload_public_sysmodule_for_process(emuenv, thread_id, module_id);
 }
 
 EXPORT(int, sceSysmoduleUnloadModuleInternal, SceSysmoduleInternalModuleId module_id) {
     TRACY_FUNC(sceSysmoduleUnloadModuleInternal, module_id);
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(emuenv.kernel, public_id, true))
+        if (!is_public_id_usable(emuenv, thread_id, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-        if (const SceInt32 error = unload_public_sys_module(emuenv, public_id); error < 0)
-            return RET_ERROR(error);
-        return SCE_SYSMODULE_LOADED;
+        return unload_public_sysmodule_for_process(emuenv, thread_id, public_id);
     }
-    if (!is_internal_id_usable(emuenv.kernel, module_id))
+    if (!is_internal_id_usable(emuenv, thread_id, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem)) {
+        LOG_ERROR("Unloading an internal system module in a secondary address space is not implemented");
+        return RET_ERROR(SCE_KERNEL_ERROR_NOT_IMPLEMENTED);
+    }
     if (const SceInt32 error = unload_sys_module_internal(emuenv, module_id); error < 0)
         return RET_ERROR(error);
     return SCE_SYSMODULE_LOADED;

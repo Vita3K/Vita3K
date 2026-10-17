@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "SceFios2Kernel.h"
 #include <module/module.h>
 
 #include <util/tracy.h>
@@ -31,7 +32,6 @@ struct sceFiosKernelOverlayResolveWithRangeSync02_opt {
     SceUInt32 reserved2[2];
 };
 static_assert(sizeof(sceFiosKernelOverlayResolveWithRangeSync02_opt) == 0x1C);
-
 EXPORT(int, sceFiosKernelOverlayAddForProcess02) {
     return UNIMPLEMENTED();
 }
@@ -40,8 +40,9 @@ EXPORT(int, sceFiosKernelOverlayGetInfoForProcess02) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceFiosKernelOverlayGetList02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayGetList02, SceUID pid, SceUInt8 min_order, SceUInt8 max_order, Ptr<const void> args) {
+    TRACY_FUNC(sceFiosKernelOverlayGetList02, pid, min_order, max_order, args);
+    return CALL_EXPORT(_sceFiosKernelOverlayGetList, pid, min_order, max_order, args);
 }
 
 EXPORT(int, sceFiosKernelOverlayGetRecommendedScheduler02) {
@@ -60,18 +61,17 @@ EXPORT(int, sceFiosKernelOverlayResolveSync02) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, SceUID pid, int resolveFlag, const char *pInPath, sceFiosKernelOverlayResolveWithRangeSync02_opt *opt) {
+EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, SceUID pid, int resolveFlag, Ptr<const char> pInPath, Ptr<const void> opt) {
     TRACY_FUNC(sceFiosKernelOverlayResolveWithRangeSync02, pid, resolveFlag, pInPath, opt);
-    STUBBED("Using strncpy");
-    strncpy(opt->out_path.get(emuenv.mem), pInPath, opt->max_path);
-
-    return 0;
+    return CALL_EXPORT(_sceFiosKernelOverlayResolveWithRangeSync, pid, resolveFlag, pInPath, opt);
 }
 
 EXPORT(int, sceFiosKernelOverlayThreadIsDisabled02) {
-    return UNIMPLEMENTED();
+    TRACY_FUNC(sceFiosKernelOverlayThreadIsDisabled02);
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadIsDisabled);
 }
 
-EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02, int disabled) {
+    TRACY_FUNC(sceFiosKernelOverlayThreadSetDisabled02, disabled);
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadSetDisabled, disabled);
 }

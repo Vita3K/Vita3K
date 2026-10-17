@@ -30,9 +30,17 @@ struct SceKernelModuleCall_opt {
 };
 static_assert(sizeof(SceKernelModuleCall_opt) == 0x10);
 
+struct SceKernelULMOption {
+    SceSize size;
+};
+
+DECL_EXPORT(int, sceKernelGetSystemSwVersion, Ptr<SceKernelSystemSwVersion> info);
+DECL_EXPORT(SceUID, ksceKernelSearchModuleByName, Ptr<const char> module_name);
 DECL_EXPORT(SceUID, _sceKernelLoadModule, Ptr<const char> path, int flags, Ptr<const SceKernelLMOption> option);
 DECL_EXPORT(SceUID, _sceKernelLoadStartModule, Ptr<const char> path, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt);
+DECL_EXPORT(SceUID, _sceKernelOpenModule, Ptr<const char> path, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt);
 DECL_EXPORT(int, _sceKernelStartModule, SceUID uid, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt);
 DECL_EXPORT(int, _sceKernelStopModule, SceUID uid, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt);
 DECL_EXPORT(int, _sceKernelStopUnloadModule, SceUID uid, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt);
 DECL_EXPORT(int, _sceKernelUnloadModule, SceUID uid, SceUInt32 flags, const void *pOpt);
+DECL_EXPORT(int, ksceKernelStopUnloadModule, SceUID modid, SceSize args, Ptr<const void> argp, int flags, SceKernelULMOption *option, int *status);

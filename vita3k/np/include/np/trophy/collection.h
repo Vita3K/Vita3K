@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -30,13 +31,28 @@ namespace np::trophy {
 
 struct TrophyRecord {
     int id = 0;
+    std::string group_id;
     std::string name;
     std::string detail;
     int grade = 0;
+    uint32_t points = 0;
     bool hidden = false;
     bool earned = false;
     uint64_t timestamp = 0;
     std::string icon_path;
+};
+
+struct TrophyGroupRecord {
+    std::string id;
+    std::string name;
+    std::string detail;
+    std::string icon_path;
+    int total = 0;
+    int unlocked = 0;
+    std::array<int, 5> grade_unlocked{};
+    uint64_t points_earned = 0;
+    uint64_t points_total = 0;
+    uint32_t progress = 0;
 };
 
 struct CollectionSnapshot {
@@ -44,11 +60,16 @@ struct CollectionSnapshot {
 
     std::string np_com_id;
     std::string title;
+    std::string detail;
     std::string icon_path;
     int total = 0;
     int unlocked = 0;
     std::array<int, 5> grade_unlocked;
+    uint64_t points_earned = 0;
+    uint64_t points_total = 0;
+    uint32_t progress = 0;
 
+    std::vector<TrophyGroupRecord> groups;
     std::vector<TrophyRecord> trophies;
 
     Context context;
@@ -61,7 +82,19 @@ struct CollectionSource {
     uint32_t lang = 0;
 };
 
-std::vector<std::string> list_collection_ids(const CollectionSource &source);
-bool load_collection(const CollectionSource &source, const std::string &np_com_id, CollectionSnapshot &snapshot);
+enum class CollectionProgressStatus {
+    Found,
+    Missing,
+    Error
+};
+
+void migrate_legacy_collection_configurations(const CollectionSource &source);
+std::vector<std::string> list_collection_ids(const CollectionSource &source, bool migrate_legacy_configurations = true);
+std::vector<std::string> list_collection_progress_ids(const CollectionSource &source);
+CollectionProgressStatus load_collection_progress_context(const CollectionSource &source, const std::string &np_com_id,
+    Context &context, std::filesystem::path *modified_path = nullptr, bool *progress_migrated = nullptr,
+    std::string *error_message = nullptr);
+bool load_collection(const CollectionSource &source, const std::string &np_com_id, CollectionSnapshot &snapshot,
+    const Context *progress_context = nullptr);
 
 } // namespace np::trophy

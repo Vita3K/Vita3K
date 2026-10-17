@@ -1138,14 +1138,44 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         }
     } srgb_write_guard;
 
+    if (display.power_display_off.load(std::memory_order_acquire)) {
+        auto *frame_host = this->frame;
+        const int width = frame_host->drawable_width();
+        const int height = frame_host->drawable_height();
+        if (width > 0 && height > 0) {
+            const GLuint default_fbo = frame_host->default_fbo();
+            GLboolean previous_scissor = glIsEnabled(GL_SCISSOR_TEST);
+            GLboolean previous_color_mask[4]{};
+            GLfloat previous_clear_color[4]{};
+            glGetBooleanv(GL_COLOR_WRITEMASK, previous_color_mask);
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, previous_clear_color);
+            glBindFramebuffer(GL_FRAMEBUFFER, default_fbo);
+            glViewport(0, 0, width, height);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearColor(previous_clear_color[0], previous_clear_color[1], previous_clear_color[2], previous_clear_color[3]);
+            glColorMask(previous_color_mask[0], previous_color_mask[1], previous_color_mask[2], previous_color_mask[3]);
+            if (previous_scissor)
+                glEnable(GL_SCISSOR_TEST);
+            should_display = true;
+        }
+        return;
+    }
+
     DisplayFrameInfo display_frame;
+    DisplayFrameInfo background_frame;
+    DisplayMergeConfig merge_config;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
         display_frame = display.next_rendered_frame;
+        background_frame = display.background_frame;
+        merge_config = display.merge_configs[0];
     }
 
     const bool has_overlays = overlay_manager && overlay_manager->has_visible();
-    if (!display_frame.base && !has_overlays)
+    if (!display_frame.base && !background_frame.software_pixels && !has_overlays)
         return;
 
     auto *frame_host = this->frame;
@@ -1168,31 +1198,31 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         display.viewport_frame_size = display_frame.image_size;
     }
 
-    if (display_frame.base) {
+    if (display_frame.base || background_frame.software_pixels) {
         // Check if the surface exists
         float uvs[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         bool need_uv = true;
 
-        const std::size_t texture_data_size = static_cast<size_t>(display_frame.pitch) * static_cast<size_t>(display_frame.image_size.y) * sizeof(uint32_t);
-
         SceFVector2 texture_size;
         SceGxmColorFormat surface_format;
 
-        uint64_t surface_handle = surface_cache.sourcing_color_surface_for_presentation(
-            display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size, surface_format);
+        uint64_t surface_handle = 0;
+        if (display_frame.base && !display_frame.software_pixels)
+            surface_handle = surface_cache.sourcing_color_surface_for_presentation(
+                display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size, surface_format);
 
         GLint last_texture = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
 
-        if (!surface_handle) {
+        if (display_frame.base && !surface_handle) {
             // Fallback to a manual upload (likely a black !!!)
             need_uv = false;
             glBindTexture(GL_TEXTURE_2D, screen_renderer.get_resident_texture());
 
             // Maybe a victim of surface locking (early from client GXM) when no frame yet renders!
-            const auto pixels = display_frame.base.cast<void>().get(mem);
+            const void *pixels = display_frame.software_pixels ? display_frame.software_pixels->data() : display_frame.base.cast<void>().get(mem);
 
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.pitch);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.software_pixels ? display_frame.image_size.x : display_frame.pitch);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_frame.image_size.x, display_frame.image_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1202,7 +1232,7 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             texture_size.y = static_cast<float>(display_frame.image_size.y);
 
             surface_handle = screen_renderer.get_resident_texture();
-        } else {
+        } else if (surface_handle) {
             // read the surface back in the A8B8G8R8 order of the display, as when it is sampled as a texture
             const GLint *surface_swizzle = color::translate_swizzle(surface_format);
             GLint display_swizzle[4];
@@ -1224,9 +1254,23 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 #endif
         }
 
-        glBindTexture(GL_TEXTURE_2D, last_texture);
-
-        screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        if (background_frame.software_pixels) {
+            const GLuint background_texture = screen_renderer.get_background_texture();
+            glBindTexture(GL_TEXTURE_2D, background_texture);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, background_frame.image_size.x);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, background_frame.image_size.x, background_frame.image_size.y,
+                0, GL_RGBA, GL_UNSIGNED_BYTE, background_frame.software_pixels->data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            const SceFVector2 background_size = { static_cast<float>(background_frame.image_size.x), static_cast<float>(background_frame.image_size.y) };
+            glBindTexture(GL_TEXTURE_2D, last_texture);
+            screen_renderer.render(vp_pos, vp_size, nullptr, background_texture, background_size, default_fbo,
+                static_cast<GLuint>(surface_handle), need_uv ? uvs : nullptr, merge_config.alpha / 256.0f);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, last_texture);
+            screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        }
     }
 
     update_overlays();
@@ -1277,7 +1321,7 @@ void GLState::done_current() {
     context_is_current = false;
 }
 
-std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {
+std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height, bool include_background) {
     const std::thread::id render_id = render_thread_id.load();
     if (render_id != std::this_thread::get_id()) {
         // no render loop is running, so nothing would serve the request
@@ -1294,9 +1338,9 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
         auto future = promise->get_future();
         {
             std::lock_guard<std::mutex> guard(render_tasks_mutex);
-            render_tasks.push_back([this, &display, promise] {
+            render_tasks.push_back([this, &display, promise, include_background] {
                 Result result;
-                result.frame = dump_frame(display, result.width, result.height);
+                result.frame = dump_frame(display, result.width, result.height, include_background);
                 promise->set_value(std::move(result));
             });
             render_tasks_pending = true;
@@ -1312,9 +1356,16 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
     DisplayFrameInfo frame;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
-        frame = display.next_rendered_frame;
+        frame = include_background && display.background_frame.software_pixels ? display.background_frame : display.next_rendered_frame;
     }
 
+    if (frame.software_pixels) {
+        width = static_cast<uint32_t>(frame.image_size.x);
+        height = static_cast<uint32_t>(frame.image_size.y);
+        std::vector<uint32_t> pixels(frame.software_pixels->size() / sizeof(uint32_t));
+        std::memcpy(pixels.data(), frame.software_pixels->data(), frame.software_pixels->size());
+        return pixels;
+    }
     width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
     height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
     return surface_cache.dump_frame(frame.base, width, height, frame.pitch, res_multiplier, features.support_get_texture_sub_image);

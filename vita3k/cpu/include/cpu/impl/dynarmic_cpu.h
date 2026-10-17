@@ -58,6 +58,9 @@ public:
     uint32_t get_tpidrurw() override;
     void set_tpidrurw(uint32_t val) override;
 
+    uint32_t get_tpidrprw() override;
+    void set_tpidrprw(uint32_t val) override;
+
     float get_float_reg(uint8_t idx) override;
     void set_float_reg(uint8_t idx, float val) override;
 
@@ -68,6 +71,7 @@ public:
     void set_context(const CPUContext &ctx) override;
 
     void set_log_code(bool log) override;
+    bool get_log_code() override;
     void set_log_mem(bool log) override;
     bool get_log_mem() override;
     void invalidate_jit_cache(Address start, size_t length) override;

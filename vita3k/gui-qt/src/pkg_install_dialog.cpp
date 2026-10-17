@@ -15,11 +15,11 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <config/state.h>
 #include <gui-qt/pkg_install_dialog.h>
 #include <gui-qt/qt_utils.h>
 #include <packages/license.h>
 #include <packages/sfo.h>
-#include <rif2zrif.h>
 #include <util/string_utils.h>
 
 #include <fstream>
@@ -98,7 +98,8 @@ void PkgWorker::run() {
         zrif_copy,
         [this](float pct) {
             Q_EMIT progress(pct);
-        });
+        },
+        m_create_appmeta);
     Q_EMIT finished(ok);
 }
 
@@ -269,7 +270,7 @@ void PkgInstallDialog::run_install(const fs::path &pkg_path,
     setMinimumWidth(400);
 
     auto *thread = new QThread(this);
-    auto *worker = new PkgWorker(m_emuenv, pkg_path, zrif.toStdString());
+    auto *worker = new PkgWorker(m_emuenv, pkg_path, zrif.toStdString(), m_emuenv.cfg.auto_create_appmeta);
     worker->moveToThread(thread);
 
     connect(thread, &QThread::started, worker, &PkgWorker::run);

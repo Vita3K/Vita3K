@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <io/types.h>
 #include <util/fs.h>
 
 #ifdef _WIN32
@@ -25,6 +26,8 @@
 
 #include <dirent.h>
 
+#include <cerrno>
+#include <cstdint>
 #include <memory>
 
 using FilePtr = std::unique_ptr<FILE, decltype(&std::fclose)>;
@@ -49,7 +52,8 @@ inline FilePtr create_file(const fs::path &path, const int open_mode) {
 using DirPtr = std::shared_ptr<_WDIR>;
 
 inline DirPtr create_shared_dir(const fs::path &path) {
-    return DirPtr(_wopendir(path.generic_wstring().c_str()), _wclosedir);
+    auto *dir = _wopendir(path.generic_wstring().c_str());
+    return dir ? DirPtr(dir, _wclosedir) : DirPtr{};
 }
 
 inline std::string get_file_in_dir(const _wdirent *file) {
@@ -70,7 +74,8 @@ inline FilePtr create_file(const fs::path &path, const int open_mode) {
 using DirPtr = std::shared_ptr<DIR>;
 
 inline DirPtr create_shared_dir(const fs::path &path) {
-    return DirPtr(opendir(path.generic_string().c_str()), closedir);
+    auto *dir = opendir(path.generic_string().c_str());
+    return dir ? DirPtr(dir, closedir) : DirPtr{};
 }
 
 inline std::string get_file_in_dir(dirent *file) {
@@ -81,3 +86,5 @@ inline dirent *get_system_dir_ptr(DirPtr dir) {
     return readdir(dir.get());
 }
 #endif
+
+FilePtr create_file_with_delete_sharing(const fs::path &path, int open_mode);
