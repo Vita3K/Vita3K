@@ -23,10 +23,9 @@
 
 #include <utility>
 
-namespace sdl_frontend {
+namespace sdl {
 
-// Lets the renderer draw in an SDL window: Vulkan surfaces from SDL, or its OpenGL context
-class FrameHost final : public renderer::FrameHost, public renderer::VulkanSurfaceProvider {
+class FrameHost : public renderer::FrameHost, public renderer::VulkanSurfaceProvider {
 public:
     FrameHost(SDL_Window *window, SDL_GLContext *gl_context);
 
@@ -35,6 +34,7 @@ public:
     std::vector<const char *> instance_extensions() const override;
     VkSurfaceKHR create_surface(VkInstance instance) const override;
     void destroy_surface(VkInstance instance, VkSurfaceKHR surface) const override;
+    // The window size in pixels, or 0x0 while Android has no surface to draw on
     int drawable_width() const override;
     int drawable_height() const override;
     std::vector<std::string> font_dirs() const override;
@@ -46,12 +46,12 @@ public:
     void prepare_for_render_thread() override;
     void destroy_render_context() override;
 
-private:
-    // The window size in pixels, or 0x0 while Android has no surface to draw on
-    std::pair<int, int> drawable_size() const;
+protected:
+    SDL_Window *window;
+    SDL_GLContext *gl_context;
 
-    SDL_Window *window = nullptr;
-    SDL_GLContext *gl_context = nullptr;
+private:
+    std::pair<int, int> drawable_size() const;
 };
 
-} // namespace sdl_frontend
+} // namespace sdl
