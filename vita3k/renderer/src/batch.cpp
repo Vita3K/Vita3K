@@ -485,6 +485,9 @@ void stop_render_thread(State &state) {
     if (state.screenshot_requested.exchange(false))
         LOG_WARN("Screenshot request discarded because the render thread stopped.");
 
+    if (state.screenshot_requested.exchange(false))
+        LOG_WARN("Screenshot request discarded because the render thread stopped.");
+
     // lists that were never processed still own the payloads of their commands
     auto pending = state.command_buffer_queue.take_all();
     for (; !pending.empty(); pending.pop()) {
