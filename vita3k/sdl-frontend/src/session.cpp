@@ -303,6 +303,18 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
         SDL_Event event;
         if (SDL_WaitEventTimeout(&event, 16)) {
             do {
+                switch (event.type) {
+                case SDL_EVENT_DROP_BEGIN:
+                case SDL_EVENT_DROP_FILE:
+                case SDL_EVENT_DROP_TEXT:
+                case SDL_EVENT_DROP_COMPLETE:
+                case SDL_EVENT_DROP_POSITION:
+                    sdl::discard_pending_drop_files();
+                    continue;
+                default:
+                    break;
+                }
+
                 const auto shared_event = sdl::process_event(emuenv, event,
                     active && !finished && SDL_GetKeyboardFocus() == &window);
                 if (shared_event.fullscreen_changed)
