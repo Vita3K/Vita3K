@@ -411,6 +411,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         }
 
         state.render_frame(display, gxm, mem);
+        if (state.screenshot_requested.exchange(false) && state.screenshot_callback)
+            state.screenshot_callback();
         state.swap_window();
         state.async_flip_requested.store(false, std::memory_order_relaxed);
 
@@ -479,6 +481,9 @@ void stop_render_thread(State &state) {
     // Its work writes to guest memory, which goes away before the renderer
     if (state.completions.has_thread())
         state.completions.stop(state);
+
+    if (state.screenshot_requested.exchange(false))
+        LOG_WARN("Screenshot request discarded because the render thread stopped.");
 
     // lists that were never processed still own the payloads of their commands
     auto pending = state.command_buffer_queue.take_all();
