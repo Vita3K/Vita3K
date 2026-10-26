@@ -171,6 +171,10 @@ SDL_Window *create_window(const char *title, renderer::Backend backend, SDL_Wind
     return window;
 }
 
+void set_default_window_title(SDL_Window *window) {
+    SDL_SetWindowTitle(window, window_title);
+}
+
 void set_loading_window_title(SDL_Window *window, const EmuEnvState &emuenv) {
     const auto title = fmt::format("{} | {} ({}) | Please wait, loading...",
         window_title, emuenv.current_app_title, emuenv.io.title_id);

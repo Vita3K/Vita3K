@@ -301,62 +301,72 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
     start_launch(std::move(launch_request));
     while (!finished) {
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, 16)) {
-            do {
-                const auto shared_event = sdl::process_event(emuenv, event,
-                    active && !finished && SDL_GetKeyboardFocus() == &window);
-                if (shared_event.fullscreen_changed)
-                    sdl::update_viewport(&window, emuenv.cfg.current_config.stretch_the_display_area,
-                        emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
-                if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
-                    sdl::update_viewport(&window, emuenv.cfg.current_config.stretch_the_display_area,
-                        emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
-                if (!active || finished)
-                    continue;
-                if (shared_event.outcome == sdl::EventOutcome::QuitRequested) {
-                    session_result.window_closed = true;
-                    continue;
-                }
-                switch (event.type) {
-                case SDL_EVENT_KEY_DOWN:
-                    if (handle_ime_keydown(emuenv, hooks, event.key))
-                        break;
+        while (SDL_PollEvent(&event)) {
+            switch (event.type) {
+            case SDL_EVENT_DROP_BEGIN:
+            case SDL_EVENT_DROP_FILE:
+            case SDL_EVENT_DROP_TEXT:
+            case SDL_EVENT_DROP_COMPLETE:
+            case SDL_EVENT_DROP_POSITION:
+                sdl::discard_pending_drop_files();
+                continue;
+            default:
+                break;
+            }
+
+            const auto shared_event = sdl::process_event(emuenv, event,
+                active && !finished && SDL_GetKeyboardFocus() == &window);
+            if (shared_event.fullscreen_changed)
+                sdl::update_viewport(&window, emuenv.cfg.current_config.stretch_the_display_area,
+                    emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
+            if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+                sdl::update_viewport(&window, emuenv.cfg.current_config.stretch_the_display_area,
+                    emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
+            if (!active || finished)
+                continue;
+            if (shared_event.outcome == sdl::EventOutcome::QuitRequested) {
+                session_result.window_closed = true;
+                continue;
+            }
+            switch (event.type) {
+            case SDL_EVENT_KEY_DOWN:
+                if (handle_ime_keydown(emuenv, hooks, event.key))
+                    break;
 #ifdef __ANDROID__
-                    if (hooks.on_guide_button && !event.key.repeat && SDL_GetKeyboardFocus() == &window
-                        && !is_any_ime_active(emuenv) && event.key.scancode != SDL_SCANCODE_UNKNOWN
-                        && (event.key.scancode == input::physical_key_to_sdl_scancode(emuenv.cfg.keyboard_button_psbutton)
-                            || event.key.scancode == input::physical_key_to_sdl_scancode(emuenv.cfg.keyboard_button_psbutton_alt)))
-                        hooks.on_guide_button();
+                if (hooks.on_guide_button && !event.key.repeat && SDL_GetKeyboardFocus() == &window
+                    && !is_any_ime_active(emuenv) && event.key.scancode != SDL_SCANCODE_UNKNOWN
+                    && (event.key.scancode == input::physical_key_to_sdl_scancode(emuenv.cfg.keyboard_button_psbutton)
+                        || event.key.scancode == input::physical_key_to_sdl_scancode(emuenv.cfg.keyboard_button_psbutton_alt)))
+                    hooks.on_guide_button();
 #endif
-                    break;
-                case SDL_EVENT_TEXT_EDITING:
-                    handle_ime_text_editing(emuenv, hooks, event.edit.text);
-                    break;
-                case SDL_EVENT_TEXT_INPUT:
-                    handle_ime_text_input(emuenv, hooks, event.text.text);
-                    break;
-                case SDL_EVENT_FINGER_DOWN:
-                case SDL_EVENT_FINGER_MOTION:
-                case SDL_EVENT_FINGER_UP:
-                case SDL_EVENT_FINGER_CANCELED: {
-                    auto &mouse = emuenv.ctrl.overlay_mouse;
-                    mouse.x.store(event.tfinger.x * 960.f, std::memory_order_relaxed);
-                    mouse.y.store(event.tfinger.y * 544.f, std::memory_order_relaxed);
-                    mouse.pressed.store(event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION, std::memory_order_relaxed);
-                    break;
+                break;
+            case SDL_EVENT_TEXT_EDITING:
+                handle_ime_text_editing(emuenv, hooks, event.edit.text);
+                break;
+            case SDL_EVENT_TEXT_INPUT:
+                handle_ime_text_input(emuenv, hooks, event.text.text);
+                break;
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED: {
+                auto &mouse = emuenv.ctrl.overlay_mouse;
+                mouse.x.store(event.tfinger.x * 960.f, std::memory_order_relaxed);
+                mouse.y.store(event.tfinger.y * 544.f, std::memory_order_relaxed);
+                mouse.pressed.store(event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION, std::memory_order_relaxed);
+                break;
+            }
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+                    if (hooks.on_guide_button)
+                        hooks.on_guide_button();
+                    else
+                        sdl::toggle_pause(emuenv);
                 }
-                case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-                    if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
-                        if (hooks.on_guide_button)
-                            hooks.on_guide_button();
-                        else
-                            sdl::toggle_pause(emuenv);
-                    }
-                    break;
-                default:
-                    break;
-                }
-            } while (SDL_PollEvent(&event));
+                break;
+            default:
+                break;
+            }
         }
 
         if (hooks.on_update)
@@ -386,6 +396,8 @@ SessionResult run(EmuEnvState &emuenv, app::AppSessionController &session, SDL_W
                 }
             }
         }
+        if (!finished)
+            SDL_Delay(16);
     }
     return session_result;
 }

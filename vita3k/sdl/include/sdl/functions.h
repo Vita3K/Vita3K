@@ -43,6 +43,7 @@ bool apply_boot_fullscreen(EmuEnvState &emuenv, SDL_Window *window);
 bool update_viewport(SDL_Window *window, bool stretch_display_area, bool fullscreen_hd_res_pixel_perfect,
     bool fullscreen);
 const Viewport &get_viewport();
+void set_default_window_title(SDL_Window *window);
 void set_loading_window_title(SDL_Window *window, const EmuEnvState &emuenv);
 void update_runtime_window_title(SDL_Window *window, const EmuEnvState &emuenv);
 

@@ -39,6 +39,7 @@
 namespace sdl_frontend {
 
 void MainWindow::destroy(EmuEnvState &emuenv) {
+    destroy_app_selector(emuenv.window.get());
     emuenv.window.reset();
 }
 
@@ -72,18 +73,115 @@ bool MainWindow::initialize(EmuEnvState &emuenv) {
     return true;
 }
 
-int run_frontend(EmuEnvState &emuenv) {
-    if (!emuenv.cfg.run_app_path) {
-        LOG_ERROR("The SDL frontend needs an installed app to run, given with -r");
-#if defined(_WIN32) && !defined(__ANDROID__)
-        sdl::wait_for_console_key();
+FrontendState &MainWindow::frontend_state() {
+    return state;
+}
+
+static int run_frontend_loop(EmuEnvState &emuenv, MainWindow &main_window) {
+    auto *window = emuenv.window.get();
+    auto &frontend_state = main_window.frontend_state();
+
+    app::AppSessionController session(emuenv);
+    Hooks hooks{};
+    hooks.on_guide_button = [&session] {
+        const bool is_paused = session.is_paused();
+        session.set_pause_reason(app::AppSessionPauseReason::User, !is_paused);
+    };
+#if USE_DISCORD
+    bool discord_rich_presence_old = false;
+    const auto sync_discord = [&]() {
+        if (!discordrpc::update_init_status(emuenv.cfg.discord_rich_presence, &discord_rich_presence_old))
+            return;
+        if (session.has_active_session())
+            discordrpc::update_presence(emuenv.io.title_id, emuenv.current_app_title);
+        else
+            discordrpc::update_presence();
+    };
+    hooks.on_update = sync_discord;
 #endif
-        return 1;
+
+    if (emuenv.cfg.run_app_path) {
+        const auto result = run(emuenv, session, *window,
+            AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path }, hooks);
+        if (result.window_closed || result.app_exited || result.exit_code != Success)
+            return result.exit_code;
+        sdl::update_viewport(window, emuenv.cfg.current_config.stretch_the_display_area,
+            emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
     }
+    if (!emuenv.cfg.initial_setup && !emuenv.cfg.run_app_path) {
+        if (!run_initial_setup(emuenv, window))
+            return SDLInitFailed;
+    }
+    if (!initialize_app_selector(emuenv, window))
+        return SDLInitFailed;
+
+    bool running = true;
+    while (running) {
+#if USE_DISCORD
+        sync_discord();
+#endif
+        auto launch_request = emuenv.take_app_launch_request();
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            const auto shared_event = sdl::process_event(emuenv, event, true);
+            if (event.type == SDL_EVENT_DROP_COMPLETE) {
+                if (frontend_state.screen == FrontendScreen::AppSelector)
+                    handle_app_selector_event(emuenv, frontend_state, window, event,
+                        shared_event.vita_button, running);
+                continue;
+            }
+            if (shared_event.fullscreen_changed)
+                sdl::update_viewport(window, emuenv.cfg.current_config.stretch_the_display_area,
+                    emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
+            if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+                sdl::update_viewport(window, emuenv.cfg.current_config.stretch_the_display_area,
+                    emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
+            if (shared_event.outcome == sdl::EventOutcome::QuitRequested) {
+                running = false;
+                continue;
+            }
+            if (!running || launch_request)
+                continue;
+            if (frontend_state.screen == FrontendScreen::AppSelector)
+                handle_app_selector_event(emuenv, frontend_state, window, event,
+                    shared_event.vita_button, running);
+            launch_request = emuenv.take_app_launch_request();
+        }
+
+        if (!running)
+            return Success;
+
+        if (launch_request) {
+            suspend_app_selector(emuenv, window);
+            const auto result = run(emuenv, session, *window,
+                std::move(*launch_request), hooks);
+            if (result.window_closed)
+                return result.exit_code;
+
+            if (result.exit_code != Success && !result.app_exited)
+                LOG_ERROR("App launch failed with code {}; returning to the app selector.", result.exit_code);
+
+            sdl::update_viewport(window, emuenv.cfg.current_config.stretch_the_display_area,
+                emuenv.cfg.current_config.fullscreen_hd_res_pixel_perfect, emuenv.display.fullscreen.load());
+            sdl::set_default_window_title(window);
+            if (!resume_app_selector(emuenv, window))
+                return SDLInitFailed;
+            continue;
+        }
+
+        if (frontend_state.screen == FrontendScreen::AppSelector)
+            render_app_selector(emuenv, window);
+        SDL_Delay(16);
+    }
+    return Success;
+}
+
+int run_frontend(EmuEnvState &emuenv) {
     if (!app::ensure_current_user(emuenv)) {
         LOG_ERROR("Could not initialize the current user for the SDL frontend.");
         return SDLInitFailed;
     }
+    app::load_app_times(emuenv);
 
     MainWindow main_window;
 #if USE_DISCORD
@@ -96,29 +194,9 @@ int run_frontend(EmuEnvState &emuenv) {
 #endif
     if (!main_window.initialize(emuenv))
         return SDLInitFailed;
-
-    app::AppSessionController session(emuenv);
-    Hooks hooks{};
-    hooks.on_guide_button = [&session] {
-        const bool is_paused = session.is_paused();
-        session.set_pause_reason(app::AppSessionPauseReason::User, !is_paused);
-    };
-#if USE_DISCORD
-    bool discord_rich_presence_old = false;
-    hooks.on_update = [&]() {
-        if (!discordrpc::update_init_status(emuenv.cfg.discord_rich_presence, &discord_rich_presence_old))
-            return;
-        if (session.has_active_session())
-            discordrpc::update_presence(emuenv.io.title_id, emuenv.current_app_title);
-        else
-            discordrpc::update_presence();
-    };
-#endif
-
-    const auto result = run(emuenv, session, *emuenv.window,
-        AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path }, hooks);
+    const int result = run_frontend_loop(emuenv, main_window);
     main_window.destroy(emuenv);
-    return result.exit_code;
+    return result;
 }
 
 } // namespace sdl_frontend
