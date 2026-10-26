@@ -443,6 +443,21 @@ static fs::path get_app_times_path(const EmuEnvState &emuenv) {
     return emuenv.vita_fs_path / "ux0/user/time.xml";
 }
 
+void update_app(EmuEnvState &emuenv, const AppEntry &app) {
+    auto &state = emuenv.app.apps_list;
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        const auto it = std::ranges::find_if(state.apps, [&](const AppEntry &entry) {
+            return entry.path == app.path;
+        });
+        if (it == state.apps.end())
+            state.apps.push_back(app);
+        else
+            *it = app;
+    }
+    save_apps_cache(emuenv);
+}
+
 // The first of time.xml.corrupted, time.xml.1.corrupted, ... that does not exist, so an earlier copy is never replaced
 static fs::path get_unused_corrupted_path(const fs::path &time_path, std::error_code &error) {
     for (int i = 0; i < 64; i++) {
