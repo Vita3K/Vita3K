@@ -402,6 +402,28 @@ void VKSurfaceCache::init_color_surface_image(vkutil::Image &image, bool storage
     image.init_image(surface_usages, vkutil::default_comp_mapping, image_create_flags, image_info_pNext, mip_levels);
 }
 
+void VKSurfaceCache::flush_scene_writes() {
+    if (written_x1 > written_x0 && written_y1 > written_y0 && rendered_surface) {
+        for (auto &casted : rendered_surface->casted_textures) {
+            if (!casted.valid)
+                continue;
+            if (casted.dirty_x1 <= casted.dirty_x0 || casted.dirty_y1 <= casted.dirty_y0) {
+                casted.dirty_x0 = written_x0;
+                casted.dirty_y0 = written_y0;
+                casted.dirty_x1 = written_x1;
+                casted.dirty_y1 = written_y1;
+            } else {
+                casted.dirty_x0 = std::min(casted.dirty_x0, written_x0);
+                casted.dirty_y0 = std::min(casted.dirty_y0, written_y0);
+                casted.dirty_x1 = std::max(casted.dirty_x1, written_x1);
+                casted.dirty_y1 = std::max(casted.dirty_y1, written_y1);
+            }
+        }
+    }
+    written_x0 = written_y0 = INT32_MAX;
+    written_x1 = written_y1 = 0;
+}
+
 bool VKSurfaceCache::add_storage_to_rendered_surface() {
     if (!rendered_surface || rendered_surface->texture.has_storage)
         return false;
@@ -835,6 +857,29 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         VKContext *context = reinterpret_cast<VKContext *>(state.context);
         vk::CommandBuffer cmd_buffer = context->prerender_cmd;
 
+        // the texture keeps its content between scenes, so only what was drawn since needs a copy
+        const bool image_to_image = bytes_per_pixel_requested == bytes_per_pixel_in_store;
+        const int32_t copy_width = static_cast<int32_t>(std::min<uint32_t>(width, info.width));
+        const int32_t copy_height = static_cast<int32_t>(std::min<uint32_t>(height, info.height));
+        int32_t part_x0 = 0, part_y0 = 0, part_x1 = copy_width, part_y1 = copy_height;
+        bool partial_copy = false;
+        if (casted && casted->valid && image_to_image) {
+            part_x0 = std::max<int32_t>(casted->dirty_x0 - static_cast<int32_t>(start_x), 0);
+            part_y0 = std::max<int32_t>(casted->dirty_y0 - static_cast<int32_t>(start_sourced_line), 0);
+            part_x1 = std::min<int32_t>(casted->dirty_x1 - static_cast<int32_t>(start_x), copy_width);
+            part_y1 = std::min<int32_t>(casted->dirty_y1 - static_cast<int32_t>(start_sourced_line), copy_height);
+            casted->dirty_x0 = casted->dirty_y0 = casted->dirty_x1 = casted->dirty_y1 = 0;
+            casted->scene_timestamp = scene_timestamp;
+            if (part_x1 <= part_x0 || part_y1 <= part_y0)
+                return TextureLookupResult{
+                    (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
+                    casted->texture.layout,
+                    casted->texture.format,
+                    (casted->mip_view != nullptr) && !base_level_only
+                };
+            partial_copy = true;
+        }
+
         // The surface was written by an earlier render pass (as a color attachment, or as a storage image
         // with shader interlock) and the render pass only declares an outgoing dependency for depth/stencil.
         // Make these writes available to the copies below. Including the transfer stage also makes sure an
@@ -895,11 +940,15 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 };
                 casted->mip_view = state.device.createImageView(view_info);
             }
+        } else if (partial_copy) {
+            casted->texture.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
         } else {
             casted->texture.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
         }
 
         casted->scene_timestamp = scene_timestamp;
+        casted->valid = image_to_image;
+        casted->dirty_x0 = casted->dirty_y0 = casted->dirty_x1 = casted->dirty_y1 = 0;
 
         // the surface may have been written by a previous render pass that is still running
         const vk::MemoryBarrier source_barrier{
@@ -909,18 +958,16 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader,
             vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlags(), source_barrier, {}, {});
 
-        if (bytes_per_pixel_requested == bytes_per_pixel_in_store) {
+        if (image_to_image) {
             vk::ImageCopy image_copy{
                 .srcSubresource = vkutil::color_subresource_layer,
-                .srcOffset = { static_cast<int32_t>(start_x), static_cast<int32_t>(start_sourced_line), 0 },
+                .srcOffset = { static_cast<int32_t>(start_x) + part_x0, static_cast<int32_t>(start_sourced_line) + part_y0, 0 },
                 .dstSubresource = vkutil::color_subresource_layer,
-                .dstOffset = { 0,
-                    0,
-                    0 },
+                .dstOffset = { part_x0, part_y0, 0 },
                 .extent = {
                     // Don't try to copy what is in the stride
-                    std::min<uint32_t>(width, info.width),
-                    std::min<uint32_t>(height, info.height),
+                    static_cast<uint32_t>(part_x1 - part_x0),
+                    static_cast<uint32_t>(part_y1 - part_y0),
                     1 }
             };
             cmd_buffer.copyImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, image_copy);

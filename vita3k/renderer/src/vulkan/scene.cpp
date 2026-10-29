@@ -592,6 +592,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.is_first_scene_draw = false;
     }
 
+    context.state.surface_cache.note_draw_scissor(context.scissor);
+
     const bool uses_interlock = uses_framebuffer_fetch && context.state.features.support_shader_interlock && !masked_fetch;
     if (!maskupdate && context.state.features.support_shader_interlock
         && uses_interlock != context.last_draw_was_framebuffer_fetch) {

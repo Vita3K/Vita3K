@@ -637,6 +637,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         stop_render_pass();
 
     resolve_visibility_queries();
+    state.surface_cache.flush_scene_writes();
 
     ColorSurfaceCacheInfo *surface_info = nullptr;
     if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
