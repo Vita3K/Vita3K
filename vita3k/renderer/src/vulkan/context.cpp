@@ -169,6 +169,8 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
 
     VKState &state = context.state;
     state.surface_cache.set_render_target(rt);
+    context.scene_color_surface = color_surface_fin;
+    context.scene_ds_surface = ds_surface_fin;
 
     context.start_recording(true);
 
@@ -425,24 +427,30 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         return;
 
     // update the rendertarget descriptor set
+    write_rendertarget_descriptors();
+}
+
+void VKContext::write_rendertarget_descriptors() {
+    // a set already bound by recorded draws can't be updated, so always use a new one
     rendertarget_set = retrieve_color_descriptor(state, state.frame().color_descriptor);
 
     // update descriptor set for the whole scene with the color attachment
-    vk::DescriptorImageInfo descr_color_info{
-        .sampler = nullptr,
-        .imageView = state.features.support_shader_interlock ? current_color_base_image->view : current_color_view,
-        .imageLayout = vk::ImageLayout::eGeneral,
-    };
-
-    const vk::DescriptorType input_type = state.features.support_shader_interlock ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eInputAttachment;
     vk::WriteDescriptorSet write_descr{
         .dstSet = rendertarget_set,
         .dstBinding = 0,
         .dstArrayElement = 0,
-        .descriptorType = input_type,
+        .descriptorType = state.features.support_shader_interlock ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eInputAttachment,
     };
-    write_descr.setImageInfo(descr_color_info);
-    state.device.updateDescriptorSets(write_descr, {});
+    // the color surface is only a storage image once a draw with shader interlock needs it
+    if (!state.features.support_shader_interlock || current_color_base_image->has_storage) {
+        const vk::DescriptorImageInfo descr_color_info{
+            .sampler = nullptr,
+            .imageView = state.features.support_shader_interlock ? current_color_base_image->view : current_color_view,
+            .imageLayout = vk::ImageLayout::eGeneral,
+        };
+        write_descr.setImageInfo(descr_color_info);
+        state.device.updateDescriptorSets(write_descr, {});
+    }
 
     if (state.features.use_mask_bit) {
         vk::DescriptorImageInfo mask_info{
@@ -464,6 +472,14 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
             state.device.updateDescriptorSets(write_descr, {});
         }
     }
+}
+
+void VKContext::refresh_scene_framebuffers() {
+    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, scene_color_surface, scene_ds_surface,
+        current_render_pass, current_shader_interlock_pass, current_color_view, current_ds_view);
+    current_shader_interlock_framebuffer = framebuffer.shader_interlock;
+    current_color_base_image = framebuffer.base_image;
+    current_framebuffer = framebuffer.standard;
 }
 
 void VKContext::stop_render_pass() {

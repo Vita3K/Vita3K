@@ -53,6 +53,7 @@ Image &Image::operator=(Image &&other) noexcept {
     height = other.height;
     format = other.format;
     layout = std::exchange(other.layout, ImageLayout::Undefined);
+    has_storage = std::exchange(other.has_storage, false);
     destroy_on_deletion = other.destroy_on_deletion;
     return *this;
 }
@@ -106,6 +107,7 @@ void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, 
     };
 
     std::tie(image, allocation) = allocator.createImage(image_info, vma_auto_alloc);
+    has_storage = static_cast<bool>(usage & vk::ImageUsageFlagBits::eStorage);
 
     // only create a view if one of these flags is set
     constexpr vk::ImageUsageFlags view_usages = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eStorage;

@@ -599,6 +599,11 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.end_visibility_query();
         context.render_cmd.endRenderPass();
 
+        if (uses_interlock && !context.current_color_base_image->has_storage && context.state.surface_cache.add_storage_to_rendered_surface()) {
+            context.refresh_scene_framebuffers();
+            context.write_rendertarget_descriptors();
+        }
+
         if (uses_interlock) {
             context.curr_renderpass_info.framebuffer = context.current_shader_interlock_framebuffer;
             context.curr_renderpass_info.renderPass = context.current_shader_interlock_pass;
