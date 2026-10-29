@@ -38,6 +38,8 @@ struct Image {
     uint32_t height;
     vk::Format format;
     ImageLayout layout = ImageLayout::Undefined;
+    // was the image created with the storage usage (which can keep a GPU from compressing it)
+    bool has_storage = false;
 
     // should the existing image, view, sampler be destroyed when this image is destroyed?
     bool destroy_on_deletion = true;

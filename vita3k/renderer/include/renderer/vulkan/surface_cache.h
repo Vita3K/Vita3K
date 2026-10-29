@@ -24,6 +24,7 @@
 #include <vkutil/objects.h>
 
 #include <optional>
+#include <set>
 
 struct SwsContext;
 
@@ -200,9 +201,16 @@ private:
 
     VKRenderTarget *target = nullptr;
     ColorSurfaceCacheInfo *last_written_surface = nullptr;
+    // color surface the current scene renders to
+    ColorSurfaceCacheInfo *rendered_surface = nullptr;
+
+    // addresses of the color surfaces drawn with shader interlock, which need the storage usage
+    std::set<Address> storage_surfaces;
 
     // destroy all framebuffers using view as their color or depth-stencil
     void destroy_framebuffers(vk::ImageView view);
+
+    void init_color_surface_image(vkutil::Image &image, bool storage, uint32_t mip_levels);
 
     void destroy_surface(ColorSurfaceCacheInfo &info);
     void destroy_surface(DepthStencilSurfaceCacheInfo &info);
@@ -213,6 +221,11 @@ private:
     vk::ImageView retrieve_alternate_view(ColorSurfaceCacheInfo &info, vk::Format format, vk::ComponentMapping mapping, uint32_t levels, bool sampled_only);
 
 public:
+    // Color surfaces are created without the storage usage as it prevents some GPUs from compressing them.
+    // Replace the color surface of the current scene by a copy with it, outside of a render pass.
+    // Returns whether the surface changed, the framebuffers of the scene must then be retrieved again.
+    bool add_storage_to_rendered_surface();
+
     // when creating a mutable image, can we pass as an argument
     // the possible format used for an image view to improve performance ?
     bool support_image_format_specifier = false;
