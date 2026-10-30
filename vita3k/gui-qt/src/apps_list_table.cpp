@@ -22,11 +22,11 @@
 #include <gui-qt/apps_list_table.h>
 
 #include <config/settings.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <QActionGroup>
 #include <QDateTime>
-#include <QDirIterator>
 #include <QFile>
 #include <QHash>
 #include <QHeaderView>
@@ -83,12 +83,17 @@ QString format_play_time(int64_t seconds) {
     return QStringLiteral("%1m").arg(m);
 }
 
+// Reads the file sizes from the directory listing, which is much faster than a stat per file
 quint64 directory_size(const QString &path) {
     quint64 total = 0;
-    QDirIterator it(path, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        total += it.fileInfo().size();
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(fs_utils::utf8_to_path(path.toUtf8().toStdString()), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code size_ec;
+        if (!it->is_regular_file(size_ec) || size_ec)
+            continue;
+        const std::uintmax_t size = it->file_size(size_ec);
+        if (!size_ec)
+            total += size;
     }
     return total;
 }
