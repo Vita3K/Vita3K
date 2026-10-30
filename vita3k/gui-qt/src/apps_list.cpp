@@ -79,6 +79,10 @@ void AppsList::resize_icons(int slider_pos) {
     m_table->set_icon_size(QSize(sz, sz));
 }
 
+void AppsList::set_size_scan_paused(bool paused) {
+    m_table->set_size_scan_paused(paused);
+}
+
 const app::AppEntry *AppsList::selected_app() const {
     return m_table->selected_app();
 }

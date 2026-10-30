@@ -982,6 +982,9 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
         launch_fullscreen = m_game_container->visibility() == QWindow::FullScreen;
     }
 
+    if (m_apps_list_widget)
+        m_apps_list_widget->set_size_scan_paused(true);
+
     m_game_window = new GameWindow(emuenv, m_gui_settings, emuenv.backend_renderer, screen());
     m_game_window->setTitle(tr("%1 (%2) | Loading...")
             .arg(QString::fromStdString(emuenv.current_app_title),
@@ -1025,6 +1028,8 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
             m_game_window = nullptr;
         }
         m_game_container = nullptr;
+        if (m_apps_list_widget)
+            m_apps_list_widget->set_size_scan_paused(false);
     };
 
     if (emuenv.backend_renderer == renderer::Backend::OpenGL) {
@@ -1126,6 +1131,9 @@ void MainWindow::on_game_closed() {
 
     m_game_window = nullptr;
     m_game_container = nullptr;
+
+    if (m_apps_list_widget)
+        m_apps_list_widget->set_size_scan_paused(false);
 
     if (closed_window)
         delete closed_window;
