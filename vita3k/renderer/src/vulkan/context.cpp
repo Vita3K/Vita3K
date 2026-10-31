@@ -432,7 +432,7 @@ void VKContext::write_rendertarget_descriptors() {
 
     if (state.features.use_mask_bit) {
         vk::DescriptorImageInfo mask_info{
-            .imageView = render_target->mask.view,
+            .imageView = render_target->mask.view ? render_target->mask.view : state.default_mask.view,
             .imageLayout = vk::ImageLayout::eGeneral
         };
         write_descr.dstBinding = 1;

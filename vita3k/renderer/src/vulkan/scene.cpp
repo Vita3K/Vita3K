@@ -574,6 +574,11 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (context.render_target->mask_clear_pending && (maskupdate || mask_test)) {
         if (context.in_renderpass)
             context.stop_render_pass();
+        if (!context.render_target->mask.image) {
+            context.render_target->ensure_mask();
+            // the descriptors written for the scene so far have the default mask
+            context.write_rendertarget_descriptors();
+        }
         context.clear_mask();
     }
 

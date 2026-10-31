@@ -970,6 +970,15 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         default_image.transition_to(cmd_buffer, vkutil::ImageLayout::StorageImage);
         vkutil::end_single_time_command(device, general_queue, general_command_pool, cmd_buffer);
 
+        // the mask of the render targets that don't need one
+        default_mask = vkutil::Image(1, 1, vk::Format::eR8G8B8A8Unorm);
+        default_mask.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+        {
+            vk::CommandBuffer mask_cmd = vkutil::create_single_time_command(device, general_command_pool);
+            default_mask.transition_to(mask_cmd, vkutil::ImageLayout::StorageImage);
+            vkutil::end_single_time_command(device, general_queue, general_command_pool, mask_cmd);
+        }
+
         // create the default sampler
         vk::SamplerCreateInfo sampler_info{
             .magFilter = vk::Filter::eLinear,
@@ -1145,6 +1154,7 @@ void VKState::cleanup() {
     buffer_trapping.trapped_buffers.clear();
 
     default_image.destroy();
+    default_mask.destroy();
     default_buffer.destroy();
 
     for (auto &pool : frame_descriptor_pools)

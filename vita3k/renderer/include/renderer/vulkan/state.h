@@ -123,6 +123,8 @@ struct VKState : public renderer::State {
     uint64_t last_frame_waited = 0;
 
     vkutil::Image default_image;
+    // bound in place of the mask of the render targets which have none
+    vkutil::Image default_mask;
     vkutil::Buffer default_buffer;
 
     bool support_fsr = false;
