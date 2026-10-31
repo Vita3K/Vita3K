@@ -475,7 +475,11 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         }
 
         if (base_format != SCE_GXM_TEXTURE_BASE_FORMAT_X8U24) {
-            const GLint *swizzle = texture::translate_swizzle(format);
+            // a surface keeps the components apart, unlike the packed upload of a U4U4U4U4 texture
+            const SceGxmTextureFormat swizzle_format = (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4)
+                ? static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK))
+                : format;
+            const GLint *swizzle = texture::translate_swizzle(swizzle_format);
 
             if (swizzle) {
                 if (swizzle_surface) {
