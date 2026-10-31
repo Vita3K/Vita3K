@@ -408,6 +408,7 @@ struct VKContext : public renderer::Context {
 
 struct VKRenderTarget : public renderer::RenderTarget {
     vk::Device device;
+    VKState &state;
     uint16_t width;
     uint16_t height;
     vkutil::Image color;
@@ -434,6 +435,12 @@ struct VKRenderTarget : public renderer::RenderTarget {
 
     VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params);
     ~VKRenderTarget() override;
+
+    // The color image is only used by the scenes without a color surface and the mask by the scenes using it,
+    // so they are only created once needed.
+    // Both must be called while recording, outside of a render pass.
+    void ensure_color(vk::CommandBuffer cmd_buffer);
+    void ensure_mask();
 };
 
 struct VKFragmentProgram : public renderer::FragmentProgram {

@@ -178,17 +178,12 @@ VKContext::~VKContext() {
 
 VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params)
     : device(state.device)
+    , state(state)
     , color(static_cast<uint32_t>(params.width * state.res_multiplier), static_cast<uint32_t>(params.height * state.res_multiplier), vk::Format::eR8G8B8A8Unorm)
     , depthstencil(static_cast<uint32_t>(params.width * state.res_multiplier), static_cast<uint32_t>(params.height * state.res_multiplier), state.deep_stencil_use) {
     width = static_cast<uint32_t>(params.width * state.res_multiplier);
     height = static_cast<uint32_t>(params.height * state.res_multiplier);
 
-    vk::ImageUsageFlags color_usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eInputAttachment;
-    if (state.features.support_shader_interlock)
-        color_usage |= vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eStorage;
-    else
-        color_usage |= vk::ImageUsageFlagBits::eTransientAttachment;
-    color.init_image(color_usage);
     if (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) {
         // the depth buffer may need to be 4x bigger if we use a texture without downscale
         depthstencil.width *= 2;
@@ -197,24 +192,8 @@ VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &p
 
     depthstencil.init_image(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment);
 
-    if (state.features.use_mask_bit) {
-        mask = vkutil::Image(depthstencil.width, depthstencil.height, vk::Format::eR8G8B8A8Unorm);
-        mask.init_image(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
-
-        vk::FramebufferCreateInfo mask_info{
-            .renderPass = state.pipeline_cache.retrieve_mask_render_pass(),
-            .width = mask.width,
-            .height = mask.height,
-            .layers = 1
-        };
-        mask_info.setAttachments(mask.view);
-        mask_framebuffer = device.createFramebuffer(mask_info);
-    }
-
     // transition images to their right state
     vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(state.device, state.general_command_pool);
-    // color
-    color.transition_to_discard(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
     // depth stencil
     depthstencil.transition_to_discard(cmd_buffer, vkutil::ImageLayout::DepthStencilAttachment, vkutil::ds_subresource_range);
     {
@@ -242,6 +221,36 @@ VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &p
         buffer_info.commandPool = state.frames[i].prerender_pool;
         pre_cmd_buffers[i] = state.device.allocateCommandBuffers(buffer_info);
     }
+}
+
+void VKRenderTarget::ensure_color(vk::CommandBuffer cmd_buffer) {
+    if (color.image)
+        return;
+
+    vk::ImageUsageFlags color_usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eInputAttachment;
+    if (state.features.support_shader_interlock)
+        color_usage |= vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eStorage;
+    else
+        color_usage |= vk::ImageUsageFlagBits::eTransientAttachment;
+    color.init_image(color_usage);
+    color.transition_to_discard(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
+}
+
+void VKRenderTarget::ensure_mask() {
+    if (mask.image || !state.features.use_mask_bit)
+        return;
+
+    mask = vkutil::Image(depthstencil.width, depthstencil.height, vk::Format::eR8G8B8A8Unorm);
+    mask.init_image(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+
+    vk::FramebufferCreateInfo mask_info{
+        .renderPass = state.pipeline_cache.retrieve_mask_render_pass(),
+        .width = mask.width,
+        .height = mask.height,
+        .layers = 1
+    };
+    mask_info.setAttachments(mask.view);
+    mask_framebuffer = device.createFramebuffer(mask_info);
 }
 
 VKRenderTarget::~VKRenderTarget() {
