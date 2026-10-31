@@ -92,6 +92,8 @@ private:
     // because of multithreading, we want the pointers to remain stable
     unordered_map_stable<Sha256Hash, vk::ShaderModule> shaders;
     unordered_map_stable<Sha256Hash, vk::ShaderModule> masked_fetch_shaders;
+    // fragment shaders testing the mask
+    unordered_map_stable<Sha256Hash, vk::ShaderModule> mask_test_shaders;
     unordered_map_stable<uint64_t, vk::Pipeline> pipelines;
 
     vk::PipelineShaderStageCreateInfo retrieve_shader(const SceGxmProgram *program, const Sha256Hash &hash, bool is_vertex, bool maskupdate, MemState &mem, const shader::Hints &hints, bool is_srgb = false);

@@ -57,6 +57,8 @@ struct Hints {
     SceGxmColorFormat color_format;
     bool masked_framebuffer_fetch = false;
     bool gl_depth_replacement = false;
+    // the fragments are tested against the mask image, which is not needed while no fragment is rejected by it
+    bool mask_test = false;
 
     // we need to have the texture formats of the sampled textures in two cases:
     // - when doing dependent texture queries with unknown format we need to know the format

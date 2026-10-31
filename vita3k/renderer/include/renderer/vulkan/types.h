@@ -396,6 +396,8 @@ struct VKContext : public renderer::Context {
     void end_visibility_query();
     void resolve_visibility_queries();
     // the color surface of the scene became a storage image, use it from now on
+    // clear the mask of the scene, outside of a render pass
+    void clear_mask();
     void refresh_scene_framebuffers();
     void write_rendertarget_descriptors();
     void stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit = true);
@@ -413,6 +415,9 @@ struct VKRenderTarget : public renderer::RenderTarget {
     vkutil::Image mask;
     vk::Framebuffer mask_framebuffer;
     bool mask_may_reject = true;
+    // the mask is cleared with this value before it is first used by the scene
+    bool mask_clear_pending = false;
+    float mask_initial_value = 1.0f;
 
     uint64_t last_used_frame = 0;
 

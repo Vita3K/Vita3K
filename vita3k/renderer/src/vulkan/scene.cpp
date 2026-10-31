@@ -565,6 +565,18 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (masked_fetch)
         LOG_INFO_ONCE("Using late-tested framebuffer fetch for rejecting GXM masks; programmable blending is ordered per primitive when rasterization-order attachment access is unavailable");
 
+    // the mask is only read by the draws testing it, and written by the mask updates
+    const bool mask_test = context.state.features.use_mask_bit && context.render_target->mask_may_reject;
+    if (context.shader_hints.mask_test != mask_test) {
+        context.shader_hints.mask_test = mask_test;
+        context.refresh_pipeline = true;
+    }
+    if (context.render_target->mask_clear_pending && (maskupdate || mask_test)) {
+        if (context.in_renderpass)
+            context.stop_render_pass();
+        context.clear_mask();
+    }
+
     if (context.in_renderpass && context.in_maskupdate_pass != maskupdate)
         context.stop_render_pass();
 

@@ -728,7 +728,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
     }
 
     if (translation_state.is_vulkan && !translation_state.is_maskupdate) {
-        if (features.use_mask_bit)
+        if (features.use_mask_bit && (translation_state.hints->mask_test || translation_state.hints->masked_framebuffer_fetch))
             discard_masked_fragments(b, translation_state);
 
         if (program.is_frag_color_used() && features.should_use_shader_interlock())
