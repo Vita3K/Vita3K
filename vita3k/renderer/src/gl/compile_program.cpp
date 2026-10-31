@@ -646,7 +646,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         auto frag_source = get_translated_source(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on,
             fragment_program.hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, frag_translating);
         auto vert_source = get_translated_source(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
-            vertex_program.hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, vert_translating);
+            vertex_program.hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
             if (is_compiling)
@@ -687,7 +687,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
 
         vertex_shader = get_or_translate_shader(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
             vertex_program.hash, renderer.vertex_shader_cache, GL_VERTEX_SHADER, context.shader_hints,
-            shader_cache, spirv, maskupdate, vert_translating);
+            shader_cache, spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
             // Deliberately not cached as Compiling: the next draw has to run the lookup above
@@ -705,7 +705,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
             GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
 
         vertex_shader = get_or_compile_shader(vertex_program_gxm.program.get(mem), features, vertex_program.hash, renderer.vertex_shader_cache,
-            GL_VERTEX_SHADER, context.shader_hints, shader_cache, spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
+            GL_VERTEX_SHADER, context.shader_hints, shader_cache, spirv, false, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
     }
 
     if (!fragment_shader) {
