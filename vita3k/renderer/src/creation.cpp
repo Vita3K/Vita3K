@@ -91,6 +91,11 @@ COMMAND(handle_destroy_context) {
 
     if (renderer.context == ctx->get())
         renderer.context = nullptr;
+    if (renderer.current_backend == Backend::OpenGL) {
+        auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
+        if (gl_state.last_scene_context == ctx->get())
+            gl_state.last_scene_context = nullptr;
+    }
     ctx->reset();
 
     complete_command(renderer, helper, 0);
