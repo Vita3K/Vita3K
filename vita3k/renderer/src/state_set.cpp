@@ -88,7 +88,7 @@ COMMAND_SET_STATE(program) {
 
         switch (renderer.current_backend) {
         case Backend::OpenGL:
-            gl::sync_blending(render_context->record, renderer.features, mem);
+            gl::sync_blending(*static_cast<gl::GLContext *>(render_context), render_context->record, renderer.features, mem);
             break;
 
         case Backend::Vulkan:
@@ -213,8 +213,8 @@ COMMAND_SET_STATE(viewport) {
         switch (renderer.current_backend) {
         case Backend::OpenGL:
             // We need to sync again state that uses the flip
-            gl::sync_cull(render_context->record);
-            gl::sync_clipping(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
+            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
+            gl::sync_clipping(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context));
             break;
 
         case Backend::Vulkan:
@@ -241,7 +241,7 @@ COMMAND_SET_STATE(depth_bias) {
     switch (renderer.current_backend) {
     case Backend::OpenGL:
         if (is_front)
-            gl::sync_depth_bias(static_cast<gl::GLState &>(renderer), factor, unit, is_front);
+            gl::sync_depth_bias(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), factor, unit, is_front);
         break;
 
     case Backend::Vulkan:
@@ -268,7 +268,7 @@ COMMAND_SET_STATE(depth_func) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_depth_func(depth_func, is_front);
+        gl::sync_depth_func(*static_cast<gl::GLContext *>(render_context), depth_func, is_front);
         break;
 
     case Backend::Vulkan:
@@ -293,7 +293,7 @@ COMMAND_SET_STATE(depth_write_enable) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_depth_write_enable(mode, is_front);
+        gl::sync_depth_write_enable(*static_cast<gl::GLContext *>(render_context), mode, is_front);
         break;
 
     case Backend::Vulkan:
@@ -317,7 +317,7 @@ COMMAND_SET_STATE(polygon_mode) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_polygon_mode(mode, is_front);
+        gl::sync_polygon_mode(*static_cast<gl::GLContext *>(render_context), mode, is_front);
         break;
 
     case Backend::Vulkan:
@@ -339,7 +339,7 @@ COMMAND_SET_STATE(point_line_width) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_point_line_width(static_cast<gl::GLState &>(renderer), width, is_front);
+        gl::sync_point_line_width(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), width, is_front);
         break;
 
     case Backend::Vulkan:
@@ -379,7 +379,7 @@ COMMAND_SET_STATE(stencil_func) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, !is_front);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, !is_front);
         break;
 
     case Backend::Vulkan:
@@ -404,7 +404,7 @@ COMMAND_SET_STATE(stencil_ref) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, !is_front);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, !is_front);
         break;
 
     case Backend::Vulkan:
@@ -424,7 +424,7 @@ COMMAND_SET_STATE(texture) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_texture(dynamic_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), mem, texture_index, texture,
+        gl::sync_texture(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), mem, texture_index, texture,
             config);
         break;
 
@@ -446,8 +446,8 @@ COMMAND_SET_STATE(two_sided) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, false);
-        gl::sync_stencil_func(render_context->record, true);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, false);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, true);
         break;
 
     case Backend::Vulkan:
@@ -469,7 +469,7 @@ COMMAND_SET_STATE(cull_mode) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_cull(render_context->record);
+        gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
         break;
 
     case Backend::Vulkan:
