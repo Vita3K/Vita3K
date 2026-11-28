@@ -304,7 +304,8 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         gl_state.features.spirv_shader = false;
     }
 
-    gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor;
+    // blending into the raw storage goes through a float view of it
+    gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor && glTextureView;
 
     return gl_state.init();
 }
@@ -458,11 +459,13 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     }
 
     GLuint current_color_attachment_handle = 0;
+    GLuint current_ds_attachment_handle = 0;
     std::uint16_t current_framebuffer_height = 0;
 
     context.current_framebuffer = state.surface_cache.retrieve_framebuffer_handle(
-        state, mem, color_surface_fin, ds_surface_fin, &current_color_attachment_handle, nullptr, &current_framebuffer_height);
+        state, mem, color_surface_fin, ds_surface_fin, &current_color_attachment_handle, &current_ds_attachment_handle, &current_framebuffer_height);
     context.current_color_attachment = current_color_attachment_handle;
+    context.current_ds_attachment = current_ds_attachment_handle;
     context.current_framebuffer_height = current_framebuffer_height;
     // with macroblock sync, each macroblock is written to memory before the next one is rendered
     const bool macroblock_sync = context.render_target && context.render_target->has_macroblock_sync;
@@ -473,10 +476,11 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
 
     if (state.surface_cache.support_srgb_decode) {
-        if (color_surface_fin && color_surface_fin->gamma)
+        if (color_surface_fin && color_surface_fin->gamma) {
             glEnable(GL_FRAMEBUFFER_SRGB);
-        else
+        } else {
             glDisable(GL_FRAMEBUFFER_SRGB);
+        }
     }
 
     const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);

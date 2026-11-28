@@ -316,7 +316,7 @@ static spv::Id create_input_variable(spv::Builder &b, SpirvShaderParameters &par
                 var = b.createLoad(var, spv::NoPrecision);
             var = utils::finalize(b, var, var, SWIZZLE_CHANNEL_4_DEFAULT, b.makeIntConstant(0), dest_mask);
 
-            if (!features.support_rgb_attributes && !translation_state.is_fragment && dest_mask == 0b1111) {
+            if (!features.support_rgb_attributes && !translation_state.is_fragment && bank == RegisterBank::PRIMATTR && dest_mask == 0b1111) {
                 // if the vertex input was rgb, the alpha component must be set to 1,
                 // however it will be set to whatever is in memory after the blue component
                 for (const auto &attribute : *translation_state.hints->attributes) {
@@ -1367,7 +1367,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     for (const auto &input : program_input.inputs) {
         std::visit(overloaded{
                        [&](const LiteralInputSource &s) {
-                           literal_pairs.emplace_back(input.offset, b.makeFloatConstant(s.data));
+                           const uint32_t bits = std::bit_cast<uint32_t>(s.data);
+                           const bool needs_bitcast = ((bits & 0x7F800000u) == 0 && (bits & 0x007FFFFFu) != 0) || ((bits & 0x7F800000u) == 0x7F800000u);
+                           const spv::Id lit = needs_bitcast
+                               ? b.createUnaryOp(spv::OpBitcast, f32, b.makeUintConstant(bits))
+                               : b.makeFloatConstant(s.data);
+                           literal_pairs.emplace_back(input.offset, lit);
                            // Pair sort automatically sort offset for us
                            std::ranges::sort(literal_pairs);
                        },
@@ -1459,8 +1464,11 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             // Create new literal composite
             spv::Id composite_var;
             if (constituents.size() > 1) {
-                composite_var = b.makeCompositeConstant(b.makeVectorType(f32_type, static_cast<int>(constituents.size())),
-                    constituents);
+                const bool all_const = std::ranges::all_of(constituents, [&](spv::Id id) { return b.isConstant(id); });
+                const spv::Id vec_type = b.makeVectorType(f32_type, static_cast<int>(constituents.size()));
+                composite_var = all_const
+                    ? b.makeCompositeConstant(vec_type, constituents)
+                    : b.createCompositeConstruct(vec_type, constituents);
             } else {
                 composite_var = constituents[0];
             }

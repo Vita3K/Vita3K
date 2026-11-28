@@ -25,6 +25,7 @@
 #include <array>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <glad/glad.h>
@@ -84,6 +85,7 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     // sRGB decode mode the mips were generated with
     bool mipmap_decode = true;
     GLObjectArray<1> gl_texture;
+    GLObjectArray<1> gl_float_view;
     GLObjectArray<1> gl_ping_pong_texture;
     GLObjectArray<1> gl_expected_read_texture_view;
     // what the surface had at the start of the scene, read in its place while it is rendered to
@@ -119,12 +121,17 @@ private:
     std::map<std::uint64_t, std::unique_ptr<GLColorSurfaceCacheInfo>, std::greater<std::uint64_t>> color_surface_textures;
     std::array<GLDepthStencilSurfaceCacheInfo, MAX_CACHE_SIZE_PER_CONTAINER> depth_stencil_textures;
     std::unordered_map<std::uint64_t, GLObjectArray<1>> framebuffer_array;
+    std::unordered_map<GLuint, GLuint> raw_to_float_view;
 
     std::vector<size_t> last_use_color_surface_index;
     std::vector<size_t> last_use_depth_stencil_surface_index;
 
     GLObjectArray<1> typeless_copy_buffer;
     std::size_t typeless_copy_buffer_size = 0;
+
+    GLObjectArray<1> srgb_flush_pbo;
+    std::size_t srgb_flush_pbo_size = 0;
+    std::unordered_set<GLuint> pending_srgb_flush;
 
     // read and draw framebuffers used to scale multisampled depth surfaces
     GLObjectArray<2> depth_scale_framebuffers;
@@ -154,6 +161,8 @@ private:
     void save_scene_start(GLColorSurfaceCacheInfo &info);
     GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, std::int32_t width, std::int32_t height);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
+    void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
+    void allocate_color_storage(GLColorSurfaceCacheInfo &info, bool store_rawly, GLenum internal_format, GLenum upload_format, GLenum data_type);
 
 public:
     bool support_srgb_decode = false;
@@ -170,6 +179,7 @@ public:
     // created is set when the copy was (re)made and still has the default sampling parameters
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
     void set_color_surface_srgb(Ptr<void> address, bool srgb);
+    void flush_srgb_attachment(GLuint texture);
     // the texture unit samples this surface with gamma, or something else when surface is 0
     void set_gamma_sampling(std::size_t unit, GLuint surface);
     // keep the gamma sampling units decoding while their surface is stored as RGBA8
@@ -181,6 +191,7 @@ public:
     GLuint retrieve_framebuffer_handle(const State &state, const MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr,
         std::uint16_t *stored_height = nullptr);
+    GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);
 
     void set_render_target(const GLRenderTarget *new_target) {
         target = new_target;

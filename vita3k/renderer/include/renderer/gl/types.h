@@ -264,6 +264,8 @@ struct GLContext : public renderer::Context {
     bool last_depth_replacement = false;
     GLuint current_framebuffer{ 0 };
     GLuint current_color_attachment{ 0 };
+    GLuint current_ds_attachment{ 0 };
+
     struct VisibilityQuery {
         Ptr<uint32_t> slot;
         bool increment;
