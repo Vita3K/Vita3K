@@ -264,6 +264,19 @@ struct GLContext : public renderer::Context {
     bool last_depth_replacement = false;
     GLuint current_framebuffer{ 0 };
     GLuint current_color_attachment{ 0 };
+    struct VisibilityQuery {
+        Ptr<uint32_t> slot;
+        bool increment;
+        GLuint query;
+    };
+    Ptr<uint32_t> visibility_buffer;
+    uint32_t visibility_size = 0;
+    int32_t visibility_index = -1;
+    bool visibility_enable = false;
+    uint32_t visibility_requested_index = 0;
+    bool visibility_increment = false;
+    std::vector<VisibilityQuery> visibility_queries;
+    std::vector<GLuint> free_visibility_queries;
     GLuint current_framebuffer_height{ 0 };
 
     uint64_t bound_vertex_program_id = 0;
