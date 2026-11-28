@@ -490,6 +490,8 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     context.state_cache.invalidate();
     // TODO: Take request to force load from given memory
     // Sync depth/stencil based on depth stencil surface.
+    if (ds_surface_fin && !state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin))
+        context.record.depth_stencil_surface.force_load = 0;
     sync_depth_stencil_data(state, context.record);
     sync_depth_func(context, context.record.front_depth_func, true);
     sync_depth_func(context, context.record.back_depth_func, false);

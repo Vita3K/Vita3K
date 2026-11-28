@@ -107,6 +107,7 @@ struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     GLObjectArray<1> sample_texture;
     std::int32_t sample_texture_width = 0;
     std::int32_t sample_texture_height = 0;
+    bool has_stored_data = false;
 };
 
 void generate_surface_mipmaps(GLuint texture, float res_multiplier);
@@ -192,6 +193,7 @@ public:
     GLuint sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t width, uint32_t height, const std::uint32_t pitch, float *uvs, const float res_multiplier, SceFVector2 &texture_size, SceGxmColorFormat &color_format);
     std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier, bool support_get_texture_sub_image);
     void transfer_fill(const State &state, const SceGxmTransferImage &dest, std::uint32_t fill_color);
+    bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);
 };
 } // namespace gl
 } // namespace renderer
