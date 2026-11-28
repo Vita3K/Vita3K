@@ -349,6 +349,7 @@ struct VKContext : public renderer::Context {
     vk::Pipeline current_pipeline;
 
     vk::Framebuffer current_framebuffer;
+    vk::Extent2D current_framebuffer_extent;
     vk::Framebuffer current_shader_interlock_framebuffer = nullptr;
     // we need the format or image for some cases
     vkutil::Image *current_color_base_image;

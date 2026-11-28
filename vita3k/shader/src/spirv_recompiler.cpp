@@ -747,7 +747,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
 
         // see frag_finalize for the following cases
         if (target_to_store.type == DataType::INT32 || target_to_store.type == DataType::UINT32)
-            target_to_store.type = DataType::F32;
+            target_to_store.type = (gxm::get_base_format(translation_state.hints->color_format) == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16) ? DataType::F16 : DataType::F32;
 
         if (gxm::get_base_format(translation_state.hints->color_format) == SCE_GXM_COLOR_BASE_FORMAT_F32F32 && vertex_varyings_ptr->output_comp_count > 2) {
             if (target_to_store.type == DataType::F16)
@@ -808,6 +808,26 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             current_coord = b.createUnaryOp(spv::OpConvertFToS, b.makeVectorType(i32, 4), b.createLoad(current_coord, spv::NoPrecision));
             current_coord = b.createOp(spv::OpVectorShuffle, b.makeVectorType(i32, 2), { { true, current_coord }, { true, current_coord }, { false, 0 }, { false, 1 } });
 
+            auto store_normal_with_srgb = [&]() {
+                b.setPrecision(source, precision);
+                const spv::Id old_source = source;
+                spv::Builder::If srgb_cond(get_is_srgb(b, parameters, translation_state), spv::SelectionControlMaskNone, b);
+
+                const spv::Id v3 = b.makeVectorType(f32, 3);
+                spv::Id rgb = b.createOp(spv::OpVectorShuffle, v3, { { true, source }, { true, source }, { false, 0 }, { false, 1 }, { false, 2 } });
+                const spv::Id gamma = utils::make_uniform_vector_from_type(b, v3, 2.2f);
+                rgb = b.createBuiltinCall(v3, utils.std_builtins, GLSLstd450Pow, { rgb, gamma });
+                b.setPrecision(rgb, precision);
+                source = b.createOp(spv::OpVectorShuffle, v4, { { true, rgb }, { true, source }, { false, 0 }, { false, 1 }, { false, 2 }, { false, 6 } });
+
+                store_source_result();
+
+                srgb_cond.makeBeginElse();
+                source = old_source;
+                store_source_result();
+                srgb_cond.makeEndIf();
+            };
+
             if (features.preserve_f16_nan_as_u16) {
                 spv::Id uiv4 = b.makeVectorType(b.makeUintType(32), 4);
 
@@ -825,43 +845,36 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 spv::Builder::If cond_builder(load_normal_cond, spv::SelectionControlMaskNone, b);
 
                 source = b.createOp(spv::OpImageRead, v4, { b.createLoad(color_attachment, spv::NoPrecision), current_coord });
-                store_source_result();
+                store_normal_with_srgb();
                 cond_builder.makeBeginElse();
                 color_attachment = color_attachment_raw;
                 source = b.createOp(spv::OpImageRead, uiv4, { b.createLoad(color_attachment, spv::NoPrecision), current_coord });
-                target_to_store.type = DataType::UINT16;
-                store_source_result(true);
+                if (target_to_store.type == DataType::F16) {
+                    target_to_store.type = DataType::UINT16;
+                    store_source_result(true);
+                } else {
+                    const spv::Id u32 = b.makeUintType(32);
+                    const spv::Id v2 = b.makeVectorType(f32, 2);
+                    const spv::Id mask = b.makeUintConstant(0xFFFFu);
+                    const spv::Id shift = b.makeUintConstant(16u);
+                    const spv::Id c0 = b.createBinOp(spv::OpBitwiseAnd, u32, b.createCompositeExtract(source, u32, 0), mask);
+                    const spv::Id c1 = b.createBinOp(spv::OpShiftLeftLogical, u32, b.createCompositeExtract(source, u32, 1), shift);
+                    const spv::Id c2 = b.createBinOp(spv::OpBitwiseAnd, u32, b.createCompositeExtract(source, u32, 2), mask);
+                    const spv::Id c3 = b.createBinOp(spv::OpShiftLeftLogical, u32, b.createCompositeExtract(source, u32, 3), shift);
+                    const spv::Id p0 = b.createBinOp(spv::OpBitwiseOr, u32, c0, c1);
+                    const spv::Id p1 = b.createBinOp(spv::OpBitwiseOr, u32, c2, c3);
+                    const spv::Id xy = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450UnpackHalf2x16, { p0 });
+                    const spv::Id zw = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450UnpackHalf2x16, { p1 });
+                    source = b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, zw }, { false, 0 }, { false, 1 }, { false, 2 }, { false, 3 } });
+                    store_source_result();
+                }
                 cond_builder.makeEndIf();
 
-                // Generated here already, so empty it out to prevent further gen
                 source = spv::NoResult;
             } else {
                 source = b.createOp(spv::OpImageRead, v4, { b.createLoad(color_attachment, spv::NoPrecision), current_coord });
-                b.setPrecision(source, precision);
-
-                {
-                    const spv::Id old_source = source;
-                    // if (is_srgb)
-                    spv::Builder::If cond_builder(get_is_srgb(b, parameters, translation_state), spv::SelectionControlMaskNone, b);
-
-                    // perform gamma correction:
-                    // source.xyz = pow(source.xyz, vec3(2.2));
-                    const spv::Id v3 = b.makeVectorType(f32, 3);
-                    spv::Id rgb = b.createOp(spv::OpVectorShuffle, v3, { { true, source }, { true, source }, { false, 0 }, { false, 1 }, { false, 2 } });
-                    const spv::Id gamma = utils::make_uniform_vector_from_type(b, v3, 2.2f);
-                    rgb = b.createBuiltinCall(v3, utils.std_builtins, GLSLstd450Pow, { rgb, gamma });
-                    b.setPrecision(rgb, precision);
-                    source = b.createOp(spv::OpVectorShuffle, v4, { { true, rgb }, { true, source }, { false, 0 }, { false, 1 }, { false, 2 }, { false, 6 } });
-
-                    store_source_result();
-
-                    // else (no shader gamma correction, nothing to do)
-                    cond_builder.makeBeginElse();
-                    source = old_source;
-                    store_source_result();
-                    cond_builder.makeEndIf();
-                    source = 0;
-                }
+                store_normal_with_srgb();
+                source = 0;
             }
         } else {
             // Try to initialize outs[0] to some nice value. In case the GPU has garbage data for our shader
@@ -1648,7 +1661,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     color_val_operand.type = std::get<0>(shader::get_parameter_type_store_and_name(param_type));
     // if the shader tries to write a INT32 or UINT32, it means the raw content
     if (color_val_operand.type == DataType::INT32 || color_val_operand.type == DataType::UINT32)
-        color_val_operand.type = DataType::F32;
+        color_val_operand.type = (gxm::get_base_format(translate_state.hints->color_format) == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16) ? DataType::F16 : DataType::F32;
 
     // if the output component count is greater than the surface component count,
     // it means we must pack multiple components (with lower precision) into one of the surface component
@@ -1664,19 +1677,41 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         precision = spv::NoPrecision;
 
     int reg_off = 0;
-    if (!program.is_native_color() && vertex_varyings_ptr->output_param_type == 1) {
+    if (!program.is_native_color()) {
         reg_off = vertex_varyings_ptr->fragment_output_start;
         if (reg_off != 0) {
             LOG_INFO("Non zero pa offset: {} at {}", reg_off, translate_state.hash.c_str());
         }
     }
 
-    spv::Id color = spv::NoResult;
-
-    color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
+    const DataType orig_output_type = color_val_operand.type;
+    spv::Id color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
 
     if (!is_float_data_type(color_val_operand.type))
         color = utils::convert_to_float(b, utils, color, color_val_operand.type, true);
+
+    const spv::Id linear_color = color;
+
+    auto load_raw_u16_color = [&]() -> spv::Id {
+        if (orig_output_type == DataType::F16) {
+            color_val_operand.type = DataType::UINT16;
+            return utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
+        }
+        const spv::Id u32 = b.makeUintType(32);
+        const spv::Id v2 = b.makeVectorType(b.makeFloatType(32), 2);
+        const spv::Id u4 = b.makeVectorType(u32, 4);
+        const spv::Id xy = b.createOp(spv::OpVectorShuffle, v2, { { true, linear_color }, { true, linear_color }, { false, 0 }, { false, 1 } });
+        const spv::Id zw = b.createOp(spv::OpVectorShuffle, v2, { { true, linear_color }, { true, linear_color }, { false, 2 }, { false, 3 } });
+        const spv::Id p0 = b.createBuiltinCall(u32, utils.std_builtins, GLSLstd450PackHalf2x16, { xy });
+        const spv::Id p1 = b.createBuiltinCall(u32, utils.std_builtins, GLSLstd450PackHalf2x16, { zw });
+        const spv::Id mask = b.makeUintConstant(0xFFFFu);
+        const spv::Id shift = b.makeUintConstant(16u);
+        const spv::Id c0 = b.createBinOp(spv::OpBitwiseAnd, u32, p0, mask);
+        const spv::Id c1 = b.createBinOp(spv::OpShiftRightLogical, u32, p0, shift);
+        const spv::Id c2 = b.createBinOp(spv::OpBitwiseAnd, u32, p1, mask);
+        const spv::Id c3 = b.createBinOp(spv::OpShiftRightLogical, u32, p1, shift);
+        return b.createCompositeConstruct(u4, { c0, c1, c2, c3 });
+    };
 
     if (program.is_frag_color_used() && features.should_use_shader_interlock()) {
         spv::Id signed_i32 = b.makeIntType(32);
@@ -1708,10 +1743,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         }
 
         if (features.preserve_f16_nan_as_u16) {
-            color_val_operand.type = DataType::UINT16;
-            color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
-
-            b.createNoResultOp(spv::OpImageWrite, { b.createLoad(translate_state.color_attachment_raw_id, spv::NoPrecision), translated_id, color });
+            b.createNoResultOp(spv::OpImageWrite, { b.createLoad(translate_state.color_attachment_raw_id, spv::NoPrecision), translated_id, load_raw_u16_color() });
         }
     } else {
         spv::Id out = b.createVariable(precision, spv::StorageClassOutput, b.makeVectorType(b.makeFloatType(32), 4), "out_color");
@@ -1725,10 +1757,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
             translate_state.interfaces.push_back(out_u16_raw);
             b.addDecoration(out_u16_raw, spv::DecorationLocation, 1);
 
-            color_val_operand.type = DataType::UINT16;
-            color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
-
-            b.createStore(color, out_u16_raw);
+            b.createStore(load_raw_u16_color(), out_u16_raw);
         }
     }
 
@@ -1833,6 +1862,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
             if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPosition);
+                b.addDecoration(out_var, spv::DecorationInvariant);
 
                 // Transform screen space coordinate to ndc when viewport is disabled.
                 const spv::Id f32 = b.makeFloatType(32);

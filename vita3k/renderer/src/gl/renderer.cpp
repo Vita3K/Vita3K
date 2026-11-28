@@ -304,6 +304,8 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         gl_state.features.spirv_shader = false;
     }
 
+    gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor;
+
     return gl_state.init();
 }
 
@@ -477,7 +479,8 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
             glDisable(GL_FRAMEBUFFER_SRGB);
     }
 
-    if (context.record.region_clip_mode != SCE_GXM_REGION_CLIP_NONE) {
+    const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor_enabled) {
         glDisable(GL_SCISSOR_TEST);
     }
 
@@ -496,7 +499,7 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     sync_stencil_func(context, context.record, true);
     sync_stencil_func(context, context.record, false);
 
-    if (context.record.region_clip_mode != SCE_GXM_REGION_CLIP_NONE) {
+    if (scissor_enabled) {
         glEnable(GL_SCISSOR_TEST);
     }
 }
@@ -763,12 +766,20 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
 
     if (read_raw) {
         // we can't get the content of raw textures with glReadPixels
-        GLint last_texture = 0;
+        const GLenum raw_format = color::get_raw_store_upload_format_type(base_format);
+        const GLenum raw_type = color::get_raw_store_upload_data_type(base_format);
+        if (renderer.features.support_get_texture_sub_image) {
+            // the cached texture can be bigger than the surface
+            glGetTextureSubImage(context.current_color_attachment, 0, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), 1,
+                raw_format, raw_type, static_cast<GLsizei>(size), nullptr);
+        } else {
+            GLint last_texture = 0;
 
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
-        glBindTexture(GL_TEXTURE_2D, context.current_color_attachment);
-        glGetTexImage(GL_TEXTURE_2D, 0, color::get_raw_store_upload_format_type(base_format), color::get_raw_store_upload_data_type(base_format), nullptr);
-        glBindTexture(GL_TEXTURE_2D, last_texture);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
+            glBindTexture(GL_TEXTURE_2D, context.current_color_attachment);
+            glGetTexImage(GL_TEXTURE_2D, 0, raw_format, raw_type, nullptr);
+            glBindTexture(GL_TEXTURE_2D, last_texture);
+        }
     } else {
         glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), format_gl->second.first, format_gl->second.second, nullptr);
     }
