@@ -1207,6 +1207,7 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
     depth_stencil_textures[found_index].width = force_width;
     depth_stencil_textures[found_index].height = force_height;
     depth_stencil_textures[found_index].multisample_mode = target->multisample_mode;
+    depth_stencil_textures[found_index].has_stored_data = false;
 
     glBindTexture(GL_TEXTURE_2D, depth_stencil_textures[found_index].gl_texture[0]);
     // A reused cache slot can retain a sample texture with the previous format.
@@ -1476,6 +1477,20 @@ void GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferImage
 
     info.is_ping_pong_dirty = true;
     info.is_mipmap_dirty = true;
+}
+
+bool GLSurfaceCache::begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface) {
+    const bool is_stencil_only = surface.depth_data.address() == 0;
+    for (auto &entry : depth_stencil_textures) {
+        if (entry.flags & GLSurfaceCacheInfo::FLAG_FREE)
+            continue;
+        if ((!is_stencil_only && entry.surface.depth_data == surface.depth_data)
+            || (is_stencil_only && entry.surface.stencil_data == surface.stencil_data)) {
+            return resolve_depth_stencil_load(entry.has_stored_data, surface);
+        }
+    }
+    // a new surface has nothing to load, it is cleared like on Vulkan
+    return false;
 }
 
 } // namespace renderer::gl
