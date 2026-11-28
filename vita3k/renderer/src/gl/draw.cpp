@@ -87,8 +87,10 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     MemState &mem, const Config &config, int32_t base_vertex) {
     R_PROFILE(__func__);
 
-    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect
-    if (context.record.skip_color_output && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
+    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
+    // unless its samples are counted for the visibility buffer
+    const bool counts_visibility = !context.record.is_maskupdate && context.visibility_buffer && context.visibility_index >= 0;
+    if (context.record.skip_color_output && !counts_visibility && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
         drop_draw_data(context);
         return;
     }
@@ -157,6 +159,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             // draw using this pair goes through the cache lookup again and picks the program
             // up as soon as the driver is done with it.
             LOG_ERROR_IF(!is_compiling, "Fail to get program!");
+            if (counts_visibility)
+                context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
             drop_draw_data(context);
             return;
         }
@@ -411,6 +415,21 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         }
     }
 
+    GLuint visibility_query = 0;
+    if (counts_visibility && both_side_fragment_program_disabled && fragment_program_gxp.is_discard_used()) {
+        // the disabled program still runs here, its discards must not hide the samples
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
+    } else if (counts_visibility) {
+        if (context.free_visibility_queries.empty()) {
+            glGenQueries(1, &visibility_query);
+        } else {
+            visibility_query = context.free_visibility_queries.back();
+            context.free_visibility_queries.pop_back();
+        }
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, visibility_query });
+        glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
+    }
+
     // Draw.
     if (order_primitives) {
         const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
@@ -425,6 +444,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     } else {
         glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
     }
+
+    if (visibility_query)
+        glEndQuery(GL_SAMPLES_PASSED);
 
     restore_state();
 

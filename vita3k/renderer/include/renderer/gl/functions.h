@@ -66,6 +66,9 @@ void sync_stencil_data(const renderer::GxmRecordState &state, const MemState &me
 void sync_depth_stencil_data(const GLState &renderer, const renderer::GxmRecordState &state);
 void sync_stencil_func(GLContext &context, const GxmRecordState &state, const bool is_back_stencil);
 void sync_mask(const GLState &state, GLContext &context, const MemState &mem);
+void sync_visibility_buffer(GLContext &context, Ptr<uint32_t> buffer, uint32_t stride);
+void sync_visibility_index(GLContext &context, bool enable, uint32_t index, bool is_increment);
+void resolve_visibility_queries(GLContext &context, MemState &mem);
 void sync_polygon_mode(GLContext &context, const SceGxmPolygonMode mode, const bool front);
 void sync_point_line_width(const GLState &state, GLContext &context, const std::uint32_t size, const bool front);
 void sync_depth_bias(GLState &state, GLContext &context, const int factor, const int unit, const bool front);

@@ -155,6 +155,10 @@ COMMAND(handle_sync_surface_data) {
         renderer::signal_notifications(renderer, mem, vertex_notification, fragment_notification);
     };
 
+    // the visibility results must be in memory when the game sees the scene end
+    if (renderer.current_backend == Backend::OpenGL)
+        gl::resolve_visibility_queries(*reinterpret_cast<gl::GLContext *>(render_context), mem);
+
     if (renderer.disable_surface_sync)
         // do it as soon as possible
         signal_notifications();
