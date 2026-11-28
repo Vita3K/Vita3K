@@ -128,7 +128,8 @@ struct IOState {
     bool redirect_stdio;
 
     mutable std::mutex fd_mutex;
-    SceUID next_fd = 0;
+    // A descriptor is a UID, so 0 is never one
+    SceUID next_fd = 1;
     TtyFiles tty_files;
     StdFiles std_files;
     DirEntries dir_entries;
