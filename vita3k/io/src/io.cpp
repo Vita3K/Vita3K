@@ -142,7 +142,7 @@ void io_deinit(IOState &io) {
         io.std_files.clear();
         io.dir_entries.clear();
         io.tty_files.clear();
-        io.next_fd = 0;
+        io.next_fd = 1;
     }
 
     io.device_paths = {};
@@ -328,6 +328,23 @@ static std::shared_ptr<FileStats> find_file(const IOState &io, const SceUID fd) 
     return file == io.std_files.end() ? nullptr : file->second;
 }
 
+static std::shared_ptr<DirStats> find_dir(const IOState &io, const SceUID fd) {
+    std::lock_guard lock(io.fd_mutex);
+    const auto dir = io.dir_entries.find(fd);
+    return dir == io.dir_entries.end() ? nullptr : dir->second;
+}
+
+// The error of a file call on a descriptor that names no open file: files and directories are one
+// kind of handle, so a directory gives EISDIR and anything else EBADF
+static int not_a_file(const IOState &io, const SceUID fd) {
+    return find_dir(io, fd) ? SCE_ERROR_ERRNO_EISDIR : SCE_ERROR_ERRNO_EBADF;
+}
+
+// The error of a directory call on a descriptor that names no open directory
+static int not_a_dir(const IOState &io, const SceUID fd) {
+    return find_file(io, fd) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_EBADF;
+}
+
 static int host_open_error(const int error) {
     switch (error) {
     case ENOENT: return SCE_ERROR_ERRNO_ENOENT;
@@ -462,7 +479,7 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
     if (file) {
         std::lock_guard lock(file->mutex);
         if (file->closed)
-            return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+            return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
         if (!(file->get_open_mode() & SCE_O_RDONLY))
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         const auto read = file->read(data, 1, size);
@@ -489,7 +506,7 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
         return IO_ERROR_UNK();
     }
 
-    return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+    return IO_ERROR(not_a_file(io, fd));
 }
 
 // Writes at the stream position and flushes, so the other descriptors of the file see the data at once
@@ -506,7 +523,7 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
 
     if (fd < 0) {
         LOG_WARN("Error writing fd: {}, size: {}", log_hex(fd), size);
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     }
 
     TtyType tty_type = TTY_UNKNOWN;
@@ -539,7 +556,7 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
 
     const auto file = find_file(io, fd);
     if (!file)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(not_a_file(io, fd));
 
     if (!fs::is_directory(file->get_system_location().parent_path())) {
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT); // TODO: Is it the right error code?
@@ -549,7 +566,7 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
         return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     std::lock_guard lock(file->mutex);
     if (file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
     if (file->get_open_mode() & SCE_O_APPEND) {
         // An APPEND write goes to the end of the file and leaves the position where it was
@@ -567,35 +584,32 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
 
 int truncate_file(const SceUID fd, unsigned long long length, const IOState &io, const char *export_name) {
     if (fd < 0)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
 
     const auto file = find_file(io, fd);
     if (!file)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     std::lock_guard lock(file->mutex);
     if (file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
     auto trunc = file->truncate(length);
     LOG_TRACE_IF(log_file_op, "{}: Truncating fd: {}, to size: {}", export_name, log_hex(fd), length);
     return trunc;
 }
 
+// A seek needs an open file, a directory gives EBADF whatever the whence, then whence and the new position are checked
 SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whence, IOState &io, const char *export_name) {
-    if (!(whence == SCE_SEEK_SET || whence == SCE_SEEK_CUR || whence == SCE_SEEK_END))
-        return IO_ERROR(SCE_ERROR_ERRNO_EOPNOTSUPP);
-
-    if (fd < 0)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
-
     const auto file = find_file(io, fd);
     if (!file)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    if (!(whence == SCE_SEEK_SET || whence == SCE_SEEK_CUR || whence == SCE_SEEK_END))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
     std::lock_guard lock(file->mutex);
     if (file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     if (!file->seek(offset, whence))
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
 
     const auto log_mode = [](const SceIoSeekMode whence) -> const char * {
         switch (whence) {
@@ -612,18 +626,15 @@ SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whenc
 }
 
 SceOff tell_file(IOState &io, const SceUID fd, const char *export_name) {
-    if (fd < 0)
-        return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
-
     const auto std_file = find_file(io, fd);
 
     if (!std_file) {
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     }
 
     std::lock_guard lock(std_file->mutex);
     if (std_file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     return std_file->tell();
 }
 
@@ -638,7 +649,7 @@ static std::shared_ptr<FileStats> positioned_file(IOState &io, SceUID fd, int ac
     }
     auto file = find_file(io, fd);
     if (!file)
-        error = IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        error = IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     else if (!(file->get_open_mode() & access)) {
         error = IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         file = nullptr;
@@ -659,7 +670,7 @@ SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff off
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
     std::lock_guard lock(file->mutex);
     if (file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const SceOff pos = file->tell();
     if (!file->seek(offset, SCE_SEEK_SET))
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
@@ -682,7 +693,7 @@ SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, Sce
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
     std::lock_guard lock(file->mutex);
     if (file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
     const SceOff pos = file->tell();
     if (!file->seek(offset, SCE_SEEK_SET))
@@ -787,14 +798,18 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             }
         }
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
+    } else if (const auto fd_dir = find_dir(io, fd)) {
+        file_path = fd_dir->get_system_location();
+        LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting dir fd: {}", export_name, log_hex(fd));
+        statp->st_attr = fd_dir->get_file_mode();
     } else { // We have previously opened and defined the location
         const auto fd_file = find_file(io, fd);
         if (!fd_file)
-            return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+            return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
 
         std::lock_guard lock(fd_file->mutex);
         if (fd_file->closed)
-            return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+            return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
         file_path = fd_file->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting fd: {}", export_name, log_hex(fd));
 
@@ -850,23 +865,23 @@ int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::pa
     memset(statp, '\0', sizeof(SceIoStat));
 
     if (fd == invalid_fd)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
 
     return stat_file(io, nullptr, statp, vita_fs_path, export_name, fd);
 }
 
 int close_file(IOState &io, const SceUID fd, const char *export_name) {
-    if (fd < 0)
-        return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
-
     LOG_TRACE_IF(log_file_op, "{}: Closing file fd: {}", export_name, log_hex(fd));
 
     StdFiles::node_type file;
+    bool tty = false;
     {
         std::lock_guard lock(io.fd_mutex);
-        io.tty_files.erase(fd);
+        tty = io.tty_files.erase(fd) != 0;
         file = io.std_files.extract(fd);
     }
+    if (file.empty() && !tty)
+        return IO_ERROR(not_a_file(io, fd));
 
     if (!file.empty()) {
         const auto &opened_file = file.mapped();
@@ -1026,9 +1041,8 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
         if (entry != io.dir_entries.end())
             dir = entry->second;
     }
-    // Refuse any fd that is not explicitly a directory
     if (!dir || !dir->is_directory())
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(not_a_dir(io, fd));
 
     std::string d_name_utf8;
     {
@@ -1094,9 +1108,6 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
 }
 
 int close_dir(IOState &io, const SceUID fd, const char *export_name) {
-    if (fd < 0)
-        return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
-
     DirEntries::node_type dir;
     {
         std::lock_guard lock(io.fd_mutex);
@@ -1106,7 +1117,7 @@ int close_dir(IOState &io, const SceUID fd, const char *export_name) {
     LOG_TRACE_IF(log_file_op, "{}: Closing dir fd: {}", export_name, log_hex(fd));
 
     if (dir.empty())
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return IO_ERROR(not_a_dir(io, fd));
 
     return 0;
 }
