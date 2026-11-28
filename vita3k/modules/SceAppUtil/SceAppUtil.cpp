@@ -336,7 +336,11 @@ static bool sdslot_ensure_file(EmuEnvState &emuenv, const char *export_name) {
         return false;
     const int written = write_file(out, buf.data(), static_cast<SceSize>(buf.size()), emuenv.io, export_name);
     const int closed = close_file(emuenv.io, out, export_name);
-    if (written != static_cast<int>(buf.size()) || closed != 0 || rename(emuenv.io, tmp_path.c_str(), path.c_str(), emuenv.vita_fs_path, export_name) != 0) {
+    // The host rename replaces the slot file in one step, which a guest rename never does
+    std::error_code replace_error;
+    if (written == static_cast<int>(buf.size()) && closed == 0)
+        fs::rename(expand_path(emuenv.io, tmp_path.c_str(), emuenv.vita_fs_path), expand_path(emuenv.io, path.c_str(), emuenv.vita_fs_path), replace_error);
+    if (written != static_cast<int>(buf.size()) || closed != 0 || replace_error) {
         remove_file(emuenv.io, tmp_path.c_str(), emuenv.vita_fs_path, export_name);
         return false;
     }

@@ -76,6 +76,14 @@ typedef enum SceIoAccessMode {
     SCE_S_IFMT = 0170000, //!< Format bits mask
 } SceIoAccessMode;
 
+// The bits a create or mkdir mode may hold. The system level bit makes owner read and system read and
+// write give a read only entry instead of a system one when the caller runs at a system access level,
+// and nothing reads the ignored bits.
+#define SCE_S_CREATE_PERMISSIONS 0777
+#define SCE_S_CREATE_SYSTEM_LEVEL 0x10000
+#define SCE_S_CREATE_IGNORED 0xF00000
+#define SCE_S_CREATE_MASK (SCE_S_CREATE_PERMISSIONS | SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_CREATE_IGNORED)
+
 enum SceIoFileMode {
     SCE_SO_IXOTH = 0x0001, //!< Hidden execute permission
     SCE_SO_IWOTH = 0x0002, //!< Hidden write permission
