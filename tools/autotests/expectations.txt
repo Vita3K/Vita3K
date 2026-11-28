@@ -97,7 +97,7 @@ callback_wait_requeue           pass
 cancel_calls                    pass
 cancel_calls_more               fail     # sceKernelWaitMultipleEvents
 cancel_unknown_counts           pass
-case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host, and the path calls don't skip the spaces in front of a path
+case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host
 cb_wait_callback_writes_timeout pass
 cb_wait_callback_writes_timeout_more pass
 cb_wait_check_order             pass
@@ -214,7 +214,7 @@ delete_with_waiters             pass
 delete_with_waiters_more        fail     # sceKernelWaitMultipleEvents
 descriptor_access               pass
 devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
-directories                     fail     # directory mode and wrong type errors
+directories                     pass
 display                         crash    # display size, framebuffer pitch checks, a NULL pointer
 display_framebuf_blocks         fail     # no framebuffer base alignment check
 display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
@@ -279,7 +279,7 @@ exit_process_thread             pass
 fiber_entry_returns             skip     # the fiber module doesn't load without firmware, and the return from the entry runs on from an unmapped pc, logging an invalid read for every instruction fetch, gigabytes before the timeout
 fiber_vfp                       fail     # libfiber doesn't load without firmware
 fibers                          crash    # the fiber module doesn't load without firmware, fiber argument checks
-files                           fail     # closed file, EXCL, access mode and wrong type errors
+files                           pass
 fios_overlay02                  fail     # FIOS overlays
 fios_overlay_resolve            fail     # FIOS overlays
 fios_overlay_table              fail     # FIOS overlays
@@ -947,6 +947,6 @@ wake_target_core                fail     # threads ignore their core
 wake_waker_core                 fail     # threads ignore their core
 waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
 wrapper_out_zero                pass
-wrong_handles                   fail     # sceIo calls on a directory or non-descriptor UID, error codes differ, a file under a missing directory is created
+wrong_handles                   fail     # a create under a missing directory makes the directory
 yield_order                     fail     # threads ignore their core and priority
 zero_timeout_wait_no_yield      fail     # threads ignore their priority, so a ready thread runs while the caller spins
