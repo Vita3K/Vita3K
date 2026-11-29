@@ -220,7 +220,7 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
 #ifdef TRACY_ENABLE
     if (TracyIsConnected) {
         TracyAllocN(reinterpret_cast<void *>(static_cast<uintptr_t>(addr)), size, guest_memory_pool_name);
-        const uint64_t total_allocated = (static_cast<uint64_t>(state.allocator.max_offset) * STANDARD_PAGE_SIZE) - mem_available(state);
+        const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
         TracyPlotConfig("Game Memory: Total Allocated", tracy::PlotFormatType::Memory, true, true, 0);
         TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
     }
@@ -253,7 +253,7 @@ Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned
         if (TracyIsConnected) {
             TracyFreeN(reinterpret_cast<void *>(static_cast<uintptr_t>(addr)), guest_memory_pool_name);
             TracyAllocN(reinterpret_cast<void *>(static_cast<uintptr_t>(align_addr)), align_page.size * STANDARD_PAGE_SIZE, guest_memory_pool_name);
-            const uint64_t total_allocated = (static_cast<uint64_t>(state.allocator.max_offset) * STANDARD_PAGE_SIZE) - mem_available(state);
+            const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
             TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
         }
 #endif
@@ -339,7 +339,7 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
     if (fault_addr < memory_addr || fault_addr >= memory_addr + TOTAL_MEM_SIZE) {
         if (state.use_page_table) {
             // this may come from an external mapping
-            uint64_t addr_val = std::bit_cast<uint64_t>(addr);
+            uintptr_t addr_val = std::bit_cast<uintptr_t>(addr);
             auto it = state.external_mapping.lower_bound(addr_val);
             if (it != state.external_mapping.end() && addr_val < it->first + it->second.size) {
                 vaddr = static_cast<Address>(addr_val - it->first + it->second.address);
@@ -454,7 +454,7 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
     if (!mem.use_page_table)
         return;
 
-    uint64_t addr_value = std::bit_cast<uint64_t>(addr_ptr);
+    uintptr_t addr_value = std::bit_cast<uintptr_t>(addr_ptr);
     uint8_t *page_table_entry = addr_ptr - addr;
     uint8_t *original_address = &mem.memory[addr];
     for (int block = 0; block < size / KiB(4); block++) {
@@ -473,7 +473,7 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
 }
 
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
-    uint64_t addr_value = std::bit_cast<uint64_t>(addr_ptr);
+    uintptr_t addr_value = std::bit_cast<uintptr_t>(addr_ptr);
     MemExternalMapping mapping;
     if (mem.use_page_table) {
         const std::unique_lock<std::mutex> lock(mem.protect_mutex);
@@ -570,7 +570,7 @@ void free(MemState &state, Address address) {
 #ifdef TRACY_ENABLE
     if (TracyIsConnected) {
         TracyFreeN(reinterpret_cast<void *>(static_cast<uintptr_t>(page_num) * STANDARD_PAGE_SIZE), guest_memory_pool_name);
-        const uint64_t total_allocated = (static_cast<uint64_t>(state.allocator.max_offset) * STANDARD_PAGE_SIZE) - mem_available(state);
+        const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
         TracyPlotConfig("Game Memory: Total Allocated", tracy::PlotFormatType::Memory, true, true, 0);
         TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
     }

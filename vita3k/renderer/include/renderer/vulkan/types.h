@@ -24,6 +24,8 @@
 #include <shader/uniform_block.h>
 #include <vkutil/objects.h>
 
+#include <vulkan/vulkan.hpp>
+
 struct MemState;
 
 namespace renderer::vulkan {
@@ -134,7 +136,7 @@ struct MappedMemory {
     std::variant<ExternalBuffer, vkutil::Buffer> buffer_impl;
     vk::Buffer buffer;
     uint32_t size;
-    uint64_t buffer_address;
+    vk::DeviceAddress buffer_address;
 };
 
 enum struct BufferType {
