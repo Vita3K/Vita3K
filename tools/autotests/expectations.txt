@@ -134,7 +134,7 @@ ceiling_unlock_order            pass
 ceiling_waiter                  fail     # threads ignore their priority, so the owner and the waiter it raised run in host order
 ceiling_waiter_base_change_order pass
 ceiling_with_plain_mutex        pass
-chstat_size_limits              fail     # chstat is not implemented
+chstat_size_limits              pass
 claim_races                     fail     # a thread whose wait ended reports RUNNING or DORMANT instead of READY until it runs
 claim_races_more                fail     # a woken thread runs at once, so it has ended when the main thread reads its status
 clocks                          pass
@@ -198,7 +198,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_modes                    fail     # sceIoChstat is a stub, so no mode change and no mode error
+create_modes                    pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 delay                           pass
@@ -599,10 +599,10 @@ queue_order_matrix              pass
 queue_order_matrix_more         skip     # threads ignore their core and priority, so readers and thread end waiters woken together run in host order
 queue_order_timer               pass
 queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
-read_after_resize               fail     # a read on one descriptor after another one cut the file gives the bytes its host stream read before the cut
+read_after_resize               pass
 read_only_create_write          pass
-read_only_spelling              fail     # a descriptor opened through another spelling of the path keeps writing after the file is made read only
-read_only_entries               fail     # read only entries are not kept, and chstat and the device root checks are missing
+read_only_spelling              pass
+read_only_entries               fail     # chstat keeps the creation and access times
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused, and a multiple event wait listed in it gets nothing
 readonly_out_info               fail     # no write check on output parameters
 readonly_out_values             fail     # no write check on output parameters
@@ -717,7 +717,7 @@ suspend_vm_syscall_boundary     pass
 suspend_wake_status_at_once     skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race, and so is its relock
 suspend_wake_status_kinds       skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race
 suspended_nonobject_waits       pass
-sync_chstat_pread_dread         fail     # sync and chstat are stubs, and dread leaves the caller's private fields as they were
+sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # kernel objects take no main memory
 syscall_block_page_end          fail     # the page after a memory block reads as mapped, so a block in its last 8 bytes isn't refused
 syscall_callee_saved            pass

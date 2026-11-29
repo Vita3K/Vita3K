@@ -73,7 +73,9 @@ public:
     // File functions
     SceOff read(void *input_data, int element_size, SceSize element_count) const;
     SceOff write(const void *data, SceSize size, int count) const;
-    int truncate(const SceSize size) const;
+    int truncate(SceOff size) const;
+    // Writes the buffered data out to the host disk
+    int sync() const;
     bool seek(SceOff offset, SceIoSeekMode seek_mode) const;
     SceOff tell() const;
 };
@@ -128,7 +130,7 @@ struct IOState {
     std::string user_name;
 
     bool redirect_stdio;
-    // The app runs at game level, which can't create or remove entries in a device root
+    // The app runs at game level, which can't create or remove entries in a device root or chstat the root
     // Only this device root rule follows the level, the entry mode checks are the same for every app
     bool game_level = true;
 

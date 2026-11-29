@@ -64,11 +64,21 @@ SceOff FileStats::write(const void *data, const SceSize size, const int count) c
     return fwrite(data, size, count, get_file_pointer());
 }
 
-int FileStats::truncate(const SceSize size) const {
+int FileStats::truncate(const SceOff size) const {
 #ifdef _WIN32
     return _chsize_s(_fileno(get_file_pointer()), size);
 #else
     return ftruncate(fileno(get_file_pointer()), size);
+#endif
+}
+
+int FileStats::sync() const {
+    if (fflush(get_file_pointer()) != 0)
+        return -1;
+#ifdef _WIN32
+    return _commit(_fileno(get_file_pointer()));
+#else
+    return fsync(fileno(get_file_pointer()));
 #endif
 }
 

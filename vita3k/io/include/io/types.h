@@ -94,6 +94,22 @@ typedef enum SceIoAccessMode {
 // The size of a directory, one cluster
 #define IO_DIRECTORY_SIZE 0x8000
 
+// The fields a chstat changes
+#define SCE_CST_MODE 0x0001
+#define SCE_CST_SIZE 0x0004
+#define SCE_CST_CT 0x0008
+#define SCE_CST_AT 0x0010
+#define SCE_CST_MT 0x0020
+
+// The dates an entry can hold
+#define IO_DATE_YEAR_MIN 1980
+#define IO_DATE_YEAR_MAX 2107
+#define IO_DATE_MONTH_MAX 12
+#define IO_DATE_DAY_MAX 31
+#define IO_DATE_HOUR_MAX 23
+#define IO_DATE_MINUTE_MAX 59
+#define IO_DATE_SECOND_MAX 59
+
 enum SceIoFileMode {
     SCE_SO_IXOTH = 0x0001, //!< Hidden execute permission
     SCE_SO_IWOTH = 0x0002, //!< Hidden write permission

@@ -25,9 +25,25 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceIofilemgr);
 
-EXPORT(int, _sceIoChstat) {
-    TRACY_FUNC(_sceIoChstat);
-    return UNIMPLEMENTED();
+int chstat(EmuEnvState &emuenv, const char *export_name, const char *path, Ptr<const SceIoStat> stat, int bits) {
+    const SceIoStat *const host_stat = mapped_buffer(emuenv.mem, stat, sizeof(SceIoStat));
+    if (!host_stat)
+        return RET_ERROR(stat ? SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS : SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (!path)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    return change_stat(emuenv.io, path, *host_stat, bits, emuenv.vita_fs_path, export_name);
+}
+
+int chstat_by_fd(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const SceIoStat> stat, int bits) {
+    const SceIoStat *const host_stat = mapped_buffer(emuenv.mem, stat, sizeof(SceIoStat));
+    if (!host_stat)
+        return RET_ERROR(stat ? SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS : SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    return change_stat_by_fd(emuenv.io, fd, *host_stat, bits, export_name);
+}
+
+EXPORT(int, _sceIoChstat, const char *path, Ptr<const SceIoStat> stat, const int bits, Ptr<const void> opt) {
+    TRACY_FUNC(_sceIoChstat, path, stat, bits, opt);
+    return chstat(emuenv, export_name, path, stat, bits);
 }
 
 EXPORT(int, _sceIoChstatAsync) {
@@ -35,9 +51,9 @@ EXPORT(int, _sceIoChstatAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceIoChstatByFd) {
-    TRACY_FUNC(_sceIoChstatByFd);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits) {
+    TRACY_FUNC(_sceIoChstatByFd, fd, stat, bits);
+    return chstat_by_fd(emuenv, export_name, fd, stat, bits);
 }
 
 EXPORT(int, _sceIoCompleteMultiple) {
@@ -112,10 +128,14 @@ int ioctl(EmuEnvState &emuenv, const char *export_name, SceUID fd, int cmd, Ptr<
     return ioctl_file(emuenv.io, fd, cmd, in, out, outlen, export_name);
 }
 
-int dread(EmuEnvState &emuenv, const char *export_name, SceUID fd, SceIoDirent *dir) {
+int dread(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<SceIoDirent> dir) {
     if (!dir)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    return read_dir(emuenv.io, fd, dir, emuenv.vita_fs_path, export_name);
+    // The whole entry is read in before the descriptor is looked up
+    SceIoDirent *const host_dir = mapped_buffer(emuenv.mem, dir, sizeof(SceIoDirent));
+    if (!host_dir)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return read_dir(emuenv.io, fd, host_dir, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, _sceIoDevctl, const char *dev, SceInt cmd, Ptr<const void> indata, Ptr<const _sceIoControlOpt> opt) {
@@ -137,7 +157,7 @@ EXPORT(int, _sceIoDopen, const char *dir) {
     return open_dir(emuenv.io, dir, emuenv.vita_fs_path, export_name);
 }
 
-EXPORT(int, _sceIoDread, const SceUID fd, SceIoDirent *dir) {
+EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
     TRACY_FUNC(_sceIoDread, fd, dir);
     return dread(emuenv, export_name, fd, dir);
 }
@@ -393,9 +413,10 @@ EXPORT(int, sceIoSetThreadDefaultPriorityForSystem) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoSyncByFd) {
-    TRACY_FUNC(sceIoSyncByFd);
-    return UNIMPLEMENTED();
+// The flag isn't read
+EXPORT(int, sceIoSyncByFd, const SceUID fd, const int flag) {
+    TRACY_FUNC(sceIoSyncByFd, fd, flag);
+    return sync_file(emuenv.io, fd, export_name);
 }
 
 EXPORT(int, sceIoSyncByFdAsync) {

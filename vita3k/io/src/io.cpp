@@ -40,6 +40,7 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <cstdio>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -667,6 +668,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         LOG_ERROR("Failed to open file {} (target path: {}), host errno {}", system_path, path, error);
         return IO_ERROR(host_open_error(error));
     }
+    // Reads go to the host file each time, so a size change by another descriptor is seen at once
+    std::setvbuf(stream.get(), nullptr, _IONBF, 0);
 
     auto file = std::make_shared<FileStats>(path, normalized_path, system_path, flags, std::move(stream));
     // TRUNC empties the file once it is open, so a failed open leaves it as it was
@@ -1106,6 +1109,145 @@ int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::pa
     return stat_file(io, nullptr, statp, vita_fs_path, export_name, fd);
 }
 
+// Tells if a date can be stored, the month length and the microseconds aren't checked
+static bool is_valid_date(const SceDateTime &date) {
+    return date.year >= IO_DATE_YEAR_MIN && date.year <= IO_DATE_YEAR_MAX && date.month >= 1 && date.month <= IO_DATE_MONTH_MAX
+        && date.day >= 1 && date.day <= IO_DATE_DAY_MAX && date.hour <= IO_DATE_HOUR_MAX && date.minute <= IO_DATE_MINUTE_MAX
+        && date.second <= IO_DATE_SECOND_MAX;
+}
+
+// Gives EINVAL for a chstat whose dates or mode can't be stored
+static int check_stat_change(const SceIoStat &stat, const int bits) {
+    if ((bits & SCE_CST_CT) && !is_valid_date(stat.st_ctime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_MT) && !is_valid_date(stat.st_mtime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_AT) && !is_valid_date(stat.st_atime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_MODE) && !is_valid_entry_mode(stat.st_mode))
+        return SCE_ERROR_ERRNO_EINVAL;
+    return 0;
+}
+
+// Sets the modification time and the mode of a chstat, Vita3K doesn't store the creation and access times
+static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIoStat &stat, const int bits) {
+    if (bits & SCE_CST_MT) {
+        const auto seconds = static_cast<std::time_t>((__RtcPspTimeToTicks(&stat.st_mtime) - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
+        std::error_code error;
+        fs::last_write_time(host_path, fs_utils::from_time_t(seconds), error);
+        if (error)
+            return host_open_error(error.default_error_condition().value());
+    }
+    if (bits & SCE_CST_MODE)
+        return set_read_only_with_open_files(io, host_path, is_read_only_mode(stat.st_mode));
+    return 0;
+}
+
+// Gives ENOSPC when a size change grows the file past the free space, the size counts as unsigned
+static int check_size_space(const fs::path &host_path, const SceOff size) {
+    const auto new_size = static_cast<std::uintmax_t>(size);
+    std::error_code error;
+    const std::uintmax_t old_size = fs::file_size(host_path, error);
+    if (error || new_size <= old_size)
+        return 0;
+    const fs::space_info space = fs::space(host_path.parent_path(), error);
+    return !error && new_size - old_size > space.available ? SCE_ERROR_ERRNO_ENOSPC : 0;
+}
+
+int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int bits, const fs::path &vita_fs_path, const char *export_name) {
+    path = skip_spaces(path);
+    auto device = device::get_device(path);
+    const auto device_for_icase = device;
+    if (device == VitaIoDevice::_INVALID)
+        return IO_ERROR(unknown_device_error(path));
+    const auto translated_path = translate_path(path, device, io.device_paths);
+    auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    if (!fs::exists(host_path) && io.case_isens_find_enabled) {
+        if (auto other_case = find_other_case(io, device_for_icase, translated_path, host_path); !other_case.empty())
+            host_path = std::move(other_case);
+    }
+    if (!fs::exists(host_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+
+    if (is_read_only_mount(device::get_device(resolved_guest_path(path))) || (io.game_level && is_read_only_root(path)))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    if (bits & SCE_CST_SIZE) {
+        if (fs::is_directory(host_path))
+            return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+    }
+    if (const int error = check_stat_change(stat, bits); error != 0)
+        return IO_ERROR(error);
+
+    LOG_TRACE_IF(log_file_op, "{}: Changing the stat of {} ({}), bits: {}", export_name, path, host_path, log_hex(bits));
+    if (bits & SCE_CST_SIZE) {
+        const std::lock_guard write_lock(io.write_mutex);
+        // Checked again under the lock, so a mode change can't land between the check and the resize
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+            return IO_ERROR(error);
+        std::error_code error;
+        fs::resize_file(host_path, stat.st_size, error);
+        if (error)
+            return IO_ERROR(host_open_error(error.default_error_condition().value()));
+    }
+    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+        return IO_ERROR(error);
+    return 0;
+}
+
+int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const int bits, const char *export_name) {
+    const auto file = find_file(io, fd);
+    if (!file)
+        return IO_ERROR(not_a_file(io, fd));
+    std::lock_guard lock(file->mutex);
+    if (file->closed)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+
+    const fs::path &host_path = file->get_system_location();
+    if (is_read_only_mount(device::get_device(resolved_guest_path(file->get_vita_loc()))))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    if (bits & SCE_CST_SIZE) {
+        if (!(file->get_open_mode() & SCE_O_WRONLY))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+    }
+    if (const int error = check_stat_change(stat, bits); error != 0)
+        return IO_ERROR(error);
+
+    LOG_TRACE_IF(log_file_op, "{}: Changing the stat of fd: {}, bits: {}", export_name, log_hex(fd), log_hex(bits));
+    if (bits & SCE_CST_SIZE) {
+        const std::lock_guard write_lock(io.write_mutex);
+        if (file->read_only)
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+            return IO_ERROR(error);
+        if (file->truncate(stat.st_size) != 0)
+            return IO_ERROR(host_open_error(errno));
+    }
+    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+        return IO_ERROR(error);
+    return 0;
+}
+
+int sync_file(IOState &io, const SceUID fd, const char *export_name) {
+    const auto file = find_file(io, fd);
+    if (!file)
+        return find_dir(io, fd) ? 0 : IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    std::lock_guard lock(file->mutex);
+    if (file->closed)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    if (!(file->get_open_mode() & SCE_O_WRONLY))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    LOG_TRACE_IF(log_file_op, "{}: Syncing fd: {}", export_name, log_hex(fd));
+    if (file->sync() != 0)
+        return IO_ERROR(host_open_error(errno));
+    return 0;
+}
+
 int close_file(IOState &io, const SceUID fd, const char *export_name) {
     LOG_TRACE_IF(log_file_op, "{}: Closing file fd: {}", export_name, log_hex(fd));
 
@@ -1304,7 +1446,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
 SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path &vita_fs_path, const char *export_name) {
     assert(dent != nullptr);
 
-    memset(dent->d_name, '\0', sizeof(dent->d_name));
+    // The whole entry is cleared, also at the end of the listing
+    memset(dent, '\0', sizeof(*dent));
 
     std::shared_ptr<DirStats> dir;
     {

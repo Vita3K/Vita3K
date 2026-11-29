@@ -514,9 +514,9 @@ EXPORT(int, sceClibVsnprintfChk) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoChstat) {
-    TRACY_FUNC(sceIoChstat);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoChstat, const char *path, Ptr<const SceIoStat> stat, const int bits) {
+    TRACY_FUNC(sceIoChstat, path, stat, bits);
+    return chstat(emuenv, export_name, path, stat, bits);
 }
 
 EXPORT(int, sceIoChstatAsync) {
@@ -524,9 +524,9 @@ EXPORT(int, sceIoChstatAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoChstatByFd) {
-    TRACY_FUNC(sceIoChstatByFd);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits) {
+    TRACY_FUNC(sceIoChstatByFd, fd, stat, bits);
+    return chstat_by_fd(emuenv, export_name, fd, stat, bits);
 }
 
 EXPORT(int, sceIoClose2) {
@@ -554,7 +554,7 @@ EXPORT(int, sceIoDopen, const char *dir) {
     return open_dir(emuenv.io, dir, emuenv.vita_fs_path, export_name);
 }
 
-EXPORT(int, sceIoDread, const SceUID fd, SceIoDirent *dir) {
+EXPORT(int, sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
     TRACY_FUNC(sceIoDread, fd, dir);
     return dread(emuenv, export_name, fd, dir);
 }
