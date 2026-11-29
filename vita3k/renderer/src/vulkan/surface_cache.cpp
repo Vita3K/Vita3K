@@ -578,25 +578,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const uint32_t width = static_cast<uint32_t>(original_width * state.res_multiplier);
     const uint32_t height = static_cast<uint32_t>(original_height * state.res_multiplier);
 
-    bool overlap = true;
-    // Of course, this works under the assumption that range must be unique :D
-    auto ite = color_address_lookup.upper_bound(address);
-    if (ite == color_address_lookup.begin())
-        // no match
-        overlap = false;
-    else
-        --ite;
-    // ite is now the first item with an address lower or equal to key
-
-    overlap = (overlap && (ite->first + ite->second->total_bytes) > address);
-
-    if (!overlap)
-        return std::nullopt;
-
-    if (*ite->second->dirty)
-        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
-        return std::nullopt;
-
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
     vk::Format vk_format = color::translate_surface_format(base_format,
         state.support_native_rgba4_surface, state.features.support_shader_interlock);
@@ -637,6 +618,39 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         stride_bytes = pixel_stride * gxm::bits_per_pixel(base_format) / 8;
     }
     uint32_t total_surface_size = stride_bytes * original_height;
+
+    // Several cached surfaces can cover the address: a game can render a shadow map in a buffer and later, in the
+    // same frame, an atlas of downscaled images over it (LittleBigPlanet PS Vita does this for its depth of field
+    // and bloom inputs). The closest surface below the address is then the wrong one, so look at every surface
+    // that contains the address and prefer one with the same layout as the texture, then the most recently
+    // rendered one. Without a layout match, keep the closest surface below the address as before.
+    auto ite = color_address_lookup.end();
+    bool ite_layout_matches = false;
+    for (auto it = color_address_lookup.begin(); it != color_address_lookup.end() && it->first <= address; ++it) {
+        if (it->first + it->second->total_bytes <= address)
+            continue;
+
+        const bool layout_matches = it->second->tiling == tiling && it->second->stride_bytes == stride_bytes;
+        bool better = true;
+        if (ite != color_address_lookup.end()) {
+            if (layout_matches != ite_layout_matches)
+                better = layout_matches;
+            else if (layout_matches)
+                better = it->second->written_scene >= ite->second->written_scene;
+        }
+
+        if (better) {
+            ite = it;
+            ite_layout_matches = layout_matches;
+        }
+    }
+
+    if (ite == color_address_lookup.end())
+        return std::nullopt;
+
+    if (*ite->second->dirty)
+        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
+        return std::nullopt;
 
     ColorSurfaceCacheInfo &info = *ite->second;
 
