@@ -179,8 +179,6 @@ private:
     VKState &state;
 
     // only have 64 color surfaces and 64 depth surfaces allocated at most at a given time
-    // ModNation Racers: Road Trip builds its characters from more than 20 render targets, with a lower limit
-    // the ones it still samples are evicted and the characters are drawn from stale guest memory
     static constexpr uint32_t max_surfaces_allowed = 64;
 
     std::map<Address, ColorSurfaceCacheInfo *> color_address_lookup;
