@@ -236,6 +236,10 @@ void touch_vsync_update(EmuEnvState &emuenv) {
         }
         buffers[touch.touchscreen_port] = touch_data;
 
+        // the generated (mouse or stick) contacts end here, the next one gets a new id
+        touch.is_touched[SCE_TOUCH_PORT_FRONT] = false;
+        touch.is_touched[SCE_TOUCH_PORT_BACK] = false;
+
     } else {
         const auto &ts = emuenv.touch;
         const bool allow_mouse_touch = !on_android && ts.renderer_focused && !is_common_dialog_running(emuenv);
