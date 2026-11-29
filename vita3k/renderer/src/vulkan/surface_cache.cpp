@@ -622,15 +622,20 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     // Several cached surfaces can cover the address: a game can render a shadow map in a buffer and later, in the
     // same frame, an atlas of downscaled images over it (LittleBigPlanet PS Vita does this for its depth of field
     // and bloom inputs). The closest surface below the address is then the wrong one, so look at every surface
-    // that contains the address and prefer one with the same layout as the texture, then the most recently
-    // rendered one. Without a layout match, keep the closest surface below the address as before.
+    // that contains the address and prefer one with the same layout as the texture whose rows also hold the
+    // texture width at its offset, then the most recently rendered one. Without such a surface, keep the closest
+    // surface below the address as before.
+    const uint32_t texture_row_bytes = original_width * gxm::bits_per_pixel(base_format) / 8;
     auto ite = color_address_lookup.end();
     bool ite_layout_matches = false;
     for (auto it = color_address_lookup.begin(); it != color_address_lookup.end() && it->first <= address; ++it) {
-        if (it->first + it->second->total_bytes <= address)
+        const ColorSurfaceCacheInfo &candidate = *it->second;
+        if (it->first + candidate.total_bytes <= address)
             continue;
 
-        const bool layout_matches = it->second->tiling == tiling && it->second->stride_bytes == stride_bytes;
+        const uint32_t candidate_row_bytes = candidate.original_width * gxm::bits_per_pixel(candidate.format) / 8;
+        const bool layout_matches = candidate.tiling == tiling && candidate.stride_bytes == stride_bytes
+            && (address - it->first) % stride_bytes + texture_row_bytes <= candidate_row_bytes;
         bool better = true;
         if (ite != color_address_lookup.end()) {
             if (layout_matches != ite_layout_matches)
