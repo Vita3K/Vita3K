@@ -140,7 +140,7 @@ static bool run_to_temp(const fs::path &dst, const std::function<int(const fs::p
     }
 
     if (!backup.empty()) {
-        fs::remove_all(backup, ec);
+        fs_utils::remove_tree(backup, ec);
         LOG_WARN_IF(ec, "Failed to remove {}: {}", backup, ec.message());
     }
     return true;

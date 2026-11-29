@@ -512,11 +512,9 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
                 tr("Are you sure you want to delete the save data?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (r == QMessageBox::Yes) {
-                try {
-                    fs::remove_all(m_paths.save_data);
-                } catch (const std::exception &e) {
-                    LOG_WARN("Failed to remove {}: {}", m_paths.save_data, e.what());
-                }
+                std::error_code error;
+                fs_utils::remove_tree(m_paths.save_data, error);
+                LOG_WARN_IF(error, "Failed to remove {}: {}", m_paths.save_data, error.message());
             }
         });
     }
@@ -529,11 +527,9 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
                 tr("Are you sure you want to delete the patch data?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (r == QMessageBox::Yes) {
-                try {
-                    fs::remove_all(m_paths.patch);
-                } catch (const std::exception &e) {
-                    LOG_WARN("Failed to remove {}: {}", m_paths.patch, e.what());
-                }
+                std::error_code error;
+                fs_utils::remove_tree(m_paths.patch, error);
+                LOG_WARN_IF(error, "Failed to remove {}: {}", m_paths.patch, error.message());
             }
         });
     }
@@ -546,11 +542,9 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
                 tr("Are you sure you want to delete the DLC data?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (r == QMessageBox::Yes) {
-                try {
-                    fs::remove_all(m_paths.addcont);
-                } catch (const std::exception &e) {
-                    LOG_WARN("Failed to remove {}: {}", m_paths.addcont, e.what());
-                }
+                std::error_code error;
+                fs_utils::remove_tree(m_paths.addcont, error);
+                LOG_WARN_IF(error, "Failed to remove {}: {}", m_paths.addcont, error.message());
             }
         });
     }
@@ -563,11 +557,9 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
                 tr("Are you sure you want to delete the license?"),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
             if (r == QMessageBox::Yes) {
-                try {
-                    fs::remove_all(m_paths.license);
-                } catch (const std::exception &e) {
-                    LOG_WARN("Failed to remove {}: {}", m_paths.license, e.what());
-                }
+                std::error_code error;
+                fs_utils::remove_tree(m_paths.license, error);
+                LOG_WARN_IF(error, "Failed to remove {}: {}", m_paths.license, error.message());
             }
         });
     }

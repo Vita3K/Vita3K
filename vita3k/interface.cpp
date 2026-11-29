@@ -34,6 +34,7 @@
 #include <kernel/state.h>
 #include <lang/state.h>
 #include <packages/pkg.h>
+#include <packages/sce_types.h>
 #include <packages/sfo.h>
 #include <packages/vci.h>
 #include <renderer/state.h>
@@ -205,7 +206,12 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
                 return true;
             }
         }
-        fs::remove_all(output_path);
+        std::error_code error;
+        fs_utils::remove_tree(output_path, error);
+        if (error) {
+            LOG_ERROR("Failed to remove {}: {}", output_path, error.message());
+            return false;
+        }
     }
 
     float file_progress = 0;
@@ -389,8 +395,14 @@ static bool install_content(EmuEnvState &emuenv, const fs::path &content_path) {
         if (!set_content_path(emuenv, is_theme, dst_path))
             return false;
 
-        if (exists(dst_path))
-            fs::remove_all(dst_path);
+        if (exists(dst_path)) {
+            std::error_code error;
+            fs_utils::remove_tree(dst_path, error);
+            if (error) {
+                LOG_ERROR("Failed to remove {}: {}", dst_path, error.message());
+                return false;
+            }
+        }
 
     } else if (fs_utils::read_data(theme_path, buffer)) {
         set_theme_name(emuenv, buffer, fs_utils::path_to_utf8(content_path.filename()));
@@ -553,6 +565,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
             return ModuleLoadFailed;
         }
         emuenv.kernel.auth_id = module->auth_id;
+        emuenv.io.game_level = emuenv.kernel.auth_id != UNSAFE_HOMEBREW_AUTH_ID;
         uint32_t module_nid = 0;
         {
             const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);

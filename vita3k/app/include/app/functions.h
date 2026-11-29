@@ -113,7 +113,7 @@ void request_in_process_launch(EmuEnvState &emuenv, AppLaunchRequest request);
 void load_users(EmuEnvState &emuenv);
 void save_user(EmuEnvState &emuenv, const std::string &user_id);
 std::string create_user(EmuEnvState &emuenv, const std::string &name);
-void delete_user(EmuEnvState &emuenv, const std::string &user_id);
+bool delete_user(EmuEnvState &emuenv, const std::string &user_id);
 bool activate_user(EmuEnvState &emuenv, const std::string &user_id);
 
 } // namespace app

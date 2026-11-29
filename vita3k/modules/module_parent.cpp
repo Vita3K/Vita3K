@@ -326,9 +326,9 @@ int unload_module(EmuEnvState &emuenv, SceUID module_id) {
     return unload_self(emuenv.kernel, emuenv.mem, *module);
 }
 
-// A retail game or a homebrew built as unsafe
+// Tells if a program's modules get the game stack size, a retail game or an unsafe homebrew
 static bool is_game_program(uint64_t auth_id) {
-    return ((auth_id >> 32) & 0xFFF00000) == 0x21000000 || auth_id == 0x2F00000000000001ULL;
+    return ((auth_id >> 32) & 0xFFF00000) == 0x21000000 || auth_id == UNSAFE_HOMEBREW_AUTH_ID;
 }
 
 // Runs a module's start or stop function on a thread of its own and returns what it returned

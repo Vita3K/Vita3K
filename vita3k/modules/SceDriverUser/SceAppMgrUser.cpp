@@ -594,7 +594,7 @@ EXPORT(int, sceAppMgrSaveDataDataSave, Ptr<SceAppMgrSaveDataData> data) {
                 close_file(emuenv.io, fd, export_name);
             }
             // The file keeps what was just written and ends after it
-            fd = open_file(emuenv.io, file_path.c_str(), SCE_O_WRONLY, emuenv.vita_fs_path, export_name);
+            fd = open_file(emuenv.io, file_path.c_str(), SCE_O_WRONLY, 0, emuenv.vita_fs_path, export_name);
             truncate_file(fd, files[i].bufSize + files[i].offset, emuenv.io, export_name);
             close_file(emuenv.io, fd, export_name);
             break;

@@ -18,6 +18,7 @@
 #include "android_state.h"
 
 #include <io/state.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <algorithm>
@@ -116,13 +117,14 @@ bool remove_path_if_exists(const fs::path &path) {
     if (!fs::exists(path))
         return false;
 
-    try {
-        fs::remove_all(path);
-        return true;
-    } catch (const std::exception &error) {
-        LOG_WARN("Failed to remove '{}': {}", path.string(), error.what());
+    // The guest can leave read only directories, so the tree goes through remove_tree
+    std::error_code error;
+    fs_utils::remove_tree(path, error);
+    if (error) {
+        LOG_WARN("Failed to remove '{}': {}", path.string(), error.message());
         return false;
     }
+    return true;
 }
 
 uint32_t get_app_action_availability_mask(const std::string &title_id) {

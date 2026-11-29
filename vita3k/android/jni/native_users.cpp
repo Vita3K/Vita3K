@@ -105,7 +105,8 @@ Java_org_vita3k_emulator_NativeLib_deleteUser(JNIEnv *env, jclass, jstring user_
     if (emuenv->app.user_list.users.find(user_id) == emuenv->app.user_list.users.end())
         return JNI_FALSE;
 
-    app::delete_user(*emuenv, user_id);
+    if (!app::delete_user(*emuenv, user_id))
+        return JNI_FALSE;
 
     if (emuenv->io.user_id.empty() && !emuenv->app.user_list.users.empty()) {
         const auto first = emuenv->app.user_list.users.begin();

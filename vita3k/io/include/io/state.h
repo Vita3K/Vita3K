@@ -33,6 +33,8 @@ class FileStats : public VitaStats {
 public:
     std::mutex mutex;
     bool closed = false;
+    // Set while the entry is read only, guarded by IOState::write_mutex once the file is listed
+    bool read_only = false;
 
     // Constructor used for files
     // Based on https://codereview.stackexchange.com/questions/4679/
@@ -126,6 +128,9 @@ struct IOState {
     std::string user_name;
 
     bool redirect_stdio;
+    // The app runs at game level, which can't create or remove entries in a device root
+    // Only this device root rule follows the level, the entry mode checks are the same for every app
+    bool game_level = true;
 
     mutable std::mutex fd_mutex;
     // A descriptor is a UID, so 0 is never one

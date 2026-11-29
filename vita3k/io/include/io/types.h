@@ -84,6 +84,9 @@ typedef enum SceIoAccessMode {
 #define SCE_S_CREATE_IGNORED 0xF00000
 #define SCE_S_CREATE_MASK (SCE_S_CREATE_PERMISSIONS | SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_CREATE_IGNORED)
 
+// The permissions of a writable entry, also the mode the internal creates pass
+#define IO_MODE_WRITABLE (SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS)
+
 enum SceIoFileMode {
     SCE_SO_IXOTH = 0x0001, //!< Hidden execute permission
     SCE_SO_IWOTH = 0x0002, //!< Hidden write permission

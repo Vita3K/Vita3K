@@ -198,7 +198,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_modes                    fail     # sceIoOpen and sceIoMkdir ignore the create mode, no mode errors, and stat gives every file and directory one fixed mode
+create_modes                    fail     # stat gives one fixed mode for every file and directory, and sceIoChstat is a stub
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 delay                           pass

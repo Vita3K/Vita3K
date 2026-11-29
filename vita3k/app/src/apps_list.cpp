@@ -573,7 +573,8 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path) {
         LOG_WARN("Keeping addcont and savedata for '{}' because ownership could not be verified.", app_path);
 
     try {
-        fs::remove_all(emuenv.vita_fs_path / "ux0/app" / app_path);
+        // The guest can leave read only directories under ux0, so those trees go through remove_tree
+        fs_utils::remove_tree(emuenv.vita_fs_path / "ux0/app" / app_path);
 
         const auto custom_cfg{ emuenv.config_path / "config" / fmt::format("config_{}.xml", app_path) };
         if (fs::exists(custom_cfg))
@@ -581,7 +582,7 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path) {
 
         const auto addcont{ emuenv.vita_fs_path / "ux0/addcont" / addcont_id };
         if (shared_data.verified && addcont_id_valid && !shared_data.addcont && fs::exists(addcont))
-            fs::remove_all(addcont);
+            fs_utils::remove_tree(addcont);
         else if (!addcont_id_valid)
             LOG_WARN("Keeping addcont because '{}' contains an invalid app-data ID.", app_path);
         else if (shared_data.addcont)
@@ -589,15 +590,15 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path) {
 
         const auto license{ emuenv.vita_fs_path / "ux0/license" / title_id };
         if (fs::exists(license))
-            fs::remove_all(license);
+            fs_utils::remove_tree(license);
 
         const auto patch{ emuenv.vita_fs_path / "ux0/patch" / title_id };
         if (fs::exists(patch))
-            fs::remove_all(patch);
+            fs_utils::remove_tree(patch);
 
         const auto savedata{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "savedata" / savedata_id };
         if (shared_data.verified && savedata_id_valid && !shared_data.savedata && fs::exists(savedata))
-            fs::remove_all(savedata);
+            fs_utils::remove_tree(savedata);
         else if (!savedata_id_valid)
             LOG_WARN("Keeping savedata because '{}' contains an invalid app-data ID.", app_path);
         else if (shared_data.savedata)

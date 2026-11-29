@@ -235,8 +235,15 @@ bool install_vci(const fs::path &vci_path, EmuEnvState &emuenv, const std::funct
     // 8) Choose the ux0 destination (a cart image is always a full app)
     auto path{ emuenv.vita_fs_path / "ux0" };
     path /= fs::path("app") / emuenv.app_info.app_title_id;
-    if (fs::exists(path))
-        fs::remove_all(path);
+    if (fs::exists(path)) {
+        std::error_code error;
+        fs_utils::remove_tree(path, error);
+        if (error) {
+            LOG_ERROR("VCI: failed to remove {}: {}", path, error.message());
+            fs::remove_all(staging);
+            return false;
+        }
+    }
     emuenv.app_info.app_title += " (App)";
 
     // 9) Read the on-card RIF: gro0:/license/app/<title_id>/<*.rif>
@@ -283,7 +290,9 @@ bool install_vci(const fs::path &vci_path, EmuEnvState &emuenv, const std::funct
     const auto decrypt_progress = [&](float frac) { progress(60.f + frac * 40.f); };
     if (!decrypt_install_nonpdrm(emuenv, drmlicpath, path, decrypt_progress)) {
         LOG_ERROR("VCI: failed to decrypt {} [{}]", emuenv.app_info.app_title, emuenv.app_info.app_title_id);
-        fs::remove_all(path);
+        std::error_code error;
+        fs_utils::remove_tree(path, error);
+        LOG_WARN_IF(error, "Failed to remove {}: {}", path, error.message());
         fs::remove_all(staging);
         return false;
     }

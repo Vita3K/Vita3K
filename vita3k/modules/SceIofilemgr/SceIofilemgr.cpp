@@ -197,7 +197,7 @@ EXPORT(int, _sceIoOpen, const char *file, const int flags, const SceMode mode) {
         return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
     }
     LOG_INFO("Opening file: {}", file);
-    return open_file(emuenv.io, file, flags, emuenv.vita_fs_path, export_name);
+    return open_file(emuenv.io, file, flags, mode, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, _sceIoOpenAsync) {

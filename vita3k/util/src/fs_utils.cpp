@@ -137,4 +137,38 @@ bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path,
     }
 }
 
+// Gives write access to the entries of one type in a tree, never following a link
+static void add_write_access(const fs::path &path, const fs::file_type type) {
+    std::error_code ignored;
+    const fs::file_type path_type = fs::symlink_status(path, ignored).type();
+    if (path_type == type)
+        fs::permissions(path, fs::perms::owner_write, fs::perm_options::add, ignored);
+    if (path_type != fs::file_type::directory)
+        return;
+    std::error_code walk_error;
+    for (auto it = fs::recursive_directory_iterator(path, walk_error); !walk_error && it != fs::recursive_directory_iterator(); it.increment(walk_error)) {
+        if (it->symlink_status(ignored).type() == type)
+            fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ignored);
+    }
+}
+
+std::uintmax_t remove_tree(const fs::path &path, std::error_code &error) {
+    // A read only entry never stops its own removal, so the directories get write access first
+    add_write_access(path, fs::file_type::directory);
+    const std::uintmax_t removed = fs::remove_all(path, error);
+    if (!error)
+        return removed;
+    // The files get it only when the host refuses to remove a read only file, and a failed pass counts nothing
+    add_write_access(path, fs::file_type::regular);
+    return fs::remove_all(path, error);
+}
+
+std::uintmax_t remove_tree(const fs::path &path) {
+    std::error_code error;
+    const std::uintmax_t removed = remove_tree(path, error);
+    if (error)
+        throw fs::filesystem_error("remove_tree", path, error);
+    return removed;
+}
+
 } // namespace fs_utils
