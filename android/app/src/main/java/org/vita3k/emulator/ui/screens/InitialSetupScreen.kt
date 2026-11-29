@@ -68,7 +68,7 @@ import org.vita3k.emulator.data.FirmwareLinks
 import org.vita3k.emulator.ui.components.HtmlText
 
 private const val INITIAL_SETUP_INFO_HTML =
-    """<div align="center">To get started, please install all PS Vita firmware files.<br><br>A comprehensive guide is available on the <a href="https://vita3k.org/quickstart.html">Quickstart</a> page.<br>Check the <a href="https://vita3k.org/compatibility.html">commercial</a> and <a href="https://vita3k.org/compatibility-homebrew.html">homebrew</a> compatibility lists to see what currently runs.<br><br>Contributions are welcome on <a href="https://github.com/Vita3K/Vita3K">GitHub</a>, and additional help is available on <a href="https://discord.gg/6aGwQzh">Discord</a>.</div>"""
+    """<div align="center">To get started, please install all PS Vita firmware files.<br><br>A comprehensive guide is available on the <a href="https://vita3k.org/quickstart">Quickstart</a> page.<br>Check the <a href="https://vita3k.org/compatibility">commercial</a> and <a href="https://github.com/Vita3K/homebrew-compatibility">homebrew</a> compatibility lists to see what currently runs.<br><br>Contributions are welcome on <a href="https://github.com/Vita3K/Vita3K">GitHub</a>, and additional help is available on <a href="https://discord.gg/6aGwQzh">Discord</a>.</div>"""
 
 private val setupPanelColor = Color(0xFF1F1D1C)
 private val setupCardColor = Color(0xFF2B2B2B)
