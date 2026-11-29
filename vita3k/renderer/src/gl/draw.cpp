@@ -404,7 +404,13 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         if (features.should_use_shader_interlock())
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
         glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + std::countr_zero(used_mipmap_units)));
-        generate_surface_mipmaps(context.current_color_attachment, renderer.res_multiplier);
+        // the unit may sample the sRGB view sync_texture bound, which shares the mips of the storage
+        // and must average them decoded
+        GLint sampled_texture = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &sampled_texture);
+        const GLuint view = renderer.surface_cache.srgb_view_of(context.current_color_attachment);
+        generate_surface_mipmaps((view && static_cast<GLuint>(sampled_texture) == view) ? view : context.current_color_attachment, renderer.res_multiplier);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(sampled_texture));
     }
 
     // The shader reads the color attachment whenever it uses the fragment color, so writes from the previous draws

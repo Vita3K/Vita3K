@@ -510,6 +510,10 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
 
     if (can_be_surface && target.data.address() == data_addr && !covers_part_of_target && !target_stored_rawly) {
         texture_as_surface = context.current_color_attachment;
+        if (texture.gamma_mode) {
+            if (const GLuint view = state.surface_cache.srgb_view_of(static_cast<GLuint>(texture_as_surface)))
+                texture_as_surface = view;
+        }
         swizzle_surface = color::translate_swizzle(context.record.color_surface.colorFormat);
 
         filterable_surface = !color::is_write_surface_non_linearity_filtering(target_base_format);
@@ -599,19 +603,20 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
     // point-sampled reads of a color surface must use nearest filtering and stay on the base level
     GLuint sampler = 0;
     if (filterable_surface && point_sampled) {
-        if (!context.point_surface_samplers[0]) {
-            context.point_surface_samplers.init(glGenSamplers, glDeleteSamplers);
-            for (int decode = 0; decode < 2; decode++) {
-                const GLuint point_sampler = context.point_surface_samplers[decode];
-                glSamplerParameteri(point_sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glSamplerParameteri(point_sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glSamplerParameteri(point_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glSamplerParameteri(point_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                if (state.surface_cache.support_srgb_decode)
-                    glSamplerParameteri(point_sampler, GL_TEXTURE_SRGB_DECODE_EXT, decode ? GL_DECODE_EXT : GL_SKIP_DECODE_EXT);
-            }
+        const bool decode = texture.gamma_mode != 0;
+        const GLenum wrap_s = texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.uaddr_mode));
+        const GLenum wrap_t = texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.vaddr_mode));
+        GLuint &point_sampler = context.point_surface_samplers[{ decode, wrap_s, wrap_t }];
+        if (!point_sampler) {
+            glGenSamplers(1, &point_sampler);
+            glSamplerParameteri(point_sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glSamplerParameteri(point_sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glSamplerParameteri(point_sampler, GL_TEXTURE_WRAP_S, wrap_s);
+            glSamplerParameteri(point_sampler, GL_TEXTURE_WRAP_T, wrap_t);
+            if (state.surface_cache.support_srgb_decode)
+                glSamplerParameteri(point_sampler, GL_TEXTURE_SRGB_DECODE_EXT, decode ? GL_DECODE_EXT : GL_SKIP_DECODE_EXT);
         }
-        sampler = context.point_surface_samplers[texture.gamma_mode ? 1 : 0];
+        sampler = point_sampler;
     }
     if (context.bound_samplers[index] != sampler) {
         glBindSampler(static_cast<GLuint>(index), sampler);
@@ -620,6 +625,9 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
 
     if (texture_as_surface != 0) {
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture_as_surface));
+        // the texture cache does not configure surfaces, which would otherwise keep repeating
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.uaddr_mode)));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.vaddr_mode)));
         if (state.surface_cache.support_srgb_decode)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SRGB_DECODE_EXT, texture.gamma_mode ? GL_DECODE_EXT : GL_SKIP_DECODE_EXT);
 

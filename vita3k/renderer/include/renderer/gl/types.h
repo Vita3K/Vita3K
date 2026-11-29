@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // Our glad build does not expose GL_ARB_parallel_shader_compile / GL_KHR_parallel_shader_compile,
@@ -322,11 +323,11 @@ struct GLContext : public renderer::Context {
     std::vector<size_t> self_sampling_indices;
     // fragment texture units that filter the self-sampled color attachment through its mips
     std::uint32_t self_sampling_mipmap_units = 0;
-    // indexed by the gamma mode of the texture
-    GLObjectArray<2> point_surface_samplers;
+    // by gamma mode and U/V wrap modes of the texture
+    std::map<std::tuple<bool, GLenum, GLenum>, GLuint> point_surface_samplers;
 
     explicit GLContext();
-    ~GLContext() override = default;
+    ~GLContext() override;
 };
 
 struct GLShaderStatics {
