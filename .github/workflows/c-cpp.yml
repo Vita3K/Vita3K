@@ -290,6 +290,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-binary-cache
+      # By the version of the compiler, not by its modification time, which differs between the runner VMs
+      # of one image, and a cache made on one then never hits on another
+      CCACHE_COMPILERCHECK: '%compiler% --version'
 
     steps:
       - uses: actions/checkout@v7
