@@ -551,7 +551,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     if (upload_from_guest) {
         const uint32_t pixel_stride = bytes_per_stride / 4;
         const uint32_t row_bytes = original_width * 4;
-        vkutil::Buffer staging(row_bytes * original_height);
+        vkutil::Buffer staging(static_cast<vk::DeviceSize>(row_bytes) * original_height);
         staging.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
         uint8_t *dst = static_cast<uint8_t *>(staging.mapped_data);
         const uint8_t *src = Ptr<const uint8_t>(address).get(mem);
