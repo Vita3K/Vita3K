@@ -86,6 +86,13 @@ typedef enum SceIoAccessMode {
 
 // The permissions of a writable entry, also the mode the internal creates pass
 #define IO_MODE_WRITABLE (SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS)
+// The permissions of a read only entry
+#define IO_MODE_READ_ONLY (SCE_S_IRUSR | SCE_S_IRSYS | SCE_S_IWSYS)
+// The permissions of an entry on a read only mount, which the system can't write either
+#define IO_MODE_MOUNT_READ_ONLY (SCE_S_IRUSR | SCE_S_IRSYS)
+
+// The size of a directory, one cluster
+#define IO_DIRECTORY_SIZE 0x8000
 
 enum SceIoFileMode {
     SCE_SO_IXOTH = 0x0001, //!< Hidden execute permission

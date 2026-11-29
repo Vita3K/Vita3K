@@ -557,6 +557,21 @@ static int check_parent_access(const IOState &io, const char *path, const fs::pa
     return check_write_access(parent);
 }
 
+// Tells if a guest path names a read only device root
+static bool is_read_only_root(const char *path) {
+    path = resolved_guest_path(path);
+    return has_read_only_root(device::get_device(path)) && path_depth(path) == 0;
+}
+
+// The st_mode permissions of an entry
+static SceMode entry_permissions(const char *path, const bool host_read_only) {
+    if (is_read_only_mount(device::get_device(resolved_guest_path(path))))
+        return IO_MODE_MOUNT_READ_ONLY;
+    if (is_read_only_root(path) || host_read_only)
+        return IO_MODE_READ_ONLY;
+    return IO_MODE_WRITABLE;
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const SceMode mode, const fs::path &vita_fs_path, const char *export_name) {
     path = skip_spaces(path);
     auto device = device::get_device(path);
@@ -978,6 +993,9 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     memset(statp, '\0', sizeof(SceIoStat));
 
     fs::path file_path = "";
+    const char *guest_path = nullptr;
+    // Keeps the entry of a descriptor, and so its guest path, alive until the stat is done
+    std::shared_ptr<VitaStats> fd_entry;
     if (fd == invalid_fd) {
         file = skip_spaces(file);
         auto device = device::get_device(file);
@@ -1014,10 +1032,12 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             }
         }
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
+        guest_path = file;
     } else if (const auto fd_dir = find_dir(io, fd)) {
         file_path = fd_dir->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting dir fd: {}", export_name, log_hex(fd));
-        statp->st_attr = fd_dir->get_file_mode();
+        fd_entry = fd_dir;
+        guest_path = fd_dir->get_vita_loc();
     } else { // We have previously opened and defined the location
         const auto fd_file = find_file(io, fd);
         if (!fd_file)
@@ -1028,8 +1048,8 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
         file_path = fd_file->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting fd: {}", export_name, log_hex(fd));
-
-        statp->st_attr = fd_file->get_file_mode();
+        fd_entry = fd_file;
+        guest_path = fd_file->get_vita_loc();
     }
 
     std::uint64_t last_access_time_ticks;
@@ -1040,10 +1060,12 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     struct _stati64 sb;
     if (_wstati64(file_path.generic_wstring().c_str(), &sb) < 0)
         return IO_ERROR_UNK();
+    const bool host_read_only = !(sb.st_mode & _S_IWRITE);
 #else
     struct stat64 sb;
     if (stat64(file_path.generic_string().c_str(), &sb) < 0)
         return IO_ERROR_UNK();
+    const bool host_read_only = !(sb.st_mode & S_IWUSR);
 #endif
 
     last_access_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_atime) * VITA_CLOCKS_PER_SEC;
@@ -1056,17 +1078,15 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
 #undef st_ctime
 #endif
 
-    // report regular files as readable but not executable
-    statp->st_mode = SCE_S_IRUSR | SCE_S_IRSYS;
-
+    // The attributes are left 0
+    statp->st_mode = entry_permissions(guest_path, host_read_only);
     if (fs::is_regular_file(file_path)) {
         statp->st_size = fs::file_size(file_path);
-        statp->st_attr = SCE_SO_IFREG;
         statp->st_mode |= SCE_S_IFREG;
     }
     if (fs::is_directory(file_path)) {
-        statp->st_attr = SCE_SO_IFDIR;
-        statp->st_mode |= SCE_S_IFDIR | SCE_S_IXUSR | SCE_S_IXSYS;
+        statp->st_size = IO_DIRECTORY_SIZE;
+        statp->st_mode |= SCE_S_IFDIR;
     }
 
     __RtcTicksToPspTime(&statp->st_atime, last_access_time_ticks);

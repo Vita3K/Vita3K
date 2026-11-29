@@ -198,7 +198,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_modes                    fail     # stat gives one fixed mode for every file and directory, and sceIoChstat is a stub
+create_modes                    fail     # sceIoChstat is a stub, so no mode change and no mode error
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 delay                           pass
@@ -698,7 +698,7 @@ start_core_cursor               fail     # the current CPU of thread info is alw
 start_delay_cores               fail     # threads ignore their core
 start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
 start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
-stat_mode                       fail     # file and directory stat modes, attributes and directory sizes
+stat_mode                       pass
 strings                         pass
 suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
 suspend_for_vm_edges            pass
@@ -717,7 +717,7 @@ suspend_vm_syscall_boundary     pass
 suspend_wake_status_at_once     skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race, and so is its relock
 suspend_wake_status_kinds       skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race
 suspended_nonobject_waits       pass
-sync_chstat_pread_dread         fail     # sync and chstat don't check their arguments, stat gives other modes and attributes, and dread rewrites the caller's private fields
+sync_chstat_pread_dread         fail     # sync and chstat are stubs, and dread leaves the caller's private fields as they were
 sync_object_memory_cost         fail     # kernel objects take no main memory
 syscall_block_page_end          fail     # the page after a memory block reads as mapped, so a block in its last 8 bytes isn't refused
 syscall_callee_saved            pass
