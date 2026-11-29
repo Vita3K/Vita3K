@@ -111,6 +111,7 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
     const fs::path ux0{ vita_fs_path / "ux0" };
     const fs::path uma0{ vita_fs_path / "uma0" };
     const fs::path vd0{ vita_fs_path / "vd0" };
+    const fs::path ur0{ vita_fs_path / "ur0" };
 
     fs::create_directories(ux0 / "data");
     fs::create_directories(ux0 / "app");
@@ -119,6 +120,16 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
     fs::create_directories(ux0 / "theme");
     fs::create_directories(ux0 / "video");
     fs::create_directories(ux0 / "user");
+    // The directories the AppMgr mounts hand out
+    fs::create_directories(ux0 / "calendar");
+    fs::create_directories(ux0 / "mms" / "photo");
+    fs::create_directories(ux0 / "mms" / "music");
+    fs::create_directories(ux0 / "mms" / "video");
+    fs::create_directories(ux0 / "pspemu");
+    fs::create_directories(ur0 / "temp" / "sqlite");
+    fs::create_directories(ur0 / "temp" / "attach");
+    fs::create_directories(ur0 / "temp" / "checkout");
+    fs::create_directories(ur0 / "temp" / "webbrowser");
     fs::create_directories(uma0 / "data");
     fs::create_directories(vd0 / "registry");
     fs::create_directories(vd0 / "network");
@@ -176,6 +187,12 @@ bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path) {
     fs::create_directories(user_id_path);
     fs::create_directories(savedata_path);
     fs::create_directories(savedata_game_path);
+
+    // The user directories the AppMgr mounts hand out
+    const fs::path ur0_user_id_path{ vita_fs_path / "ur0" / "user" / io.user_id };
+    fs::create_directories(ur0_user_id_path / "psnfriend");
+    fs::create_directories(ur0_user_id_path / "psnmsg");
+    fs::create_directories(ur0_user_id_path / "near");
 
     return true;
 }
@@ -458,8 +475,6 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
         }
         if (open_access_refused(flags))
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-        if (!fs::exists(system_path.parent_path()))
-            fs::create_directories(system_path.parent_path());
         // The create never empties a file another open made meanwhile
         if (const int error = create_new_file(system_path); error != 0 && (error != EEXIST || exclusive))
             return IO_ERROR(host_open_error(error));
@@ -1142,8 +1157,13 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     }
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-    if (recursive)
-        return fs::create_directories(emulated_path);
+    if (recursive) {
+        std::error_code error;
+        fs::create_directories(emulated_path, error);
+        if (error)
+            return IO_ERROR(host_open_error(error.default_error_condition().value()));
+        return 0;
+    }
     if (fs::exists(emulated_path))
         return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
 

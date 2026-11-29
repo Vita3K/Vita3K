@@ -18,7 +18,10 @@
 #pragma once
 
 #include <mem/ptr.h>
+#include <util/fs.h>
 #include <util/types.h>
+
+struct IOState;
 
 typedef SceUInt32 SceAppUtilBootAttribute;
 typedef SceUInt32 SceAppUtilAppEventType;
@@ -175,6 +178,7 @@ enum SceAppUtilErrorCode : uint32_t {
 
 std::string construct_savedata0_path(const std::string &data, const char *ext = "");
 std::string construct_slotparam_path(const unsigned int data);
+SceUID create_savedata0_file(IOState &io, const std::string &path, const fs::path &vita_fs_path, const char *export_name);
 
 inline constexpr uint32_t SDSLOT_MAX_SLOTS = 256;
 inline constexpr uint32_t SDSLOT_FLAG_BASE = 0x200;

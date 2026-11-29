@@ -951,6 +951,6 @@ wake_target_core                fail     # threads ignore their core
 wake_waker_core                 fail     # threads ignore their core
 waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
 wrapper_out_zero                pass
-wrong_handles                   fail     # a create under a missing directory makes the directory
+wrong_handles                   pass
 yield_order                     fail     # threads ignore their core and priority
 zero_timeout_wait_no_yield      fail     # threads ignore their priority, so a ready thread runs while the caller spins
