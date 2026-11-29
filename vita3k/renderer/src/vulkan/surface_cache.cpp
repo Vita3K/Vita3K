@@ -622,31 +622,48 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     // Several cached surfaces can cover the address: a game can render a shadow map in a buffer and later, in the
     // same frame, an atlas of downscaled images over it (LittleBigPlanet PS Vita does this for its depth of field
     // and bloom inputs). The closest surface below the address is then the wrong one, so look at every surface
-    // that contains the address and prefer one with the same layout as the texture whose rows also hold the
-    // texture width at its offset, then the most recently rendered one. Without such a surface, keep the closest
-    // surface below the address as before.
-    const uint32_t texture_row_bytes = original_width * gxm::bits_per_pixel(base_format) / 8;
+    // that contains the address and prefer one that passes all the checks below and whose rows hold the texture
+    // width at its offset, then the most recently rendered one. Without such a surface, keep the closest surface
+    // below the address as before.
+    const bool requested_rgba4_expanded = base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && vk_format != vk::Format::eR4G4B4A4UnormPack16;
+    const uint32_t bytes_per_pixel_requested = gxm::bits_per_pixel(base_format) / 8;
+    const uint32_t texture_row_bytes = original_width * bytes_per_pixel_requested;
+    const auto is_usable = [&](Address surface_address, const ColorSurfaceCacheInfo &candidate) {
+        if (*candidate.dirty)
+            return false;
+        const bool expanded = surface_sync_needs_u4u4u4u4_repack(candidate) || requested_rgba4_expanded
+            || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || candidate.format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8;
+        if (expanded && base_format != candidate.format)
+            return false;
+        if (candidate.tiling != tiling || candidate.stride_bytes != stride_bytes)
+            return false;
+        if (surface_address != address && address + total_surface_size > surface_address + candidate.total_bytes + 4)
+            return false;
+        const uint32_t bytes_per_pixel_in_store = gxm::bits_per_pixel(candidate.format) / 8;
+        if (std::max(bytes_per_pixel_requested, bytes_per_pixel_in_store) % std::min(bytes_per_pixel_requested, bytes_per_pixel_in_store) != 0)
+            return false;
+        const uint32_t candidate_row_bytes = candidate.original_width * bytes_per_pixel_in_store;
+        return (address - surface_address) % stride_bytes + texture_row_bytes <= candidate_row_bytes;
+    };
+
     auto ite = color_address_lookup.end();
-    bool ite_layout_matches = false;
+    bool ite_usable = false;
     for (auto it = color_address_lookup.begin(); it != color_address_lookup.end() && it->first <= address; ++it) {
-        const ColorSurfaceCacheInfo &candidate = *it->second;
-        if (it->first + candidate.total_bytes <= address)
+        if (it->first + it->second->total_bytes <= address)
             continue;
 
-        const uint32_t candidate_row_bytes = candidate.original_width * gxm::bits_per_pixel(candidate.format) / 8;
-        const bool layout_matches = candidate.tiling == tiling && candidate.stride_bytes == stride_bytes
-            && (address - it->first) % stride_bytes + texture_row_bytes <= candidate_row_bytes;
+        const bool usable = is_usable(it->first, *it->second);
         bool better = true;
         if (ite != color_address_lookup.end()) {
-            if (layout_matches != ite_layout_matches)
-                better = layout_matches;
-            else if (layout_matches)
+            if (usable != ite_usable)
+                better = usable;
+            else if (usable)
                 better = it->second->written_scene >= ite->second->written_scene;
         }
 
         if (better) {
             ite = it;
-            ite_layout_matches = layout_matches;
+            ite_usable = usable;
         }
     }
 
@@ -680,7 +697,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         // the texture start at the same location should be enough
         return std::nullopt;
 
-    uint32_t bytes_per_pixel_requested = gxm::bits_per_pixel(base_format) / 8;
     uint32_t bytes_per_pixel_in_store = gxm::bits_per_pixel(info.format) / 8;
 
     if (std::max(bytes_per_pixel_requested, bytes_per_pixel_in_store) % std::min(bytes_per_pixel_requested, bytes_per_pixel_in_store) != 0)
