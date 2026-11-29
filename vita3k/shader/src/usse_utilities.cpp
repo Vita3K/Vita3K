@@ -1069,6 +1069,18 @@ spv::Id load(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunc
         return result;
     }
 
+    // global register 16 has its bit 0 set for back facing primitives (counter-clockwise in GXM)
+    if ((op.bank == RegisterBank::GLOBAL) && (op.num == 16) && (params.front_facing_id != spv::NoResult) && is_integer_data_type(op.type)) {
+        const bool is_signed = is_signed_integer_data_type(op.type);
+        const spv::Id type = is_signed ? b.makeIntType(32) : b.makeUintType(32);
+        const spv::Id front_facing = b.createLoad(params.front_facing_id, spv::NoPrecision);
+        const spv::Id back = b.createTriOp(spv::OpSelect, type, front_facing,
+            is_signed ? b.makeIntConstant(0) : b.makeUintConstant(0), is_signed ? b.makeIntConstant(1) : b.makeUintConstant(1));
+        if (dest_comp_count == 1)
+            return apply_modifiers(b, utils, op.flags, back);
+        return apply_modifiers(b, utils, op.flags, b.createCompositeConstruct(b.makeVectorType(type, static_cast<int>(dest_comp_count)), std::vector<spv::Id>(dest_comp_count, back)));
+    }
+
     if (op.bank == RegisterBank::IMMEDIATE || !get_reg_bank(params, op.bank)) {
         if (op.bank != RegisterBank::INDEXED1 && op.bank != RegisterBank::INDEXED2) {
             if (dest_comp_count == 1) {
