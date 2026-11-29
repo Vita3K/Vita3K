@@ -55,7 +55,7 @@ WelcomeDialog::WelcomeDialog(EmuEnvState &emuenv, bool is_manual_show, QWidget *
     m_ui->label_info->setText(tr(
         "<div align=\"center\">To get started, please install all PS Vita firmware files.<br><br>"
         "A comprehensive guide on how to set up Vita3K can be found on the "
-        "<a href=\"https://vita3k.org/quickstart.html\">Quickstart</a> page.<br>"
+        "<a href=\"https://vita3k.org/quickstart\">Quickstart</a> page.<br>"
         "Consult the Commercial game and Homebrew compatibility lists to see what currently runs.<br><br>"
         "Contributions are welcome! <a href=\"https://github.com/Vita3K/Vita3K\">GitHub</a><br>"
         "Additional support can be found in the #help channel on "
