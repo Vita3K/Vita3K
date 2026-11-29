@@ -57,6 +57,15 @@ jobs:
           cache: true
           install-deps: 'true'
 
+      # Only code compiled after the init step is extracted and analyzed,
+      # so the third-party libraries are built before it
+      - name: Build the libraries outside the analysis
+        run: |
+          cmake --preset ${{ matrix.cmake_preset }}
+          cd build/${{ matrix.cmake_preset }}
+          targets=$(ninja -f build-${{ matrix.config }}.ninja -t targets all | cut -d: -f1 | grep -E '^(external|_deps)/.*[.]a$' | tr '\n' ' ')
+          ninja -f build-${{ matrix.config }}.ninja $targets
+
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
