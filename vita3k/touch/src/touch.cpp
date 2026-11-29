@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <config/state.h>
 #include <ctrl/state.h>
 #include <dialog/state.h>
 #include <display/functions.h>
@@ -25,9 +26,13 @@
 #include <touch/state.h>
 #include <touch/touch.h>
 
+#include <renderer/state.h>
+
 #include <SDL3/SDL_events.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
@@ -130,8 +135,73 @@ static SceTouchData recover_touchpad_events(const EmuEnvState &emuenv) {
     return touch_data;
 }
 
+// With stick-touch-pointer enabled, the right stick moves a pointer; holding the right trigger (R2) touches the front touchscreen and the left trigger (L2)
+// the rear touchpad at that position (the Vita has no L2/R2), so games that need touch can be played with a gamepad
+// that has no touchpad.
+// Returns true while the front touch is pressed; x and y are normalized (0..1) on the touchscreen.
+static bool update_stick_cursor(EmuEnvState &emuenv, float &x, float &y, bool &rear) {
+    static float cursor_x = 0.5f;
+    static float cursor_y = 0.5f;
+    static auto last_update = std::chrono::steady_clock::now();
+    static auto last_activity = std::chrono::steady_clock::time_point{};
+
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(std::chrono::duration<float>(now - last_update).count(), 0.1f);
+    last_update = now;
+
+    // off in PlayStation TV mode, where L2 and R2 are buttons of the controller
+    const bool enabled = emuenv.cfg.stick_touch_pointer && !emuenv.cfg.current_config.pstv_mode;
+    SDL_Gamepad *gamepad = nullptr;
+    if (enabled) {
+        std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
+        if (!emuenv.ctrl.controllers.empty())
+            gamepad = emuenv.ctrl.controllers.begin()->second.controller.get();
+    }
+
+    bool pressed = false;
+    rear = false;
+    if (gamepad) {
+        constexpr float deadzone = 0.25f;
+        // pixels of the 960x544 screen per second at full deflection
+        constexpr float max_speed = 700.f;
+        float sx = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.f;
+        float sy = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.f;
+        const float magnitude = std::min(std::sqrt(sx * sx + sy * sy), 1.f);
+        if (magnitude > deadzone) {
+            // rescale past the deadzone and ease in, slow movements stay precise
+            const float scaled = (magnitude - deadzone) / (1.f - deadzone);
+            const float speed = scaled * scaled * max_speed * dt;
+            cursor_x = std::clamp(cursor_x + sx / magnitude * speed / 960.f, 0.f, 1.f);
+            cursor_y = std::clamp(cursor_y + sy / magnitude * speed / 544.f, 0.f, 1.f);
+            last_activity = now;
+        }
+
+        pressed = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384;
+        rear = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384;
+        if (pressed || rear)
+            last_activity = now;
+    }
+
+    if (emuenv.renderer) {
+        auto &r = *emuenv.renderer;
+        r.stick_cursor_x = cursor_x;
+        r.stick_cursor_y = cursor_y;
+        r.stick_cursor_pressed = pressed;
+        r.stick_cursor_rear = rear;
+        // hide the pointer when it has not been used for a while
+        r.stick_cursor_visible = gamepad && (now - last_activity) < std::chrono::seconds(4);
+    }
+
+    x = cursor_x;
+    y = cursor_y;
+    return pressed;
+}
+
 void touch_vsync_update(EmuEnvState &emuenv) {
     auto &touch = emuenv.touch;
+    float stick_x = 0.f, stick_y = 0.f;
+    bool stick_rear = false;
+    const bool stick_pressed = update_stick_cursor(emuenv, stick_x, stick_y, stick_rear);
     std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
     uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
 
@@ -170,7 +240,10 @@ void touch_vsync_update(EmuEnvState &emuenv) {
             data->timeStamp = timestamp;
 
             const bool pressed = (port == SCE_TOUCH_PORT_BACK) ? right : left;
-            if (pressed && allow_mouse_touch) {
+            const bool mouse_touch = pressed && allow_mouse_touch;
+            // the right stick pointer touches the front screen with R2 and the rear touchpad with L2, without needing the window focus
+            const bool stick_touch = !mouse_touch && ((port == SCE_TOUCH_PORT_FRONT) ? stick_pressed : stick_rear) && !is_common_dialog_running(emuenv);
+            if (mouse_touch || stick_touch) {
                 if (!touch.is_touched[port]) {
                     touch.curr_touch_id[port]++;
                     // the touch id must be between 0 and 127
@@ -185,8 +258,8 @@ void touch_vsync_update(EmuEnvState &emuenv) {
                 };
 
                 // a click anywhere in the displayed frame counts, even outside of the area the layout covers
-                if ((touch_pos_viewport.x >= 0) && (touch_pos_viewport.y >= 0) && (touch_pos_viewport.x < 1) && (touch_pos_viewport.y < 1)) {
-                    const SceFVector2 layout_pos = touch_to_layout(viewport, touch_pos_viewport.x, touch_pos_viewport.y);
+                if (stick_touch || ((touch_pos_viewport.x >= 0) && (touch_pos_viewport.y >= 0) && (touch_pos_viewport.x < 1) && (touch_pos_viewport.y < 1))) {
+                    const SceFVector2 layout_pos = stick_touch ? SceFVector2{ stick_x, stick_y } : touch_to_layout(viewport, touch_pos_viewport.x, touch_pos_viewport.y);
                     data->report[data->reportNum].x = to_panel_units(layout_pos.x, 1920);
                     if (port == SCE_TOUCH_PORT_FRONT) {
                         data->report[data->reportNum].y = to_panel_units(layout_pos.y, 1088);
