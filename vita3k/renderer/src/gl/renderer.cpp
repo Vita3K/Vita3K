@@ -51,8 +51,6 @@
 
 namespace renderer::gl {
 
-static bool is_amd_driver();
-
 GLContext::GLContext()
     : vertex_stream_ring_buffer(GL_ARRAY_BUFFER, MiB(128))
     , index_stream_ring_buffer(GL_ELEMENT_ARRAY_BUFFER, MiB(64))
@@ -63,6 +61,17 @@ GLContext::GLContext()
     std::memset(&previous_vert_info, 0, sizeof(shader::RenderVertUniformBlock));
     std::memset(&previous_frag_info, 0, sizeof(shader::RenderFragUniformBlock));
     bound_samplers.fill(0xFFFFFFFFu);
+}
+
+GLContext::~GLContext() {
+    for (const auto &query : visibility_queries) {
+        if (query.query)
+            glDeleteQueries(1, &query.query);
+    }
+    if (!free_visibility_queries.empty())
+        glDeleteQueries(static_cast<GLsizei>(free_visibility_queries.size()), free_visibility_queries.data());
+    for (const auto &[mode, sampler] : point_surface_samplers)
+        glDeleteSamplers(1, &sampler);
 }
 
 static GLenum translate_blend_func(SceGxmBlendFunc src) {
@@ -1167,7 +1176,7 @@ void GLState::apply_async_compilation() {
     LOG_INFO("Asynchronous shader compilation is now {}", enable ? "enabled" : "disabled");
 }
 
-static bool is_amd_driver() {
+bool is_amd_driver() {
     const auto contains = [](const GLubyte *text, std::string_view part) {
         return text && std::string_view(reinterpret_cast<const char *>(text)).find(part) != std::string_view::npos;
     };
