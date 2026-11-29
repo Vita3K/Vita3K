@@ -106,6 +106,7 @@ struct SpirvShaderParameters {
     spv::Id render_info_id;
     spv::Id frag_coord_id;
     spv::Id default_frag_depth_id = 0;
+    spv::Id front_facing_id = 0;
 
     // GLSL ES lacks textureQueryLod
     bool use_surface_lod = false;
