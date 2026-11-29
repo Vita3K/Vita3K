@@ -156,10 +156,10 @@ WelcomeDialog::WelcomeDialog(EmuEnvState &emuenv, bool is_manual_show, QWidget *
     }
 
     connect(m_ui->commercial_compatibility_list, &QPushButton::clicked, this, [] {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://vita3k.org/compatibility.html")));
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://vita3k.org/compatibility")));
     });
     connect(m_ui->homebrew_compatibility_list, &QPushButton::clicked, this, [] {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://vita3k.org/compatibility-homebrew.html")));
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/Vita3K/homebrew-compatibility")));
     });
 
     m_ui->show_at_startup->setChecked(emuenv.cfg.show_welcome);
