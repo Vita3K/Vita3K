@@ -635,18 +635,20 @@ void sync_vertex_streams_and_attributes(GLContext &context, GxmRecordState &stat
 
     // Each draw will upload the stream data. Assuming that, we can just bind buffer, upload data
     // The GXM submit side should already submit used buffer, but we just delete all just in case
-    std::array<std::uint8_t *, SCE_GXM_MAX_VERTEX_STREAMS> data_in_buffer;
+    // the ring buffer is mapped write-only, so the constant attributes are read from guest memory
+    std::array<const std::uint8_t *, SCE_GXM_MAX_VERTEX_STREAMS> guest_data;
     std::array<std::size_t, SCE_GXM_MAX_VERTEX_STREAMS> offset_in_buffer;
     for (std::size_t i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++) {
-        data_in_buffer[i] = nullptr;
+        guest_data[i] = nullptr;
         offset_in_buffer[i] = 0;
         if (state.vertex_streams[i].data) {
+            const std::uint8_t *data = state.vertex_streams[i].data.get(mem);
             std::pair<std::uint8_t *, std::size_t> result = context.vertex_stream_ring_buffer.allocate(state.vertex_streams[i].size);
             if (!result.first) {
                 LOG_ERROR("Failed to allocate vertex stream data from GPU!");
             } else {
-                std::memcpy(result.first, state.vertex_streams[i].data.get(mem), state.vertex_streams[i].size);
-                data_in_buffer[i] = result.first;
+                std::memcpy(result.first, data, state.vertex_streams[i].size);
+                guest_data[i] = data;
                 offset_in_buffer[i] = result.second;
             }
 
@@ -735,8 +737,8 @@ void sync_vertex_streams_and_attributes(GLContext &context, GxmRecordState &stat
                 glEnableVertexAttribArray(attrib_location + i);
             } else {
                 glDisableVertexAttribArray(attrib_location + i);
-                if (data_in_buffer[stream_index])
-                    set_constant_vertex_attribute(attrib_location + i, type, component_count, integral, normalized, data_in_buffer[stream_index] + i * array_element_size + attribute.offset);
+                if (guest_data[stream_index])
+                    set_constant_vertex_attribute(attrib_location + i, type, component_count, integral, normalized, guest_data[stream_index] + i * array_element_size + attribute.offset);
             }
 
             if (gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(stream.indexSource))) {
