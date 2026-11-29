@@ -97,6 +97,7 @@ callback_wait_requeue           pass
 cancel_calls                    pass
 cancel_calls_more               fail     # sceKernelWaitMultipleEvents
 cancel_unknown_counts           pass
+case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host, and the path calls don't skip the spaces in front of a path
 cb_wait_callback_writes_timeout pass
 cb_wait_callback_writes_timeout_more pass
 cb_wait_check_order             pass
@@ -720,6 +721,7 @@ syscall_io_blocks               pass
 syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
 syscall_lw_mutex_lock           pass
 syscall_module_bad_blocks       pass
+syscall_module_block_page_end   fail     # the page after a memory block reads as mapped, so a block in its last 12 bytes isn't refused
 syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
