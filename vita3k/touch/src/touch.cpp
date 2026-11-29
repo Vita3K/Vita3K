@@ -75,6 +75,14 @@ static TouchViewport get_touch_viewport(EmuEnvState &emuenv) {
         display.viewport_x, display.viewport_y, display.viewport_w, display.viewport_h, display.viewport_frame_size };
 }
 
+// The reverse of touch_axis_to_layout: takes a position over the layout area and returns it over the frame.
+static float layout_axis_to_frame(float pos, float frame_size, float layout_size) {
+    if (frame_size <= layout_size)
+        return pos;
+    const float margin = (frame_size - layout_size) / 2.0f;
+    return (pos * layout_size + margin) / frame_size;
+}
+
 // The same for a position over the frame, where x and y are measured against the same frame.
 static SceFVector2 touch_to_layout(const TouchViewport &viewport, float x, float y) {
     return { touch_axis_to_layout(x, static_cast<float>(viewport.frame_size.x), 960.0f), touch_axis_to_layout(y, static_cast<float>(viewport.frame_size.y), 544.0f) };
@@ -166,13 +174,15 @@ static bool update_stick_cursor(EmuEnvState &emuenv, float &x, float &y, bool &r
         constexpr float max_speed = 700.f;
         float sx = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.f;
         float sy = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.f;
-        const float magnitude = std::min(std::sqrt(sx * sx + sy * sy), 1.f);
+        // the direction uses the real length, only the speed is capped (both axes can be at full deflection)
+        const float length = std::sqrt(sx * sx + sy * sy);
+        const float magnitude = std::min(length, 1.f);
         if (magnitude > deadzone) {
             // rescale past the deadzone and ease in, slow movements stay precise
             const float scaled = (magnitude - deadzone) / (1.f - deadzone);
             const float speed = scaled * scaled * max_speed * dt;
-            cursor_x = std::clamp(cursor_x + sx / magnitude * speed / 960.f, 0.f, 1.f);
-            cursor_y = std::clamp(cursor_y + sy / magnitude * speed / 544.f, 0.f, 1.f);
+            cursor_x = std::clamp(cursor_x + sx / length * speed / 960.f, 0.f, 1.f);
+            cursor_y = std::clamp(cursor_y + sy / length * speed / 544.f, 0.f, 1.f);
             last_activity = now;
         }
 
@@ -184,8 +194,10 @@ static bool update_stick_cursor(EmuEnvState &emuenv, float &x, float &y, bool &r
 
     if (emuenv.renderer) {
         auto &r = *emuenv.renderer;
-        r.stick_cursor_x = cursor_x;
-        r.stick_cursor_y = cursor_y;
+        // the overlay covers the whole frame, the pointer is on the touch layout centered in it
+        const TouchViewport viewport = get_touch_viewport(emuenv);
+        r.stick_cursor_x = layout_axis_to_frame(cursor_x, static_cast<float>(viewport.frame_size.x), 960.0f);
+        r.stick_cursor_y = layout_axis_to_frame(cursor_y, static_cast<float>(viewport.frame_size.y), 544.0f);
         r.stick_cursor_pressed = pressed;
         r.stick_cursor_rear = rear;
         // hide the pointer when it has not been used for a while
@@ -211,7 +223,8 @@ void touch_vsync_update(EmuEnvState &emuenv) {
 #else
     constexpr bool on_android = false;
 #endif
-    if (touch.finger_count > 0 || touch.touchpad_finger_count > 0 || on_android) {
+    // on android the right stick pointer still has to reach the branch below, without mouse touch
+    if (touch.finger_count > 0 || touch.touchpad_finger_count > 0 || (on_android && !stick_pressed && !stick_rear)) {
         SceTouchData touch_data = touch.is_touchpad ? recover_touchpad_events(emuenv) : recover_touch_events(emuenv);
         touch_data.timeStamp = timestamp;
 
@@ -225,7 +238,7 @@ void touch_vsync_update(EmuEnvState &emuenv) {
 
     } else {
         const auto &ts = emuenv.touch;
-        const bool allow_mouse_touch = ts.renderer_focused && !is_common_dialog_running(emuenv);
+        const bool allow_mouse_touch = !on_android && ts.renderer_focused && !is_common_dialog_running(emuenv);
 
         float mouse_x = ts.mouse_x;
         float mouse_y = ts.mouse_y;
