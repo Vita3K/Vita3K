@@ -20,6 +20,10 @@ on:
   schedule:
     - cron: '0 1 * * 3'
 
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   BUILD_CONFIG: Release
   QT_VERSION: '6.11.0'
