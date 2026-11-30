@@ -368,6 +368,9 @@ struct GLVertexProgram : public renderer::VertexProgram {
 struct GLRenderTarget : public renderer::RenderTarget {
     uint16_t width;
     uint16_t height;
+    // a 4x MSAA target can be drawn without downscale to surfaces twice as big
+    uint16_t mask_width;
+    uint16_t mask_height;
     GLObjectArray<1> maskbuffer;
     GLObjectArray<1> masktexture;
     GLObjectArray<2> attachments;
