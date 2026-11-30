@@ -684,6 +684,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             if (delta % stride_bytes + row_bytes > surface_row_bytes || delta / stride_bytes + original_height > surface.original_height)
                 continue;
 
+            if (delta % stride_bytes % bytes_per_pixel_requested != 0)
+                // the texture must start on a whole pixel
+                continue;
+
             if (ite == color_address_lookup.end() || surface.written_scene >= ite->second->written_scene)
                 ite = it;
         }
