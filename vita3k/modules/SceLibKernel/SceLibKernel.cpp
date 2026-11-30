@@ -1158,7 +1158,7 @@ EXPORT(SceInt32, sceKernelCancelRWLock, SceUID rwLockId, SceUInt32 *pNumReadWait
     return CALL_EXPORT(_sceKernelCancelRWLock, rwLockId, pNumReadWaitThreads, pNumWriteWaitThreads, flag);
 }
 
-EXPORT(int, sceKernelCancelSema, SceUID semaId, SceInt32 setCount, SceUInt32 *pNumWaitThreads) {
+EXPORT(int, sceKernelCancelSema, SceUID semaId, SceInt32 setCount, Ptr<SceUInt32> pNumWaitThreads) {
     TRACY_FUNC(sceKernelCancelSema, semaId, setCount, pNumWaitThreads);
     return CALL_EXPORT(_sceKernelCancelSema, semaId, setCount, pNumWaitThreads);
 }
@@ -1309,7 +1309,7 @@ EXPORT(int, sceKernelExitProcess, int res) {
 
 EXPORT(SceInt32, sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCallbackInfo> pInfo) {
     TRACY_FUNC(sceKernelGetCallbackInfo, callbackId, pInfo);
-    return CALL_EXPORT(_sceKernelGetCallbackInfo, callbackId, pInfo.get(emuenv.mem));
+    return CALL_EXPORT(_sceKernelGetCallbackInfo, callbackId, pInfo);
 }
 
 EXPORT(SceInt32, sceKernelGetCondInfo, SceUID condId, Ptr<SceKernelCondInfo> pInfo) {
@@ -1344,9 +1344,8 @@ EXPORT(SceInt32, sceKernelGetLwCondInfo, Ptr<SceKernelLwCondWork> workarea, Ptr<
 
 EXPORT(SceInt32, sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCondInfo> pInfo) {
     TRACY_FUNC(sceKernelGetLwCondInfoById, lwCondId, pInfo);
-    // The kernel gets the size apart, 0 without a struct
-    const SceSize size = pInfo ? pInfo.get(emuenv.mem)->size : 0;
-    return CALL_EXPORT(_sceKernelGetLwCondInfoById, lwCondId, pInfo, &size);
+    // The kernel reads the size word of the info itself
+    return CALL_EXPORT(_sceKernelGetLwCondInfoById, lwCondId, pInfo, pInfo.cast<const SceSize>());
 }
 
 EXPORT(int, sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info) {
@@ -1374,12 +1373,12 @@ EXPORT(int, sceKernelGetModuleInfoByAddr, Ptr<void> addr, SceKernelModuleInfo *i
     return RET_ERROR(SCE_KERNEL_ERROR_MODULEMGR_NOENT);
 }
 
-EXPORT(SceInt32, sceKernelGetMsgPipeInfo, SceUID msgPipeId, SceKernelMppInfo *pInfo) {
+EXPORT(SceInt32, sceKernelGetMsgPipeInfo, SceUID msgPipeId, Ptr<SceKernelMppInfo> pInfo) {
     TRACY_FUNC(sceKernelGetMsgPipeInfo, msgPipeId, pInfo);
     return CALL_EXPORT(_sceKernelGetMsgPipeInfo, msgPipeId, pInfo);
 }
 
-EXPORT(int, sceKernelGetMutexInfo, SceUID mutexId, SceKernelMutexInfo *info) {
+EXPORT(int, sceKernelGetMutexInfo, SceUID mutexId, Ptr<SceKernelMutexInfo> info) {
     TRACY_FUNC(sceKernelGetMutexInfo, mutexId, info);
     return CALL_EXPORT(_sceKernelGetMutexInfo, mutexId, info);
 }
@@ -1412,7 +1411,7 @@ EXPORT(SceUInt64, sceKernelGetProcessTimeWide) {
     return rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
 }
 
-EXPORT(int, sceKernelGetRWLockInfo, SceUID rwlockId, SceKernelRWLockInfo *info) {
+EXPORT(int, sceKernelGetRWLockInfo, SceUID rwlockId, Ptr<SceKernelRWLockInfo> info) {
     TRACY_FUNC(sceKernelGetRWLockInfo, rwlockId, info);
     return CALL_EXPORT(_sceKernelGetRWLockInfo, rwlockId, info);
 }
@@ -1474,7 +1473,7 @@ EXPORT(int, sceKernelGetThreadEventInfo) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelGetThreadExitStatus, SceUID thid, SceInt32 *pExitStatus) {
+EXPORT(int, sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatus) {
     TRACY_FUNC(sceKernelGetThreadExitStatus, thid, pExitStatus);
     return CALL_EXPORT(_sceKernelGetThreadExitStatus, thid, pExitStatus);
 }
@@ -1520,7 +1519,7 @@ EXPORT(SceInt32, sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerI
     return CALL_EXPORT(_sceKernelGetTimerInfo, timer_handle, pInfo);
 }
 
-EXPORT(int, sceKernelGetTimerTime, SceUID timer_handle, SceKernelSysClock *time) {
+EXPORT(int, sceKernelGetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {
     TRACY_FUNC(sceKernelGetTimerTime, timer_handle, time);
     if (!time)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
@@ -1529,7 +1528,9 @@ EXPORT(int, sceKernelGetTimerTime, SceUID timer_handle, SceKernelSysClock *time)
     if (!timer || timer->get_time(count) != SCE_KERNEL_OK)
         return SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
 
-    *time = count;
+    if (!is_valid_addr_len(emuenv.mem, time.address(), sizeof(SceKernelSysClock)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    copy_to_guest(emuenv.mem, time.address(), &count, sizeof(count));
 
     return 0;
 }
@@ -1697,7 +1698,7 @@ EXPORT(SceInt32, sceKernelPollEvent, SceUID event_id, SceUInt32 bit_pattern, Sce
     return CALL_EXPORT(_sceKernelPollEvent, event_id, bit_pattern, result_pattern, user_data);
 }
 
-EXPORT(int, sceKernelPollEventFlag, SceUID event_id, unsigned int flags, unsigned int wait, unsigned int *outBits) {
+EXPORT(int, sceKernelPollEventFlag, SceUID event_id, unsigned int flags, unsigned int wait, Ptr<unsigned int> outBits) {
     TRACY_FUNC(sceKernelPollEventFlag, event_id, flags, wait, outBits);
     return CALL_EXPORT(_sceKernelPollEventFlag, event_id, flags, wait, outBits);
 }

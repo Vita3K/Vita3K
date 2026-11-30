@@ -412,7 +412,7 @@ lw_work_layout                  pass
 lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
-memblock                        crash    # memory block info, allocation sizes, a NULL pointer
+memblock                        fail     # a find by the last byte of a block, the lookups of a freed block, the stack and small addresses, and a few argument errors give other results
 memblock_access_by_type         fail     # writes to read only memory block types succeed where the Vita gives 0x80022005
 memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
@@ -448,7 +448,7 @@ memblock_free_sizes             pass
 memblock_free_steps             fail     # free sizes count each block's own size
 memblock_freed_range_access     fail     # finds in a freed block's range give 0x80024700, the Vita gives 0x80022007
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
-memblock_info_check_order       crash    # the info of a NULL or kernel address struct is written by the host and kills Vita3K
+memblock_info_check_order       fail     # the memory block info by address and range check the struct and address in a different order, 0x80024700 for an address in no block
 memblock_info_sizes             fail     # the info calls don't check their struct size
 memblock_kind_sizes             fail     # thread stacks don't count in the free sizes
 memblock_many                   fail     # blocks take only their own size and all of it comes back
@@ -652,7 +652,7 @@ queue_order_matrix              pass
 queue_order_matrix_more         skip     # threads ignore their core and priority, so readers and thread end waiters woken together run in host order
 queue_order_timer               pass
 queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
-random_number                   crash    # sceKernelGetRandomNumber with a NULL buffer is written by the host and kills Vita3K
+random_number                   pass
 read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
