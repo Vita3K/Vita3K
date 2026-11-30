@@ -292,34 +292,21 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
 Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr) {
     if (alignment == 0)
         return alloc(state, size, name, start_addr);
+    // A size and an alignment that together don't fit the address space can't be given
+    constexpr uint32_t MAX_SIZE = UINT32_MAX - STANDARD_PAGE_SIZE + 1;
+    if (size > MAX_SIZE || alignment > MAX_SIZE - size)
+        return 0;
     const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    size += alignment;
-    const uint32_t page_count = align(size, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
-    const Address addr = alloc_inner(state, start_addr / STANDARD_PAGE_SIZE, page_count, name, false);
-    const Address align_addr = align(addr, alignment);
-    const uint32_t page_num = addr / STANDARD_PAGE_SIZE;
-    const uint32_t align_page_num = align_addr / STANDARD_PAGE_SIZE;
-
-    if (page_num != align_page_num) {
-        AllocMemPage &page = state.alloc_table[page_num];
-        AllocMemPage &align_page = state.alloc_table[align_page_num];
-        const uint32_t remnant_front = align_page_num - page_num;
-        state.allocator.free(page_num, remnant_front);
-        page.allocated = 0;
-        align_page.allocated = 1;
-        align_page.size = page.size - remnant_front;
-
-#ifdef TRACY_ENABLE
-        if (TracyIsConnected) {
-            TracyFreeN(reinterpret_cast<void *>(static_cast<uintptr_t>(addr)), guest_memory_pool_name);
-            TracyAllocN(reinterpret_cast<void *>(static_cast<uintptr_t>(align_addr)), align_page.size * STANDARD_PAGE_SIZE, guest_memory_pool_name);
-            const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
-            TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
-        }
-#endif
-    }
-
-    return align_addr;
+    // The padded size only finds room for the aligned block, which is the only part that gets allocated
+    uint32_t padded_page_count = align(size + alignment, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
+    const int page_num = state.allocator.allocate_from(start_addr / STANDARD_PAGE_SIZE, padded_page_count, false);
+    if (page_num < 0)
+        return 0;
+    state.allocator.free(page_num, padded_page_count);
+    const Address align_addr = align(static_cast<Address>(page_num) * STANDARD_PAGE_SIZE, alignment);
+    // An empty block keeps one page
+    const uint32_t page_count = std::max(align(size, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE, 1U);
+    return alloc_inner(state, align_addr / STANDARD_PAGE_SIZE, page_count, name, true);
 }
 
 static void align_to_page(MemState &state, Address &addr, Address &size) {

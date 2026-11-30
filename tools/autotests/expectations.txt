@@ -620,7 +620,7 @@ opened_outlives_delete          fail     # a delete ends an object that is still
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
-out_past_block_end              fail     # no write check on output parameters, lookups of a freed block give 0x80024700
+out_past_block_end              fail     # a value that runs past the end of a block is refused before any byte is written, and the lookup of a freed block gives 0x80024700
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        fail     # a pipe receive that runs past the end of a block writes nothing and leaves all the data in the pipe, and a freed block lookup gives 0x80024700
 out_past_block_values           fail     # outputs written past the end of a block are not partly written, the changed byte counts are 0
@@ -777,14 +777,14 @@ suspend_wake_status_kinds       skip     # whether a woken waiter suspended for 
 suspended_nonobject_waits       pass
 sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # kernel objects take no main memory
-syscall_block_page_end          fail     # the page after a memory block reads as mapped, so a block in its last 8 bytes isn't refused
+syscall_block_page_end          pass
 syscall_callee_saved            pass
 syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
 syscall_io_blocks               pass
 syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
 syscall_lw_mutex_lock           pass
 syscall_module_bad_blocks       pass
-syscall_module_block_page_end   fail     # the page after a memory block reads as mapped, so a block in its last 12 bytes isn't refused
+syscall_module_block_page_end   pass
 syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_module_flags            fail     # module open and close ignore the flags and give 0 for unknown modules and missing paths
