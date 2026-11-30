@@ -349,10 +349,11 @@ EXPORT(int, sceClibStrcatChk) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(Ptr<char>, sceClibStrchr, const char *str, int c) {
-    TRACY_FUNC(sceClibStrchr, str, c);
-    char *res = const_cast<char *>(strchr(str, c));
-    return Ptr<char>(res, emuenv.mem);
+EXPORT(Ptr<char>, sceClibStrchr, Ptr<const char> str, int ch) {
+    TRACY_FUNC(sceClibStrchr, str, ch);
+    const char *s = str.get(emuenv.mem);
+    const char *res = strchr(s, ch);
+    return res ? Ptr<char>(str.address() + static_cast<Address>(res - s)) : Ptr<char>();
 }
 
 EXPORT(int, sceClibStrcmp, const char *s1, const char *s2) {
@@ -428,16 +429,18 @@ EXPORT(uint32_t, sceClibStrnlen, const char *s1, SceSize maxlen) {
     return static_cast<uint32_t>(strnlen(s1, maxlen));
 }
 
-EXPORT(Ptr<char>, sceClibStrrchr, const char *src, int ch) {
+EXPORT(Ptr<char>, sceClibStrrchr, Ptr<const char> src, int ch) {
     TRACY_FUNC(sceClibStrrchr, src, ch);
-    char *res = const_cast<char *>(strrchr(src, ch));
-    return Ptr<char>(res, emuenv.mem);
+    const char *s = src.get(emuenv.mem);
+    const char *res = strrchr(s, ch);
+    return res ? Ptr<char>(src.address() + static_cast<Address>(res - s)) : Ptr<char>();
 }
 
-EXPORT(Ptr<char>, sceClibStrstr, const char *s1, const char *s2) {
+EXPORT(Ptr<char>, sceClibStrstr, Ptr<const char> s1, const char *s2) {
     TRACY_FUNC(sceClibStrstr, s1, s2);
-    char *res = const_cast<char *>(strstr(s1, s2));
-    return Ptr<char>(res, emuenv.mem);
+    const char *src = s1.get(emuenv.mem);
+    const char *res = strstr(src, s2);
+    return res ? Ptr<char>(s1.address() + static_cast<Address>(res - src)) : Ptr<char>();
 }
 
 EXPORT(int64_t, sceClibStrtoll, const char *str, Ptr<Ptr<char>> endptr, int base) {
