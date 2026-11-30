@@ -275,6 +275,8 @@ struct KernelState {
     void invalidate_jit_cache(Address start, size_t length);
     // A copy of the info of the module that holds the address, made under the kernel lock
     std::optional<SceKernelModuleInfo> find_module_by_addr(Address address);
+    // Tells if the size bytes at address overlap a module segment the guest can't write
+    bool is_read_only_module_range(Address address, uint32_t size);
 
 private:
     // Deletes every thread, with mutex not held: a delete of a waiting thread may wait for the lock

@@ -225,11 +225,13 @@ bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &tra
     }
     }
 
-    if (!fs::exists(final_path))
+    // A name the host can't hold isn't found
+    std::error_code error;
+    if (!fs::exists(final_path, error))
         return false;
 
-    for (const auto &file : fs::recursive_directory_iterator(final_path)) {
-        io.cachemap.emplace(string_utils::tolower(file.path().string()), file.path().string());
+    for (fs::recursive_directory_iterator file(final_path, error), end; !error && file != end; file.increment(error)) {
+        io.cachemap.emplace(string_utils::tolower(file->path().string()), file->path().string());
     }
 
     return true;
@@ -1030,7 +1032,9 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
         const auto translated_path = translate_path(file, device, io.device_paths);
         file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
-        if (!fs::exists(file_path)) {
+        // A name the host can't hold isn't found
+        std::error_code exists_error;
+        if (!fs::exists(file_path, exists_error)) {
             if (io.case_isens_find_enabled) {
                 // Attempt a case-insensitive file search.
                 const auto original_file_path = file_path;
@@ -1173,7 +1177,7 @@ static int check_size_space(const fs::path &host_path, const SceOff size) {
     return !error && new_size - old_size > space.available ? SCE_ERROR_ERRNO_ENOSPC : 0;
 }
 
-int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int bits, const fs::path &vita_fs_path, const char *export_name) {
+int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int bits, const fs::path &vita_fs_path, const char *export_name) {
     path = skip_spaces(path);
     auto device = device::get_device(path);
     const auto device_for_icase = device;
@@ -1181,11 +1185,13 @@ int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int 
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
     auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-    if (!fs::exists(host_path) && io.case_isens_find_enabled) {
+    // A name the host can't hold isn't found
+    std::error_code exists_error;
+    if (!fs::exists(host_path, exists_error) && io.case_isens_find_enabled) {
         if (auto other_case = find_other_case(io, device_for_icase, translated_path, host_path); !other_case.empty())
             host_path = std::move(other_case);
     }
-    if (!fs::exists(host_path))
+    if (!fs::exists(host_path, exists_error))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
 
     if (is_read_only_mount(device::get_device(resolved_guest_path(path))) || (io.game_level && is_read_only_root(path)))
@@ -1196,7 +1202,9 @@ int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int 
         if (const int error = check_write_access(host_path); error != 0)
             return IO_ERROR(error);
     }
-    if (const int error = check_stat_change(io, stat, bits); error != 0)
+    if (!stat)
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (const int error = check_stat_change(io, *stat, bits); error != 0)
         return IO_ERROR(error);
 
     LOG_TRACE_IF(log_file_op, "{}: Changing the stat of {} ({}), bits: {}", export_name, path, host_path, log_hex(bits));
@@ -1205,19 +1213,19 @@ int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int 
         // Checked again under the lock, so a mode change can't land between the check and the resize
         if (const int error = check_write_access(host_path); error != 0)
             return IO_ERROR(error);
-        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+        if (const int error = check_size_space(host_path, stat->st_size); error != 0)
             return IO_ERROR(error);
         std::error_code error;
-        fs::resize_file(host_path, stat.st_size, error);
+        fs::resize_file(host_path, stat->st_size, error);
         if (error)
             return IO_ERROR(host_open_error(error.default_error_condition().value()));
     }
-    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+    if (const int error = apply_stat_change(io, host_path, *stat, bits); error != 0)
         return IO_ERROR(error);
     return 0;
 }
 
-int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const int bits, const char *export_name) {
+int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat *stat, const int bits, const char *export_name) {
     const auto file = find_file(io, fd);
     if (!file)
         return IO_ERROR(not_a_file(io, fd));
@@ -1234,7 +1242,9 @@ int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const
         if (const int error = check_write_access(host_path); error != 0)
             return IO_ERROR(error);
     }
-    if (const int error = check_stat_change(io, stat, bits); error != 0)
+    if (!stat)
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (const int error = check_stat_change(io, *stat, bits); error != 0)
         return IO_ERROR(error);
 
     LOG_TRACE_IF(log_file_op, "{}: Changing the stat of fd: {}, bits: {}", export_name, log_hex(fd), log_hex(bits));
@@ -1242,12 +1252,12 @@ int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const
         const std::lock_guard write_lock(io.write_mutex);
         if (file->read_only)
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
-        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+        if (const int error = check_size_space(host_path, stat->st_size); error != 0)
             return IO_ERROR(error);
-        if (file->truncate(stat.st_size) != 0)
+        if (file->truncate(stat->st_size) != 0)
             return IO_ERROR(host_open_error(errno));
     }
-    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+    if (const int error = apply_stat_change(io, host_path, *stat, bits); error != 0)
         return IO_ERROR(error);
     return 0;
 }
@@ -1463,11 +1473,6 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
 }
 
 SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path &vita_fs_path, const char *export_name) {
-    assert(dent != nullptr);
-
-    // The whole entry is cleared, also at the end of the listing
-    memset(dent, '\0', sizeof(*dent));
-
     std::shared_ptr<DirStats> dir;
     {
         std::lock_guard lock(io.fd_mutex);
@@ -1477,6 +1482,11 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
     }
     if (!dir || !dir->is_directory())
         return IO_ERROR(not_a_dir(io, fd));
+    if (!dent)
+        return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
+
+    // The whole entry is cleared, also at the end of the listing
+    memset(dent, '\0', sizeof(*dent));
 
     std::string d_name_utf8;
     {
