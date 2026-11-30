@@ -568,7 +568,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return { info_added.texture.view, &info_added.texture };
 }
 
-std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only, bool search_overlapping) {
     // Create the key to access the cache struct
     const uint32_t address = (texture.data_addr << 2);
 
@@ -659,7 +659,11 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
         return std::nullopt;
 
-    if (!closest_overlaps || !is_compatible(ite->first, *ite->second)) {
+    const bool closest_usable = closest_overlaps && is_compatible(ite->first, *ite->second);
+    if (!closest_usable && !search_overlapping)
+        return std::nullopt;
+
+    if (!closest_usable) {
         // Surfaces can overlap: LittleBigPlanet PS Vita renders an atlas of downscaled images over its shadow map and
         // then samples the atlas, while the shadow map is the closest surface. Look for the last rendered one among
         // the other surfaces, only where the texture is a rectangle lying entirely inside the surface.
