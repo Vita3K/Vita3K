@@ -39,12 +39,15 @@ struct _sceIoControlOpt {
     SceSize outlen;
 };
 
+// Copies a guest path to host, which stays empty for a null path
+int read_guest_path(const MemState &mem, Ptr<const char> path, std::string &host);
+
 // The devctl and dread behind both the user exports and their syscalls
-// The host pointer of a guest buffer of size bytes, or nullptr when it isn't all mapped
-template <typename T>
-T *mapped_buffer(const MemState &mem, Ptr<T> buf, SceSize size) {
-    return is_valid_addr_len(mem, buf.address(), size) ? buf.get(mem) : nullptr;
-}
+// Reads and writes of a guest buffer, one run of host memory at a time
+int read_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<void> buf, SceSize size);
+int write_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const void> buf, SceSize size);
+SceSSize pread_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<void> buf, SceSize size, SceOff offset);
+SceSSize pwrite_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const void> buf, SceSize size, SceOff offset);
 
 // The chstat calls behind both the user exports and their syscalls, which read the stat first
 int chstat(EmuEnvState &emuenv, const char *export_name, Ptr<const char> path, Ptr<const SceIoStat> stat, int bits);

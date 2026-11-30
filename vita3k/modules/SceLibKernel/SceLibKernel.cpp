@@ -552,9 +552,12 @@ EXPORT(int, sceIoDevctlAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoDopen, const char *dir) {
+EXPORT(int, sceIoDopen, Ptr<const char> dir) {
     TRACY_FUNC(sceIoDopen, dir);
-    return open_dir(emuenv.io, dir, emuenv.vita_fs_path, export_name);
+    std::string host_dir;
+    if (const int error = read_guest_path(emuenv.mem, dir, host_dir); error < 0)
+        return RET_ERROR(error);
+    return open_dir(emuenv.io, dir ? host_dir.c_str() : nullptr, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
@@ -597,9 +600,12 @@ EXPORT(int, sceIoLseekAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoMkdir, const char *dir, const SceMode mode) {
+EXPORT(int, sceIoMkdir, Ptr<const char> dir, const SceMode mode) {
     TRACY_FUNC(sceIoMkdir, dir, mode);
-    return create_dir(emuenv.io, dir, mode, emuenv.vita_fs_path, export_name);
+    std::string host_dir;
+    if (const int error = read_guest_path(emuenv.mem, dir, host_dir); error < 0)
+        return RET_ERROR(error);
+    return create_dir(emuenv.io, dir ? host_dir.c_str() : nullptr, mode, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoMkdirAsync) {
@@ -607,17 +613,17 @@ EXPORT(int, sceIoMkdirAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceUID, sceIoOpen, const char *file, const int flags, const SceMode mode) {
+EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode) {
     TRACY_FUNC(sceIoOpen, file, flags, mode);
-    if (file == nullptr) {
-        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
-    }
-
+    std::string host_file;
+    if (const int error = read_guest_path(emuenv.mem, file, host_file); error < 0)
+        return RET_ERROR(error);
     if (emuenv.cfg.current_config.file_loading_delay > 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.current_config.file_loading_delay));
 
-    LOG_INFO("Opening file: {}", file);
-    return open_file(emuenv.io, file, flags, mode, emuenv.vita_fs_path, export_name);
+    if (file)
+        LOG_INFO("Opening file: {}", host_file);
+    return open_file(emuenv.io, file ? host_file.c_str() : nullptr, flags, mode, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoOpenAsync) {
@@ -627,7 +633,7 @@ EXPORT(int, sceIoOpenAsync) {
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPread, fd, buf, nbyte, offset);
-    return pread_file(emuenv.io, fd, mapped_buffer(emuenv.mem, buf, nbyte), nbyte, offset, export_name);
+    return pread_guest_buffer(emuenv, export_name, fd, buf, nbyte, offset);
 }
 
 EXPORT(int, sceIoPreadAsync) {
@@ -637,7 +643,7 @@ EXPORT(int, sceIoPreadAsync) {
 
 EXPORT(SceSSize, sceIoPwrite, SceUID fd, Ptr<const void> buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPwrite, fd, buf, nbyte, offset);
-    return pwrite_file(emuenv.io, fd, mapped_buffer(emuenv.mem, buf, nbyte), nbyte, offset, export_name);
+    return pwrite_guest_buffer(emuenv, export_name, fd, buf, nbyte, offset);
 }
 
 EXPORT(int, sceIoPwriteAsync) {
@@ -650,9 +656,12 @@ EXPORT(int, sceIoRead2) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoRemove, const char *path) {
+EXPORT(int, sceIoRemove, Ptr<const char> path) {
     TRACY_FUNC(sceIoRemove, path);
-    return remove_file(emuenv.io, path, emuenv.vita_fs_path, export_name);
+    std::string host_path;
+    if (const int error = read_guest_path(emuenv.mem, path, host_path); error < 0)
+        return RET_ERROR(error);
+    return remove_file(emuenv.io, path ? host_path.c_str() : nullptr, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoRemoveAsync) {
@@ -660,9 +669,15 @@ EXPORT(int, sceIoRemoveAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoRename, const char *oldname, const char *newname) {
+EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname) {
     TRACY_FUNC(sceIoRename, oldname, newname);
-    return rename(emuenv.io, oldname, newname, emuenv.vita_fs_path, export_name);
+    std::string host_oldname;
+    if (const int error = read_guest_path(emuenv.mem, oldname, host_oldname); error < 0)
+        return RET_ERROR(error);
+    std::string host_newname;
+    if (const int error = read_guest_path(emuenv.mem, newname, host_newname); error < 0)
+        return RET_ERROR(error);
+    return rename(emuenv.io, oldname ? host_oldname.c_str() : nullptr, newname ? host_newname.c_str() : nullptr, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoRenameAsync) {
@@ -670,9 +685,12 @@ EXPORT(int, sceIoRenameAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoRmdir, const char *path) {
+EXPORT(int, sceIoRmdir, Ptr<const char> path) {
     TRACY_FUNC(sceIoRmdir, path);
-    return remove_dir(emuenv.io, path, emuenv.vita_fs_path, export_name);
+    std::string host_path;
+    if (const int error = read_guest_path(emuenv.mem, path, host_path); error < 0)
+        return RET_ERROR(error);
+    return remove_dir(emuenv.io, path ? host_path.c_str() : nullptr, emuenv.vita_fs_path, export_name);
 }
 
 EXPORT(int, sceIoRmdirAsync) {
