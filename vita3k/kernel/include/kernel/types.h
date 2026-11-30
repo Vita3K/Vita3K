@@ -755,6 +755,9 @@ struct SceKernelSegmentInfo {
 
 static_assert(sizeof(SceKernelSegmentInfo) == 0x18);
 
+// The perms bit of a segment the guest can write
+#define MODULE_SEGMENT_PERM_W 0x2
+
 struct SceKernelModuleInfo {
     SceSize size; //!< 0x1B8 for Vita 1.x
     SceUID modid;

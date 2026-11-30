@@ -91,6 +91,9 @@ typedef enum SceIoAccessMode {
 // The permissions of an entry on a read only mount, which the system can't write either
 #define IO_MODE_MOUNT_READ_ONLY (SCE_S_IRUSR | SCE_S_IRSYS)
 
+// The longest path a call copies from the guest
+#define IO_PATH_COPY_MAX 0x400
+
 // The size of a directory, one cluster
 #define IO_DIRECTORY_SIZE 0x8000
 

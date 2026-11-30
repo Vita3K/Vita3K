@@ -27,6 +27,8 @@ struct MemState;
 using AccessViolationHandler = std::function<bool(uint8_t *addr, bool write)>;
 
 constexpr Address user_main_memory_start = 0x80000000U;
+// The size of a guest page
+constexpr uint32_t STANDARD_PAGE_SIZE = KiB(4);
 
 // Permission when protecting a memory range
 // Note: WriteOnly is actually not supported (ReadWrite used instead)

@@ -368,3 +368,16 @@ std::optional<SceKernelModuleInfo> KernelState::find_module_by_addr(Address addr
     }
     return std::nullopt;
 }
+
+bool KernelState::is_read_only_module_range(Address address, uint32_t size) {
+    const auto lock = std::lock_guard(mutex);
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    for (const auto &[_, mod] : loaded_modules) {
+        for (const auto &seg : mod->info.segments) {
+            const uint64_t seg_start = seg.vaddr.address();
+            if (address < seg_start + seg.memsz && seg_start < end && !(seg.perms & MODULE_SEGMENT_PERM_W))
+                return true;
+        }
+    }
+    return false;
+}

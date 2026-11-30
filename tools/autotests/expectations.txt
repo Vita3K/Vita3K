@@ -631,7 +631,7 @@ path_call_orders                crash    # a path too long for the host makes a 
 path_copy_in                    crash    # a NULL path is read by the host and kills Vita3K
 path_limits                     crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
 path_normalize                  fail     # a ".." past the root of ux0: is not dropped, and a "/", "/." or "/.." after a file name gives 0x80010014
-path_spelling_limits            crash    # a name of more than 255 bytes makes a filesystem call throw and kills Vita3K
+path_spelling_limits            fail     # paths of 260 characters and app0: paths of 200 characters are taken, and so are names that aren't valid UTF-8
 poll_calls                      pass
 positioned_bad_buffers          pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
@@ -756,7 +756,7 @@ start_delay_cores               fail     # threads ignore their core
 start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
 start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
 stat_mode                       pass
-stat_path_checks                crash    # getstat and chstat read a null path
+stat_path_checks                pass
 strings                         pass
 suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
 suspend_for_vm_edges            pass
@@ -996,7 +996,7 @@ uid_raw_bits                    pass
 uid_semantics                   fail     # opening gives a new UID
 unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
-user_buffer_faults              crash    # getstat writes its whole stat into a buffer that runs past the end of a memory block
+user_buffer_faults              pass
 user_size_zero                  crash    # a read of 1 byte into a NULL buffer is written by the host and kills Vita3K
 vblank_wake_core                fail     # threads ignore their core and priority
 wait_delete_timeout             pass
