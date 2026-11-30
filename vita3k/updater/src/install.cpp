@@ -17,6 +17,7 @@
 
 #include <updater/functions.h>
 
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <fmt/format.h>
@@ -109,15 +110,6 @@ struct AppliedFile {
     // The backup relative to the install directory, as written to the pending marker.
     std::string record;
 };
-
-std::string to_utf8(const std::u8string &text) {
-    return std::string(text.begin(), text.end());
-}
-
-// path::string() converts through the ANSI code page on Windows and throws for names it cannot represent
-std::string to_utf8(const stdfs::path &path) {
-    return to_utf8(path.u8string());
-}
 
 stdfs::path backup_path_for(const stdfs::path &destination) {
     stdfs::path backup = destination;
@@ -221,8 +213,8 @@ bool extract_zip(std::span<const uint8_t> data, const stdfs::path &out_dir) {
         if (stat.m_is_directory)
             continue;
 
-        const std::string_view name(stat.m_filename);
-        const stdfs::path relative(std::u8string(name.begin(), name.end()));
+        const std::string name(stat.m_filename);
+        const stdfs::path relative = fs_utils::utf8_to_path(name);
         if (relative.empty() || relative.has_root_path()
             || std::any_of(relative.begin(), relative.end(), [](const stdfs::path &part) { return part == ".."; })) {
             LOG_ERROR("Refusing to extract {} outside of the staging directory", name);
@@ -270,14 +262,14 @@ bool install_appimage(std::span<const uint8_t> payload, const stdfs::path &appim
     {
         UniqueFile out = create_unique_file(base, staged);
         if (!out) {
-            error_message = fmt::format("Could not create the new AppImage next to {}", to_utf8(appimage));
+            error_message = fmt::format("Could not create the new AppImage next to {}", fs_utils::path_to_utf8(appimage));
             return false;
         }
 
         const bool written = write_to_file(out.get(), payload);
         if (!close_file(out) || !written) {
             stdfs::remove(staged, ec);
-            error_message = fmt::format("Could not write the new AppImage to {}", to_utf8(staged));
+            error_message = fmt::format("Could not write the new AppImage to {}", fs_utils::path_to_utf8(staged));
             return false;
         }
     }
@@ -286,7 +278,7 @@ bool install_appimage(std::span<const uint8_t> payload, const stdfs::path &appim
     constexpr stdfs::perms appimage_perms = stdfs::perms::owner_all | stdfs::perms::group_read | stdfs::perms::group_exec | stdfs::perms::others_read | stdfs::perms::others_exec;
     stdfs::permissions(staged, appimage_perms, ec);
     if (ec) {
-        error_message = fmt::format("Could not make {} executable: {}", to_utf8(staged), ec.message());
+        error_message = fmt::format("Could not make {} executable: {}", fs_utils::path_to_utf8(staged), ec.message());
         stdfs::remove(staged, ec);
         return false;
     }
@@ -294,12 +286,12 @@ bool install_appimage(std::span<const uint8_t> payload, const stdfs::path &appim
     // Renaming over the old AppImage is atomic, and the running one keeps the inode it was mounted from
     stdfs::rename(staged, appimage, ec);
     if (ec) {
-        error_message = fmt::format("Could not replace {}: {}", to_utf8(appimage), ec.message());
+        error_message = fmt::format("Could not replace {}: {}", fs_utils::path_to_utf8(appimage), ec.message());
         stdfs::remove(staged, ec);
         return false;
     }
 
-    LOG_INFO("Replaced the AppImage at {}", to_utf8(appimage));
+    LOG_INFO("Replaced the AppImage at {}", fs_utils::path_to_utf8(appimage));
     return true;
 }
 
@@ -373,7 +365,7 @@ void undo_applied_files(const std::vector<AppliedFile> &applied, std::vector<std
         if (!ec)
             continue;
 
-        LOG_ERROR("Could not roll back {}: {}", to_utf8(it->destination), ec.message());
+        LOG_ERROR("Could not roll back {}: {}", fs_utils::path_to_utf8(it->destination), ec.message());
         if (!it->backup.empty())
             unrestored.push_back(it->record);
     }
@@ -476,7 +468,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
 
     const InstallDirectoryLock lock(install_dir);
     if (!lock.locked()) {
-        error_message = fmt::format("Another Vita3K process is updating {}, or the folder cannot be written.", to_utf8(install_dir));
+        error_message = fmt::format("Another Vita3K process is updating {}, or the folder cannot be written.", fs_utils::path_to_utf8(install_dir));
         return false;
     }
 
@@ -488,7 +480,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
     if (!ec)
         stdfs::create_directories(staging, ec);
     if (ec) {
-        error_message = fmt::format("Could not prepare the update staging directory {}: {}", to_utf8(staging), ec.message());
+        error_message = fmt::format("Could not prepare the update staging directory {}: {}", fs_utils::path_to_utf8(staging), ec.message());
         return false;
     }
 
@@ -516,7 +508,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
                 updated = write_backup_records(marker, records);
             }
             if (!updated)
-                LOG_ERROR("Could not update {}, move the *{} files away before starting Vita3K again", to_utf8(marker), k_backup_suffix);
+                LOG_ERROR("Could not update {}, move the *{} files away before starting Vita3K again", fs_utils::path_to_utf8(marker), k_backup_suffix);
         }
 
         std::error_code cleanup_error;
@@ -546,7 +538,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
         const stdfs::path destination = install_dir / relative;
 
         if (has_unsafe_parent(install_dir, relative))
-            return fail(fmt::format("{} is inside a symlinked or unexpected folder, the update only writes inside {}.", to_utf8(destination), to_utf8(install_dir)));
+            return fail(fmt::format("{} is inside a symlinked or unexpected folder, the update only writes inside {}.", fs_utils::path_to_utf8(destination), fs_utils::path_to_utf8(install_dir)));
 
         for (stdfs::path dir = destination.parent_path(); dir != install_dir && dir != dir.parent_path(); dir = dir.parent_path()) {
             if (stdfs::exists(dir, ec))
@@ -561,35 +553,35 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
         const stdfs::file_status entry_status = stdfs::symlink_status(destination, ec);
         const bool destination_exists = entry_status.type() != stdfs::file_type::not_found;
         if (ec && destination_exists)
-            return fail(fmt::format("Could not check {}: {}", to_utf8(destination), ec.message()));
+            return fail(fmt::format("Could not check {}: {}", fs_utils::path_to_utf8(destination), ec.message()));
         // A folder cannot be swapped for a file and back reliably, and the next launch could not delete its backup
         if (entry_status.type() == stdfs::file_type::directory)
-            return fail(fmt::format("{} is a folder, but the update has a file with that name.", to_utf8(destination)));
+            return fail(fmt::format("{} is a folder, but the update has a file with that name.", fs_utils::path_to_utf8(destination)));
         if (destination_exists) {
             const stdfs::file_status target_status = stdfs::status(destination, ec);
             if (!ec)
                 previous_perms = target_status.permissions();
 
             const stdfs::path backup = backup_path_for(destination);
-            const std::string record = to_utf8(backup_path_for(relative).generic_u8string());
+            const std::string record = fs_utils::path_to_utf8(backup_path_for(relative));
             const stdfs::file_status backup_status = stdfs::symlink_status(backup, ec);
             if (backup_status.type() != stdfs::file_type::not_found) {
                 if (ec)
-                    return fail(fmt::format("Could not check {}: {}", to_utf8(backup), ec.message()));
+                    return fail(fmt::format("Could not check {}: {}", fs_utils::path_to_utf8(backup), ec.message()));
                 // Only a backup the marker lists is left from an update that went through. Any other one may be
                 // the only copy of a file that a failed rollback could not put back.
                 if (std::ranges::find(pending_records, record) == pending_records.end())
-                    return fail(fmt::format("{} already exists and may be the only copy of an older file, move it away and try again.", to_utf8(backup)));
+                    return fail(fmt::format("{} already exists and may be the only copy of an older file, move it away and try again.", fs_utils::path_to_utf8(backup)));
 
                 stdfs::remove(backup, ec);
                 if (ec)
-                    return fail(fmt::format("Could not remove the old backup {}: {}", to_utf8(backup), ec.message()));
+                    return fail(fmt::format("Could not remove the old backup {}: {}", fs_utils::path_to_utf8(backup), ec.message()));
             }
 
             // Windows locks the running executable and its DLLs against writes, but still allows renaming them
             stdfs::rename(destination, backup, ec);
             if (ec)
-                return fail(fmt::format("Could not move {} out of the way: {}", to_utf8(destination), ec.message()));
+                return fail(fmt::format("Could not move {} out of the way: {}", fs_utils::path_to_utf8(destination), ec.message()));
 
             entry.backup = backup;
             entry.record = record;
@@ -597,12 +589,12 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
 
         stdfs::rename(source, destination, ec);
         if (ec) {
-            const std::string message = fmt::format("Could not install {}: {}", to_utf8(destination), ec.message());
+            const std::string message = fmt::format("Could not install {}: {}", fs_utils::path_to_utf8(destination), ec.message());
             if (!entry.backup.empty()) {
                 std::error_code restore_error;
                 stdfs::rename(entry.backup, destination, restore_error);
                 if (restore_error) {
-                    LOG_ERROR("Could not roll back {}: {}", to_utf8(destination), restore_error.message());
+                    LOG_ERROR("Could not roll back {}: {}", fs_utils::path_to_utf8(destination), restore_error.message());
                     unrestored.push_back(entry.record);
                 }
             }
@@ -612,7 +604,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
         // Registered first, so the rollback also puts back the file that was just replaced
         applied.push_back(std::move(entry));
         if (!carry_over_exec_bits(previous_perms, destination, ec))
-            return fail(fmt::format("Could not make {} executable: {}", to_utf8(destination), ec.message()));
+            return fail(fmt::format("Could not make {} executable: {}", fs_utils::path_to_utf8(destination), ec.message()));
     }
 
     stdfs::remove_all(staging, ec);
@@ -631,9 +623,9 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
 
     // The update is already in place, so a failure here only leaves the old files behind
     if (!recorded)
-        LOG_WARN("Could not record the update backups in {}, the *{} files can be deleted by hand", to_utf8(marker), k_backup_suffix);
+        LOG_WARN("Could not record the update backups in {}, the *{} files can be deleted by hand", fs_utils::path_to_utf8(marker), k_backup_suffix);
 
-    LOG_INFO("Installed {} updated file(s) in {}", applied.size(), to_utf8(install_dir));
+    LOG_INFO("Installed {} updated file(s) in {}", applied.size(), fs_utils::path_to_utf8(install_dir));
     return true;
 }
 
@@ -651,7 +643,7 @@ void remove_update_backups(const stdfs::path &install_dir) {
 
     std::vector<std::string> records;
     if (!read_backup_records(marker, records)) {
-        LOG_WARN("Could not read {}, the update backups are kept", to_utf8(marker));
+        LOG_WARN("Could not read {}, the update backups are kept", fs_utils::path_to_utf8(marker));
         return;
     }
 
@@ -659,7 +651,7 @@ void remove_update_backups(const stdfs::path &install_dir) {
 
     std::vector<std::string> remaining;
     for (std::string &record : records) {
-        const stdfs::path relative(std::u8string(record.begin(), record.end()));
+        const stdfs::path relative = fs_utils::utf8_to_path(record);
         if (relative.empty() || relative.has_root_path() || relative.extension() != stdfs::path(k_backup_suffix)
             || std::any_of(relative.begin(), relative.end(), [](const stdfs::path &part) { return part == ".."; }))
             continue;
@@ -679,7 +671,7 @@ void remove_update_backups(const stdfs::path &install_dir) {
     }
 
     if (!write_backup_records(marker, remaining))
-        LOG_WARN("Could not rewrite {}", to_utf8(marker));
+        LOG_WARN("Could not rewrite {}", fs_utils::path_to_utf8(marker));
 }
 
 } // namespace updater
