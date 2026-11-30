@@ -178,8 +178,8 @@ class VKSurfaceCache {
 private:
     VKState &state;
 
-    // only have 20 color surfaces and 20 depth surfaces allocated at most at a given time
-    static constexpr uint32_t max_surfaces_allowed = 20;
+    // only have 64 color surfaces and 64 depth surfaces allocated at most at a given time
+    static constexpr uint32_t max_surfaces_allowed = 64;
 
     std::map<Address, ColorSurfaceCacheInfo *> color_address_lookup;
 

@@ -108,7 +108,7 @@ void generate_surface_mipmaps(GLuint texture, float res_multiplier);
 
 class GLSurfaceCache {
 private:
-    static constexpr std::uint32_t MAX_CACHE_SIZE_PER_CONTAINER = 20;
+    static constexpr std::uint32_t MAX_CACHE_SIZE_PER_CONTAINER = 64;
 
     std::map<std::uint64_t, std::unique_ptr<GLColorSurfaceCacheInfo>, std::greater<std::uint64_t>> color_surface_textures;
     std::array<GLDepthStencilSurfaceCacheInfo, MAX_CACHE_SIZE_PER_CONTAINER> depth_stencil_textures;
