@@ -10,7 +10,7 @@ affinity_self_change_timing     fail     # threads ignore their core, so the cor
 affinity_waiting_change         fail     # threads ignore their core, so a waiter whose mask changed runs on core 0
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
-app0_names                      fail     # the dots and spaces at the end of a name are kept
+app0_names                      pass
 app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
 app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
 app_memory_ranges               fail     # the app's own memory isn't in memory blocks, the find ignores its size
@@ -150,7 +150,7 @@ chstat_size_limits              pass
 claim_races                     fail     # a thread whose wait ended reports RUNNING or DORMANT instead of READY until it runs
 claim_races_more                fail     # a woken thread runs at once, so it has ended when the main thread reads its status
 clocks                          pass
-component_count_rules           fail     # the number of names in a path has no limit
+component_count_rules           pass
 cond                            pass
 cond_callback_after_wake        skip     # threads ignore their core and priority, so whether the waiter ran before the notify is a race
 cond_callback_departure         pass
@@ -254,7 +254,7 @@ end_wait_during_end_handler     pass
 end_wait_error_order            pass
 end_wait_exit_preempt           fail     # threads ignore their priority, so the run order after the end differs
 end_waiter_priority_change      skip     # threads ignore their core and priority, so end waiters woken together run in host order
-error_order_more                crash    # a mkdir through a file makes a filesystem call throw and kills Vita3K
+error_order_more                pass
 event_bit_mask                  pass
 event_bits                      pass
 event_call_error_order          pass
@@ -367,7 +367,7 @@ local_ready_requeue             fail     # threads are never READY or STANDBY
 local_standby_raise_preempt     fail     # T reads DORMANT where the Vita has STANDBY, and the steps run in another order
 lock_calls_callback_runs        pass
 lock_failed_at_once_state       pass
-long_name_calls                 crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
+long_name_calls                 pass
 lowered_to_shared               fail     # threads ignore their core
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
@@ -592,7 +592,7 @@ mutex_rwlock_create_options     fail     # rwlock creates accept option sizes th
 mutex_waiter_counts             pass
 mutex_waits                     pass
 name_lookup                     fail     # opening gives the object's own UID, openable names aren't unique, a condition variable takes the openable attribute
-name_walk_order                 fail     # names with a space at the end or a character a name can not hold are made
+name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
 nonblocking_wait_preempt        fail     # threads ignore their core and priority
@@ -627,11 +627,11 @@ out_past_block_values           fail     # outputs written past the end of a blo
 outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass
 owner_end_more                  pass
-path_call_orders                crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
-path_copy_in                    crash    # a NULL path is read by the host and kills Vita3K
-path_limits                     crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
-path_normalize                  fail     # a ".." past the root of ux0: is not dropped, and a "/", "/." or "/.." after a file name gives 0x80010014
-path_spelling_limits            fail     # paths of 260 characters and app0: paths of 200 characters are taken, and so are names that aren't valid UTF-8
+path_call_orders                fail     # sceIoSync by path is not implemented
+path_copy_in                    pass
+path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
+path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
+path_spelling_limits            pass
 poll_calls                      pass
 positioned_bad_buffers          pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
@@ -997,7 +997,7 @@ uid_semantics                   fail     # opening gives a new UID
 unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 user_buffer_faults              pass
-user_size_zero                  crash    # a read of 1 byte into a NULL buffer is written by the host and kills Vita3K
+user_size_zero                  pass
 vblank_wake_core                fail     # threads ignore their core and priority
 wait_delete_timeout             pass
 wait_huge_timeouts              pass
