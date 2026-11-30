@@ -1461,7 +1461,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = mapped_buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info);
+        const uintptr_t buffer_address = device.getBufferAddress(address_info);
 
         add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location));
         mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
@@ -1481,14 +1481,14 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
         buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
-        const uint64_t buffer_ptr_val = std::bit_cast<uint64_t>(buffer.mapped_data);
-        const uint64_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
+        const uintptr_t buffer_ptr_val = std::bit_cast<uintptr_t>(buffer.mapped_data);
+        const uintptr_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
         buffer.mapped_data = std::bit_cast<void *>(buffer_ptr_val + buffer_offset);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info) + buffer_offset;
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info) + buffer_offset;
         const vk::Buffer mapped_buffer = buffer.buffer;
 
         add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
@@ -1553,7 +1553,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = mapped_buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info);
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
 
         mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, nullptr }, mapped_buffer, size, buffer_address };
         break;
@@ -1566,7 +1566,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info);
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
         const vk::Buffer mapped_buffer = buffer.buffer;
         mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
         break;
@@ -1642,7 +1642,7 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return std::make_tuple(mapped_memory->second.buffer, address.address() - mapped_memory->first);
 }
 
-uint64_t VKState::get_matching_device_address(const Address address) {
+uintptr_t VKState::get_matching_device_address(const Address address) {
     auto mapped_memory = mapped_memories.lower_bound(address);
     if (mapped_memory == mapped_memories.end()
         || mapped_memory->first + mapped_memory->second.size < address) {

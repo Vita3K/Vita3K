@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <gxm/types.h>
 #include <util/align.h>
 
@@ -55,7 +56,7 @@ template <typename T>
 struct UniformBlockExtended {
     T base_block;
 
-    uint64_t buffer_addresses[SCE_GXM_REAL_MAX_UNIFORM_BUFFER] = {};
+    uintptr_t buffer_addresses[SCE_GXM_REAL_MAX_UNIFORM_BUFFER] = {};
     std::pair<float, float> viewport_ratio[SCE_GXM_MAX_TEXTURE_UNITS] = {};
     std::pair<float, float> viewport_offset[SCE_GXM_MAX_TEXTURE_UNITS] = {};
     bool changed = false;
@@ -78,7 +79,7 @@ struct UniformBlockExtended {
         texture_count = new_texture_count;
     }
 
-    void set_buffer_address(int idx, uint64_t buffer_address) {
+    void set_buffer_address(int idx, uintptr_t buffer_address) {
         if (buffer_addresses[idx] != buffer_address) {
             changed = true;
             buffer_addresses[idx] = buffer_address;

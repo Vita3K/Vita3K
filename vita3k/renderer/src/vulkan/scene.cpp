@@ -45,7 +45,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
             context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
         }
 
-        const uint64_t buffer_address = context.state.get_matching_device_address(data.address());
+        const uintptr_t buffer_address = context.state.get_matching_device_address(data.address());
         if (vertex_shader) {
             context.curr_vert_ublock.set_buffer_address(block_num, buffer_address);
         } else {
