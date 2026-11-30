@@ -127,8 +127,8 @@ void sync_mask(const GLState &state, GLContext &context, const MemState &mem) {
     } else
 #endif
     {
-        auto width = context.render_target->width;
-        auto height = context.render_target->height;
+        auto width = context.render_target->mask_width;
+        auto height = context.render_target->mask_height;
         std::vector<GLubyte> emptyData(static_cast<size_t>(width) * height * 4, initial_byte);
         GLint texId;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &texId);
