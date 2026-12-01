@@ -132,7 +132,7 @@ EXPORT(int, _Stolx) {
 }
 
 EXPORT(int, _Stoul, char *str) {
-    TRACY_FUNC(_Stoul);
+    TRACY_FUNC(_Stoul, str);
     return UNIMPLEMENTED();
 }
 
@@ -904,7 +904,7 @@ EXPORT(int, memchr) {
 }
 
 EXPORT(int, memcmp, void *a, void *b, int size) {
-    TRACY_FUNC(memcmp);
+    TRACY_FUNC(memcmp, a, b, size);
     return memcmp(a, b, size);
 }
 
@@ -1194,7 +1194,7 @@ EXPORT(int, snwprintf_s) {
 }
 
 EXPORT(int, sprintf, char *s, char *format, module::vargs args) {
-    TRACY_FUNC(sprintf);
+    TRACY_FUNC(sprintf, s, format);
     // TODO: add args to tracy func
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
@@ -1217,7 +1217,7 @@ EXPORT(int, sprintf_s) {
 }
 
 EXPORT(int, srand, unsigned int seed) {
-    TRACY_FUNC(srand);
+    TRACY_FUNC(srand, seed);
     srand(seed);
     return 0;
 }
@@ -1377,7 +1377,7 @@ EXPORT(int, strspn) {
 }
 
 EXPORT(Ptr<char>, strstr, Ptr<const char> s1, const char *s2) {
-    TRACY_FUNC(strstr);
+    TRACY_FUNC(strstr, s1, s2);
     return CALL_EXPORT(sceClibStrstr, s1, s2);
 }
 
@@ -1467,7 +1467,7 @@ EXPORT(int, swscanf_s) {
 }
 
 EXPORT(int, time, uint32_t *t) {
-    TRACY_FUNC(time);
+    TRACY_FUNC(time, t);
     return CALL_EXPORT(sceKernelLibcTime, t);
 }
 
