@@ -17,7 +17,7 @@
 
 #include "SceProcessmgr.h"
 
-#include <io/functions.h>
+#include <io/state.h>
 #include <kernel/state.h>
 #include <rtc/rtc.h>
 
@@ -188,17 +188,17 @@ EXPORT(int, sceKernelGetRemoteProcessTime) {
 
 EXPORT(int, sceKernelGetStderr) {
     TRACY_FUNC(sceKernelGetStderr);
-    return open_file(emuenv.io, "tty0:", SCE_O_WRONLY, 0, emuenv.vita_fs_path, export_name);
+    return emuenv.io.stdio_fds[2];
 }
 
 EXPORT(int, sceKernelGetStdin) {
     TRACY_FUNC(sceKernelGetStdin);
-    return open_file(emuenv.io, "tty0:", SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
+    return emuenv.io.stdio_fds[0];
 }
 
 EXPORT(int, sceKernelGetStdout) {
     TRACY_FUNC(sceKernelGetStdout);
-    return open_file(emuenv.io, "tty0:", SCE_O_WRONLY, 0, emuenv.vita_fs_path, export_name);
+    return emuenv.io.stdio_fds[1];
 }
 
 EXPORT(int, sceKernelIsCDialogAvailable) {
