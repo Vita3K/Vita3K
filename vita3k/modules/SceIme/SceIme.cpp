@@ -89,7 +89,7 @@ EXPORT(SceInt32, sceImeOpen, SceImeParam *param) {
     else
         emuenv.ime.caps_level = 1;
 
-    emuenv.ime.event_id = SCE_IME_EVENT_OPEN;
+    emuenv.ime.events.push_back(SCE_IME_EVENT_OPEN);
     emuenv.ime.state = true;
 
 #ifdef __ANDROID__
@@ -144,18 +144,17 @@ EXPORT(SceInt32, sceImeUpdate) {
 
     std::lock_guard lock(emuenv.ime.mutex);
 
-    if (emuenv.ime.event_id == SCE_IME_EVENT_OPEN)
-        return 0;
-
-    Ptr<SceImeEvent> event = Ptr<SceImeEvent>(alloc(emuenv.mem, sizeof(SceImeEvent), "ime_event"));
-    SceImeEvent *e = event.get(emuenv.mem);
-    e->id = emuenv.ime.event_id;
-    memcpy(emuenv.ime.edit_text.str.get(emuenv.mem), emuenv.ime.str.c_str(), (emuenv.ime.str.length() + 1) * sizeof(SceWChar16));
-    e->param.text = emuenv.ime.edit_text;
-    e->param.caretIndex = emuenv.ime.caretIndex;
-    CALL_EXPORT(SceImeEventHandler, emuenv.ime.param.arg, e);
-    free(emuenv.mem, event.address());
-    emuenv.ime.event_id = SCE_IME_EVENT_OPEN;
+    while (!emuenv.ime.events.empty()) {
+        Ptr<SceImeEvent> event = Ptr<SceImeEvent>(alloc(emuenv.mem, sizeof(SceImeEvent), "ime_event"));
+        SceImeEvent *e = event.get(emuenv.mem);
+        e->id = emuenv.ime.events.front();
+        emuenv.ime.events.pop_front();
+        memcpy(emuenv.ime.edit_text.str.get(emuenv.mem), emuenv.ime.str.c_str(), (emuenv.ime.str.length() + 1) * sizeof(SceWChar16));
+        e->param.text = emuenv.ime.edit_text;
+        e->param.caretIndex = emuenv.ime.caretIndex;
+        CALL_EXPORT(SceImeEventHandler, emuenv.ime.param.arg, e);
+        free(emuenv.mem, event.address());
+    }
 
     return 0;
 }
