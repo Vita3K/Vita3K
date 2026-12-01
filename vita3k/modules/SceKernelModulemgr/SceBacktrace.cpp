@@ -15,8 +15,20 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <kernel/types.h>
+#include <mem/functions.h>
 #include <module/module.h>
 
-EXPORT(int, _sceKernelBacktrace) {
-    return UNIMPLEMENTED();
+struct SceKernelBacktraceBlock {
+    Ptr<SceUInt32> count;
+    SceInt32 mode;
+    SceUInt32 reserved[2];
+};
+static_assert(sizeof(SceKernelBacktraceBlock) == 0x10);
+
+// Reads the block and refuses the backtrace without writing the count
+EXPORT(SceInt32, _sceKernelBacktrace, SceUID thread, Ptr<void> frames, SceSize size, Ptr<const SceKernelBacktraceBlock> block) {
+    if (!is_valid_addr_len(emuenv.mem, block.address(), sizeof(SceKernelBacktraceBlock)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PERMISSION);
 }

@@ -1095,14 +1095,14 @@ EXPORT(SceInt8, sceKernelAtomicXorAndGet8, SceInt8 *store, SceInt8 value) {
     return static_cast<SceInt8>(std::atomic_ref(*store).fetch_xor(value) ^ value);
 }
 
-EXPORT(int, sceKernelBacktrace) {
-    TRACY_FUNC(sceKernelBacktrace);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelBacktrace, SceUID thread, Ptr<void> frames, SceSize size, Ptr<SceUInt32> count, SceInt32 mode) {
+    TRACY_FUNC(sceKernelBacktrace, thread, frames, size, count, mode);
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PERMISSION);
 }
 
-EXPORT(int, sceKernelBacktraceSelf) {
-    TRACY_FUNC(sceKernelBacktraceSelf);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelBacktraceSelf, Ptr<void> frames, SceSize size, Ptr<SceUInt32> count, SceUInt32 flags) {
+    TRACY_FUNC(sceKernelBacktraceSelf, frames, size, count, flags);
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PERMISSION);
 }
 
 EXPORT(int, sceKernelCallModuleExit) {
