@@ -559,13 +559,23 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
     if (main_module_id >= 0) {
         const auto module = emuenv.kernel.loaded_modules[main_module_id];
         LOG_INFO("Main executable {} ({}) loaded", module->info.module_name, emuenv.self_path);
+        emuenv.kernel.auth_id = module->auth_id;
+        emuenv.io.system_io = false;
+        if (emuenv.kernel.self_auth_info) {
+            const uint32_t level = get_self_access_level(*emuenv.kernel.self_auth_info);
+            if (is_system_access_level(level))
+                emuenv.io.system_io = true;
+            else if (level != 0x10 && level != 0x20)
+                LOG_WARN("Unsupported SELF access level {}, using game IO permissions", log_hex(level));
+        } else {
+            LOG_WARN("SELF capabilities unavailable, using game IO permissions");
+        }
+        emuenv.io.game_level = !emuenv.io.system_io && emuenv.kernel.auth_id != UNSAFE_HOMEBREW_AUTH_ID;
         // The main module runs from the main thread, its start only links it
         if (const ModuleStatus status = start_module(emuenv, *module); !status) {
             LOG_ERROR("Failed to link main executable {}: {}", module->info.module_name, log_hex(status.error()));
             return ModuleLoadFailed;
         }
-        emuenv.kernel.auth_id = module->auth_id;
-        emuenv.io.game_level = emuenv.kernel.auth_id != UNSAFE_HOMEBREW_AUTH_ID;
         uint32_t module_nid = 0;
         {
             const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);

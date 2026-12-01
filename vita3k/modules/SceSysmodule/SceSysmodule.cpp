@@ -171,23 +171,36 @@ static bool is_module_enabled(EmuEnvState &emuenv, SceSysmoduleModuleId module_i
         return is_lle_module(module_id, emuenv);
 }
 
-// Whether a game can use an id, the id checks of sysmodule. An internal call can also use the ids for
-// non game, PSM and internal programs.
-static bool can_use(uint16_t flags, bool internal) {
-    if (flags & (SYSMODULE_ID_DEVELOPMENT | SYSMODULE_ID_SYSTEM))
+static bool has_capability(const KernelState &kernel, unsigned int bit) {
+    return kernel.self_auth_info && (kernel.self_auth_info->capability.bytes[bit >> 3] & (1U << (7 - (bit & 7))));
+}
+
+// Checks whether the process can use an ID based on its flags and SELF capabilities.
+// Internal calls can also use non-game, PSM and internal IDs, subject to the system and development checks.
+static bool can_use(const KernelState &kernel, uint16_t flags, bool internal) {
+    const bool system = kernel.self_auth_info && is_system_access_level(get_self_access_level(*kernel.self_auth_info));
+    const bool non_game = has_capability(kernel, 3);
+    const bool psm = kernel.auth_id == 0x2800c0101cd2000bULL || kernel.auth_id - 0x210000101cd20007ULL < 4;
+    if (flags & SYSMODULE_ID_DEVELOPMENT)
         return false;
-    if (flags & (SYSMODULE_ID_NON_GAME | SYSMODULE_ID_PSM | SYSMODULE_ID_INTERNAL))
-        return internal;
+    if ((flags & SYSMODULE_ID_SYSTEM) && !system)
+        return false;
+    if (flags & SYSMODULE_ID_NON_GAME)
+        return internal || system || non_game;
+    if (flags & SYSMODULE_ID_PSM)
+        return internal || system || psm;
+    if (flags & SYSMODULE_ID_INTERNAL)
+        return internal || system;
     return flags & SYSMODULE_ID_GAME;
 }
 
-static bool is_public_id_usable(SceSysmoduleModuleId module_id, bool internal) {
-    return module_id < SYSMODULE_COUNT && can_use(sysmodule_ids[module_id].flags, internal);
+static bool is_public_id_usable(const KernelState &kernel, SceSysmoduleModuleId module_id, bool internal) {
+    return module_id < SYSMODULE_COUNT && can_use(kernel, sysmodule_ids[module_id].flags, internal);
 }
 
-static bool is_internal_id_usable(SceSysmoduleInternalModuleId module_id) {
+static bool is_internal_id_usable(const KernelState &kernel, SceSysmoduleInternalModuleId module_id) {
     const uint16_t index = module_id & 0xFFFF;
-    return index < SYSMODULE_INTERNAL_COUNT && can_use(sysmodule_internal_ids[index].flags, true);
+    return index < SYSMODULE_INTERNAL_COUNT && can_use(kernel, sysmodule_internal_ids[index].flags, true);
 }
 
 static bool is_internal_table(SceSysmoduleInternalModuleId module_id) {
@@ -230,7 +243,7 @@ static SceInt32 unload_public_sys_module(EmuEnvState &emuenv, SceSysmoduleModule
 
 EXPORT(int, sceSysmoduleIsLoaded, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleIsLoaded, module_id);
-    if (!is_public_id_usable(module_id, false))
+    if (!is_public_id_usable(emuenv.kernel, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (!is_sys_module_loaded(emuenv, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
@@ -241,13 +254,13 @@ EXPORT(int, sceSysmoduleIsLoadedInternal, SceSysmoduleInternalModuleId module_id
     TRACY_FUNC(sceSysmoduleIsLoadedInternal, module_id);
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(public_id, true))
+        if (!is_public_id_usable(emuenv.kernel, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
         if (!is_sys_module_loaded(emuenv, public_id))
             return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
         return SCE_SYSMODULE_LOADED;
     }
-    if (!is_internal_id_usable(module_id))
+    if (!is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (!is_sys_module_internal_loaded(emuenv, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
@@ -256,7 +269,7 @@ EXPORT(int, sceSysmoduleIsLoadedInternal, SceSysmoduleInternalModuleId module_id
 
 EXPORT(int, sceSysmoduleLoadModule, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleLoadModule, module_id);
-    if (!is_public_id_usable(module_id, false))
+    if (!is_public_id_usable(emuenv.kernel, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (const SceInt32 error = load_public_sys_module(emuenv, module_id); error < 0)
         return RET_ERROR(error);
@@ -269,13 +282,13 @@ EXPORT(int, sceSysmoduleLoadModuleInternal, SceSysmoduleInternalModuleId module_
     // An id without the internal bit is a public one, with the checks of an internal call
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(public_id, true))
+        if (!is_public_id_usable(emuenv.kernel, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
         if (const SceInt32 error = load_public_sys_module(emuenv, public_id); error < 0)
             return RET_ERROR(error);
         return SCE_SYSMODULE_LOADED;
     }
-    if (!is_internal_id_usable(module_id))
+    if (!is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, 0, Ptr<void>(), nullptr); error < 0)
         return RET_ERROR(error);
@@ -286,7 +299,7 @@ EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId 
     TRACY_FUNC(sceSysmoduleLoadModuleInternalWithArg, module_id, args, argp, option);
     LOG_TRACE("sceSysmoduleLoadModuleInternalWithArg(module_id:{}, args:{}, argp:{},option:{})", to_debug_str(emuenv.mem, module_id),
         to_debug_str(emuenv.mem, args), to_debug_str(emuenv.mem, argp), to_debug_str(emuenv.mem, option));
-    if (!is_internal_table(module_id) || !is_internal_id_usable(module_id))
+    if (!is_internal_table(module_id) || !is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, option ? option->result.get(emuenv.mem) : nullptr); error < 0)
         return RET_ERROR(error);
@@ -295,7 +308,7 @@ EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId 
 
 EXPORT(int, sceSysmoduleUnloadModule, SceSysmoduleModuleId module_id) {
     TRACY_FUNC(sceSysmoduleUnloadModule, module_id);
-    if (!is_public_id_usable(module_id, false))
+    if (!is_public_id_usable(emuenv.kernel, module_id, false))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (const SceInt32 error = unload_public_sys_module(emuenv, module_id); error < 0)
         return RET_ERROR(error);
@@ -306,13 +319,13 @@ EXPORT(int, sceSysmoduleUnloadModuleInternal, SceSysmoduleInternalModuleId modul
     TRACY_FUNC(sceSysmoduleUnloadModuleInternal, module_id);
     if (!is_internal_table(module_id)) {
         const auto public_id = static_cast<SceSysmoduleModuleId>(module_id & 0xFFFF);
-        if (!is_public_id_usable(public_id, true))
+        if (!is_public_id_usable(emuenv.kernel, public_id, true))
             return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
         if (const SceInt32 error = unload_public_sys_module(emuenv, public_id); error < 0)
             return RET_ERROR(error);
         return SCE_SYSMODULE_LOADED;
     }
-    if (!is_internal_id_usable(module_id))
+    if (!is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
     if (const SceInt32 error = unload_sys_module_internal(emuenv, module_id); error < 0)
         return RET_ERROR(error);
