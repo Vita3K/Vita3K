@@ -70,6 +70,15 @@ protected:
         return write_named(title_id + ".psv", contents);
     }
 
+    // Reads the null pages from host memory, lifting their guard for the read only: guest reads refuse them.
+    uint32_t read_null_page32(Address address) {
+        unprotect_inner(mem, 0, mem.host_page_size);
+        uint32_t value = 0;
+        memcpy(&value, mem.memory.get() + address, sizeof(value));
+        protect_inner(mem, 0, mem.host_page_size, MemPerm::None);
+        return value;
+    }
+
     void run(const std::string &contents, uint32_t buttons = 0) {
         write_file(title_id, contents);
         ASSERT_TRUE(cheat::load(state, directory, title_id));
@@ -401,8 +410,8 @@ TEST_F(CheatTest, pointer_write_through_a_null_pointer_is_skipped) {
                     "$0200 {:08X} 0000000B\n",
         at(0), at(4)));
 
-    // Writing there would have made the fault handler unprotect the null page.
-    EXPECT_NE(cheat::read_search_value(mem, 0x20, cheat::SearchType::u32), 0xCAFEBABEu);
+    // Writing there would have made the fault handler unprotect the null page and let the write through.
+    EXPECT_EQ(read_null_page32(0x20), 0u);
     // The code after it still runs.
     EXPECT_EQ(read32(4), 0xBu);
 }
