@@ -393,6 +393,20 @@ TEST_F(CheatTest, pointer_write_follows_one_level) {
     EXPECT_EQ(read32(0x60), 0xCAFEBABEu);
 }
 
+TEST_F(CheatTest, pointer_write_through_a_null_pointer_is_skipped) {
+    // The pointer at offset 0 is still null, so the code would write to the null page at 0x20.
+    run(fmt::format("_V1 Null pointer write\n"
+                    "$3201 {:08X} 00000020\n"
+                    "$3300 00000000 CAFEBABE\n"
+                    "$0200 {:08X} 0000000B\n",
+        at(0), at(4)));
+
+    // Writing there would have made the fault handler unprotect the null page.
+    EXPECT_NE(cheat::read_search_value(mem, 0x20, cheat::SearchType::u32), 0xCAFEBABEu);
+    // The code after it still runs.
+    EXPECT_EQ(read32(4), 0xBu);
+}
+
 TEST_F(CheatTest, pointer_write_follows_two_levels_of_plain_continuation_lines) {
     // Layout the published databases use: follow-up lines leave their control word at `$0000`.
     write32(0, at(0x40));
@@ -806,6 +820,11 @@ TEST_F(CheatTest, search_narrows_down_to_the_value_that_changed) {
 
     ASSERT_TRUE(cheat::write_search_value(mem, at(0x20), cheat::SearchType::u32, 99));
     EXPECT_EQ(cheat::read_search_value(mem, at(0x20), cheat::SearchType::u32), 99u);
+}
+
+TEST_F(CheatTest, search_values_refuse_the_null_page) {
+    EXPECT_FALSE(cheat::read_search_value(mem, 0x10, cheat::SearchType::u32));
+    EXPECT_FALSE(cheat::write_search_value(mem, 0x10, cheat::SearchType::u32, 1));
 }
 
 TEST_F(CheatTest, search_values_parse_as_the_picked_type) {

@@ -52,9 +52,9 @@ uint32_t width_mask(CodeWidth width) {
     }
 }
 
-// `is_valid_addr_range()` takes an end that is one past the last byte of the access.
+// A null pointer plus an offset lands in the reserved null pages, which are allocated but not accessible.
 bool is_accessible(const MemState &mem, uint32_t address, uint32_t size) {
-    return (address != 0) && is_valid_addr_range(mem, address, address + size);
+    return is_valid_addr_len(mem, address, size);
 }
 
 // The guest pages a value spans are not necessarily contiguous in host memory, so go byte by byte.

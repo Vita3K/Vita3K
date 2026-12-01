@@ -145,7 +145,8 @@ void MemorySearch::new_search(MemState &mem, SearchType type, uint32_t value) {
     const uint32_t size = search_type_size(type);
     const auto page_count = static_cast<uint32_t>(std::min<size_t>(mem.allocator.max_offset, 0x100000000ull / page_size));
 
-    // Page 0 is never handed out, an address of 0 would read as "no result" anyway.
+    // The null pages are allocated but not accessible, and span 16 KiB on hosts with 16 KiB pages.
+    const uint32_t first_page = std::max(mem.host_page_size / page_size, 1u);
     for (uint32_t block = 0; block < page_count; block += pages_per_block) {
         const uint32_t block_end = std::min(block + pages_per_block, page_count);
 
@@ -153,7 +154,7 @@ void MemorySearch::new_search(MemState &mem, SearchType type, uint32_t value) {
         if (mem.allocator.free_slot_count(block, block_end) == static_cast<int>(block_end - block))
             continue;
 
-        for (uint32_t page = std::max(block, 1u); page < block_end; ++page) {
+        for (uint32_t page = std::max(block, first_page); page < block_end; ++page) {
             if (mem.allocator.free_slot_count(page, page + 1) != 0)
                 continue;
 
@@ -192,7 +193,7 @@ void MemorySearch::clear() {
 std::optional<uint32_t> read_search_value(MemState &mem, uint32_t address, SearchType type) {
     const uint32_t size = search_type_size(type);
     const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-    if ((address == 0) || !is_valid_addr_range(mem, address, address + size))
+    if (!is_valid_addr_len(mem, address, size))
         return std::nullopt;
 
     uint8_t bytes[4] = {};
@@ -204,7 +205,7 @@ std::optional<uint32_t> read_search_value(MemState &mem, uint32_t address, Searc
 bool write_search_value(MemState &mem, uint32_t address, SearchType type, uint32_t bits) {
     const uint32_t size = search_type_size(type);
     const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-    if ((address == 0) || !is_valid_addr_range(mem, address, address + size))
+    if (!is_valid_addr_len(mem, address, size))
         return false;
 
     for (uint32_t i = 0; i < size; ++i)
