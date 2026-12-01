@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceLibc.h"
+#include "rtc/rtc.h"
 
 #include <module/module.h>
 
@@ -217,19 +218,16 @@ EXPORT(int, __cxa_finalize) {
 }
 
 // Helper to read/write the 32-bit guard word in guest memory.
-inline uint32_t load_guard_word(uint32_t *guard) {
-    auto *atomic_g = reinterpret_cast<std::atomic<uint32_t> *>(guard);
-    return atomic_g->load(std::memory_order_acquire);
+inline static uint32_t load_guard_word(uint32_t *guard) {
+    return std::atomic_ref(*guard).load(std::memory_order_acquire);
 }
 
-inline void store_guard_word(uint32_t *guard, uint32_t val, std::memory_order order) {
-    auto *atomic_g = reinterpret_cast<std::atomic<uint32_t> *>(guard);
-    atomic_g->store(val, order);
+inline static void store_guard_word(uint32_t *guard, uint32_t val, std::memory_order order) {
+    std::atomic_ref(*guard).store(val, order);
 }
 
-inline bool compare_exchange_guard_word(uint32_t *guard, uint32_t &expected, uint32_t desired) {
-    auto *atomic_g = reinterpret_cast<std::atomic<uint32_t> *>(guard);
-    return atomic_g->compare_exchange_weak(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire);
+inline static bool compare_exchange_guard_word(uint32_t *guard, uint32_t &expected, uint32_t desired) {
+    return std::atomic_ref(*guard).compare_exchange_weak(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
 EXPORT(void, __cxa_guard_abort, uint32_t *guard) {
@@ -903,7 +901,7 @@ EXPORT(int, memchr) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, memcmp, void *a, void *b, int size) {
+EXPORT(int, memcmp, const void *a, const void *b, int size) {
     TRACY_FUNC(memcmp, a, b, size);
     return memcmp(a, b, size);
 }
@@ -1193,7 +1191,7 @@ EXPORT(int, snwprintf_s) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sprintf, char *s, char *format, module::vargs args) {
+EXPORT(int, sprintf, char *s, const char *format, module::vargs args) {
     TRACY_FUNC(sprintf, s, format);
     // TODO: add args to tracy func
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
@@ -1216,10 +1214,9 @@ EXPORT(int, sprintf_s) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, srand, unsigned int seed) {
+EXPORT(void, srand, unsigned int seed) {
     TRACY_FUNC(srand, seed);
-    srand(seed);
-    return 0;
+    std::srand(seed);
 }
 
 EXPORT(int, sscanf) {
@@ -1466,7 +1463,7 @@ EXPORT(int, swscanf_s) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, time, uint32_t *t) {
+EXPORT(VitaTime, time, VitaTime *t) {
     TRACY_FUNC(time, t);
     return CALL_EXPORT(sceKernelLibcTime, t);
 }
