@@ -292,13 +292,18 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
     }
 
     // Decrypt module file if necessary
-    module_buffer = decrypt_fself(module_buffer, emuenv.license.rif[emuenv.io.title_id].key);
+    std::optional<SceSelfAuthInfo> auth_info;
+    module_buffer = decrypt_fself(module_buffer, emuenv.license.rif[emuenv.io.title_id].key,
+        flags & SCE_KERNEL_MODULE_FLAG_MAIN ? &auth_info : nullptr);
     if (module_buffer.empty()) {
         LOG_ERROR("Failed to decrypt module file {}", module_path);
         return SCE_ERROR_ERRNO_ENOENT;
     }
 
-    return load_module_data(module_buffer.data());
+    const SceUID module_id = load_module_data(module_buffer.data());
+    if (module_id >= 0 && (flags & SCE_KERNEL_MODULE_FLAG_MAIN))
+        emuenv.kernel.self_auth_info = std::move(auth_info);
+    return module_id;
 }
 
 int unload_module(EmuEnvState &emuenv, SceUID module_id) {

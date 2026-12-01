@@ -130,9 +130,9 @@ struct IOState {
     std::string user_name;
 
     bool redirect_stdio;
-    // The app runs at game level, which can't create or remove entries in a device root or chstat the root
-    // Only this device root rule follows the level, the entry mode checks are the same for every app
+    // Homebrew retains its existing device-root exception independently of the SELF access level.
     bool game_level = true;
+    bool system_io = false;
 
     mutable std::mutex fd_mutex;
     // A descriptor is a UID, so 0 is never one

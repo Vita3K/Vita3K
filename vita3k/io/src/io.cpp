@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -420,15 +421,30 @@ static bool is_valid_create_mode(const int mode) {
     return (mode & SCE_S_CREATE_MASK) != 0 && (mode & ~SCE_S_CREATE_MASK) == 0;
 }
 
-// Tells if a create or chstat mode makes a writable or a read only entry
-static bool is_valid_entry_mode(const int mode) {
-    const int access = mode & (SCE_S_IRUSR | SCE_S_IWUSR);
-    return access == (SCE_S_IRUSR | SCE_S_IWUSR) || access == SCE_S_IRUSR;
-}
+// Tells if a create or chstat mode makes a read only entry at the caller's access level,
+// or returns no value if the mode is invalid.
+static std::optional<bool> entry_read_only(const IOState &io, const int mode) {
+    if (!io.system_io) {
+        switch (mode & (SCE_S_IRUSR | SCE_S_IWUSR)) {
+        case SCE_S_IRUSR | SCE_S_IWUSR: return false;
+        case SCE_S_IRUSR: return true;
+        default: return std::nullopt;
+        }
+    }
 
-// Tells if a create or chstat mode makes a read only entry
-static bool is_read_only_mode(const int mode) {
-    return (mode & (SCE_S_IRUSR | SCE_S_IWUSR)) == SCE_S_IRUSR;
+    switch (mode & (SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS)) {
+    case SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS:
+    case SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS:
+    case SCE_S_IRUSR | SCE_S_IRSYS | SCE_S_IWSYS:
+    case SCE_S_IRSYS | SCE_S_IWSYS:
+    case SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRSYS | SCE_S_IWSYS: return false;
+    case SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRUSR | SCE_S_IRSYS | SCE_S_IWSYS:
+    case SCE_S_IRUSR | SCE_S_IRSYS:
+    case SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRUSR | SCE_S_IRSYS:
+    case SCE_S_IRSYS:
+    case SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_IRSYS: return true;
+    default: return std::nullopt;
+    }
 }
 
 // Tells if an entry is read only, which is its host owner write bit being clear
@@ -565,7 +581,9 @@ static bool is_read_only_root(const char *path) {
 }
 
 // The st_mode permissions of an entry
-static SceMode entry_permissions(const char *path, const bool host_read_only) {
+static SceMode entry_permissions(const IOState &io, const char *path, const bool host_read_only) {
+    if (io.system_io && host_read_only)
+        return IO_MODE_MOUNT_READ_ONLY;
     if (is_read_only_mount(device::get_device(resolved_guest_path(path))))
         return IO_MODE_MOUNT_READ_ONLY;
     if (is_read_only_root(path) || host_read_only)
@@ -643,13 +661,14 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
             return IO_ERROR(parent_error);
         if (open_access_refused(flags))
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-        if (!is_valid_create_mode(mode) || !is_valid_entry_mode(mode))
+        const auto read_only = entry_read_only(io, mode);
+        if (!is_valid_create_mode(mode) || !read_only)
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         // The create never empties a file another open made meanwhile
         const int error = create_new_file(system_path);
         if (error != 0 && (error != EEXIST || exclusive))
             return IO_ERROR(host_open_error(error));
-        if (error == 0 && is_read_only_mode(mode)) {
+        if (error == 0 && *read_only) {
             if (const int mode_error = set_read_only_with_open_files(io, system_path, true); mode_error != 0)
                 return IO_ERROR(mode_error);
         }
@@ -1082,7 +1101,7 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
 #endif
 
     // The attributes are left 0
-    statp->st_mode = entry_permissions(guest_path, host_read_only);
+    statp->st_mode = entry_permissions(io, guest_path, host_read_only);
     if (fs::is_regular_file(file_path)) {
         statp->st_size = fs::file_size(file_path);
         statp->st_mode |= SCE_S_IFREG;
@@ -1117,14 +1136,14 @@ static bool is_valid_date(const SceDateTime &date) {
 }
 
 // Gives EINVAL for a chstat whose dates or mode can't be stored
-static int check_stat_change(const SceIoStat &stat, const int bits) {
+static int check_stat_change(const IOState &io, const SceIoStat &stat, const int bits) {
     if ((bits & SCE_CST_CT) && !is_valid_date(stat.st_ctime))
         return SCE_ERROR_ERRNO_EINVAL;
     if ((bits & SCE_CST_MT) && !is_valid_date(stat.st_mtime))
         return SCE_ERROR_ERRNO_EINVAL;
     if ((bits & SCE_CST_AT) && !is_valid_date(stat.st_atime))
         return SCE_ERROR_ERRNO_EINVAL;
-    if ((bits & SCE_CST_MODE) && !is_valid_entry_mode(stat.st_mode))
+    if ((bits & SCE_CST_MODE) && !entry_read_only(io, stat.st_mode))
         return SCE_ERROR_ERRNO_EINVAL;
     return 0;
 }
@@ -1139,7 +1158,7 @@ static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIo
             return host_open_error(error.default_error_condition().value());
     }
     if (bits & SCE_CST_MODE)
-        return set_read_only_with_open_files(io, host_path, is_read_only_mode(stat.st_mode));
+        return set_read_only_with_open_files(io, host_path, *entry_read_only(io, stat.st_mode));
     return 0;
 }
 
@@ -1177,7 +1196,7 @@ int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int 
         if (const int error = check_write_access(host_path); error != 0)
             return IO_ERROR(error);
     }
-    if (const int error = check_stat_change(stat, bits); error != 0)
+    if (const int error = check_stat_change(io, stat, bits); error != 0)
         return IO_ERROR(error);
 
     LOG_TRACE_IF(log_file_op, "{}: Changing the stat of {} ({}), bits: {}", export_name, path, host_path, log_hex(bits));
@@ -1215,7 +1234,7 @@ int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const
         if (const int error = check_write_access(host_path); error != 0)
             return IO_ERROR(error);
     }
-    if (const int error = check_stat_change(stat, bits); error != 0)
+    if (const int error = check_stat_change(io, stat, bits); error != 0)
         return IO_ERROR(error);
 
     LOG_TRACE_IF(log_file_op, "{}: Changing the stat of fd: {}, bits: {}", export_name, log_hex(fd), log_hex(bits));
@@ -1526,7 +1545,8 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     // The parent and the mode are checked before the name is looked up
     if (const int error = check_parent_access(io, dir, emulated_path); error != 0)
         return IO_ERROR(error);
-    if (!is_valid_entry_mode(mode))
+    const auto read_only = entry_read_only(io, mode);
+    if (!read_only)
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
     if (fs::exists(emulated_path))
         return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
@@ -1537,7 +1557,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         LOG_ERROR("Failed to create directory at {} (target path: {})", emulated_path, dir);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
-    if (is_read_only_mode(mode)) {
+    if (*read_only) {
         if (const int error = set_read_only(emulated_path, true); error != 0)
             return IO_ERROR(error);
     }

@@ -28,7 +28,9 @@
 
 #include <self.h>
 
+#include <algorithm>
 #include <fstream>
+#include <span>
 
 // Credits to TeamMolecule for their original work on this https://github.com/TeamMolecule/sceutils
 
@@ -713,12 +715,47 @@ std::string decompress_segments(const std::vector<uint8_t> &decrypted_data, cons
     return decompressed_data;
 }
 
-std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_hdr, KeyStore &SCE_KEYS, const uint64_t sysver, const SelfType self_type, int keytype, const uint8_t *klic) {
+static std::optional<SceSelfAuthInfo> parse_self_auth_headers(std::span<const uint8_t> headers) {
+    SceSelfAuthInfo info{};
+    bool has_capability = false;
+    bool has_attribute = false;
+    while (!headers.empty()) {
+        if (headers.size() < sizeof(uint32_t))
+            return std::nullopt;
+        uint32_t type = 0;
+        memcpy(&type, headers.data(), sizeof(type));
+        const size_t size = type == 2 ? 0x110 : (type == 1 || type == 3) ? 0x30
+                                                                         : 0;
+        if (!size || size > headers.size())
+            return std::nullopt;
+        if (type == 1 && !has_capability) {
+            memcpy(info.capability.bytes, headers.data() + 0x10, sizeof(info.capability.bytes));
+            has_capability = true;
+        } else if (type == 3 && !has_attribute) {
+            memcpy(info.attribute.bytes, headers.data() + 0x10, sizeof(info.attribute.bytes));
+            has_attribute = true;
+        }
+        headers = headers.subspan(size);
+    }
+    return has_capability && has_attribute ? std::optional(info) : std::nullopt;
+}
+
+std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_hdr, KeyStore &SCE_KEYS, const uint64_t sysver, const SelfType self_type, int keytype, const uint8_t *klic, std::optional<SceSelfAuthInfo> *auth_info) {
+    if (auth_info)
+        auth_info->reset();
+    if (sce_hdr.header_length < sce_hdr.metadata_offset || sce_hdr.header_length - sce_hdr.metadata_offset < 48 + MetadataInfo::Size + MetadataHeader::Size) {
+        LOG_ERROR("Invalid SELF metadata size");
+        return {};
+    }
     std::vector<char> dat(sce_hdr.header_length - sce_hdr.metadata_offset - 48);
     memcpy(dat.data(), &input[sce_hdr.metadata_offset + 48], sce_hdr.header_length - sce_hdr.metadata_offset - 48);
 
     const std::string key = SCE_KEYS.get(KeyType::METADATA, sce_hdr.sce_type, sysver, sce_hdr.key_revision, self_type).key;
     const std::string iv = SCE_KEYS.get(KeyType::METADATA, sce_hdr.sce_type, sysver, sce_hdr.key_revision, self_type).iv;
+    if (key.size() != 64 || iv.size() != 32 || (self_type == SelfType::APP && !klic)) {
+        LOG_ERROR("Missing SELF metadata key or license key");
+        return {};
+    }
 
     EVP_CIPHER_CTX *cipher_ctx = EVP_CIPHER_CTX_new();
     EVP_CIPHER *cipher128 = EVP_CIPHER_fetch(nullptr, "AES-128-CBC", nullptr);
@@ -761,6 +798,14 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
     EVP_DecryptUpdate(cipher_ctx, dec, &dec_len, dec_in, MetadataInfo::Size);
     EVP_DecryptFinal_ex(cipher_ctx, dec + dec_len, &dec_len);
 
+    if (!std::all_of(dec + 16, dec + 32, [](unsigned char value) { return value == 0; })
+        || !std::all_of(dec + 48, dec + 64, [](unsigned char value) { return value == 0; })) {
+        LOG_ERROR("SELF metadata decryption failed: invalid padding");
+        EVP_CIPHER_CTX_free(cipher_ctx);
+        EVP_CIPHER_free(cipher128);
+        EVP_CIPHER_free(cipher256);
+        return {};
+    }
     MetadataInfo metadata_info = MetadataInfo(reinterpret_cast<char *>(dec));
 
     std::vector<unsigned char> dec1(sce_hdr.header_length - sce_hdr.metadata_offset - 48 - MetadataInfo::Size);
@@ -776,11 +821,25 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
     MetadataHeader metadata_hdr = MetadataHeader(reinterpret_cast<char *>(dec2));
 
     std::vector<SceSegment> segs;
-    const auto start = MetadataHeader::Size + metadata_hdr.section_count * MetadataSection::Size;
+    const uint64_t start = MetadataHeader::Size + uint64_t(metadata_hdr.section_count) * MetadataSection::Size;
+    const uint64_t key_pool_size = uint64_t(metadata_hdr.key_count) * 16;
+    if (start > dec1.size() || key_pool_size > dec1.size() - start || metadata_hdr.opt_header_size > dec1.size() - start - key_pool_size) {
+        LOG_ERROR("Invalid SELF metadata section, key or optional header size");
+        EVP_CIPHER_CTX_free(cipher_ctx);
+        EVP_CIPHER_free(cipher128);
+        EVP_CIPHER_free(cipher256);
+        return {};
+    }
+    if (auth_info) {
+        const uint64_t optional_start = start + key_pool_size;
+        *auth_info = parse_self_auth_headers(std::span(dec1).subspan(static_cast<size_t>(optional_start), metadata_hdr.opt_header_size));
+        if (!*auth_info)
+            LOG_WARN("SELF capability metadata unavailable or invalid; using game permissions");
+    }
     std::vector<std::string> vault;
 
     for (uint32_t i = 0; i < metadata_hdr.key_count; i++) {
-        std::string key(&dec1[start + (16 * i)], &dec1[start + (16 * (i + 1))]);
+        std::string key(&dec1[start + uint64_t(i) * 16], &dec1[start + (uint64_t(i) + 1) * 16]);
         vault.push_back(key);
     }
 
@@ -790,6 +849,15 @@ std::vector<SceSegment> get_segments(const uint8_t *input, const SceHeader &sce_
         MetadataSection metsec = MetadataSection(reinterpret_cast<char *>(dec3.data()));
 
         if (metsec.encryption == EncryptionType::AES128CTR) {
+            if (metsec.key_idx < 0 || metsec.iv_idx < 0 || static_cast<size_t>(metsec.key_idx) >= vault.size() || static_cast<size_t>(metsec.iv_idx) >= vault.size()) {
+                LOG_ERROR("Invalid SELF segment key index");
+                if (auth_info)
+                    auth_info->reset();
+                EVP_CIPHER_CTX_free(cipher_ctx);
+                EVP_CIPHER_free(cipher128);
+                EVP_CIPHER_free(cipher256);
+                return {};
+            }
             segs.push_back({ metsec.offset, metsec.seg_idx, metsec.size, metsec.compression == CompressionType::DEFLATE, vault[metsec.key_idx], vault[metsec.iv_idx] });
         }
     }
@@ -839,7 +907,34 @@ static bool is_fself_encrypted(const std::vector<uint8_t> &fself) {
     return seg_infos->encryption != 2;
 }
 
-std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint8_t *klic) {
+static std::optional<SceSelfAuthInfo> get_plain_self_auth_info(const std::vector<uint8_t> &fself, const uint8_t *klic) {
+    if (fself.size() < SceHeader::Size + SelfHeader::Size)
+        return std::nullopt;
+    const SceHeader sce_hdr(reinterpret_cast<const char *>(fself.data()));
+    if (sce_hdr.sce_type != SceType::SELF || sce_hdr.platform != SelfPlatform::VITA || !sce_hdr.metadata_offset || sce_hdr.header_length > fself.size()
+        || sce_hdr.header_length < sce_hdr.metadata_offset || sce_hdr.header_length - sce_hdr.metadata_offset < 48 + MetadataInfo::Size + MetadataHeader::Size)
+        return std::nullopt;
+    const SelfHeader self_hdr(reinterpret_cast<const char *>(fself.data() + SceHeader::Size));
+    if (self_hdr.appinfo_offset > fself.size() || AppInfoHeader::Size > fself.size() - self_hdr.appinfo_offset)
+        return std::nullopt;
+    const AppInfoHeader appinfo(reinterpret_cast<const char *>(fself.data() + self_hdr.appinfo_offset));
+    if (appinfo.self_type == SelfType::APP && (!klic || std::all_of(klic, klic + 16, [](uint8_t value) { return value == 0; })))
+        return std::nullopt;
+    KeyStore keys;
+    register_keys(keys, 1);
+    std::optional<SceSelfAuthInfo> auth_info;
+    get_segments(fself.data(), sce_hdr, keys, appinfo.sys_version, appinfo.self_type, 0, klic, &auth_info);
+    if (auth_info) {
+        auth_info->programAuthorityId = appinfo.auth_id;
+        if (klic)
+            memcpy(auth_info->klicensee, klic, sizeof(auth_info->klicensee));
+    }
+    return auth_info;
+}
+
+std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint8_t *klic, std::optional<SceSelfAuthInfo> *auth_info) {
+    if (auth_info)
+        auth_info->reset();
     if (fself.size() < sizeof(SCE_header)) {
         LOG_ERROR("Invalid SELF: buffer too small for SCE_header ({} bytes).", fself.size());
         return {};
@@ -854,8 +949,11 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
     }
 
     // Check the encryption self type
-    if (!is_fself_encrypted(fself))
+    if (!is_fself_encrypted(fself)) {
+        if (auth_info)
+            *auth_info = get_plain_self_auth_info(fself, klic);
         return fself; // Self is not encrypted, return the original self
+    }
 
     const AppInfoHeader app_info_hdr = AppInfoHeader(reinterpret_cast<const char *>(&fself[self_header.appinfo_offset]));
 
@@ -876,6 +974,10 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
     int npdrmtype = 0;
 
     const SceHeader sce_hdr = SceHeader(reinterpret_cast<const char *>(fself.data()));
+    if (sce_hdr.header_length > fself.size()) {
+        LOG_ERROR("Invalid SELF header length");
+        return {};
+    }
     const SelfHeader self_hdr = SelfHeader(reinterpret_cast<const char *>(&fself[SceHeader::Size]));
     authid = app_info_hdr.auth_id;
 
@@ -923,7 +1025,14 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
     std::vector<SceSegment> scesegs;
 
     if (encrypted)
-        scesegs = get_segments(fself.data(), sce_hdr, SCE_KEYS, app_info_hdr.sys_version, app_info_hdr.self_type, npdrmtype, klic);
+        scesegs = get_segments(fself.data(), sce_hdr, SCE_KEYS, app_info_hdr.sys_version, app_info_hdr.self_type, npdrmtype, klic, auth_info);
+    else if (auth_info)
+        get_segments(fself.data(), sce_hdr, SCE_KEYS, app_info_hdr.sys_version, app_info_hdr.self_type, npdrmtype, klic, auth_info);
+    if (auth_info && *auth_info) {
+        (*auth_info)->programAuthorityId = app_info_hdr.auth_id;
+        if (klic)
+            memcpy((*auth_info)->klicensee, klic, sizeof((*auth_info)->klicensee));
+    }
 
     EVP_CIPHER_CTX *cipher_ctx = EVP_CIPHER_CTX_new();
     EVP_CIPHER *cipher = EVP_CIPHER_fetch(nullptr, "AES-128-CTR", nullptr);
@@ -932,6 +1041,12 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
     for (uint16_t i = 0; i < elf_hdr.e_phnum; i++) {
         int idx = 0;
 
+        if (encrypted && i >= scesegs.size()) {
+            LOG_ERROR("Missing encrypted SELF segment metadata for segment {}", i);
+            EVP_CIPHER_CTX_free(cipher_ctx);
+            EVP_CIPHER_free(cipher);
+            return {};
+        }
         if (!scesegs.empty())
             idx = scesegs[i].idx;
         else

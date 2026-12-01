@@ -29,6 +29,7 @@
 #include <mem/util.h>
 #include <rtc/rtc.h>
 #include <util/containers.h>
+#include <util/self_auth_info.h>
 #include <util/types.h>
 
 #include <emuenv/app_launch_request.h>
@@ -184,6 +185,7 @@ struct KernelState {
     SceKernelModuleInfoPtrs loaded_modules;
     // The app's program authority ID, the one of its main module
     uint64_t auth_id = 0;
+    std::optional<SceSelfAuthInfo> self_auth_info;
     Sysmodules sysmodules;
 
     // the variables in this block must be accessed by first locking export_nids_mutex
