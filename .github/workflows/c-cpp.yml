@@ -335,7 +335,7 @@ jobs:
           bash ./.ci/setup-android.sh
 
       # The default 500M holds a fraction of the two ABIs' objects, so the cache barely hits
-      - uses: hendrikmuhs/ccache-action@v1.2.24
+      - uses: hendrikmuhs/ccache-action@v1.2.26
         with:
           max-size: 5G
 
