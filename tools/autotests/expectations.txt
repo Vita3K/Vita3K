@@ -373,7 +373,7 @@ lw_cond                         pass
 lw_cond_after_mutex_delete      pass
 lw_cond_delete_relock_group     pass
 lw_cond_delete_relockers        fail     # a signal to a lightweight condition waiter that relocks a deleted mutex gives 0x800281C1, and the woken waiters run in another order
-lw_cond_errors                  fail     # a signal to thread 0 gives 0x80028021
+lw_cond_errors                  pass
 lw_cond_relock_requeue          pass
 lw_cond_semantics               pass
 lw_cond_wait_work_edits         skip     # threads ignore their core and priority, so whether the signaled waiter relocked before the main thread reads the words is a race
