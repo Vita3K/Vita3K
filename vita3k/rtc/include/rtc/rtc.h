@@ -51,7 +51,6 @@ struct VitaTM {
 static_assert(sizeof(VitaTM) == 36);
 static_assert(sizeof(VitaTM) <= sizeof(struct tm));
 
-
 enum SceKernelPowerTickType {
     /** Cancel all timers */
     SCE_KERNEL_POWER_TICK_DEFAULT = 0,
