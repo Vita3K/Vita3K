@@ -30,6 +30,7 @@ data class EmulationSessionUiState(
     val overlayScale: Int = 100,
     val overlayOpacity: Int = 100,
     val hideOverlayWhenControllerConnected: Boolean = true,
+    val hapticFeedback: Boolean = true,
     val controllerConnected: Boolean = false,
     val statusMessage: String? = null
 )
@@ -78,6 +79,7 @@ class EmulationSessionViewModel(application: Application) : AndroidViewModel(app
     fun applyOverlayState(emulator: Emulator) {
         emulator.setControllerOverlayScale(uiState.overlayScale / 100f)
         emulator.setControllerOverlayOpacity(uiState.overlayOpacity)
+        emulator.setControllerOverlayHaptics(uiState.hapticFeedback)
         val visibleMask = when {
             uiState.showMenu -> 0
             uiState.isEditingControls -> activeOverlayMask()
@@ -282,7 +284,8 @@ class EmulationSessionViewModel(application: Application) : AndroidViewModel(app
             overlayMask = uiState.overlayMask,
             overlayScale = uiState.overlayScale,
             overlayOpacity = uiState.overlayOpacity,
-            hideOverlayWhenControllerConnected = uiState.hideOverlayWhenControllerConnected
+            hideOverlayWhenControllerConnected = uiState.hideOverlayWhenControllerConnected,
+            hapticFeedback = uiState.hapticFeedback
         ).normalized()
     }
 
@@ -380,7 +383,8 @@ class EmulationSessionViewModel(application: Application) : AndroidViewModel(app
             hideToggleVisible = normalized.hideToggleVisible,
             overlayScale = normalized.overlayScale,
             overlayOpacity = normalized.overlayOpacity,
-            hideOverlayWhenControllerConnected = normalized.hideOverlayWhenControllerConnected
+            hideOverlayWhenControllerConnected = normalized.hideOverlayWhenControllerConnected,
+            hapticFeedback = normalized.hapticFeedback
         )
     }
 }

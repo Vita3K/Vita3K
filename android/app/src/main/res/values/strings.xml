@@ -529,6 +529,8 @@
     <string name="settings_controls_hide_toggle_desc">Show the button that temporarily hides the on-screen controls.</string>
     <string name="settings_controls_scale">Overlay Scale</string>
     <string name="settings_controls_scale_desc">Resize the touch controls to better fit your hands and screen.</string>
+    <string name="settings_controls_haptics">Haptic Feedback</string>
+    <string name="settings_controls_haptics_desc">Vibrate briefly when pressing an on-screen button. Requires touch vibration to be enabled in the system settings.</string>
     <string name="settings_controls_opacity">Overlay Opacity</string>
     <string name="settings_controls_opacity_desc">Adjust how transparent the touch controls appear over the game.</string>
     <string name="settings_controls_percent_value">%1$d%%</string>
