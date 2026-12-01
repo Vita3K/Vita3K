@@ -353,9 +353,9 @@ lw_cond_errors                  fail     # a signal to thread 0 gives 0x80028021
 lw_cond_relock_requeue          pass
 lw_cond_semantics               pass
 lw_cond_work_words              pass
-lw_copied_work_kernel_paths     fail     # a copied lightweight work area doesn't record the caller or its lock count
-lw_deleted_work_contended       fail     # calls on a deleted contended lightweight mutex give the wrong error codes
-lw_hand_built_work_areas        fail     # unlock on a hand built work area gives 0x80028186 where the Vita gives others
+lw_copied_work_kernel_paths     pass
+lw_deleted_work_contended       pass
+lw_hand_built_work_areas        pass
 lw_hand_built_work_edits        fail     # a count edit in a hand built work area isn't read back by info or unlock
 lw_info_by_id_uid               fail     # the uid the lightweight condition variable info by UID reports
 lw_mutex                        pass
@@ -373,7 +373,7 @@ lw_work                         pass
 lw_work_area_freed              pass
 lw_work_area_memory             fail     # a read only work area is accepted where the Vita refuses the create with 0x80022005, and a delete through a read only view returns 0 instead of 0x80020006
 lw_work_area_unmapped           fail     # a freed block's base still counts as in a block
-lw_work_layout                  fail     # UID values in the work area, locking a deleted lightweight mutex through it
+lw_work_layout                  pass
 lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
