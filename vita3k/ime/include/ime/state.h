@@ -19,6 +19,7 @@
 
 #include <ime/types.h>
 
+#include <deque>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -50,7 +51,7 @@ struct Ime {
     std::u16string str;
     uint32_t caps_level = 0;
     uint32_t caretIndex = 0;
-    uint32_t event_id = SCE_IME_EVENT_OPEN;
+    std::deque<ImeEvent> events;
 
     void deinit() {
         state = false;
@@ -60,6 +61,6 @@ struct Ime {
         str.clear();
         caps_level = 0;
         caretIndex = 0;
-        event_id = SCE_IME_EVENT_OPEN;
+        events.clear();
     }
 };
