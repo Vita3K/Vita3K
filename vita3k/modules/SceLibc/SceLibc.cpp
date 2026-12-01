@@ -133,7 +133,7 @@ EXPORT(int, _Stolx) {
 
 EXPORT(int, _Stoul, char *str) {
     TRACY_FUNC(_Stoul);
-    return std::stoul(str);
+    return UNIMPLEMENTED();
 }
 
 EXPORT(int, _Stoull) {
@@ -1204,7 +1204,7 @@ EXPORT(int, sprintf, char *s, char *format, module::vargs args) {
 
     const int result = utils::sprintf(s, format, *(thread->cpu), emuenv.mem, args);
 
-    if (result <= 0) {
+    if (result < 0) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     }
 
