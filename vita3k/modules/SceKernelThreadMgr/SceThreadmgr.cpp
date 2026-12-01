@@ -144,15 +144,17 @@ EXPORT(int, __sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const 
     if (const SceInt32 error = LwMutex::check_create(name, attr, init_count, opt_param.get(emuenv.mem)))
         return RET_ERROR(error);
 
-    const auto mutex = Ref<LwMutex>::make(attr, name, init_count, emuenv.kernel.get_thread(thread_id), SCE_KERNEL_LOWEST_PRIORITY_KERNEL, workarea);
+    if (!is_valid_addr_len(emuenv.mem, workarea.address(), sizeof(SceKernelLwMutexWork)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
+    const auto mutex = Ref<LwMutex>::make(attr, name, init_count, workarea);
     const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
-    SceKernelLwMutexWork *workarea_mem = workarea.get(emuenv.mem);
-    *workarea_mem = {};
-    workarea_mem->lockCount = init_count;
-    if (workarea_mem->lockCount)
-        workarea_mem->owner = thread_id;
-    workarea_mem->attr = attr;
-    workarea_mem->uid = uid;
+    // The whole work area is written, with the creator as the owner of a count above 0
+    const SceKernelLwMutexWork work = { .owner = init_count ? static_cast<std::uint32_t>(thread_id) : 0, .waitCount = 0, .lockCount = static_cast<std::uint32_t>(init_count), .attr = attr, .uid = uid, .unknown1 = {} };
+    if (!copy_out(emuenv.mem, workarea, work)) {
+        emuenv.kernel.objects.remove<LwMutex>(uid, thread_id);
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
     return SCE_KERNEL_OK;
 }
 
@@ -269,8 +271,8 @@ EXPORT(SceUID, _sceKernelCreateCond, const char *pName, SceUInt32 attr, SceUID m
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
 
     const auto condvar = Ref<HeavyCond>::make(attr, pName, mutex);
-    if (const SceInt32 error = mutex->add_condition(*condvar))
-        return RET_ERROR(error);
+    if (!mutex->add_condition(*condvar))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
 }
 
@@ -294,13 +296,13 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, const cha
 
     if (const SceInt32 error = Condvar::check_create(name, attr))
         return RET_ERROR(error);
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(assoc_mutex_uid);
+    const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(assoc_mutex_uid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
 
     const auto condvar = Ref<LwCond>::make(attr, name, mutex, workarea);
-    if (const SceInt32 error = mutex->add_condition(*condvar))
-        return RET_ERROR(error);
+    if (!mutex->add_condition(*condvar))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
     SceKernelLwCondWork *work = workarea.get(emuenv.mem);
     *work = {};
     work->uid = emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
@@ -405,16 +407,28 @@ EXPORT(int, _sceKernelDeleteLwCond, Ptr<SceKernelLwCondWork> workarea) {
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelDeleteLwMutex, Ptr<SceKernelLwMutexWork> workarea) {
-    TRACY_FUNC(_sceKernelDeleteLwMutex, workarea);
+// Finds the lightweight mutex of a work area by the UID in it, or returns why a kernel call can't
+static SceInt32 find_lw_mutex(EmuEnvState &emuenv, Ptr<SceKernelLwMutexWork> workarea, Ref<LwMutex> &mutex) {
     if (!workarea)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    if (!is_valid_addr_len(emuenv.mem, workarea.address(), sizeof(SceKernelLwMutexWork)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    mutex = emuenv.kernel.objects.find<LwMutex>(workarea.get(emuenv.mem)->uid);
+    if (!mutex)
+        return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+    // A copy of the work area names the mutex but isn't its work area
+    if (mutex->workarea != workarea)
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    return SCE_KERNEL_OK;
+}
 
-    const auto lightweight_mutex_id = workarea.get(emuenv.mem)->uid;
-
-    if (!emuenv.kernel.objects.remove<LwMutex>(lightweight_mutex_id, thread_id))
+EXPORT(int, _sceKernelDeleteLwMutex, Ptr<SceKernelLwMutexWork> workarea) {
+    TRACY_FUNC(_sceKernelDeleteLwMutex, workarea);
+    Ref<LwMutex> mutex;
+    if (const SceInt32 error = find_lw_mutex(emuenv, workarea, mutex))
+        return RET_ERROR(error);
+    if (!emuenv.kernel.objects.remove<LwMutex>(mutex->uid, thread_id))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
-
     return SCE_KERNEL_OK;
 }
 
@@ -576,9 +590,12 @@ EXPORT(SceInt32, _sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCo
 EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info, SceSize size) {
     TRACY_FUNC(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, size);
     const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(lightweight_mutex_id);
-    SceKernelLwMutexInfo full;
-    if (!mutex || mutex->info(full) != SCE_KERNEL_OK)
+    if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
+    // A work area that can't be read leaves the guest's struct as it was
+    SceKernelLwMutexInfo full;
+    if (const SceInt32 error = mutex->info(emuenv.mem, full))
+        return RET_ERROR(error);
 
     SceKernelLwMutexInfo *info_data = info.get(emuenv.mem);
     if (!info_data)
@@ -857,13 +874,11 @@ EXPORT(int, _sceKernelGetTimerTime) {
 
 // Locks a lightweight mutex, waiting while another thread holds it
 SceInt32 lock_lw_mutex(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, Ptr<SceKernelLwMutexWork> workarea, SceInt32 lock_count, SceUInt32 *timeout, bool callbacks) {
-    if (!workarea)
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(workarea.get(emuenv.mem)->uid);
-    if (!mutex)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
+    Ref<LwMutex> mutex;
+    if (const SceInt32 error = find_lw_mutex(emuenv, workarea, mutex))
+        return RET_ERROR(error);
     SceUInt32 time_left = timeout ? *timeout : 0;
-    const SceInt32 result = mutex->acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, timeout ? &time_left : nullptr, callbacks);
+    const SceInt32 result = mutex->lock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, timeout ? &time_left : nullptr, callbacks);
     if (timeout)
         *timeout = time_left;
     return result;
@@ -887,7 +902,7 @@ EXPORT(int, _sceKernelLockMutex, SceUID mutexid, int lock_count, unsigned int *t
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     SceUInt32 time_left = timeout ? *timeout : 0;
-    const SceInt32 result = mutex->acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, timeout ? &time_left : nullptr, false);
+    const SceInt32 result = mutex->acquire(*emuenv.kernel.get_thread(thread_id), lock_count, timeout ? &time_left : nullptr, false);
     if (timeout)
         *timeout = time_left;
     return result;
@@ -899,7 +914,7 @@ EXPORT(SceInt32, _sceKernelLockMutexCB, SceUID mutexId, SceInt32 lockCount, SceU
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     SceUInt32 time_left = pTimeout ? *pTimeout : 0;
-    const SceInt32 result = mutex->acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lockCount, pTimeout ? &time_left : nullptr, true);
+    const SceInt32 result = mutex->acquire(*emuenv.kernel.get_thread(thread_id), lockCount, pTimeout ? &time_left : nullptr, true);
     if (pTimeout)
         *pTimeout = time_left;
     return result;
@@ -1134,9 +1149,12 @@ EXPORT(int, _sceKernelTrySendMsgPipeVector) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceKernelUnlockLwMutex) {
-    TRACY_FUNC(_sceKernelUnlockLwMutex);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelUnlockLwMutex, Ptr<SceKernelLwMutexWork> workarea, SceInt32 unlock_count) {
+    TRACY_FUNC(_sceKernelUnlockLwMutex, workarea, unlock_count);
+    Ref<LwMutex> mutex;
+    if (const SceInt32 error = find_lw_mutex(emuenv, workarea, mutex))
+        return RET_ERROR(error);
+    return mutex->unlock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
 }
 
 EXPORT(SceInt32, _sceKernelWaitCond, SceUID condId, SceUInt32 *pTimeout) {
@@ -2100,7 +2118,7 @@ EXPORT(int, sceKernelTryLockMutex, SceUID mutexid, int lock_count) {
     const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    return mutex->try_acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count);
+    return mutex->try_acquire(*emuenv.kernel.get_thread(thread_id), lock_count);
 }
 
 EXPORT(SceInt32, sceKernelTryLockReadRWLock, SceUID lock_id) {
@@ -2124,7 +2142,7 @@ EXPORT(int, sceKernelUnlockMutex, SceUID mutexid, int unlock_count) {
     const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    return mutex->release(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
+    return mutex->release(*emuenv.kernel.get_thread(thread_id), unlock_count);
 }
 
 EXPORT(int, sceKernelUnlockReadRWLock, SceUID lock_id) {

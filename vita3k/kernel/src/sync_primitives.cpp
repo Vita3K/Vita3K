@@ -19,6 +19,7 @@
 #include <kernel/sync_primitives.h>
 
 #include <kernel/types.h>
+#include <mem/functions.h>
 #include <util/align.h>
 #include <util/log.h>
 
@@ -782,10 +783,43 @@ SceInt32 Timer::cancel(SceUInt32 *num_wait_threads) {
 // * Mutex *
 // *********
 
-Mutex::Mutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling, Ptr<SceKernelLwMutexWork> workarea)
-    : Waitable(attr, name)
+bool CondMutex::add_condition(Condvar &condition) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    if (deleted)
+        return false;
+    conditions.push_back(condition);
+    return true;
+}
+
+void CondMutex::remove_condition(Condvar &condition) {
+    // Also once the mutex was deleted, whose delete may not have reached the condition variable yet
+    const std::lock_guard<std::mutex> guard(mutex);
+    if (condition.mutex_link.linked())
+        conditions.remove(condition);
+}
+
+void CondMutex::end_condition_waits(std::unique_lock<std::mutex> &guard) {
+    while (!conditions.empty()) {
+        {
+            const CondvarRef condition = CondvarRef::from(conditions.front());
+            conditions.remove(*condition);
+            guard.unlock();
+            condition->end_mutex_waits();
+        }
+        // Taken again once the reference is gone, since a last one leaves the list under this lock
+        guard.lock();
+    }
+}
+
+SceInt32 CondMutex::check_count(SceInt32 count) const {
+    if (count <= 0 || (count > 1 && !(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE)))
+        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+    return SCE_KERNEL_OK;
+}
+
+Mutex::Mutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling)
+    : CondMutex(attr, name)
     , init_count(init_count)
-    , workarea(workarea)
     , ceiling(ceiling)
     , lock_count(init_count)
     , owner(init_count > 0 && thread ? thread->id : 0) {}
@@ -813,27 +847,10 @@ SceInt32 Mutex::check_create(const char *name, SceUInt32 attr, SceInt32 init_cou
     return SCE_KERNEL_OK;
 }
 
-SceInt32 Mutex::check_count(SceInt32 count) const {
-    if (count <= 0 || (count > 1 && !(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE)))
-        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
-    return SCE_KERNEL_OK;
-}
-
 void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
     // Freed before the lock is let go, since an ending owner only gives back a mutex that isn't deleted
     const ThreadStateRef freed = clear_owner();
-    // Then the waits on its condition variables end, each with the lock let go since a condition
-    // variable's lock comes first
-    while (!conditions.empty()) {
-        {
-            const CondvarRef condition = CondvarRef::from(conditions.front());
-            conditions.remove(*condition);
-            guard.unlock();
-            condition->end_mutex_waits();
-        }
-        // Taken again once the reference is gone, since a last one leaves the list under this lock
-        guard.lock();
-    }
+    end_condition_waits(guard);
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
     // The owner runs at its new priority already, and moves in the queue of another object it may
     // wait on once the lock is let go
@@ -842,25 +859,8 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
         freed->take_priority_place();
 }
 
-SceInt32 Mutex::add_condition(Condvar &condition) {
-    const std::lock_guard<std::mutex> guard(mutex);
-    if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
-    conditions.push_back(condition);
-    return SCE_KERNEL_OK;
-}
-
-void Mutex::remove_condition(Condvar &condition) {
-    // Also once the mutex was deleted, whose delete may not have reached the condition variable yet
-    const std::lock_guard<std::mutex> guard(mutex);
-    if (condition.mutex_link.linked())
-        conditions.remove(condition);
-}
-
 void Mutex::set_owner(ThreadState &thread) {
     owner = thread.id;
-    if (lightweight())
-        return;
     assert(!owner_thread);
     owner_thread = &thread;
     thread.hold_mutex(*this);
@@ -877,7 +877,7 @@ ThreadStateRef Mutex::clear_owner() {
     return freed;
 }
 
-SceInt32 Mutex::try_take(MemState &mem, ThreadState &thread, SceInt32 count) {
+SceInt32 Mutex::try_take(ThreadState &thread, SceInt32 count) {
     bool is_recursive = (attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE);
 
     // Already owned
@@ -885,30 +885,14 @@ SceInt32 Mutex::try_take(MemState &mem, ThreadState &thread, SceInt32 count) {
         // Owned by ourselves
         if (owner == thread.id) {
             if (is_recursive) {
-                if (lightweight()) {
-                    // A lightweight count wraps past the maximum, and a lock that would leave it
-                    // below 0 fails
-                    const int64_t sum = static_cast<int64_t>(lock_count) + count;
-                    if (sum < 0)
-                        return SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF;
-                    lock_count = static_cast<SceInt32>(static_cast<SceUInt32>(sum));
-                    workarea.get(mem)->lockCount = lock_count;
-                    return SCE_KERNEL_OK;
-                }
                 if (count > std::numeric_limits<SceInt32>::max() - lock_count)
                     return SCE_KERNEL_ERROR_MUTEX_LOCK_OVF;
                 lock_count += count;
                 return SCE_KERNEL_OK;
             }
-            if (lightweight())
-                return SCE_KERNEL_ERROR_LW_MUTEX_RECURSIVE;
-
             return SCE_KERNEL_ERROR_MUTEX_RECURSIVE;
         }
         // Owned by someone else
-        if (lightweight())
-            return SCE_KERNEL_ERROR_LW_MUTEX_FAILED_TO_OWN;
-
         return SCE_KERNEL_ERROR_MUTEX_FAILED_TO_OWN;
     }
     // Not owned
@@ -916,79 +900,61 @@ SceInt32 Mutex::try_take(MemState &mem, ThreadState &thread, SceInt32 count) {
 
     lock_count += count;
     set_owner(thread);
-    update_workarea(mem);
 
     return SCE_KERNEL_OK;
 }
 
-void Mutex::count_failed_take(MemState &mem) {
-    if (lightweight())
-        ++workarea.get(mem)->waitCount;
-}
-
-void Mutex::update_workarea(MemState &mem) {
-    if (!lightweight())
-        return;
-    workarea.get(mem)->lockCount = lock_count;
-    workarea.get(mem)->owner = owner;
-}
-
-SceInt32 Mutex::acquire(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks) {
+SceInt32 Mutex::acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+        return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     if (const SceInt32 error = check_count(count))
         return error;
     // The owner's own lock takes or fails at once, without callbacks
     if (owner == thread.id)
-        return try_take(mem, thread, count);
+        return try_take(thread, count);
 
-    const SceUInt32 type = wait_type(lightweight() ? SCE_KERNEL_WAITTYPE_LW_MUTEX : SCE_KERNEL_WAITTYPE_MUTEX, callbacks);
+    const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MUTEX, callbacks);
     const Deadline deadline = deadline_from(timeout);
     SceInt32 r;
     while (true) {
         r = run_wait_callbacks(guard, thread, callbacks);
         if (r != SCE_KERNEL_OK)
             break;
-        // A heavy mutex also needs no waiter ahead of this thread. A mutex acquired by this
-        // thread's callbacks still blocks this wait.
-        if (!owner && (lightweight() || first_for(thread.get_priority()))) {
-            r = try_take(mem, thread, count);
+        // The take also needs no waiter ahead of this thread. A mutex acquired by this thread's
+        // callbacks still blocks this wait.
+        if (!owner && first_for(thread.get_priority())) {
+            r = try_take(thread, count);
             break;
         }
-        count_failed_take(mem);
         r = Waitable::wait(guard, thread, type, { .count = count }, deadline, timeout);
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK) {
             r = finish_wait(guard, thread, callbacks, r);
             break;
         }
     }
-    // A deleted mutex has no owner, and its work area may be freed already
-    if (owner == thread.id)
-        update_workarea(mem);
     return r;
 }
 
-SceInt32 Mutex::relock(MemState &mem, ThreadState &thread, bool callbacks) {
+SceInt32 Mutex::lock_for_cond(MemState &, ThreadState &thread, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+        return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     // The owner's own relock takes or fails at once, like its lock
     if (owner == thread.id)
-        return try_take(mem, thread, 1);
+        return try_take(thread, 1);
 
-    const SceUInt32 type = wait_type(lightweight() ? SCE_KERNEL_WAITTYPE_LW_COND_LW_MUTEX : SCE_KERNEL_WAITTYPE_COND_MUTEX, callbacks);
+    const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_COND_MUTEX, callbacks);
     SceInt32 r;
     while (true) {
         r = run_wait_callbacks(guard, thread, callbacks);
         if (r != SCE_KERNEL_OK)
             break;
         // The same take as a lock
-        if (!owner && (lightweight() || first_for(thread.get_priority()))) {
-            r = try_take(mem, thread, 1);
+        if (!owner && first_for(thread.get_priority())) {
+            r = try_take(thread, 1);
             break;
         }
-        count_failed_take(mem);
         r = Waitable::wait(guard, thread, type, { .count = 1 }, Deadline::max(), nullptr);
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK) {
             // Only a delete runs the callbacks notified during the wait
@@ -997,45 +963,43 @@ SceInt32 Mutex::relock(MemState &mem, ThreadState &thread, bool callbacks) {
             break;
         }
     }
-    if (owner == thread.id)
-        update_workarea(mem);
     return r;
 }
 
-SceInt32 Mutex::try_acquire(MemState &mem, ThreadState &thread, SceInt32 count) {
+SceInt32 Mutex::try_acquire(ThreadState &thread, SceInt32 count) {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+        return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     if (const SceInt32 error = check_count(count))
         return error;
 
-    return try_take(mem, thread, count);
+    return try_take(thread, count);
 }
 
-SceInt32 Mutex::release(MemState &mem, ThreadState &thread, SceInt32 unlock_count) {
+SceInt32 Mutex::release(ThreadState &thread, SceInt32 unlock_count) {
     const std::lock_guard<std::mutex> guard(mutex);
     // Deleted since the lookup, or before a condition variable wait's unlock
     if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+        return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     if (const SceInt32 error = check_count(unlock_count))
         return error;
     if (thread.id != owner)
-        return lightweight() ? SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED : SCE_KERNEL_ERROR_MUTEX_NOT_OWNED;
+        return SCE_KERNEL_ERROR_MUTEX_NOT_OWNED;
     if (unlock_count > lock_count)
-        return lightweight() ? SCE_KERNEL_ERROR_LW_MUTEX_UNLOCK_UDF : SCE_KERNEL_ERROR_MUTEX_UNLOCK_UDF;
+        return SCE_KERNEL_ERROR_MUTEX_UNLOCK_UDF;
 
     lock_count -= unlock_count;
     if (lock_count == 0) {
         // The owner is the caller, which waits on nothing, so it has no queue place to move
         (void)clear_owner();
         serve();
-        // A hand over leaves the number of the other waiters as a lightweight mutex's wait count
-        if (owner && lightweight())
-            workarea.get(mem)->waitCount = static_cast<std::uint32_t>(waiters.size());
     }
-    update_workarea(mem);
 
     return SCE_KERNEL_OK;
+}
+
+SceInt32 Mutex::unlock_for_cond(MemState &, ThreadState &thread) {
+    return release(thread, 1);
 }
 
 void Mutex::release_if_owned_by(ThreadState &thread) {
@@ -1061,7 +1025,7 @@ void Mutex::serve() {
 SceInt32 Mutex::cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_wait_threads) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
-        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID : SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
+        return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
 
     // Any negative count restores the lock count the mutex was created with
     if (new_count < 0)
@@ -1086,6 +1050,76 @@ SceInt32 Mutex::cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_w
     return SCE_KERNEL_OK;
 }
 
+// The steps on the words of a lightweight mutex work area, each of which returns
+// INVALID_MEMORY_ACCESS if the area isn't mapped
+
+static bool is_mapped(const MemState &mem, Ptr<SceKernelLwMutexWork> work) {
+    return is_valid_addr_len(mem, work.address(), sizeof(SceKernelLwMutexWork));
+}
+
+// Copies the work area into copy, each word with an atomic load since other threads change them.
+// The loads need no ordering, since the take and the hand over decide on the live words.
+static SceInt32 read_work(const MemState &mem, Ptr<SceKernelLwMutexWork> work, SceKernelLwMutexWork &copy) {
+    if (!is_mapped(mem, work))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    SceKernelLwMutexWork &words = *work.get(mem);
+    copy = {};
+    copy.owner = std::atomic_ref(words.owner).load(std::memory_order_relaxed);
+    copy.waitCount = std::atomic_ref(words.waitCount).load(std::memory_order_relaxed);
+    copy.lockCount = std::atomic_ref(words.lockCount).load(std::memory_order_relaxed);
+    copy.attr = std::atomic_ref(words.attr).load(std::memory_order_relaxed);
+    copy.uid = std::atomic_ref(words.uid).load(std::memory_order_relaxed);
+    return SCE_KERNEL_OK;
+}
+
+// Writes the lock count.
+static SceInt32 write_count(MemState &mem, Ptr<SceKernelLwMutexWork> work, SceUInt32 count) {
+    if (!is_mapped(mem, work))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    std::atomic_ref(work.get(mem)->lockCount).store(count);
+    return SCE_KERNEL_OK;
+}
+
+// Stores uid as the owner and returns 0 if there is none, or else raises the wait count and
+// returns 1.
+static SceInt32 take_word(MemState &mem, Ptr<SceKernelLwMutexWork> work, SceUID uid) {
+    if (!is_mapped(mem, work))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    const std::atomic_ref<std::uint64_t> words = lw_owner_and_waits(*work.get(mem));
+    std::uint64_t old = words.load();
+    while (true) {
+        const bool owned = static_cast<std::uint32_t>(old) != 0;
+        const std::uint64_t next = owned ? old + (UINT64_C(1) << 32) : (old | static_cast<std::uint32_t>(uid));
+        if (words.compare_exchange_weak(old, next))
+            return owned ? 1 : 0;
+    }
+}
+
+// Clears the lock count, then the owner, and leaves the wait count.
+static SceInt32 free_words(MemState &mem, Ptr<SceKernelLwMutexWork> work) {
+    if (!is_mapped(mem, work))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    SceKernelLwMutexWork &words = *work.get(mem);
+    std::atomic_ref(words.lockCount).store(0);
+    std::atomic_ref(words.owner).store(0);
+    return SCE_KERNEL_OK;
+}
+
+// Writes the lock count of the new owner, then the owner and the wait count together.
+static SceInt32 hand_over_words(MemState &mem, Ptr<SceKernelLwMutexWork> work, SceUID owner, SceUInt32 waits, SceInt32 count) {
+    if (!is_mapped(mem, work))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    SceKernelLwMutexWork &words = *work.get(mem);
+    std::atomic_ref(words.lockCount).store(count);
+    lw_owner_and_waits(words).store((static_cast<std::uint64_t>(waits) << 32) | static_cast<std::uint32_t>(owner));
+    return SCE_KERNEL_OK;
+}
+
+LwMutex::LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea)
+    : WithUidClass(attr, name)
+    , init_count(init_count)
+    , workarea(workarea) {}
+
 SceInt32 LwMutex::check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt) {
     if (attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE | SCE_KERNEL_ATTR_TH_PRIO))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
@@ -1098,7 +1132,120 @@ SceInt32 LwMutex::check_create(const char *name, SceUInt32 attr, SceInt32 init_c
     return SCE_KERNEL_OK;
 }
 
-SceInt32 LwMutex::info(SceKernelLwMutexInfo &info) const {
+void LwMutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
+    // The work area keeps its words
+    end_condition_waits(guard);
+    wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
+}
+
+SceInt32 LwMutex::lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count) {
+    if (!(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE))
+        return SCE_KERNEL_ERROR_LW_MUTEX_RECURSIVE;
+    // A lock whose 32 bit sum turns negative fails
+    const SceInt32 sum = static_cast<SceInt32>(copy.lockCount + static_cast<SceUInt32>(count));
+    if (sum < 0)
+        return SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF;
+    return write_count(mem, workarea, sum);
+}
+
+SceInt32 LwMutex::lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks) {
+    SceKernelLwMutexWork copy;
+    const SceInt32 copied = read_work(mem, workarea, copy);
+    std::unique_lock<std::mutex> guard(mutex);
+    // A deleted mutex is reported before a work area that can't be read
+    if (deleted)
+        return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+    if (copied)
+        return copied;
+    if (const SceInt32 error = check_count(count))
+        return error;
+    // The owner's own lock takes or fails at once, without callbacks
+    if (copy.owner == static_cast<SceUInt32>(thread.id))
+        return lock_again(mem, copy, count);
+
+    const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_LW_MUTEX, callbacks);
+    const Deadline deadline = deadline_from(timeout);
+    while (true) {
+        if (const SceInt32 error = run_wait_callbacks(guard, thread, callbacks))
+            return error;
+        // A free mutex is taken also past the threads queued for it
+        const SceInt32 held = take_word(mem, workarea, thread.id);
+        if (held < 0)
+            return held;
+        if (!held)
+            return write_count(mem, workarea, count);
+        // A wake with 0 means the unlock handed the mutex over and wrote the words
+        const SceInt32 r = Waitable::wait(guard, thread, type, { .count = count }, deadline, timeout);
+        if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
+            return finish_wait(guard, thread, callbacks, r);
+    }
+}
+
+SceInt32 LwMutex::lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) {
+    SceKernelLwMutexWork copy;
+    const SceInt32 copied = read_work(mem, workarea, copy);
+    std::unique_lock<std::mutex> guard(mutex);
+    if (deleted)
+        return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+    if (copied)
+        return copied;
+    // The owner's own relock takes or fails at once, like its lock
+    if (copy.owner == static_cast<SceUInt32>(thread.id))
+        return lock_again(mem, copy, 1);
+
+    const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_LW_COND_LW_MUTEX, callbacks);
+    while (true) {
+        // The callbacks end the relock only when the thread ends, also once the mutex was deleted
+        if (run_wait_callbacks(guard, thread, callbacks) == SCE_KERNEL_ERROR_THREAD_STOPPED)
+            return SCE_KERNEL_ERROR_THREAD_STOPPED;
+        const SceInt32 held = take_word(mem, workarea, thread.id);
+        if (held < 0)
+            return held;
+        if (!held)
+            return write_count(mem, workarea, 1);
+        const SceInt32 r = Waitable::wait(guard, thread, type, { .count = 1 }, Deadline::max(), nullptr);
+        // Only a delete runs the callbacks notified during the wait
+        if (r == SCE_KERNEL_ERROR_WAIT_DELETE)
+            return finish_wait(guard, thread, callbacks, r);
+        if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
+            return r;
+    }
+}
+
+SceInt32 LwMutex::unlock(MemState &mem, ThreadState &thread, SceInt32 count) {
+    SceKernelLwMutexWork copy;
+    const SceInt32 copied = read_work(mem, workarea, copy);
+    const std::lock_guard<std::mutex> guard(mutex);
+    // Deleted since the lookup, or before a condition variable wait's unlock
+    if (deleted)
+        return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+    if (copied)
+        return copied;
+    if (const SceInt32 error = check_count(count))
+        return error;
+    if (copy.owner != static_cast<SceUInt32>(thread.id))
+        return SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED;
+    if (count > static_cast<SceInt32>(copy.lockCount))
+        return SCE_KERNEL_ERROR_LW_MUTEX_UNLOCK_UDF;
+
+    const SceInt32 left = static_cast<SceInt32>(copy.lockCount) - count;
+    if (left > 0)
+        return write_count(mem, workarea, left);
+    ThreadState *const head = first_waiter();
+    if (!head)
+        return free_words(mem, workarea);
+    // The others still wait, and a fault leaves the head waiting too
+    if (const SceInt32 error = hand_over_words(mem, workarea, head->id, static_cast<SceUInt32>(waiters.size() - 1), head->wait_request().count))
+        return error;
+    wake_waiter(*head);
+    return SCE_KERNEL_OK;
+}
+
+SceInt32 LwMutex::unlock_for_cond(MemState &mem, ThreadState &thread) {
+    return unlock(mem, thread, 1);
+}
+
+SceInt32 LwMutex::info(const MemState &mem, SceKernelLwMutexInfo &info) const {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
@@ -1109,9 +1256,16 @@ SceInt32 LwMutex::info(SceKernelLwMutexInfo &info) const {
     info.attr = attr;
     info.pWork = workarea;
     info.initCount = init_count;
-    info.currentCount = lock_count;
-    info.currentOwnerId = owner;
     info.numWaitThreads = static_cast<SceUInt32>(waiters.size());
+    // The count and the owner come from the work area
+    SceKernelLwMutexWork copy;
+    if (read_work(mem, workarea, copy) != SCE_KERNEL_OK) {
+        info.currentCount = -1;
+        info.currentOwnerId = -1;
+        return SCE_KERNEL_ERROR_LW_MUTEX_CAN_NOT_ACCESS;
+    }
+    info.currentCount = static_cast<SceInt32>(copy.lockCount);
+    info.currentOwnerId = static_cast<SceUID>(copy.owner);
     return SCE_KERNEL_OK;
 }
 
@@ -1472,7 +1626,7 @@ SceInt32 Semaphore::info(SceKernelSemaInfo &info) const {
 // * Condition Variable *
 // **********************
 
-Condvar::Condvar(SceUInt32 attr, const char *name, MutexRef associated_mutex)
+Condvar::Condvar(SceUInt32 attr, const char *name, Ref<CondMutex> associated_mutex)
     : Waitable(attr, name)
     , associated_mutex(std::move(associated_mutex))
     , mutex_id(this->associated_mutex->uid) {}
@@ -1511,7 +1665,7 @@ SceInt32 Condvar::wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, b
         return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID : SCE_KERNEL_ERROR_UNKNOWN_COND_ID;
 
     // A deleted mutex gives the unknown mutex error
-    if (const SceInt32 error = associated_mutex->release(mem, thread, 1))
+    if (const SceInt32 error = associated_mutex->unlock_for_cond(mem, thread))
         return error;
 
     // Condition waits have nothing to take, they only wait for a signal
@@ -1544,7 +1698,7 @@ SceInt32 Condvar::wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, b
     guard.unlock();
     // Taking the mutex back is still part of the condition variable wait, a wait on the mutex with no
     // timeout that leaves the time left as it was at the signal
-    const SceInt32 result = associated_mutex->relock(mem, thread, callbacks);
+    const SceInt32 result = associated_mutex->lock_for_cond(mem, thread, callbacks);
     if (timed_out && result == SCE_KERNEL_OK)
         return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
     // A mutex deleted during the relock gives the mutex delete error, one deleted before it the
@@ -1598,7 +1752,7 @@ SceInt32 HeavyCond::info(SceKernelCondInfo &info) const {
     return SCE_KERNEL_OK;
 }
 
-LwCond::LwCond(SceUInt32 attr, const char *name, MutexRef associated_mutex, Ptr<SceKernelLwCondWork> workarea)
+LwCond::LwCond(SceUInt32 attr, const char *name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea)
     : WithUidClass(attr, name, std::move(associated_mutex))
     , workarea(workarea) {}
 
@@ -1612,7 +1766,8 @@ SceInt32 LwCond::info(SceKernelLwCondInfo &info) const {
     std::ranges::copy(name, info.name);
     info.attr = attr;
     info.pWork = workarea;
-    info.pLwMutex = associated_mutex->workarea;
+    // A lightweight condition variable is made with a lightweight mutex
+    info.pLwMutex = static_cast<const LwMutex &>(*associated_mutex).workarea;
     info.numWaitThreads = static_cast<SceUInt32>(waiters.size());
     return SCE_KERNEL_OK;
 }
