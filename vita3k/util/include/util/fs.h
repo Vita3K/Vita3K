@@ -73,6 +73,7 @@ namespace fs_utils {
 fs::path generic_path(const fs::path &path);
 
 std::time_t to_time_t(fs::file_time_type time);
+fs::file_time_type from_time_t(std::time_t time);
 
 fs::path construct_file_name(const fs::path &base_path, const fs::path &folder_path, const fs::path &file_name, const fs::path &extension = "");
 
@@ -110,6 +111,9 @@ bool read_data(const fs::path &path, std::vector<uint8_t> &data);
 bool read_data(const fs::path &path, std::vector<int8_t> &data);
 bool read_data(const fs::path &path, std::vector<char> &data);
 bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path, fs::copy_options options = fs::copy_options::overwrite_existing);
+// Removes a file or a directory tree like fs::remove_all, giving its directories and files write access first so read only ones go too
+std::uintmax_t remove_tree(const fs::path &path, std::error_code &error);
+std::uintmax_t remove_tree(const fs::path &path);
 
 } // namespace fs_utils
 

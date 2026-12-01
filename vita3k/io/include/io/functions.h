@@ -57,7 +57,7 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
  */
 bool copy_path(const fs::path &src_path, const fs::path &vita_fs_path, const std::string &app_title_id, const std::string &app_category);
 
-SceUID open_file(IOState &io, const char *path, const int flags, const fs::path &vita_fs_path, const char *export_name);
+SceUID open_file(IOState &io, const char *path, int flags, SceMode mode, const fs::path &vita_fs_path, const char *export_name);
 int read_file(void *data, IOState &io, SceUID fd, SceSize size, const char *export_name);
 int write_file(SceUID fd, const void *data, SceSize size, const IOState &io, const char *export_name);
 int truncate_file(SceUID fd, unsigned long long length, const IOState &io, const char *export_name);
@@ -72,6 +72,11 @@ int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name);
 int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSize out_size, const char *export_name);
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, SceUID fd = invalid_fd);
 int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name);
+// Changes the fields of an entry that the SCE_CST bits name
+int change_stat(IOState &io, const char *path, const SceIoStat &stat, int bits, const fs::path &vita_fs_path, const char *export_name);
+int change_stat_by_fd(IOState &io, SceUID fd, const SceIoStat &stat, int bits, const char *export_name);
+// Flushes a file opened to write, a directory has nothing to flush
+int sync_file(IOState &io, SceUID fd, const char *export_name);
 int close_file(IOState &io, SceUID fd, const char *export_name);
 int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, const char *export_name);
 int rename(IOState &io, const char *old_name, const char *new_name, const fs::path &vita_fs_path, const char *export_name);

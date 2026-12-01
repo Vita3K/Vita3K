@@ -84,6 +84,32 @@ typedef enum SceIoAccessMode {
 #define SCE_S_CREATE_IGNORED 0xF00000
 #define SCE_S_CREATE_MASK (SCE_S_CREATE_PERMISSIONS | SCE_S_CREATE_SYSTEM_LEVEL | SCE_S_CREATE_IGNORED)
 
+// The permissions of a writable entry, also the mode the internal creates pass
+#define IO_MODE_WRITABLE (SCE_S_IRUSR | SCE_S_IWUSR | SCE_S_IRSYS | SCE_S_IWSYS)
+// The permissions of a read only entry
+#define IO_MODE_READ_ONLY (SCE_S_IRUSR | SCE_S_IRSYS | SCE_S_IWSYS)
+// The permissions of an entry on a read only mount, which the system can't write either
+#define IO_MODE_MOUNT_READ_ONLY (SCE_S_IRUSR | SCE_S_IRSYS)
+
+// The size of a directory, one cluster
+#define IO_DIRECTORY_SIZE 0x8000
+
+// The fields a chstat changes
+#define SCE_CST_MODE 0x0001
+#define SCE_CST_SIZE 0x0004
+#define SCE_CST_CT 0x0008
+#define SCE_CST_AT 0x0010
+#define SCE_CST_MT 0x0020
+
+// The dates an entry can hold
+#define IO_DATE_YEAR_MIN 1980
+#define IO_DATE_YEAR_MAX 2107
+#define IO_DATE_MONTH_MAX 12
+#define IO_DATE_DAY_MAX 31
+#define IO_DATE_HOUR_MAX 23
+#define IO_DATE_MINUTE_MAX 59
+#define IO_DATE_SECOND_MAX 59
+
 enum SceIoFileMode {
     SCE_SO_IXOTH = 0x0001, //!< Hidden execute permission
     SCE_SO_IWOTH = 0x0002, //!< Hidden write permission

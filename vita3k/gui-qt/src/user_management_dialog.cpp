@@ -124,7 +124,10 @@ void UserManagementDialog::on_delete_user() {
     if (result != QMessageBox::Yes)
         return;
 
-    app::delete_user(emuenv, user_id);
+    if (!app::delete_user(emuenv, user_id)) {
+        QMessageBox::warning(this, tr("Delete User"), tr("Failed to delete user '%1'.").arg(QString::fromStdString(it->second.name)));
+        return;
+    }
 
     if (emuenv.io.user_id.empty() && !emuenv.app.user_list.users.empty()) {
         const auto &first = emuenv.app.user_list.users.begin();

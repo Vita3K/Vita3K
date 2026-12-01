@@ -242,8 +242,15 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     switch (type) {
     case PkgType::PKG_TYPE_VITA_APP:
         path /= fs::path("app") / emuenv.app_info.app_title_id;
-        if (fs::exists(path))
-            fs::remove_all(path);
+        if (fs::exists(path)) {
+            std::error_code error;
+            fs_utils::remove_tree(path, error);
+            if (error) {
+                LOG_ERROR("Failed to remove {}: {}", path, error.message());
+                evp_cleanup();
+                return false;
+            }
+        }
         emuenv.app_info.app_title += " (App)";
         break;
     case PkgType::PKG_TYPE_VITA_DLC:

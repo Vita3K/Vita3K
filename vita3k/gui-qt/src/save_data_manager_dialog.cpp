@@ -550,7 +550,7 @@ void SaveDataManagerDialog::delete_selected() {
         return;
 
     std::error_code ec;
-    fs::remove_all(path, ec);
+    fs_utils::remove_tree(path, ec);
     if (ec)
         QMessageBox::critical(this, windowTitle(), tr("Failed to delete the save data.\n\n%1").arg(QString::fromStdString(ec.message())));
     reload();

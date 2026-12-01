@@ -247,6 +247,9 @@ public:
     }
 };
 
+// The program authority ID of unsafe homebrew, which doesn't run at game level
+static constexpr uint64_t UNSAFE_HOMEBREW_AUTH_ID = 0x2F00000000000001ULL;
+
 struct AppInfoHeader {
     uint64_t auth_id;
     uint32_t vendor_id;

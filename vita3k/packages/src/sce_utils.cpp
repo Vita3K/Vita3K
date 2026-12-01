@@ -869,7 +869,7 @@ std::vector<uint8_t> decrypt_fself(const std::vector<uint8_t> &fself, const uint
     // Get the keyset for the self
     KeyStore SCE_KEYS;
     register_keys(SCE_KEYS, 1);
-    uint64_t authid = 0x2F00000000000001ULL;
+    uint64_t authid = UNSAFE_HOMEBREW_AUTH_ID;
 
     // Extract the elf from the self
     std::vector<uint8_t> elf;

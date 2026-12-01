@@ -40,9 +40,11 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <cstdio>
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 #if defined(__aarch64__) && defined(__APPLE__)
 #define stat64 stat
@@ -111,6 +113,7 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
     const fs::path ux0{ vita_fs_path / "ux0" };
     const fs::path uma0{ vita_fs_path / "uma0" };
     const fs::path vd0{ vita_fs_path / "vd0" };
+    const fs::path ur0{ vita_fs_path / "ur0" };
 
     fs::create_directories(ux0 / "data");
     fs::create_directories(ux0 / "app");
@@ -119,6 +122,16 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
     fs::create_directories(ux0 / "theme");
     fs::create_directories(ux0 / "video");
     fs::create_directories(ux0 / "user");
+    // The directories the AppMgr mounts hand out
+    fs::create_directories(ux0 / "calendar");
+    fs::create_directories(ux0 / "mms" / "photo");
+    fs::create_directories(ux0 / "mms" / "music");
+    fs::create_directories(ux0 / "mms" / "video");
+    fs::create_directories(ux0 / "pspemu");
+    fs::create_directories(ur0 / "temp" / "sqlite");
+    fs::create_directories(ur0 / "temp" / "attach");
+    fs::create_directories(ur0 / "temp" / "checkout");
+    fs::create_directories(ur0 / "temp" / "webbrowser");
     fs::create_directories(uma0 / "data");
     fs::create_directories(vd0 / "registry");
     fs::create_directories(vd0 / "network");
@@ -176,6 +189,12 @@ bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path) {
     fs::create_directories(user_id_path);
     fs::create_directories(savedata_path);
     fs::create_directories(savedata_game_path);
+
+    // The user directories the AppMgr mounts hand out
+    const fs::path ur0_user_id_path{ vita_fs_path / "ur0" / "user" / io.user_id };
+    fs::create_directories(ur0_user_id_path / "psnfriend");
+    fs::create_directories(ur0_user_id_path / "psnmsg");
+    fs::create_directories(ur0_user_id_path / "near");
 
     return true;
 }
@@ -396,7 +415,165 @@ static bool goes_through_file(const fs::path &path) {
     return false;
 }
 
-SceUID open_file(IOState &io, const char *path, const int flags, const fs::path &vita_fs_path, const char *export_name) {
+// A create mode needs one of the create mode bits and no other
+static bool is_valid_create_mode(const int mode) {
+    return (mode & SCE_S_CREATE_MASK) != 0 && (mode & ~SCE_S_CREATE_MASK) == 0;
+}
+
+// Tells if a create or chstat mode makes a writable or a read only entry
+static bool is_valid_entry_mode(const int mode) {
+    const int access = mode & (SCE_S_IRUSR | SCE_S_IWUSR);
+    return access == (SCE_S_IRUSR | SCE_S_IWUSR) || access == SCE_S_IRUSR;
+}
+
+// Tells if a create or chstat mode makes a read only entry
+static bool is_read_only_mode(const int mode) {
+    return (mode & (SCE_S_IRUSR | SCE_S_IWUSR)) == SCE_S_IRUSR;
+}
+
+// Tells if an entry is read only, which is its host owner write bit being clear
+static bool is_read_only(const fs::path &host_path) {
+    std::error_code error;
+    return (fs::status(host_path, error).permissions() & fs::perms::owner_write) == fs::perms::none;
+}
+
+// Sets or clears the read only attribute of an entry, a read only entry loses every host write bit so that Windows marks it too
+static int set_read_only(const fs::path &host_path, const bool read_only) {
+    if (is_read_only(host_path) == read_only)
+        return 0;
+    std::error_code error;
+    if (read_only)
+        fs::permissions(host_path, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, error);
+    else
+        fs::permissions(host_path, fs::perms::owner_write, fs::perm_options::add, error);
+    return error ? host_open_error(error.default_error_condition().value()) : 0;
+}
+
+// Tells if an entry is a link, the remove calls never change the mode of its target
+// Removes a file or an empty directory, giving a read only entry its write bit back for one more try
+// since Windows refuses to remove it, links and junctions are never touched
+static bool remove_entry(const fs::path &host_path, std::error_code &error) {
+    if (fs::remove(host_path, error))
+        return true;
+    std::error_code type_error;
+    const fs::file_type type = fs::symlink_status(host_path, type_error).type();
+    if ((type != fs::file_type::regular && type != fs::file_type::directory) || !is_read_only(host_path))
+        return false;
+    set_read_only(host_path, false);
+    if (fs::remove(host_path, error))
+        return true;
+    set_read_only(host_path, true);
+    return false;
+}
+
+// Sets the read only attribute of a file and of its open descriptors together
+static int set_read_only_with_open_files(IOState &io, const fs::path &host_path, const bool read_only) {
+    // The write lock keeps a write from passing the check while the bit changes
+    const std::lock_guard write_lock(io.write_mutex);
+    const std::lock_guard lock(io.fd_mutex);
+    if (const int error = set_read_only(host_path, read_only); error != 0)
+        return error;
+    // A descriptor opened through another spelling of the path names the same file
+    for (const auto &[fd, file] : io.std_files) {
+        std::error_code ignored;
+        if (fs::equivalent(file->get_system_location(), host_path, ignored))
+            file->read_only = read_only;
+    }
+    return 0;
+}
+
+// Gives EACCES when an entry is read only, every entry allows reads and chstat
+static int check_write_access(const fs::path &host_path) {
+    return is_read_only(host_path) ? SCE_ERROR_ERRNO_EACCES : 0;
+}
+
+// Tells if a device is a read only mount, which refuses every change
+static bool is_read_only_mount(const VitaIoDevice device) {
+    return device == VitaIoDevice::app0 || device == VitaIoDevice::addcont0;
+}
+
+// Tells if creating or removing directly in the device root is refused
+static bool has_read_only_root(const VitaIoDevice device) {
+    switch (device) {
+    case VitaIoDevice::gro0:
+    case VitaIoDevice::grw0:
+    case VitaIoDevice::imc0:
+    case VitaIoDevice::os0:
+    case VitaIoDevice::pd0:
+    case VitaIoDevice::sa0:
+    case VitaIoDevice::tm0:
+    case VitaIoDevice::ud0:
+    case VitaIoDevice::uma0:
+    case VitaIoDevice::ur0:
+    case VitaIoDevice::ux0:
+    case VitaIoDevice::vd0:
+    case VitaIoDevice::vs0:
+    case VitaIoDevice::xmc0:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The separators translate_path accepts in a guest path
+static constexpr std::string_view PATH_SEPARATORS = "/\\";
+
+// The part of a guest path that translate_path resolves, which starts at the last of its nested device names
+static const char *resolved_guest_path(const char *path) {
+    while (const char *rest = std::strchr(path, ':')) {
+        rest++;
+        if (*rest == '/')
+            rest++;
+        if (device::get_device(rest) == VitaIoDevice::_INVALID)
+            break;
+        path = rest;
+    }
+    return path;
+}
+
+// Counts the names in a resolved guest path after its device, skipping the empty and "." ones and going up for ".." like the host lookup
+static int path_depth(std::string_view path) {
+    path.remove_prefix(path.find(':') + 1);
+    int depth = 0;
+    while (!path.empty()) {
+        const size_t end = std::min(path.find_first_of(PATH_SEPARATORS), path.size());
+        const std::string_view name = path.substr(0, end);
+        if (name == "..")
+            depth = std::max(depth - 1, 0);
+        else if (!name.empty() && name != ".")
+            depth++;
+        path.remove_prefix(std::min(end + 1, path.size()));
+    }
+    return depth;
+}
+
+// Gives EACCES when the directory that holds an entry can't be written, a read only mount included,
+// and a device root at game level
+static int check_parent_access(const IOState &io, const char *path, const fs::path &host_path) {
+    path = resolved_guest_path(path);
+    const VitaIoDevice device = device::get_device(path);
+    if (is_read_only_mount(device) || (io.game_level && has_read_only_root(device) && path_depth(path) <= 1))
+        return SCE_ERROR_ERRNO_EACCES;
+    const fs::path parent = host_path.has_filename() ? host_path.parent_path() : host_path.parent_path().parent_path();
+    return check_write_access(parent);
+}
+
+// Tells if a guest path names a read only device root
+static bool is_read_only_root(const char *path) {
+    path = resolved_guest_path(path);
+    return has_read_only_root(device::get_device(path)) && path_depth(path) == 0;
+}
+
+// The st_mode permissions of an entry
+static SceMode entry_permissions(const char *path, const bool host_read_only) {
+    if (is_read_only_mount(device::get_device(resolved_guest_path(path))))
+        return IO_MODE_MOUNT_READ_ONLY;
+    if (is_read_only_root(path) || host_read_only)
+        return IO_MODE_READ_ONLY;
+    return IO_MODE_WRITABLE;
+}
+
+SceUID open_file(IOState &io, const char *path, const int flags, const SceMode mode, const fs::path &vita_fs_path, const char *export_name) {
     path = skip_spaces(path);
     auto device = device::get_device(path);
     auto device_for_icase = device;
@@ -449,6 +626,9 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
     if ((flags & (SCE_O_APPEND | SCE_O_TRUNC)) == (SCE_O_APPEND | SCE_O_TRUNC))
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
 
+    // A create checks the parent before the name, and a parent that can't be written refuses a new
+    // file or an emptied one
+    const int parent_error = (flags & SCE_O_CREAT) ? check_parent_access(io, path, system_path) : 0;
     // An EXCL create always makes the file itself, so only one of two such opens wins
     const bool exclusive = (flags & (SCE_O_CREAT | SCE_O_EXCL)) == (SCE_O_CREAT | SCE_O_EXCL);
     if (exclusive || !fs::exists(system_path)) {
@@ -456,16 +636,30 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
             LOG_ERROR("Missing file at {} (target path: {})", system_path, path);
             return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
         }
+        // A missing parent is found before the parent and the mode are checked
+        if (!fs::exists(system_path.parent_path()))
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        if (parent_error != 0)
+            return IO_ERROR(parent_error);
         if (open_access_refused(flags))
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-        if (!fs::exists(system_path.parent_path()))
-            fs::create_directories(system_path.parent_path());
+        if (!is_valid_create_mode(mode) || !is_valid_entry_mode(mode))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         // The create never empties a file another open made meanwhile
-        if (const int error = create_new_file(system_path); error != 0 && (error != EEXIST || exclusive))
+        const int error = create_new_file(system_path);
+        if (error != 0 && (error != EEXIST || exclusive))
             return IO_ERROR(host_open_error(error));
-    }
+        if (error == 0 && is_read_only_mode(mode)) {
+            if (const int mode_error = set_read_only_with_open_files(io, system_path, true); mode_error != 0)
+                return IO_ERROR(mode_error);
+        }
+    } else if ((flags & (SCE_O_CREAT | SCE_O_TRUNC)) == (SCE_O_CREAT | SCE_O_TRUNC) && parent_error != 0)
+        return IO_ERROR(parent_error);
     if (open_access_refused(flags))
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    // A write open of a read only entry is refused, and a new read only file stays when this refuses it
+    if ((flags & SCE_O_WRONLY) && (is_read_only(system_path) || is_read_only_mount(device::get_device(resolved_guest_path(path)))))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     const auto normalized_path = device::construct_normalized_path(device, translated_path);
 
     auto stream = create_file(system_path, flags);
@@ -474,11 +668,16 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
         LOG_ERROR("Failed to open file {} (target path: {}), host errno {}", system_path, path, error);
         return IO_ERROR(host_open_error(error));
     }
+    // Reads go to the host file each time, so a size change by another descriptor is seen at once
+    std::setvbuf(stream.get(), nullptr, _IONBF, 0);
 
     auto file = std::make_shared<FileStats>(path, normalized_path, system_path, flags, std::move(stream));
     // TRUNC empties the file once it is open, so a failed open leaves it as it was
     if (flags & SCE_O_TRUNC) {
         const std::lock_guard write_lock(io.write_mutex);
+        // A chstat may have made the file read only since the open checked it
+        if (is_read_only(system_path))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         if (file->truncate(0) != 0) {
             const int error = errno;
             LOG_ERROR("Failed to truncate file {} (target path: {}), host errno {}", system_path, path, error);
@@ -489,6 +688,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
     {
         std::lock_guard lock(io.fd_mutex);
         fd = io.next_fd++;
+        // Read here, so a chstat that makes the entry read only either sees this file or comes first
+        file->read_only = is_read_only(system_path);
         io.std_files.emplace(fd, std::move(file));
     }
 
@@ -593,6 +794,9 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
     if (file->closed)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
+    // A file made read only after the open refuses the writes from then on
+    if (file->read_only)
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     if (file->get_open_mode() & SCE_O_APPEND) {
         // An APPEND write goes to the end of the file and leaves the position where it was
         const SceOff pos = file->tell();
@@ -618,6 +822,8 @@ int truncate_file(const SceUID fd, unsigned long long length, const IOState &io,
     if (file->closed)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
+    if (file->read_only)
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     auto trunc = file->truncate(length);
     LOG_TRACE_IF(log_file_op, "{}: Truncating fd: {}, to size: {}", export_name, log_hex(fd), length);
     return trunc;
@@ -720,6 +926,8 @@ SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, Sce
     if (file->closed)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     const std::lock_guard write_lock(io.write_mutex);
+    if (file->read_only)
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     const SceOff pos = file->tell();
     if (!file->seek(offset, SCE_SEEK_SET))
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
@@ -788,6 +996,9 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     memset(statp, '\0', sizeof(SceIoStat));
 
     fs::path file_path = "";
+    const char *guest_path = nullptr;
+    // Keeps the entry of a descriptor, and so its guest path, alive until the stat is done
+    std::shared_ptr<VitaStats> fd_entry;
     if (fd == invalid_fd) {
         file = skip_spaces(file);
         auto device = device::get_device(file);
@@ -824,10 +1035,12 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             }
         }
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
+        guest_path = file;
     } else if (const auto fd_dir = find_dir(io, fd)) {
         file_path = fd_dir->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting dir fd: {}", export_name, log_hex(fd));
-        statp->st_attr = fd_dir->get_file_mode();
+        fd_entry = fd_dir;
+        guest_path = fd_dir->get_vita_loc();
     } else { // We have previously opened and defined the location
         const auto fd_file = find_file(io, fd);
         if (!fd_file)
@@ -838,8 +1051,8 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
         file_path = fd_file->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting fd: {}", export_name, log_hex(fd));
-
-        statp->st_attr = fd_file->get_file_mode();
+        fd_entry = fd_file;
+        guest_path = fd_file->get_vita_loc();
     }
 
     std::uint64_t last_access_time_ticks;
@@ -850,10 +1063,12 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     struct _stati64 sb;
     if (_wstati64(file_path.generic_wstring().c_str(), &sb) < 0)
         return IO_ERROR_UNK();
+    const bool host_read_only = !(sb.st_mode & _S_IWRITE);
 #else
     struct stat64 sb;
     if (stat64(file_path.generic_string().c_str(), &sb) < 0)
         return IO_ERROR_UNK();
+    const bool host_read_only = !(sb.st_mode & S_IWUSR);
 #endif
 
     last_access_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_atime) * VITA_CLOCKS_PER_SEC;
@@ -866,17 +1081,15 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
 #undef st_ctime
 #endif
 
-    // report regular files as readable but not executable
-    statp->st_mode = SCE_S_IRUSR | SCE_S_IRSYS;
-
+    // The attributes are left 0
+    statp->st_mode = entry_permissions(guest_path, host_read_only);
     if (fs::is_regular_file(file_path)) {
         statp->st_size = fs::file_size(file_path);
-        statp->st_attr = SCE_SO_IFREG;
         statp->st_mode |= SCE_S_IFREG;
     }
     if (fs::is_directory(file_path)) {
-        statp->st_attr = SCE_SO_IFDIR;
-        statp->st_mode |= SCE_S_IFDIR | SCE_S_IXUSR | SCE_S_IXSYS;
+        statp->st_size = IO_DIRECTORY_SIZE;
+        statp->st_mode |= SCE_S_IFDIR;
     }
 
     __RtcTicksToPspTime(&statp->st_atime, last_access_time_ticks);
@@ -894,6 +1107,145 @@ int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::pa
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
 
     return stat_file(io, nullptr, statp, vita_fs_path, export_name, fd);
+}
+
+// Tells if a date can be stored, the month length and the microseconds aren't checked
+static bool is_valid_date(const SceDateTime &date) {
+    return date.year >= IO_DATE_YEAR_MIN && date.year <= IO_DATE_YEAR_MAX && date.month >= 1 && date.month <= IO_DATE_MONTH_MAX
+        && date.day >= 1 && date.day <= IO_DATE_DAY_MAX && date.hour <= IO_DATE_HOUR_MAX && date.minute <= IO_DATE_MINUTE_MAX
+        && date.second <= IO_DATE_SECOND_MAX;
+}
+
+// Gives EINVAL for a chstat whose dates or mode can't be stored
+static int check_stat_change(const SceIoStat &stat, const int bits) {
+    if ((bits & SCE_CST_CT) && !is_valid_date(stat.st_ctime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_MT) && !is_valid_date(stat.st_mtime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_AT) && !is_valid_date(stat.st_atime))
+        return SCE_ERROR_ERRNO_EINVAL;
+    if ((bits & SCE_CST_MODE) && !is_valid_entry_mode(stat.st_mode))
+        return SCE_ERROR_ERRNO_EINVAL;
+    return 0;
+}
+
+// Sets the modification time and the mode of a chstat, Vita3K doesn't store the creation and access times
+static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIoStat &stat, const int bits) {
+    if (bits & SCE_CST_MT) {
+        const auto seconds = static_cast<std::time_t>((__RtcPspTimeToTicks(&stat.st_mtime) - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
+        std::error_code error;
+        fs::last_write_time(host_path, fs_utils::from_time_t(seconds), error);
+        if (error)
+            return host_open_error(error.default_error_condition().value());
+    }
+    if (bits & SCE_CST_MODE)
+        return set_read_only_with_open_files(io, host_path, is_read_only_mode(stat.st_mode));
+    return 0;
+}
+
+// Gives ENOSPC when a size change grows the file past the free space, the size counts as unsigned
+static int check_size_space(const fs::path &host_path, const SceOff size) {
+    const auto new_size = static_cast<std::uintmax_t>(size);
+    std::error_code error;
+    const std::uintmax_t old_size = fs::file_size(host_path, error);
+    if (error || new_size <= old_size)
+        return 0;
+    const fs::space_info space = fs::space(host_path.parent_path(), error);
+    return !error && new_size - old_size > space.available ? SCE_ERROR_ERRNO_ENOSPC : 0;
+}
+
+int change_stat(IOState &io, const char *path, const SceIoStat &stat, const int bits, const fs::path &vita_fs_path, const char *export_name) {
+    path = skip_spaces(path);
+    auto device = device::get_device(path);
+    const auto device_for_icase = device;
+    if (device == VitaIoDevice::_INVALID)
+        return IO_ERROR(unknown_device_error(path));
+    const auto translated_path = translate_path(path, device, io.device_paths);
+    auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    if (!fs::exists(host_path) && io.case_isens_find_enabled) {
+        if (auto other_case = find_other_case(io, device_for_icase, translated_path, host_path); !other_case.empty())
+            host_path = std::move(other_case);
+    }
+    if (!fs::exists(host_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+
+    if (is_read_only_mount(device::get_device(resolved_guest_path(path))) || (io.game_level && is_read_only_root(path)))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    if (bits & SCE_CST_SIZE) {
+        if (fs::is_directory(host_path))
+            return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+    }
+    if (const int error = check_stat_change(stat, bits); error != 0)
+        return IO_ERROR(error);
+
+    LOG_TRACE_IF(log_file_op, "{}: Changing the stat of {} ({}), bits: {}", export_name, path, host_path, log_hex(bits));
+    if (bits & SCE_CST_SIZE) {
+        const std::lock_guard write_lock(io.write_mutex);
+        // Checked again under the lock, so a mode change can't land between the check and the resize
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+            return IO_ERROR(error);
+        std::error_code error;
+        fs::resize_file(host_path, stat.st_size, error);
+        if (error)
+            return IO_ERROR(host_open_error(error.default_error_condition().value()));
+    }
+    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+        return IO_ERROR(error);
+    return 0;
+}
+
+int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat &stat, const int bits, const char *export_name) {
+    const auto file = find_file(io, fd);
+    if (!file)
+        return IO_ERROR(not_a_file(io, fd));
+    std::lock_guard lock(file->mutex);
+    if (file->closed)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+
+    const fs::path &host_path = file->get_system_location();
+    if (is_read_only_mount(device::get_device(resolved_guest_path(file->get_vita_loc()))))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    if (bits & SCE_CST_SIZE) {
+        if (!(file->get_open_mode() & SCE_O_WRONLY))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        if (const int error = check_write_access(host_path); error != 0)
+            return IO_ERROR(error);
+    }
+    if (const int error = check_stat_change(stat, bits); error != 0)
+        return IO_ERROR(error);
+
+    LOG_TRACE_IF(log_file_op, "{}: Changing the stat of fd: {}, bits: {}", export_name, log_hex(fd), log_hex(bits));
+    if (bits & SCE_CST_SIZE) {
+        const std::lock_guard write_lock(io.write_mutex);
+        if (file->read_only)
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        if (const int error = check_size_space(host_path, stat.st_size); error != 0)
+            return IO_ERROR(error);
+        if (file->truncate(stat.st_size) != 0)
+            return IO_ERROR(host_open_error(errno));
+    }
+    if (const int error = apply_stat_change(io, host_path, stat, bits); error != 0)
+        return IO_ERROR(error);
+    return 0;
+}
+
+int sync_file(IOState &io, const SceUID fd, const char *export_name) {
+    const auto file = find_file(io, fd);
+    if (!file)
+        return find_dir(io, fd) ? 0 : IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    std::lock_guard lock(file->mutex);
+    if (file->closed)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    if (!(file->get_open_mode() & SCE_O_WRONLY))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+    LOG_TRACE_IF(log_file_op, "{}: Syncing fd: {}", export_name, log_hex(fd));
+    if (file->sync() != 0)
+        return IO_ERROR(host_open_error(errno));
+    return 0;
 }
 
 int close_file(IOState &io, const SceUID fd, const char *export_name) {
@@ -939,6 +1291,9 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
     }
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    // The parent is checked before the name is looked up
+    if (const int error = check_parent_access(io, file, emulated_path); error != 0)
+        return IO_ERROR(error);
     if (fs::is_directory(emulated_path))
         return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
     if (!fs::exists(emulated_path))
@@ -947,7 +1302,7 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
     LOG_TRACE_IF(log_file_op, "{}: Removing file {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
 
     std::error_code error_code{};
-    const auto res = fs::remove(emulated_path, error_code);
+    const auto res = remove_entry(emulated_path, error_code);
 
     if (!res || error_code.value()) {
         LOG_ERROR("Cannot remove file: {} ({})", file, device::construct_normalized_path(device, translated_path));
@@ -987,13 +1342,18 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
+    // Each parent is checked before the name in it is looked up
     const auto emulated_old_path = device::construct_emulated_path(old_device, translated_old_path, vita_fs_path, io.redirect_stdio);
+    if (const int error = check_parent_access(io, old_name, emulated_old_path); error != 0)
+        return IO_ERROR(error);
     if (!fs::exists(emulated_old_path)) {
         LOG_ERROR("File does not exist at path: {} (target path: {})", emulated_old_path, old_name);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
     const auto emulated_new_path = device::construct_emulated_path(new_device, translated_new_path, vita_fs_path, io.redirect_stdio);
+    if (const int error = check_parent_access(io, new_name, emulated_new_path); error != 0)
+        return IO_ERROR(error);
     // A rename never replaces an entry, the source itself included
     std::error_code exists_error;
     if (fs::exists(emulated_new_path, exists_error))
@@ -1003,7 +1363,16 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
 
     LOG_TRACE_IF(log_file_op, "{}: Renaming file {} to {} ({} to {})", export_name, old_name, new_name, emulated_old_path, emulated_new_path);
 
+    // A host directory needs write access to move into another parent, so a read only one gets it for the move
+    std::error_code type_error;
+    const bool read_only_dir = fs::symlink_status(emulated_old_path, type_error).type() == fs::file_type::directory && is_read_only(emulated_old_path);
+    if (read_only_dir) {
+        if (const int error = set_read_only(emulated_old_path, false); error != 0)
+            return IO_ERROR(error);
+    }
     const std::error_code error_code = rename_no_replace(emulated_old_path, emulated_new_path);
+    if (read_only_dir)
+        set_read_only(error_code ? emulated_old_path : emulated_new_path, true);
     if (error_code == std::errc::file_exists)
         return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
     if (error_code) {
@@ -1077,7 +1446,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
 SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path &vita_fs_path, const char *export_name) {
     assert(dent != nullptr);
 
-    memset(dent->d_name, '\0', sizeof(dent->d_name));
+    // The whole entry is cleared, also at the end of the listing
+    memset(dent, '\0', sizeof(*dent));
 
     std::shared_ptr<DirStats> dir;
     {
@@ -1122,11 +1492,6 @@ bool copy_path(const fs::path &src_path, const fs::path &vita_fs_path, const std
     return true;
 }
 
-// A create mode needs one of the create mode bits and no other
-static bool is_valid_create_mode(const int mode) {
-    return (mode & SCE_S_CREATE_MASK) != 0 && (mode & ~SCE_S_CREATE_MASK) == 0;
-}
-
 int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_path, const char *export_name, const bool recursive) {
     // The mode is checked before anything else
     if (!recursive && !is_valid_create_mode(mode))
@@ -1142,22 +1507,39 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     }
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-    if (recursive)
-        return fs::create_directories(emulated_path);
-    if (fs::exists(emulated_path))
-        return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
+    if (recursive) {
+        // The directories are made only on a mount that can be written
+        if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        std::error_code error;
+        fs::create_directories(emulated_path, error);
+        if (error)
+            return IO_ERROR(host_open_error(error.default_error_condition().value()));
+        return 0;
+    }
 
     auto parent_path = emulated_path.parent_path();
     if (!emulated_path.has_filename())
         parent_path = parent_path.parent_path();
     if (!fs::exists(parent_path)) // Vita cannot recursively create directories
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    // The parent and the mode are checked before the name is looked up
+    if (const int error = check_parent_access(io, dir, emulated_path); error != 0)
+        return IO_ERROR(error);
+    if (!is_valid_entry_mode(mode))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    if (fs::exists(emulated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
 
     LOG_TRACE_IF(log_file_op, "{}: Creating new dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 
     if (!fs::create_directory(emulated_path)) {
         LOG_ERROR("Failed to create directory at {} (target path: {})", emulated_path, dir);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+    }
+    if (is_read_only_mode(mode)) {
+        if (const int error = set_read_only(emulated_path, true); error != 0)
+            return IO_ERROR(error);
     }
 
     return 0;
@@ -1200,13 +1582,23 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
 
     // The save data remove calls pass a file or a directory, and remove it with what it holds
     if (recursive) {
-        if (!fs::remove_all(emulated_path)) {
-            LOG_ERROR("Cannot remove dir: {} ({})", dir, device::construct_normalized_path(device, translated_path));
-            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        // The tree is removed only from a mount that can be written
+        if (is_read_only_mount(device::get_device(resolved_guest_path(dir))))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        std::error_code error;
+        const auto removed = fs_utils::remove_tree(emulated_path, error);
+        if (error) {
+            LOG_ERROR("Cannot remove dir: {} ({}): {}", dir, device::construct_normalized_path(device, translated_path), error.message());
+            return IO_ERROR(host_open_error(error.default_error_condition().value()));
         }
+        if (removed == 0)
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
         return 0;
     }
 
+    // The parent is checked before the name is looked up
+    if (const int error = check_parent_access(io, dir, emulated_path); error != 0)
+        return IO_ERROR(error);
     // The Vita removes only a directory, and only an empty one
     std::error_code error_code;
     if (fs::exists(emulated_path, error_code)) {
@@ -1215,7 +1607,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         if (!fs::is_empty(emulated_path, error_code))
             return IO_ERROR(SCE_ERROR_ERRNO_ENOTEMPTY);
     }
-    if (!fs::remove(emulated_path, error_code)) {
+    if (!remove_entry(emulated_path, error_code)) {
         // An entry added after the check
         if (error_code == std::errc::directory_not_empty)
             return IO_ERROR(SCE_ERROR_ERRNO_ENOTEMPTY);

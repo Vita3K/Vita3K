@@ -134,6 +134,7 @@ ceiling_unlock_order            pass
 ceiling_waiter                  fail     # threads ignore their priority, so the owner and the waiter it raised run in host order
 ceiling_waiter_base_change_order pass
 ceiling_with_plain_mutex        pass
+chstat_size_limits              pass
 claim_races                     fail     # a thread whose wait ended reports RUNNING or DORMANT instead of READY until it runs
 claim_races_more                fail     # a woken thread runs at once, so it has ended when the main thread reads its status
 clocks                          pass
@@ -197,7 +198,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_modes                    fail     # sceIoOpen and sceIoMkdir ignore the create mode, no mode errors, and stat gives every file and directory one fixed mode
+create_modes                    pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 delay                           pass
@@ -598,7 +599,10 @@ queue_order_matrix              pass
 queue_order_matrix_more         skip     # threads ignore their core and priority, so readers and thread end waiters woken together run in host order
 queue_order_timer               pass
 queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
+read_after_resize               pass
 read_only_create_write          pass
+read_only_spelling              pass
+read_only_entries               fail     # chstat keeps the creation and access times
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused, and a multiple event wait listed in it gets nothing
 readonly_out_info               fail     # no write check on output parameters
 readonly_out_values             fail     # no write check on output parameters
@@ -694,7 +698,7 @@ start_core_cursor               fail     # the current CPU of thread info is alw
 start_delay_cores               fail     # threads ignore their core
 start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
 start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
-stat_mode                       fail     # file and directory stat modes, attributes and directory sizes
+stat_mode                       pass
 strings                         pass
 suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
 suspend_for_vm_edges            pass
@@ -713,7 +717,7 @@ suspend_vm_syscall_boundary     pass
 suspend_wake_status_at_once     skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race, and so is its relock
 suspend_wake_status_kinds       skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race
 suspended_nonobject_waits       pass
-sync_chstat_pread_dread         fail     # sync and chstat don't check their arguments, stat gives other modes and attributes, and dread rewrites the caller's private fields
+sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # kernel objects take no main memory
 syscall_block_page_end          fail     # the page after a memory block reads as mapped, so a block in its last 8 bytes isn't refused
 syscall_callee_saved            pass
@@ -947,6 +951,6 @@ wake_target_core                fail     # threads ignore their core
 wake_waker_core                 fail     # threads ignore their core
 waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
 wrapper_out_zero                pass
-wrong_handles                   fail     # a create under a missing directory makes the directory
+wrong_handles                   pass
 yield_order                     fail     # threads ignore their core and priority
 zero_timeout_wait_no_yield      fail     # threads ignore their priority, so a ready thread runs while the caller spins

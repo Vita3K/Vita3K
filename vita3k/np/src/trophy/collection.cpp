@@ -99,7 +99,7 @@ bool load_collection(const CollectionSource &source, const std::string &np_com_i
     if (fs::exists(dat_path)) {
         const SceUID fh = open_file(*source.io,
             loaded.context.trophy_progress_output_file_path.c_str(),
-            SCE_O_RDONLY, source.vita_fs_path, "trophy_collection");
+            SCE_O_RDONLY, 0, source.vita_fs_path, "trophy_collection");
         if (fh < 0) {
             LOG_WARN("Failed to open TROPUSR.DAT for {}; showing all trophies as locked", np_com_id);
         } else {

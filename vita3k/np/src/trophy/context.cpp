@@ -161,7 +161,7 @@ static constexpr std::uint32_t TROPHY_USR_MAGIC = 0x12D5819A;
 
 void Context::save_trophy_progress_file() {
     // Open the file
-    const SceUID output = open_file(*io, trophy_progress_output_file_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT, vita_fs_path, "save_trophy_progress");
+    const SceUID output = open_file(*io, trophy_progress_output_file_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT, IO_MODE_WRITABLE, vita_fs_path, "save_trophy_progress");
 
     auto write_stuff = [&](const void *data, std::uint32_t amount) -> int {
         return write_file(output, data, amount, *io, "save_trophy_progress_file");
@@ -367,7 +367,7 @@ int Context::install_trophy_conf(IOState *io, const fs::path &vita_fs_path, cons
         copy_file_data_from_trophy_file(file.filename.c_str(), &buf[0], &size);
 
         auto trophy_conf_file = trophy_conf_path + file.filename;
-        const SceUID trophy_conf_id = open_file(*io, trophy_conf_file.c_str(), SCE_O_WRONLY | SCE_O_CREAT, vita_fs_path, "install_trophy_context");
+        const SceUID trophy_conf_id = open_file(*io, trophy_conf_file.c_str(), SCE_O_WRONLY | SCE_O_CREAT, IO_MODE_WRITABLE, vita_fs_path, "install_trophy_context");
 
         write_file(trophy_conf_id, buf.data(), size, *io, "install_trophy_context");
 
@@ -405,7 +405,7 @@ np::trophy::ContextHandle create_trophy_context(NpState &np, IOState *io, const 
     const auto trophy_file_path = device::construct_normalized_path(VitaIoDevice::app0, "sce_sys/trophy/" + unique_trophy_folder + "TROPHY.TRP");
 
     // Try to open the file
-    const SceUID trophy_file = open_file(*io, trophy_file_path.c_str(), SCE_O_RDONLY, vita_fs_path, "create_trophy_context");
+    const SceUID trophy_file = open_file(*io, trophy_file_path.c_str(), SCE_O_RDONLY, 0, vita_fs_path, "create_trophy_context");
     if (trophy_file < 0) {
         TROPHY_RET_ERROR(TROPHY_CONTEXT_FILE_NON_EXIST);
     }
@@ -416,7 +416,7 @@ np::trophy::ContextHandle create_trophy_context(NpState &np, IOState *io, const 
 
     create_dir(*io, trophy_progress_save_file.c_str(), 0, vita_fs_path, "create_trophy_context", true);
     trophy_progress_save_file += "TROPUSR.DAT";
-    const SceUID trophy_progress_file_inp = open_file(*io, trophy_progress_save_file.c_str(), SCE_O_RDONLY, vita_fs_path, "create_trophy_context");
+    const SceUID trophy_progress_file_inp = open_file(*io, trophy_progress_save_file.c_str(), SCE_O_RDONLY, 0, vita_fs_path, "create_trophy_context");
 
     np::trophy::Context *new_context = nullptr;
 
