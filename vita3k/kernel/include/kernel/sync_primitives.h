@@ -23,6 +23,7 @@
 #include <kernel/waitable.h>
 #include <util/intrusive_list.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <expected>
 #include <limits>
@@ -261,12 +262,41 @@ class Condvar;
 template <class T>
 struct MutexLink : MemberLink<&T::mutex_link> {};
 
-class Mutex : public Waitable {
+// A mutex condition variables can be bound to
+class CondMutex : public Waitable {
+public:
+    // Lists a new condition variable on the mutex, or returns false if the mutex was deleted.
+    bool add_condition(Condvar &condition);
+
+protected:
+    using Waitable::Waitable;
+
+    // Unlocks the mutex once for a condition variable wait.
+    virtual SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) = 0;
+    // Locks the mutex once again after a condition variable wait, without a timeout.
+    virtual SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) = 0;
+    // Ends the waits on the condition variables of a deleted mutex, each with the lock let go since
+    // a condition variable's lock comes first.
+    void end_condition_waits(std::unique_lock<std::mutex> &guard);
+    // Returns ILLEGAL_COUNT for a lock or unlock count the mutex can't take, or SCE_KERNEL_OK
+    SceInt32 check_count(SceInt32 count) const;
+
+private:
+    friend class Condvar;
+
+    // The condition variables on the mutex, borrowed, each until it or the mutex is deleted. The lock
+    // guards the list also once the mutex was deleted.
+    IntrusiveList<Condvar, MutexLink<Condvar>> conditions;
+
+    // Takes a condition variable that is deleted or destroyed off the list.
+    void remove_condition(Condvar &condition);
+};
+
+class Mutex : public CondMutex {
 public:
     // The mutex's place in its owner's list
     IntrusiveLink<Mutex> held_link;
     const SceInt32 init_count;
-    const Ptr<SceKernelLwMutexWork> workarea;
     // The ceiling priority a heavy mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
     // Its owner runs at least at it.
     const int ceiling;
@@ -274,20 +304,15 @@ public:
     // Returns the error for arguments the caller can't use, or 0. Kernel callers may use more attributes.
     static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel);
 
-    SceInt32 acquire(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
-    // Relocks the mutex after a condition variable wait, without a timeout.
-    SceInt32 relock(MemState &mem, ThreadState &thread, bool callbacks);
-    SceInt32 try_acquire(MemState &mem, ThreadState &thread, SceInt32 count);
-    SceInt32 release(MemState &mem, ThreadState &thread, SceInt32 unlock_count);
+    SceInt32 acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
+    SceInt32 try_acquire(ThreadState &thread, SceInt32 count);
+    SceInt32 release(ThreadState &thread, SceInt32 unlock_count);
     SceInt32 cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_wait_threads);
     // Gives a heavy mutex to its next waiter if thread, which is ending, still owns it.
     void release_if_owned_by(ThreadState &thread);
-    // Lists a new condition variable on the mutex, or returns the unknown mutex error if the mutex
-    // was deleted.
-    SceInt32 add_condition(Condvar &condition);
 
 protected:
-    Mutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling, Ptr<SceKernelLwMutexWork> workarea = {});
+    Mutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
 
     // Makes thread the owner, and lists a heavy mutex in what it holds, which raises it to a ceiling.
     // The lock must be held, except while the mutex is created.
@@ -297,50 +322,54 @@ protected:
     // with take_priority_place() once no object's lock is held.
     [[nodiscard]] ThreadStateRef clear_owner();
 
-    // Guarded by the lock, read by the info of each kind of mutex
+    // Guarded by the lock, read by the info
     SceInt32 lock_count;
-    // The UID of the thread that holds it, or 0. A UID and not the thread, since a lightweight mutex
-    // stays locked by an owner that ended and was deleted.
+    // The UID of the thread that holds it, or 0
     SceUID owner;
 
 private:
-    friend class Condvar;
-
     // The owner of a heavy mutex, which lists it, or null
     ThreadState *owner_thread = nullptr;
-    // The condition variables on the mutex, borrowed, each until it or the mutex is deleted. The lock
-    // guards the list also once the mutex was deleted.
-    IntrusiveList<Condvar, MutexLink<Condvar>> conditions;
-
-    // Takes a condition variable that is deleted or destroyed off the list.
-    void remove_condition(Condvar &condition);
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    bool lightweight() const { return get_uid_class() == UidClass::lw_mutex; }
-    // Returns ILLEGAL_COUNT for a lock or unlock count the mutex can't take, or SCE_KERNEL_OK
-    SceInt32 check_count(SceInt32 count) const;
+    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
+    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
     // Takes the mutex if it is free or owned by thread, or returns why it can't. The lock must be held.
-    SceInt32 try_take(MemState &mem, ThreadState &thread, SceInt32 count);
+    SceInt32 try_take(ThreadState &thread, SceInt32 count);
     // Gives a free mutex to the first waiter, if there is one.
     void serve() override;
-    // Writes the owner and lock count to a lightweight mutex's work area, which the guest reads. The lock must be held.
-    void update_workarea(MemState &mem);
-    // Raises a lightweight mutex's wait count for a lock that found it owned. The lock must be held.
-    void count_failed_take(MemState &mem);
 };
 
-class LwMutex final : public WithUidClass<LwMutex, Mutex, UidClass::lw_mutex> {
+// Words 0 and 1 of a lightweight mutex work area, the owner in the low half and the wait count in
+// the high half, as one atomic.
+inline std::atomic_ref<std::uint64_t> lw_owner_and_waits(SceKernelLwMutexWork &work) {
+    return std::atomic_ref(*reinterpret_cast<std::uint64_t *>(&work.owner));
+}
+
+// A mutex whose owner and lock count live in its work area in guest memory
+class LwMutex final : public WithUidClass<LwMutex, CondMutex, UidClass::lw_mutex> {
     friend class Ref<LwMutex>;
 
-    using WithUidClass::WithUidClass;
+    LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
 
 public:
+    const SceInt32 init_count;
+    const Ptr<SceKernelLwMutexWork> workarea;
+
     // Returns the error for arguments a create can't use, or 0.
     static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
 
-    // Fills info with what the lightweight mutex's info reports, or returns UNKNOWN_LW_MUTEX_ID if it
-    // was deleted.
-    SceInt32 info(SceKernelLwMutexInfo &info) const;
+    SceInt32 lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
+    SceInt32 unlock(MemState &mem, ThreadState &thread, SceInt32 count);
+    // Fills info with what the lightweight mutex's info reports, or returns why it can't.
+    SceInt32 info(const MemState &mem, SceKernelLwMutexInfo &info) const;
+
+private:
+    void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
+    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
+    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
+    // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
+    SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
 
 class HeavyMutex final : public WithUidClass<HeavyMutex, Mutex, UidClass::mutex> {
@@ -485,7 +514,7 @@ public:
     };
 
     // Kept for the condition variable's whole life, so it can always leave the mutex's list
-    const MutexRef associated_mutex;
+    const Ref<CondMutex> associated_mutex;
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
@@ -503,10 +532,10 @@ protected:
     // The mutex's UID, which the mutex's delete sets to -1 under the lock
     SceUID mutex_id;
 
-    Condvar(SceUInt32 attr, const char *name, MutexRef associated_mutex);
+    Condvar(SceUInt32 attr, const char *name, Ref<CondMutex> associated_mutex);
 
 private:
-    friend class Mutex;
+    friend class CondMutex;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Ends the waits on the condition variable when its mutex is deleted.
@@ -517,7 +546,7 @@ private:
 class LwCond final : public WithUidClass<LwCond, Condvar, UidClass::lw_cond> {
     friend class Ref<LwCond>;
 
-    LwCond(SceUInt32 attr, const char *name, MutexRef associated_mutex, Ptr<SceKernelLwCondWork> workarea);
+    LwCond(SceUInt32 attr, const char *name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
 
 public:
     // Fills info with what the lightweight condition variable's info reports, or returns

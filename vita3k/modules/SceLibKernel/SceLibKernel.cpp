@@ -1547,10 +1547,46 @@ EXPORT(SceUID, sceKernelLoadStartModule, const char *moduleFileName, SceSize arg
     return CALL_EXPORT(_sceKernelLoadStartModule, moduleFileName, args, argp, Ptr<const SceKernelModuleCall_opt>(block.address()));
 }
 
+// Takes a lightweight mutex in its work area for caller, or returns why the user library can't.
+static SceInt32 take_lw_mutex(const MemState &mem, Ptr<SceKernelLwMutexWork> workarea, SceUID caller, SceInt32 count) {
+    // The atomics need the words aligned
+    if (workarea.address() % 4 || !is_valid_addr_len(mem, workarea.address(), sizeof(SceKernelLwMutexWork)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    SceKernelLwMutexWork &work = *workarea.get(mem);
+    const SceUInt32 attr = work.attr;
+    if (work.uid <= 0)
+        return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
+    if (count <= 0)
+        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+    SceUInt32 owner = std::atomic_ref(work.owner).load();
+    if (owner == 0) {
+        if (!(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE) && count != 1)
+            return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+        if (!std::atomic_ref(work.owner).compare_exchange_strong(owner, static_cast<SceUInt32>(caller)))
+            return SCE_KERNEL_ERROR_LW_MUTEX_FAILED_TO_OWN;
+        std::atomic_ref(work.lockCount).store(static_cast<SceUInt32>(count));
+        return SCE_KERNEL_OK;
+    }
+    if (owner != static_cast<SceUInt32>(caller))
+        return SCE_KERNEL_ERROR_LW_MUTEX_FAILED_TO_OWN;
+    if (!(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE))
+        return SCE_KERNEL_ERROR_LW_MUTEX_RECURSIVE;
+    // The count wraps past the maximum, and a lock whose true sum isn't above 0 fails
+    const SceInt64 sum = static_cast<SceInt64>(static_cast<SceInt32>(std::atomic_ref(work.lockCount).load())) + count;
+    if (sum <= 0)
+        return SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF;
+    std::atomic_ref(work.lockCount).store(static_cast<SceUInt32>(sum));
+    return SCE_KERNEL_OK;
+}
+
 EXPORT(int, sceKernelLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_count, unsigned int *ptimeout) {
     TRACY_FUNC(sceKernelLockLwMutex, workarea, lock_count, ptimeout);
     if (emuenv.kernel.get_thread(thread_id)->tls_slot(TLS_LWMUTEX_NO_WAIT) != 0)
         return RET_ERROR(SCE_KERNEL_ERROR_CAN_NOT_WAIT);
+    // The user mode take goes first, and the kernel lock gets every call it refuses
+    const SceInt32 taken = take_lw_mutex(emuenv.mem, workarea, thread_id, lock_count);
+    if (taken >= 0)
+        return taken;
     return lock_lw_mutex(emuenv, export_name, thread_id, workarea, lock_count, ptimeout, false);
 }
 
@@ -1563,16 +1599,9 @@ EXPORT(int, sceKernelLockLwMutexCB, Ptr<SceKernelLwMutexWork> workarea, int lock
     TRACY_FUNC(sceKernelLockLwMutexCB, workarea, lock_count, ptimeout);
     if (emuenv.kernel.get_thread(thread_id)->tls_slot(TLS_LWMUTEX_NO_WAIT) != 0)
         return RET_ERROR(SCE_KERNEL_ERROR_CAN_NOT_WAIT);
-    if (!workarea)
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-
-    const auto lwmutexid = workarea.get(emuenv.mem)->uid;
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
-    if (!mutex)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
     // The user mode take of a free lightweight mutex runs no callbacks
-    const SceInt32 taken = mutex->try_acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count);
-    if (taken != SCE_KERNEL_ERROR_LW_MUTEX_FAILED_TO_OWN)
+    const SceInt32 taken = take_lw_mutex(emuenv.mem, workarea, thread_id, lock_count);
+    if (taken >= 0)
         return taken;
     return lock_lw_mutex(emuenv, export_name, thread_id, workarea, lock_count, ptimeout, true);
 }
@@ -1837,16 +1866,7 @@ EXPORT(int, sceKernelStopUnloadModule, SceUID uid, SceSize args, Ptr<const void>
 
 EXPORT(int, sceKernelTryLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_count) {
     TRACY_FUNC(sceKernelTryLockLwMutex, workarea, lock_count);
-    // The owner's recursive try lock reads the work area and fails on a sum that isn't above 0
-    const SceKernelLwMutexWork *work = workarea.get(emuenv.mem);
-    if (lock_count > 0 && work->owner == static_cast<SceUInt32>(thread_id) && (work->attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE)
-        && static_cast<SceInt32>(work->lockCount) + static_cast<int64_t>(lock_count) <= 0)
-        return RET_ERROR(SCE_KERNEL_ERROR_LW_MUTEX_LOCK_OVF);
-    const auto lwmutexid = work->uid;
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
-    if (!mutex)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
-    return mutex->try_acquire(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count);
+    return take_lw_mutex(emuenv.mem, workarea, thread_id, lock_count);
 }
 
 EXPORT(int, sceKernelTryLockLwMutex_16XX, Ptr<SceKernelLwMutexWork> workarea, int lock_count) {
@@ -1902,11 +1922,11 @@ EXPORT(int, sceKernelUnloadModule, SceUID uid, SceUInt32 flags, const void *pOpt
 EXPORT(int, sceKernelUnlockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int unlock_count) {
     TRACY_FUNC(sceKernelUnlockLwMutex, workarea, unlock_count);
     const auto lwmutexid = workarea.get(emuenv.mem)->uid;
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
+    const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
     // A deleted mutex reports the unlock as not owned, also when the delete comes after the lookup
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED);
-    const SceInt32 result = mutex->release(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
+    const SceInt32 result = mutex->unlock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
     return result == SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID ? SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED : result;
 }
 
@@ -1918,11 +1938,11 @@ EXPORT(int, sceKernelUnlockLwMutex_0, Ptr<SceKernelLwMutexWork> workarea, int un
 EXPORT(int, sceKernelUnlockLwMutex2, Ptr<SceKernelLwMutexWork> workarea, int unlock_count) {
     TRACY_FUNC(sceKernelUnlockLwMutex2, workarea, unlock_count);
     const auto lwmutexid = workarea.get(emuenv.mem)->uid;
-    const MutexRef mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
+    const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(lwmutexid);
     // A deleted mutex reports the unlock as not owned, also when the delete comes after the lookup
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED);
-    const SceInt32 result = mutex->release(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
+    const SceInt32 result = mutex->unlock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
     return result == SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID ? SCE_KERNEL_ERROR_LW_MUTEX_NOT_OWNED : result;
 }
 

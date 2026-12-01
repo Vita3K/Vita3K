@@ -370,9 +370,9 @@ lw_recursive_count_limit        pass
 lw_wait_count_words             pass
 lw_wait_count_words_more        pass
 lw_work                         pass
-lw_work_area_freed              fail     # info by UID on a freed work area returns 0 where the Vita gives 0x80028187
+lw_work_area_freed              pass
 lw_work_area_memory             fail     # a read only work area is accepted where the Vita refuses the create with 0x80022005, and a delete through a read only view returns 0 instead of 0x80020006
-lw_work_area_unmapped           crash    # a freed block's base still counts as in a block, so a work area there crashes
+lw_work_area_unmapped           fail     # a freed block's base still counts as in a block
 lw_work_layout                  fail     # UID values in the work area, locking a deleted lightweight mutex through it
 lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass

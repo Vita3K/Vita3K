@@ -275,15 +275,18 @@ void DebugWidget::refresh_lw_mutexes() {
 
     emuenv.kernel.objects.for_each<LwMutex>([&](const LwMutex &mutex) {
         SceKernelLwMutexInfo info;
-        if (mutex.info(info) != SCE_KERNEL_OK)
+        // A mutex whose work area can't be read stays listed, without a count and an owner
+        const SceInt32 result = mutex.info(emuenv.mem, info);
+        if (result != SCE_KERNEL_OK && result != SCE_KERNEL_ERROR_LW_MUTEX_CAN_NOT_ACCESS)
             return;
         auto *item = new QTreeWidgetItem(m_lw_mutexes_tree);
         item->setText(0, QStringLiteral("0x%1").arg(mutex.uid, 8, 16, QLatin1Char('0')).toUpper());
         item->setText(1, QString::fromUtf8(mutex.name));
-        item->setText(2, QString::number(info.currentCount));
+        const bool readable = result == SCE_KERNEL_OK;
+        item->setText(2, readable ? QString::number(info.currentCount) : tr("unavailable"));
         item->setText(3, QString::number(mutex.attr));
         item->setText(4, QString::number(info.numWaitThreads));
-        item->setText(5, owner_string(emuenv.kernel, info.currentOwnerId));
+        item->setText(5, readable ? owner_string(emuenv.kernel, info.currentOwnerId) : tr("unavailable"));
     });
 }
 
