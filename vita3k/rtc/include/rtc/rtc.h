@@ -35,6 +35,23 @@ constexpr auto VITA_CLOCKS_PER_SEC = 1'000'000;
 
 using VitaClocks = std::chrono::duration<std::uint64_t, std::ratio<1, VITA_CLOCKS_PER_SEC>>;
 
+using VitaTime = uint32_t;
+struct VitaTM {
+    int tm_sec;
+    int tm_min;
+    int tm_hour;
+    int tm_mday;
+    int tm_mon;
+    int tm_year;
+    int tm_wday;
+    int tm_yday;
+    int tm_isdst;
+};
+
+static_assert(sizeof(VitaTM) == 36);
+static_assert(sizeof(VitaTM) <= sizeof(struct tm));
+
+
 enum SceKernelPowerTickType {
     /** Cancel all timers */
     SCE_KERNEL_POWER_TICK_DEFAULT = 0,
