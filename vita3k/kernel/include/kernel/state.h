@@ -48,6 +48,17 @@ struct MemState;
 
 struct CodecEngineBlock;
 
+// The addresses libkernel registers when it starts, in the order of its block
+enum LibkernelAddress : uint32_t {
+    LIBKERNEL_EXIT_THREAD, // Where a thread's entry returns to, it calls sceKernelExitThread
+    LIBKERNEL_EXIT_DELETE_THREAD, // The same with sceKernelExitDeleteThread
+    LIBKERNEL_CALLBACK_RETURN, // Where a callback returns to
+    LIBKERNEL_COREDUMP_HANDLER_RUNNER, // The coredump handler thread's entry, it calls the handler with its argument
+    LIBKERNEL_PROCESS_TIME_BASE, // Where the kernel writes the process start time
+    LIBKERNEL_PMUSERENR, // Where the kernel writes the PMUSERENR value
+    LIBKERNEL_ADDRESS_COUNT,
+};
+
 // Where a module is in its load, start, stop and unload
 enum class ModuleState : uint8_t {
     none,
@@ -215,6 +226,8 @@ struct KernelState {
     // Returns the process time at a time of the host clock that timers count with
     uint64_t process_time_at(uint64_t clock_time) const;
     Ptr<SceProcessParam> process_param;
+    // The addresses libkernel registers, each one keeps the first address it gets
+    std::array<Address, LIBKERNEL_ADDRESS_COUNT> libkernel_addresses{};
     Ptr<void> client_vtable = Ptr<void>(0);
     Ptr<Address> shellsvc_client = Ptr<Address>(0);
     Ptr<void> libc_dso_handle_main = Ptr<void>(0);
