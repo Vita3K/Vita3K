@@ -872,25 +872,18 @@ EXPORT(int, _sceKernelGetTimerTime) {
     return UNIMPLEMENTED();
 }
 
-// Locks a lightweight mutex, waiting while another thread holds it
-SceInt32 lock_lw_mutex(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, Ptr<SceKernelLwMutexWork> workarea, SceInt32 lock_count, SceUInt32 *timeout, bool callbacks) {
-    Ref<LwMutex> mutex;
-    if (const SceInt32 error = find_lw_mutex(emuenv, workarea, mutex))
-        return RET_ERROR(error);
-    SceUInt32 time_left = timeout ? *timeout : 0;
-    const SceInt32 result = mutex->lock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, timeout ? &time_left : nullptr, callbacks);
-    if (timeout)
-        *timeout = time_left;
-    return result;
-}
-
 EXPORT(int, _sceKernelLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_count, Ptr<SceUInt32> ptimeout, SceInt32 callbacks) {
     TRACY_FUNC(_sceKernelLockLwMutex, workarea, lock_count, ptimeout, callbacks);
     // The lock works on a copy of the timeout, which is written back after it
     if (ptimeout && !is_valid_addr_len(emuenv.mem, ptimeout.address(), sizeof(SceUInt32)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceUInt32 timeout = ptimeout ? *ptimeout.get(emuenv.mem) : 0;
-    const SceInt32 result = lock_lw_mutex(emuenv, export_name, thread_id, workarea, lock_count, ptimeout ? &timeout : nullptr, callbacks != 0);
+    Ref<LwMutex> mutex;
+    SceInt32 result = find_lw_mutex(emuenv, workarea, mutex);
+    if (result)
+        result = RET_ERROR(result);
+    else
+        result = mutex->lock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, ptimeout ? &timeout : nullptr, callbacks != 0);
     if (ptimeout && !copy_out(emuenv.mem, ptimeout, timeout))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return result;
