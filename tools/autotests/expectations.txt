@@ -9,6 +9,8 @@ affinity_migrate                fail     # the CPU fields of thread info, thread
 affinity_self_change_timing     fail     # threads ignore their core, so the core read after a mask change stays 0
 affinity_waiting_change         fail     # threads ignore their core, so a waiter whose mask changed runs on core 0
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
+app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
+app0_names                      fail     # the dots and spaces at the end of a name are kept
 app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
 app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
 app_memory_ranges               fail     # the app's own memory isn't in memory blocks, the find ignores its size
@@ -21,12 +23,21 @@ appmgr_convert_vs0              crash    # sceAppMgrConvertVs0UserDrivePath is a
 appmgr_get_app_state            crash    # _sceAppMgrGetAppState has no size, version or NULL checks, a NULL state is memset by the host and kills Vita3K
 appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks, a NULL path throws a host exception
 appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
+appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
+appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
 appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory
+async_cancel_queued             fail     # async reads are stubs, so a queued read can't be cancelled and its wait and result are never filled in
 async_complete_cancel           fail     # sceIoReadAsync and the async completion calls are stubs, no event UID or result to complete or cancel
+async_dir_calls                 fail     # async directory calls are stubs, no event UID, no wait result and no descriptor
+async_ioctl_devctl              fail     # async ioctl and devctl are not implemented and succeed without the argument checks
 async_open_read                 fail     # sceIoOpenAsync, sceIoReadAsync and the async close are stubs, no event UID and no result in it
 async_param_block               fail     # async io calls are stubs, so no event UID, and the parameter block is never filled in
+async_queue_order               fail     # async io calls are stubs, so no read completes and no wait or result is filled in
 atomics                         pass
+audioin_open                    fail     # audio input ports use other ids, the open checks of type, grain and rate and the input errors differ
+audioin_state                   fail     # the adopt calls without a port and the mic gain calls are not implemented
 audioout                        crash    # audio port size, rate and format checks, a NULL volume pointer
+audioout_release_ids            fail     # a release of an id that was never opened or is past the port ids gives 0x80260003
 cache_mount                     fail     # sceAppUtilCacheMount's init and mount checks, cache0: before a mount
 call_with_change_stack          fail     # a call that switches to a new stack doesn't run the function or return its value
 callback                        pass
@@ -134,10 +145,12 @@ ceiling_unlock_order            pass
 ceiling_waiter                  fail     # threads ignore their priority, so the owner and the waiter it raised run in host order
 ceiling_waiter_base_change_order pass
 ceiling_with_plain_mutex        pass
+chstat_bits                     pass
 chstat_size_limits              pass
 claim_races                     fail     # a thread whose wait ended reports RUNNING or DORMANT instead of READY until it runs
 claim_races_more                fail     # a woken thread runs at once, so it has ended when the main thread reads its status
 clocks                          pass
+component_count_rules           fail     # the number of names in a path has no limit
 cond                            pass
 cond_callback_after_wake        skip     # threads ignore their core and priority, so whether the waiter ran before the notify is a race
 cond_callback_departure         pass
@@ -201,6 +214,7 @@ create_attrs                    pass
 create_modes                    pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
+ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
 delay                           pass
 delay_cb_early_return           pass
 delay_cb_one_yields             pass
@@ -240,6 +254,7 @@ end_wait_during_end_handler     pass
 end_wait_error_order            pass
 end_wait_exit_preempt           fail     # threads ignore their priority, so the run order after the end differs
 end_waiter_priority_change      skip     # threads ignore their core and priority, so end waiters woken together run in host order
+error_order_more                crash    # a mkdir through a file makes a filesystem call throw and kills Vita3K
 event_bit_mask                  pass
 event_bits                      pass
 event_call_error_order          pass
@@ -284,6 +299,7 @@ files                           pass
 fios_overlay02                  fail     # FIOS overlays
 fios_overlay_resolve            fail     # FIOS overlays
 fios_overlay_table              fail     # FIOS overlays
+fios_path_normalize             fail     # fios overlay paths are not normalized before the match, so dot, dot dot and doubled separators miss the overlay
 format                          fail     # sceClibSnprintf with %#x and long arguments
 forvm_attr_refusal              pass
 forvm_suspend_core_handover     fail     # the ForVM suspend hands the core over in the wrong order between T and U
@@ -292,7 +308,9 @@ forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 gxm_color_surface_init_checks   pass
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride, and with surface sync off by default no surface is written back to memory
+gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
 gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
+gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
 gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
 gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
 gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
@@ -318,12 +336,14 @@ gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is fr
 gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, lookups of a freed block give 0x80024700
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
+gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_memory        crash    # render target sizes and driver memory blocks, a width of 0 aborts
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              fail     # a thread in sceGxmTerminate shows RUNNING with no wait, the Vita shows it waiting for the display queue thread's end
 gxm_terminate_wait_between      fail     # the idle display queue thread is DORMANT instead of waiting on an event flag
+gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
 gxm_unmap_kind_mix              fail     # the USSE unmaps keep no records, so one never removes a sceGxmMapMemory mapping at a shared base and always gives 0
@@ -340,33 +360,48 @@ head_leaves_more                pass
 info                            pass
 info_fields                     pass
 info_sizes                      pass
+io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
 ioctl_bad_pointers              pass
 local_ready_requeue             fail     # threads are never READY or STANDBY
 local_standby_raise_preempt     fail     # T reads DORMANT where the Vita has STANDBY, and the steps run in another order
 lock_calls_callback_runs        pass
 lock_failed_at_once_state       pass
+long_name_calls                 crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
 lowered_to_shared               fail     # threads ignore their core
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
+lw_cond_delete_relock_group     pass
+lw_cond_delete_relockers        fail     # a signal to a lightweight condition waiter that relocks a deleted mutex gives 0x800281C1, and the woken waiters run in another order
 lw_cond_errors                  fail     # a signal to thread 0 gives 0x80028021
 lw_cond_relock_requeue          pass
 lw_cond_semantics               pass
+lw_cond_wait_work_edits         skip     # threads ignore their core and priority, so whether the signaled waiter relocked before the main thread reads the words is a race
 lw_cond_work_words              pass
 lw_copied_work_kernel_paths     pass
 lw_deleted_work_contended       pass
 lw_hand_built_work_areas        pass
 lw_hand_built_work_edits        fail     # a count edit in a hand built work area isn't read back by info or unlock
 lw_info_by_id_uid               fail     # the uid the lightweight condition variable info by UID reports
+lw_info_size_limits             fail     # the info of a deleted lightweight mutex by UID gives 0x80028181 for a size word of 0x41
+lw_mixed_ops_stress             pass
 lw_mutex                        pass
+lw_mutex_callback_words         skip     # with no scheduler the callback and the lock hand over run in host order, so which comes first is a race
 lw_mutex_contention_stress      pass
 lw_mutex_create_check_order     pass
+lw_mutex_delete_pool_reuse      fail     # a relock of a lightweight mutex deleted after the signal gives 0x80028181 at once, where a new mutex in the pool lets it end with 0
 lw_mutex_errors                 pass
 lw_mutex_object_limit           fail     # no object limit on lightweight mutexes, Vita3K makes 4096 where the Vita stops at 2028
+lw_mutex_queue_delete_words     pass
 lw_mutex_semantics              pass
 lw_mutex_user_paths             fail     # the lightweight mutex user paths: try lock checks, an unlock after a delete, bad UID words, the info size check
 lw_openable_attr_rejected       pass
+lw_raw_release_then_lock        pass
+lw_raw_take_cond_wait           pass
+lw_raw_take_kernel_lock         pass
 lw_recursive_count_limit        pass
+lw_syscall_work_checks          pass
+lw_unlock_wait_word_cleared     pass
 lw_wait_count_words             pass
 lw_wait_count_words_more        pass
 lw_work                         pass
@@ -395,24 +430,29 @@ memblock_contents               pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
 memblock_find_gaps              fail     # lookups past a block give 0x80024700, the find ignores its size
+memblock_find_node_sizes        fail     # the memory block find ignores its size and gives 0x80024700 for anything unmatched, the main stack and code aren't blocks
 memblock_find_ranges            fail     # the find ignores its size, info by range is unimplemented
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
 memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
+memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
 memblock_for_vm_names           fail     # an open by a name that blocks for code share maps a block for code
 memblock_for_vm_refree          fail     # the find ignores its size, a block for code opens by its name
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
+memblock_for_vm_sync_ranges     pass
 memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_sizes             pass
 memblock_free_steps             fail     # free sizes count each block's own size
 memblock_freed_range_access     fail     # finds in a freed block's range give 0x80024700, the Vita gives 0x80022007
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
+memblock_info_check_order       crash    # the info of a NULL or kernel address struct is written by the host and kills Vita3K
 memblock_info_sizes             fail     # the info calls don't check their struct size
 memblock_kind_sizes             fail     # thread stacks don't count in the free sizes
 memblock_many                   fail     # blocks take only their own size and all of it comes back
+memblock_native_layout          fail     # blocks aren't placed first fit and aren't aligned to their power of two size
 memblock_neighbors              fail     # skips itself as blocks are never next to each other, a find over two blocks gives the first
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
 memblock_open                   fail     # every flag is taken, and an open gives the original block at its address instead of a new mapping
@@ -431,6 +471,7 @@ memblock_opt_unused_fields      pass
 memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
 memblock_phycont_open           fail     # an alias opened with 0x10 keeps the type and access of its original
 memblock_placement              fail     # lookups past a block, the errors when memory runs out
+memblock_probe_edges            fail     # the memory block find ignores its size and the info calls give 0x80024700 for any address in no block
 memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
@@ -456,10 +497,12 @@ module_states                   pass
 module_text_padding             fail     # the app's code isn't a memory block
 module_thread_param_affinity    pass
 module_thread_params            pass
+motion_sampling_state           pass
 msgpipe                         pass
 msgpipe_async                   fail     # message pipe sends and receives that don't wait
 msgpipe_async_partial_receive   fail     # message pipe calls with DONT_WAIT finish at once like a try instead of in the background
 msgpipe_async_pending_limit     fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
+msgpipe_async_pending_limit_rounds fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
 msgpipe_async_piece_error       fail     # DONT_WAIT FULL sends return their error at once instead of in an error event
 msgpipe_async_wakes_receiver    fail     # a DONT_WAIT FULL send finishes at once like a try and writes its size
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
@@ -472,6 +515,7 @@ msgpipe_check_order             pass
 msgpipe_check_order_null        pass
 msgpipe_create_size_wrap        pass
 msgpipe_create_types            pass
+msgpipe_creator_waitable_status fail     # the creator ID of a message pipe is not the process ID and the non openable pipes give no error
 msgpipe_data_exist_while_receive_waits pass
 msgpipe_edges                   pass
 msgpipe_errors                  fail     # a create with a huge size gets a pipe, the Vita fails the buffer allocation with 0x80024804
@@ -548,6 +592,7 @@ mutex_rwlock_create_options     fail     # rwlock creates accept option sizes th
 mutex_waiter_counts             pass
 mutex_waits                     pass
 name_lookup                     fail     # opening gives the object's own UID, openable names aren't unique, a condition variable takes the openable attribute
+name_walk_order                 fail     # names with a space at the end or a character a name can not hold are made
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
 nonblocking_wait_preempt        fail     # threads ignore their core and priority
@@ -576,9 +621,17 @@ opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
 out_past_block_end              fail     # no write check on output parameters, lookups of a freed block give 0x80024700
+out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
+out_past_block_pipe_wrap        fail     # a pipe receive that runs past the end of a block writes nothing and leaves all the data in the pipe, and a freed block lookup gives 0x80024700
+out_past_block_values           fail     # outputs written past the end of a block are not partly written, the changed byte counts are 0
 outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass
 owner_end_more                  pass
+path_call_orders                crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
+path_copy_in                    crash    # a NULL path is read by the host and kills Vita3K
+path_limits                     crash    # a path too long for the host makes a filesystem call throw and kills Vita3K
+path_normalize                  fail     # a ".." past the root of ux0: is not dropped, and a "/", "/." or "/.." after a file name gives 0x80010014
+path_spelling_limits            crash    # a name of more than 255 bytes makes a filesystem call throw and kills Vita3K
 poll_calls                      pass
 positioned_bad_buffers          pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
@@ -599,6 +652,7 @@ queue_order_matrix              pass
 queue_order_matrix_more         skip     # threads ignore their core and priority, so readers and thread end waiters woken together run in host order
 queue_order_timer               pass
 queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
+random_number                   crash    # sceKernelGetRandomNumber with a NULL buffer is written by the host and kills Vita3K
 read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
@@ -627,6 +681,9 @@ restart_keeps_create_priority   pass
 restart_keeps_stack_bounds      pass
 restart_resets_affinity         pass
 rtc                             crash    # RTC date range checks, a NULL tick
+rtc_format_limits               fail     # the RFC 3339 and RFC 2822 formatters leave the buffer unwritten and refuse no zone or field limit
+rtc_local_time                  fail     # the clocks of other time zones are not the current time shifted by the zone
+rtc_parse_forms                 fail     # the RFC 3339 parser takes and refuses other forms and gives other errors
 run_clocks_ready_time           fail     # run clocks don't grow while a thread runs, and M reports DORMANT after T ends
 running_mask_change_targets     fail     # a running thread moved off its core isn't moved to READY or STANDBY
 rwlock                          pass
@@ -699,6 +756,7 @@ start_delay_cores               fail     # threads ignore their core
 start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
 start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
 stat_mode                       pass
+stat_path_checks                crash    # getstat and chstat read a null path
 strings                         pass
 suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
 suspend_for_vm_edges            pass
@@ -721,6 +779,7 @@ sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # kernel objects take no main memory
 syscall_block_page_end          fail     # the page after a memory block reads as mapped, so a block in its last 8 bytes isn't refused
 syscall_callee_saved            pass
+syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
 syscall_io_blocks               pass
 syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
 syscall_lw_mutex_lock           pass
@@ -728,6 +787,7 @@ syscall_module_bad_blocks       pass
 syscall_module_block_page_end   fail     # the page after a memory block reads as mapped, so a block in its last 12 bytes isn't refused
 syscall_module_blocks           pass
 syscall_module_checks           pass
+syscall_module_flags            fail     # module open and close ignore the flags and give 0 for unknown modules and missing paths
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
 syscall_vfp_clobber             pass
@@ -737,13 +797,16 @@ syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
 syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
+sysmem_model_budget_unmap_calls fail     # the model capability, subbudget and unmap block calls are stubs that return 0 with no argument checks
 sysmodule                       fail     # system modules don't load without firmware
+sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
 system_font_blocks              crash    # opening the system font blocks by name
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
+system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
 thread                          pass
 thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
 thread_change_attr              pass
@@ -770,6 +833,7 @@ thread_creator_ends             pass
 thread_delete_lookup            pass
 thread_edges                    pass
 thread_end_handler_wake         skip     # threads ignore their core and priority, so whether the end waiter above T runs before the END handler returns is a race
+thread_end_mutex_089            fail     # sceKernelWaitThreadEnd gives 0 for thread 0 and unknown threads, no timeout error on a live thread
 thread_end_restart              pass
 thread_end_wait_more            pass
 thread_end_waits                pass
@@ -802,6 +866,7 @@ thread_event_handler_start_sp   pass
 thread_event_handler_start_target pass
 thread_event_handler_unregister_in_entry pass
 thread_event_handler_unregister_other_uids fail     # an unregister inside a thread event handler of a UID that isn't a sync object, callback or handler, like a thread or memory block UID, gives 0x80028061, not 0x80027101
+thread_event_handler_unregister_own pass
 thread_event_handler_vfp        pass
 thread_exit_status              pass
 thread_for_vm_errors            pass
@@ -813,6 +878,7 @@ thread_info_sizes               pass
 thread_lifecycle                pass
 thread_limit_count              fail     # sceKernelCreateThread has no thread limit, creates never fail with 0x8002450D
 thread_limit_release            fail     # thread creates aren't refused at the Vita's limit, which gives 0x8002450D
+thread_limit_vs_stack_order     fail     # no limit on the number of threads
 thread_limits                   fail     # no limit on the number of threads
 thread_names                    pass
 thread_nouse_vfp                pass
@@ -838,6 +904,7 @@ thread_stack_blocks             fail     # thread stacks aren't memory blocks
 thread_stack_fill               fail     # the stack free size is the room below the stack pointer
 thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
 thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
+thread_stack_guard_lookups      fail     # the memory block find and info don't know a thread's stack guard page, 0x80024700 for anything unmatched
 thread_stack_limit              pass
 thread_stack_negative           pass
 thread_stack_no_memory          fail     # a full USER_RW partition gives 0x8002710B where the Vita gives 0x80024302
@@ -856,6 +923,8 @@ thread_switch_counters          fail     # sleeps and interrupt preempts don't g
 thread_tls_addr_libkernel       pass
 thread_vfp_exception            pass
 thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
+thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
+thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
@@ -865,6 +934,7 @@ timeout_serves_before_run       fail     # a timed out thread isn't READY before
 timeout_threshold               skip     # timing, which short timeouts end at once
 timeouts                        pass
 timer                           pass
+timer_argument_order            fail     # the timer calls check their arguments in another order, leave the time outputs unwritten and give other errors for a bad info size or option word
 timer_base_remaining            pass
 timer_callback                  pass
 timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
@@ -872,6 +942,7 @@ timer_callback_other_wait       pass
 timer_cancel_clear_valid        fail     # timer cancel and clear leave the waiter results and the waiting count wrong
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
+timer_create_attr_mask          pass
 timer_delete_event              pass
 timer_edges                     pass
 timer_errors                    pass
@@ -880,6 +951,7 @@ timer_event_replaced_armed      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
+timer_info_opened_attr          fail     # a timer opened by name gets the creating UID and its info lacks the opened attribute bit
 timer_info_stop_fire_cancel     pass
 timer_interval_extremes         pass
 timer_interval_overflow         pass
@@ -916,6 +988,7 @@ tls_slot5                       pass
 tls_slot_reads                  pass
 tls_stack_guard                 pass
 tls_start_slots                 pass
+touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
 uid                             pass
 uid_class                       pass
 uid_class_kinds                 fail     # sceKernelCloseMemBlock does nothing, so a closed block keeps its UID
@@ -923,6 +996,8 @@ uid_raw_bits                    pass
 uid_semantics                   fail     # opening gives a new UID
 unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
+user_buffer_faults              crash    # getstat writes its whole stat into a buffer that runs past the end of a memory block
+user_size_zero                  crash    # a read of 1 byte into a NULL buffer is written by the host and kills Vita3K
 vblank_wake_core                fail     # threads ignore their core and priority
 wait_delete_timeout             pass
 wait_huge_timeouts              pass
@@ -950,6 +1025,7 @@ wake_spread                     fail     # threads ignore their core
 wake_target_core                fail     # threads ignore their core
 wake_waker_core                 fail     # threads ignore their core
 waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
+waker_vfp_fill_more             fail     # a thread woken by a signal gets all its d registers back instead of the marker and the fill pattern
 wrapper_out_zero                pass
 wrong_handles                   pass
 yield_order                     fail     # threads ignore their core and priority
