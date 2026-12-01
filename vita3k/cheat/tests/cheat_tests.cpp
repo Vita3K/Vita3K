@@ -70,6 +70,15 @@ protected:
         return write_named(title_id + ".psv", contents);
     }
 
+    // Reads the null pages from host memory, lifting their guard for the read only: guest reads refuse them.
+    uint32_t read_null_page32(Address address) {
+        unprotect_inner(mem, 0, mem.host_page_size);
+        uint32_t value = 0;
+        memcpy(&value, mem.memory.get() + address, sizeof(value));
+        protect_inner(mem, 0, mem.host_page_size, MemPerm::None);
+        return value;
+    }
+
     void run(const std::string &contents, uint32_t buttons = 0) {
         write_file(title_id, contents);
         ASSERT_TRUE(cheat::load(state, directory, title_id));
@@ -391,6 +400,20 @@ TEST_F(CheatTest, pointer_write_follows_one_level) {
         at(0)));
 
     EXPECT_EQ(read32(0x60), 0xCAFEBABEu);
+}
+
+TEST_F(CheatTest, pointer_write_through_a_null_pointer_is_skipped) {
+    // The pointer at offset 0 is still null, so the code would write to the null page at 0x20.
+    run(fmt::format("_V1 Null pointer write\n"
+                    "$3201 {:08X} 00000020\n"
+                    "$3300 00000000 CAFEBABE\n"
+                    "$0200 {:08X} 0000000B\n",
+        at(0), at(4)));
+
+    // Writing there would have made the fault handler unprotect the null page and let the write through.
+    EXPECT_EQ(read_null_page32(0x20), 0u);
+    // The code after it still runs.
+    EXPECT_EQ(read32(4), 0xBu);
 }
 
 TEST_F(CheatTest, pointer_write_follows_two_levels_of_plain_continuation_lines) {
@@ -806,6 +829,11 @@ TEST_F(CheatTest, search_narrows_down_to_the_value_that_changed) {
 
     ASSERT_TRUE(cheat::write_search_value(mem, at(0x20), cheat::SearchType::u32, 99));
     EXPECT_EQ(cheat::read_search_value(mem, at(0x20), cheat::SearchType::u32), 99u);
+}
+
+TEST_F(CheatTest, search_values_refuse_the_null_page) {
+    EXPECT_FALSE(cheat::read_search_value(mem, 0x10, cheat::SearchType::u32));
+    EXPECT_FALSE(cheat::write_search_value(mem, 0x10, cheat::SearchType::u32, 1));
 }
 
 TEST_F(CheatTest, search_values_parse_as_the_picked_type) {
