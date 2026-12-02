@@ -168,11 +168,10 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
 
 ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Ptr<const void> entry_point, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
     const SceUID id = get_next_uid();
-    int core_num = corenum_allocator.new_corenum();
-    if (core_num < 0) {
+    const int new_core_num = corenum_allocator.new_corenum();
+    if (new_core_num < 0)
         LOG_ERROR("Out of core number to allocate, use 0");
-        core_num = 0;
-    }
+    const int core_num = std::max(new_core_num, 0);
     CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem);
     if (!cpu)
         return nullptr;
@@ -181,6 +180,12 @@ ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Ptr<c
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
     ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, entry_point.address(), init_priority, affinity_mask, stack_size, attr);
+    // A stack size of 0 or no free memory leaves the thread without a stack or TLS
+    if (!thread->stack.get() || !thread->tls.get()) {
+        if (new_core_num >= 0)
+            corenum_allocator.free_corenum(new_core_num);
+        return nullptr;
+    }
 
     {
         const std::lock_guard<std::mutex> lock(mutex);

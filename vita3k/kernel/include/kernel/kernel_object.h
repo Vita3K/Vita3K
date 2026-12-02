@@ -26,6 +26,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 
@@ -121,6 +122,12 @@ inline constinit const KernelClass WithClass<S, Base>::kernel_class{ &Base::kern
 
 // The cache class, the parent of the waitable class
 class Cache : public WithClass<Cache, KernelObject> {
+protected:
+    using WithClass::WithClass;
+};
+
+// The doubly linked class, the parent of the memory block class
+class DLink : public WithClass<DLink, KernelObject> {
 protected:
     using WithClass::WithClass;
 };

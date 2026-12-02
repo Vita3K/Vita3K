@@ -19,10 +19,10 @@
 #include "SceSysmemForDriver.h"
 
 #include <emuenv/state.h>
+#include <kernel/memory.h>
 #include <kernel/state.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
-#include <modules/sysmem_state.h>
 
 #include <packages/sfo.h>
 
@@ -188,12 +188,12 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     const SceUID uid = CALL_EXPORT(ksceKernelAllocMemBlock, pName, SCE_KERNEL_MEMBLOCK_TYPE_USER_RX, size, nullptr);
     lock.lock();
     // The block is missing if the allocation failed, or if another thread freed it before the lock
-    const Blocks::const_iterator block = state->blocks.find(uid);
-    if (block == state->blocks.end()) {
+    const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(uid);
+    if (!block) {
         state->vm_space_used -= size;
         return uid < 0 ? uid : RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
     }
-    state->vm_blocks.emplace(uid, SceKernelVARange{ block->second->mappedBase.address(), size });
+    state->vm_blocks.emplace(uid, SceKernelVARange{ block->vbase, size });
     return uid;
 }
 
@@ -227,16 +227,15 @@ EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
 
-    for (auto &[id, block] : state->blocks) {
-        if (block->mappedBase.address() <= addr && (block->mappedBase.address() + block->mappedSize > addr)) {
-            return id;
-        }
-    }
+    if (const MemBlockRef block = state->find_containing(addr))
+        return block->uid;
     return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
 }
 
 EXPORT(int, sceKernelFreeMemBlock, SceUID uid) {
     TRACY_FUNC(sceKernelFreeMemBlock, uid);
+    if (uid == -1)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
 }
 
@@ -310,11 +309,12 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
 
 EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
     TRACY_FUNC(sceKernelGetMemBlockBase, uid, basep);
-    Ptr<void> base;
-    if (const int error = CALL_EXPORT(ksceKernelGetMemBlockBase, uid, &base); error < 0)
-        return error;
     if (!basep)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    MemBlockRef block;
+    if (const SceInt32 error = find_block(emuenv.kernel, uid, block))
+        return RET_ERROR(error);
+    const Ptr<void> base(block->vbase);
     if (!is_valid_addr_len(emuenv.mem, basep.address(), sizeof(base)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     copy_to_guest(emuenv.mem, basep.address(), &base, sizeof(base));
@@ -332,16 +332,14 @@ EXPORT(int, sceKernelGetMemBlockInfoByAddr, Address addr, Ptr<SceKernelMemBlockI
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
-    for (const auto &[_, block_info] : state->blocks) {
-        if (block_info->mappedBase.address() <= addr && (block_info->mappedBase.address() + block_info->mappedSize > addr)) {
-            if (!is_valid_addr_len(emuenv.mem, info.address(), sizeof(SceKernelMemBlockInfo)))
-                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-            copy_to_guest(emuenv.mem, info.address(), block_info.get(), sizeof(SceKernelMemBlockInfo));
-            return SCE_KERNEL_OK;
-        }
-    }
-
-    return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
+    const MemBlockRef block = state->find_containing(addr);
+    if (!block)
+        return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
+    const SceKernelMemBlockInfo block_info = block->info();
+    if (!is_valid_addr_len(emuenv.mem, info.address(), sizeof(block_info)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    copy_to_guest(emuenv.mem, info.address(), &block_info, sizeof(block_info));
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceKernelGetMemBlockInfoByRange) {
@@ -393,15 +391,9 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
         memcpy(address.get(emuenv.mem), data.data(), data.size());
 
         // Not add_block: the shell owns these blocks, so they must not count against the app's memory.
-        const auto block = std::make_shared<KernelMemBlock>();
-        block->type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
-        block->mappedBase = address;
-        block->mappedSize = size;
-        block->size = sizeof(SceKernelMemBlockInfo);
-        block->memoryType = SCE_KERNEL_MEMORY_TYPE_NORMAL;
-        block->access = SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_W;
-        std::strncpy(block->name, name, SCE_UID_NAMELEN);
-        state->blocks.emplace(emuenv.kernel.get_next_uid(), block);
+        const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, address.address(), size);
+        state->blocks.emplace(address.address(), block);
+        emuenv.kernel.objects.add(block, emuenv.kernel.get_next_uid());
     }
 }
 
@@ -417,7 +409,7 @@ EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     });
 
     if (it != state->blocks.end())
-        return it->first;
+        return it->second->uid;
 
     return RET_ERROR(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
 }
@@ -442,8 +434,8 @@ EXPORT(int, sceKernelSyncVMDomain, SceUID block_uid, Address base, uint32_t size
         SceKernelVARange range;
         if (const auto vm_block = state->vm_blocks.find(block_uid); vm_block != state->vm_blocks.end())
             range = vm_block->second;
-        else if (const auto block = state->blocks.find(block_uid); block != state->blocks.end())
-            range = { block->second->mappedBase.address(), block->second->mappedSize };
+        else if (const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(block_uid))
+            range = { block->vbase, block->size };
         else
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
         if (base < range.addr || uint64_t(base) + size > uint64_t(range.addr) + range.size)

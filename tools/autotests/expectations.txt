@@ -442,7 +442,7 @@ memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
 memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
 memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
-memblock_for_vm_names           fail     # an open by a name that blocks for code share maps a block for code
+memblock_for_vm_names           pass
 memblock_for_vm_refree          fail     # the find ignores its size, a block for code opens by its name
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
@@ -486,7 +486,7 @@ memblock_size_wrap              fail     # sizes near the top of the 32-bit rang
 memblock_sync_kinds             pass
 memblock_threads                fail     # thread stacks don't count in the free sizes, lookups of a freed block give 0x80024700
 memblock_types_all              pass
-memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, other kinds of UID give INVALID_UID
+memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, a find by a freed block's base gives 0x80024700
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
 memblock_unaligned_access       pass
 memblock_vaddr_paddr            pass
@@ -891,7 +891,7 @@ thread_event_handler_stack      pass
 thread_event_handler_start_sp   pass
 thread_event_handler_start_target pass
 thread_event_handler_unregister_in_entry pass
-thread_event_handler_unregister_other_uids fail     # an unregister inside a thread event handler of a memory block UID gives 0x80028061, not 0x80027101, since memory blocks aren't kernel objects
+thread_event_handler_unregister_other_uids pass
 thread_event_handler_unregister_own pass
 thread_event_handler_vfp        pass
 thread_exit_status              pass
