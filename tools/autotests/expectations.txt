@@ -978,7 +978,7 @@ timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
 timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
-timer_outputs_past_block        crash    # the timer time and base syscalls are unimplemented, and the remaining time is written through a host pointer past the block end
+timer_outputs_past_block        fail     # a freed spacer isn't found as 0x80022007
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
 timer_repeat_argument_values    pass
