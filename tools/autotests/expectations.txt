@@ -518,7 +518,7 @@ msgpipe_callback_rejoin_order   pass
 msgpipe_cancel_data_exist       pass
 msgpipe_check_order             pass
 msgpipe_check_order_null        pass
-msgpipe_create_check_order      fail     # message pipe create doesn't check the option size, and checks the type before the attr
+msgpipe_create_check_order      pass
 msgpipe_create_size_wrap        pass
 msgpipe_create_types            pass
 msgpipe_creator_waitable_status fail     # the creator ID of a message pipe is not the process ID and the non openable pipes give no error
@@ -805,7 +805,7 @@ syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_module_flags            fail     # module open and close ignore the flags and give 0 for unknown modules and missing paths
 syscall_msgpipe_blocks          fail     # a read only result word isn't refused, and a freed block lookup gives 0x80024700
-syscall_msgpipe_create_block    fail     # message pipe create reads its block without checking that it is mapped
+syscall_msgpipe_create_block    pass
 syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result

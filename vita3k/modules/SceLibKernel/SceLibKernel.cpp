@@ -1212,23 +1212,17 @@ EXPORT(int, sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const ch
     return CALL_EXPORT(_sceKernelCreateLwMutex, workarea, name, attr, init_count, opt_param);
 }
 
-EXPORT(int, sceKernelCreateMsgPipe, Ptr<const char> name, uint32_t type, uint32_t attr, SceSize bufSize, const SceKernelCreateMsgPipeOpt *opt) {
-    TRACY_FUNC(sceKernelCreateMsgPipe, name, type, attr, bufSize, opt);
-    // The first 0x20 bytes of the name are copied before any other check
-    std::array<char, SCE_UID_NAMELEN + 2> name_copy{};
-    if (name && strncpy_from_guest(emuenv.mem, name_copy.data(), name.address(), SCE_UID_NAMELEN + 1) < 0)
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    const char *const host_name = name ? name_copy.data() : nullptr;
-    if (const SceInt32 error = MsgPipe::check_create(host_name, type, attr, bufSize))
-        return RET_ERROR(error);
-
-    const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, bufSize, thread_id);
-    return emuenv.kernel.objects.add(msgpipe, emuenv.kernel.get_next_uid());
+EXPORT(SceUID, sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 type, SceUInt32 attr, SceSize bufSize, Ptr<const SceKernelCreateMsgPipeOpt> opt, Address lr) {
+    TRACY_FUNC(sceKernelCreateMsgPipeWithLR, name, type, attr, bufSize, opt, lr);
+    // The size, option and return address go to the syscall in a block on the stack
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelCreateMsgPipeWithLROpt));
+    *Ptr<SceKernelCreateMsgPipeWithLROpt>(block.address()).get(emuenv.mem) = { bufSize, opt, lr, 0 };
+    return CALL_EXPORT(_sceKernelCreateMsgPipeWithLR, name, type, attr, Ptr<const SceKernelCreateMsgPipeWithLROpt>(block.address()));
 }
 
-EXPORT(int, sceKernelCreateMsgPipeWithLR) {
-    TRACY_FUNC(sceKernelCreateMsgPipeWithLR);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceKernelCreateMsgPipe, Ptr<const char> name, SceUInt32 type, SceUInt32 attr, SceSize bufSize, Ptr<const SceKernelCreateMsgPipeOpt> opt) {
+    TRACY_FUNC(sceKernelCreateMsgPipe, name, type, attr, bufSize, opt);
+    return CALL_EXPORT(sceKernelCreateMsgPipeWithLR, name, type, attr, bufSize, opt, emuenv.kernel.get_thread(thread_id)->cpu->get_lr());
 }
 
 EXPORT(int, sceKernelCreateMutex, const char *name, SceUInt attr, int init_count, Ptr<SceKernelMutexOptParam> opt_param) {

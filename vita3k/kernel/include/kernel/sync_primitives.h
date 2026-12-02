@@ -625,8 +625,9 @@ class MsgPipe final : public WithUidClass<MsgPipe, Event, UidClass::msg_pipe> {
     MsgPipe(SceUInt32 attr, const char *name, SceSize buf_size, SceUID creator);
 
 public:
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size);
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
+    // word of the option, 0 without one.
+    static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call

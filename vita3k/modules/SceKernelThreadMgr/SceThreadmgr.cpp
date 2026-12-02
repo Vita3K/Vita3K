@@ -301,9 +301,25 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, const cha
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelCreateMsgPipeWithLR) {
-    TRACY_FUNC(_sceKernelCreateMsgPipeWithLR);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 type, SceUInt32 attr, Ptr<const SceKernelCreateMsgPipeWithLROpt> pOpt) {
+    TRACY_FUNC(_sceKernelCreateMsgPipeWithLR, name, type, attr, pOpt);
+    // The block, then the whole option whatever its size word says, then the first 0x20 bytes of the
+    // name are copied before any check. The caller's return address isn't read.
+    SceKernelCreateMsgPipeWithLROpt block;
+    if (!copy_from_guest(emuenv.mem, &block, pOpt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceKernelCreateMsgPipeOpt opt{};
+    if (block.opt && !copy_from_guest(emuenv.mem, &opt, block.opt.address(), sizeof(opt)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    std::array<char, SCE_UID_NAMELEN + 2> name_copy{};
+    if (name && strncpy_from_guest(emuenv.mem, name_copy.data(), name.address(), SCE_UID_NAMELEN + 1) < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const char *const host_name = name ? name_copy.data() : nullptr;
+    if (const SceInt32 error = MsgPipe::check_create(host_name, type, attr, block.size, opt.size))
+        return RET_ERROR(error);
+
+    const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, block.size, thread_id);
+    return emuenv.kernel.objects.add(msgpipe, emuenv.kernel.get_next_uid());
 }
 
 // The priority a thread priority argument stands for, the caller's for 0, or ILLEGAL_PRIORITY

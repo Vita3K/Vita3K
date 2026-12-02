@@ -2013,16 +2013,18 @@ MsgPipe::MsgPipe(SceUInt32 attr, const char *name, SceSize buf_size, SceUID crea
     , capacity(align(buf_size, 0x1000))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 
-SceInt32 MsgPipe::check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size) {
+SceInt32 MsgPipe::check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
     if (const SceInt32 error = check_name(name, attr))
         return error;
-    if (type != SCE_KERNEL_MSG_PIPE_TYPE_USER_MAIN)
-        return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
     if (attr & ~(SCE_KERNEL_MSG_PIPE_ATTR_TH_MASK | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    if (opt_size > sizeof(SceKernelCreateMsgPipeOpt))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     // A size that rounds to no page fails, also one that wraps past 4 GiB
     if (static_cast<SceSize>(buf_size + 0xFFF) >> 12 == 0)
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
+    if (type != SCE_KERNEL_MSG_PIPE_TYPE_USER_MAIN)
+        return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
     return SCE_KERNEL_OK;
 }
 

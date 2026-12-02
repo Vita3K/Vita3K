@@ -67,6 +67,14 @@ struct SceKernelMsgPipeVectorOpt {
     SceUInt32 reserved;
 };
 
+// The buffer size, option and caller of a message pipe create, packed in a struct by the user wrapper
+struct SceKernelCreateMsgPipeWithLROpt {
+    SceSize size;
+    Ptr<const SceKernelCreateMsgPipeOpt> opt;
+    Address lr;
+    SceUInt32 reserved;
+};
+
 // The size of the info to copy, packed in a struct by the user wrappers of the info calls
 struct SceKernelInfoSizeOpt {
     SceSize size;
@@ -139,6 +147,7 @@ DECL_EXPORT(SceInt32, _sceKernelCancelEventFlag, SceUID event_id, SceUInt patter
 DECL_EXPORT(int, _sceKernelCancelSema, SceUID semaId, SceInt32 setCount, Ptr<SceUInt32> pNumWaitThreads);
 DECL_EXPORT(SceInt32, _sceKernelCancelEvent, SceUID eventId, SceUInt32 *pNumWaitThreads);
 DECL_EXPORT(SceInt32, _sceKernelCancelEventWithSetPattern, SceUID eventId, SceUInt32 setPattern, Ptr<SceKernelCancelEventWithSetPattern_opt> pOpt);
+DECL_EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 type, SceUInt32 attr, Ptr<const SceKernelCreateMsgPipeWithLROpt> pOpt);
 DECL_EXPORT(SceInt32, _sceKernelReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt);
 DECL_EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt);
 DECL_EXPORT(SceInt32, _sceKernelSendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt);
