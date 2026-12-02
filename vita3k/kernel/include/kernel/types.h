@@ -934,6 +934,7 @@ struct SceKernelCreateMsgPipeOpt {
     uint32_t reserved[2];
     uint32_t opneLimit;
 };
+static_assert(sizeof(SceKernelCreateMsgPipeOpt) == 0x14, "Incorrect size");
 
 struct SceKernelMsgPipeInfo {
     /** Size of the structure */
