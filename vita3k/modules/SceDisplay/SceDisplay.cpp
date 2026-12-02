@@ -79,7 +79,7 @@ EXPORT(SceInt32, _sceDisplayGetMaximumFrameBufResolution, SceInt32 *width, SceIn
         *width = 1920;
         *height = 1088;
     } else {
-        // PSVita does this exact same check
+        // Only these high resolution titles get the 1280 by 725 framebuffer
         auto &title_id = emuenv.io.title_id;
         bool cond = (title_id == "PCSG80001")
             || (title_id == "PCSG80007")
@@ -89,12 +89,11 @@ EXPORT(SceInt32, _sceDisplayGetMaximumFrameBufResolution, SceInt32 *width, SceIn
             || (title_id == "PCSG00321")
             || (title_id == "PCSH00059");
         if (cond) {
-            *width = 960;
-            *height = 544;
-
-        } else {
             *width = 1280;
             *height = 725;
+        } else {
+            *width = 960;
+            *height = 544;
         }
     }
     return 0;
