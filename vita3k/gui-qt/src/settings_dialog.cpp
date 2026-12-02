@@ -32,16 +32,13 @@
 #include <gui-qt/theme_manager.h>
 #include <io/state.h>
 #include <kernel/state.h>
-#include <np/fake_auth.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
-#include <util/hash.h>
 #include <util/log.h>
 #include <util/system.h>
 
 #include <QApplication>
 #include <QCheckBox>
-#include <QClipboard>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
@@ -158,12 +155,8 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
     m_ui->windows_rounded_corners->setVisible(false);
 #endif
 
-    m_ui->fake_psn_country->setValidator(new QRegularExpressionValidator(
-        QRegularExpression(QStringLiteral("[A-Za-z]{2}")), m_ui->fake_psn_country));
     m_ui->fake_psn_region->setValidator(new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("[A-Za-z0-9]{2}")), m_ui->fake_psn_region));
-    m_ui->fake_psn_online_id->setValidator(new QRegularExpressionValidator(
-        QRegularExpression(QStringLiteral("[A-Za-z][A-Za-z0-9_-]{2,15}")), m_ui->fake_psn_online_id));
     m_ui->fake_psn_service_id->setValidator(new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("[ -~]{1,24}")), m_ui->fake_psn_service_id));
 
@@ -281,14 +274,6 @@ void SettingsDialog::show_tab(int tab_index) {
 void SettingsDialog::apply_text_overrides() {
     m_ui->helpText->setOpenExternalLinks(true);
     m_ui->helpText->document()->setDocumentMargin(0);
-}
-
-void SettingsDialog::refresh_account_id() {
-    const auto identity = np::fake_psn_identity(emuenv.io.profile_uuid);
-    m_ui->fake_psn_account_id->setText(identity
-            ? QStringLiteral("0x") + QString::fromStdString(hex_string(identity->account_id))
-            : QString());
-    m_ui->copy_fake_psn_account_id->setEnabled(identity.has_value());
 }
 
 void SettingsDialog::load_config() {
@@ -556,18 +541,11 @@ void SettingsDialog::load_config() {
     }
 
     m_ui->psn_signed_in->setChecked(m_config.psn_signed_in);
-    m_ui->fake_psn_country->setText(QString::fromStdString(emuenv.cfg.fake_psn_country));
     m_ui->fake_psn_region->setText(QString::fromStdString(emuenv.cfg.fake_psn_domain));
     m_ui->use_custom_service_id->setChecked(emuenv.cfg.fake_psn_custom_service_id);
     m_ui->fake_psn_service_id->setEnabled(emuenv.cfg.fake_psn_custom_service_id);
     m_ui->fake_psn_service_id->setText(QString::fromStdString(emuenv.cfg.fake_psn_service_id));
     m_ui->fake_psn_validity->setValue(emuenv.cfg.fake_psn_validity_seconds);
-    refresh_account_id();
-    m_ui->fake_psn_online_id->setText(QString::fromStdString(emuenv.cfg.fake_psn_online_id.empty()
-            ? std::string("Vita3K")
-            : emuenv.cfg.fake_psn_online_id));
-    m_ui->fake_psn_online_id->setPlaceholderText(QStringLiteral("Vita3K"));
-    m_ui->fake_psn_account_id->setPlaceholderText(tr("Unavailable: no valid active profile UUID"));
     m_ui->http_enable->setChecked(emuenv.cfg.http_enable);
     m_ui->http_timeout_attempts->setValue(emuenv.cfg.http_timeout_attempts);
     m_ui->http_timeout_sleep->setValue(emuenv.cfg.http_timeout_sleep_ms);
@@ -735,8 +713,6 @@ void SettingsDialog::build_desired_config(Config &desired) const {
 
     current.psn_signed_in = m_ui->psn_signed_in->isChecked();
     if (m_app_path.empty()) {
-        desired.fake_psn_online_id = m_ui->fake_psn_online_id->text().toStdString();
-        desired.fake_psn_country = m_ui->fake_psn_country->text().toStdString();
         desired.fake_psn_domain = m_ui->fake_psn_region->text().toStdString();
         desired.fake_psn_custom_service_id = m_ui->use_custom_service_id->isChecked();
         desired.fake_psn_service_id = m_ui->fake_psn_service_id->text().toStdString();
@@ -808,24 +784,12 @@ bool SettingsDialog::prompt_restart_if_needed(const app::SettingsCommitResult &r
 }
 
 bool SettingsDialog::commit_changes(bool close_after) {
-    if (m_app_path.empty() && m_ui->fake_psn_online_id->text().isEmpty())
-        m_ui->fake_psn_online_id->setText(QStringLiteral("Vita3K"));
-    if (m_app_path.empty() && !m_ui->fake_psn_online_id->hasAcceptableInput()) {
-        QMessageBox::warning(this, tr("Fake PSN authentication"),
-            tr("Online ID must contain 3 to 16 ASCII letters, digits, underscores or hyphens, and must start with a letter."));
-        m_ui->fake_psn_online_id->setFocus();
-        return false;
-    }
     // These global fields are also used by per-game PSN Signed In settings.
-    if (m_app_path.empty()) {
-        for (auto *edit : { m_ui->fake_psn_country, m_ui->fake_psn_region }) {
-            if (!edit->hasAcceptableInput()) {
-                QMessageBox::warning(this, tr("Fake PSN authentication"),
-                    tr("Country code must contain two ASCII letters. Domain code must contain two ASCII letters or digits."));
-                edit->setFocus();
-                return false;
-            }
-        }
+    if (m_app_path.empty() && !m_ui->fake_psn_region->hasAcceptableInput()) {
+        QMessageBox::warning(this, tr("Fake PSN authentication"),
+            tr("Domain code must contain two ASCII letters or digits."));
+        m_ui->fake_psn_region->setFocus();
+        return false;
     }
     if (m_app_path.empty() && m_ui->use_custom_service_id->isChecked()
         && !m_ui->fake_psn_service_id->hasAcceptableInput()) {
@@ -1071,9 +1035,6 @@ void SettingsDialog::update_http_retry_labels() {
 void SettingsDialog::setup_connections() {
     connect(m_ui->use_custom_service_id, &QCheckBox::toggled,
         m_ui->fake_psn_service_id, &QWidget::setEnabled);
-    connect(m_ui->copy_fake_psn_account_id, &QPushButton::clicked, this, [this] {
-        QApplication::clipboard()->setText(m_ui->fake_psn_account_id->text());
-    });
     for (auto *bb : m_button_boxes) {
         connect(bb->button(QDialogButtonBox::Save), &QPushButton::clicked,
             this, &SettingsDialog::on_save_clicked);
@@ -1373,10 +1334,7 @@ void SettingsDialog::setup_connections() {
         { m_ui->log_font_family, tr("Log Font"), m_tooltips->log_font },
         { m_ui->combo_stylesheets, tr("Stylesheet"), m_tooltips->gui_stylesheet },
         // Network
-        { m_ui->gb_fake_psn_auth, tr("Fake PSN authentication"), tr("When PSN Signed In is enabled, generate an unsigned ticket for compatible community servers. This also applies to per-game PSN Signed In settings. Not for PlayStation Network.") },
-        { m_ui->fake_psn_account_id, tr("Account ID"), tr("Read-only 64-bit account identifier derived from the active user profile UUID, shown in hexadecimal. It stays the same when the profile is copied to another device. Select the text or use Copy.") },
-        { m_ui->fake_psn_online_id, tr("Online ID"), tr("Nickname used in games, returned in both the fake ticket and sceNpManagerGetNpId. Default value: Vita3K (used when empty). Use 3 to 16 ASCII letters, digits, underscores or hyphens, starting with a letter. Changing this name can select a different server account.") },
-        { m_ui->fake_psn_country, tr("Country code"), tr("Two-letter ticket country code. Default value: us.") },
+        { m_ui->gb_fake_psn_auth, tr("Fake PSN authentication"), tr("When PSN Signed In is enabled, generate an unsigned ticket for compatible community servers. This also applies to per-game PSN Signed In settings. Online ID uses the active profile name (up to 16 bytes); Account ID and country use RegMgr. Not for PlayStation Network.") },
         { m_ui->fake_psn_region, tr("Domain code"), tr("Two-character ticket domain, separate from the country code. Default value: un. Use the value expected by your server.") },
         { m_ui->use_custom_service_id, tr("Use Custom Service ID"), tr("Override the Service ID supplied by the game. Default value: disabled. Enable only if your community server requires a custom value.") },
         { m_ui->fake_psn_service_id, tr("Custom Service ID"), tr("Service ID to include in tickets when Use Custom Service ID is enabled. Enter 1 to 24 printable ASCII characters. Default value: empty, with Use Custom Service ID disabled. Each request then uses the Service ID supplied by the game.") },
@@ -1559,7 +1517,7 @@ void SettingsDialog::update_current_emu_path_label() {
 }
 
 void SettingsDialog::setup_dirty_tracking() {
-    for (auto *edit : { m_ui->fake_psn_country, m_ui->fake_psn_region, m_ui->fake_psn_service_id, m_ui->fake_psn_online_id })
+    for (auto *edit : { m_ui->fake_psn_region, m_ui->fake_psn_service_id })
         connect(edit, &QLineEdit::textChanged, this, [this] { mark_dirty(); });
     connect(m_ui->fake_psn_validity, &QSpinBox::valueChanged, this, [this] { mark_dirty(); });
     for (auto *cb : findChildren<QCheckBox *>())

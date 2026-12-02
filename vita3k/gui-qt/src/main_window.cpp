@@ -1493,8 +1493,6 @@ void MainWindow::open_user_management() {
             m_apps_list_widget, [this] { m_apps_list_widget->refresh(); });
         connect(m_user_mgmt_dialog, &UserManagementDialog::user_changed,
             this, [this] {
-                if (m_settings_dialog)
-                    m_settings_dialog->refresh_account_id();
                 if (m_trophy_dialog)
                     m_trophy_dialog->reload();
                 if (m_save_data_dialog)

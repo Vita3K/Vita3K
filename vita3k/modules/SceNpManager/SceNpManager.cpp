@@ -24,7 +24,6 @@
 #include <np/state.h>
 #include <util/log.h>
 
-#include <np/fake_auth.h>
 #include <np/functions.h>
 
 #include <util/tracy.h>
@@ -157,17 +156,10 @@ EXPORT(int, sceNpManagerGetNpId, np::SceNpId *id) {
     TRACY_FUNC(sceNpManagerGetNpId, id);
     if (!id)
         return SCE_NP_MANAGER_ERROR_INVALID_ARGUMENT;
-    std::string online_id = emuenv.io.user_name;
-    if (emuenv.cfg.current_config.psn_signed_in) {
-        const auto configured_id = np::fake_psn_online_id(emuenv.cfg.fake_psn_online_id);
-        if (!configured_id) {
-            LOG_ERROR("Fake PSN Online ID is invalid");
-            return SCE_NP_MANAGER_ERROR_ID_NOT_AVAIL;
-        }
-        online_id = *configured_id;
-    }
-    if (online_id.length() > SCE_NP_ONLINEID_MAX_LENGTH) {
-        LOG_ERROR("Your online ID has over 16 characters, try again with shorter name");
+    const auto &online_id = emuenv.io.user_name;
+    if (online_id.empty() || online_id.length() > SCE_NP_ONLINEID_MAX_LENGTH
+        || online_id.find('\0') != std::string::npos) {
+        LOG_ERROR("Your profile name must contain 1 to 16 bytes without embedded NULs to be used as an Online ID");
         return SCE_NP_MANAGER_ERROR_ID_NOT_AVAIL;
     }
     // Fill the unused stuffs to 0 (prevent some weird things happen)

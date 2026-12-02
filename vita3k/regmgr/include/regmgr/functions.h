@@ -19,11 +19,23 @@
 
 #include <regmgr/state.h>
 
+#include <optional>
 #include <string>
 
 namespace regmgr {
 
 void init_regmgr(RegMgrState &regmgr, const fs::path &vita_fs_path);
+
+struct NpAccountInfo {
+    uint64_t account_id;
+    std::string country;
+};
+
+// Snapshot the active account without reading past missing or malformed registry values.
+std::optional<NpAccountInfo> get_np_account_info(RegMgrState &regmgr);
+// Publish the selected profile ID in guest-native (little-endian) binary format.
+// A zero ID clears the previous profile's identity if the new one is unavailable.
+bool set_np_account_id(RegMgrState &regmgr, uint64_t account_id);
 
 // Getters and setters for binary values
 void get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize);

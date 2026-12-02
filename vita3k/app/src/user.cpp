@@ -22,6 +22,7 @@
 #include <emuenv/state.h>
 #include <io/state.h>
 #include <np/fake_auth.h>
+#include <regmgr/functions.h>
 #include <util/fs.h>
 #include <util/log.h>
 
@@ -216,7 +217,7 @@ bool delete_user(EmuEnvState &emuenv, const std::string &user_id) {
         config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
         emuenv.io.user_id.clear();
         emuenv.io.user_name.clear();
-        emuenv.io.profile_uuid.clear();
+        regmgr::set_np_account_id(emuenv.regmgr, 0);
     }
     return true;
 }
@@ -229,9 +230,16 @@ bool activate_user(EmuEnvState &emuenv, const std::string &user_id) {
         return false;
     }
 
+    // Also retries initialization after firmware installation or a storage change.
+    const auto registry_path = emuenv.vita_fs_path / "vd0/registry/system.dreg";
+    if (emuenv.regmgr.system_dreg_path != registry_path)
+        regmgr::init_regmgr(emuenv.regmgr, emuenv.vita_fs_path);
+    const auto account_id = np::profile_account_id(it->second.profile_uuid);
+    if (!regmgr::set_np_account_id(emuenv.regmgr, account_id.value_or(0)))
+        LOG_WARN("Profile Account ID is unavailable in RegMgr; install firmware to enable authentication");
+
     emuenv.io.user_id = user_id;
     emuenv.io.user_name = it->second.name;
-    emuenv.io.profile_uuid = it->second.profile_uuid;
     return true;
 }
 

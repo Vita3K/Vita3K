@@ -126,6 +126,7 @@ static void init_reg_template(RegMgrState &regmgr, const std::string &reg) {
                     case REG_TYPE_BIN:
                         if (valueDefault != "0")
                             initValueData.assign(valueDefault.begin(), valueDefault.end());
+                        initValueData.resize(valueSize); // Preserve the fixed binary/string field size.
                         break;
                     default: break;
                     }
@@ -380,7 +381,48 @@ void set_str_value(RegMgrState &regmgr, const std::string &category, const std::
     save_system_dreg(regmgr);
 }
 
+std::optional<NpAccountInfo> get_np_account_info(RegMgrState &regmgr) {
+    const std::lock_guard lock(regmgr.mutex);
+    const auto category = regmgr.system_dreg.find("/CONFIG/NP/");
+    if (category == regmgr.system_dreg.end())
+        return std::nullopt;
+    const auto account = category->second.find("account_id");
+    const auto country = category->second.find("country");
+    if (account == category->second.end() || account->second.size() != 8
+        || country == category->second.end())
+        return std::nullopt;
+    NpAccountInfo result{};
+    for (size_t i = 0; i < 8; ++i)
+        result.account_id |= uint64_t(static_cast<unsigned char>(account->second[i])) << (8 * i);
+    const auto &value = country->second;
+    result.country.assign(value.begin(), std::find(value.begin(), value.end(), '\0'));
+    return result;
+}
+
+bool set_np_account_id(RegMgrState &regmgr, uint64_t account_id) {
+    const std::lock_guard lock(regmgr.mutex);
+    const auto category = regmgr.system_dreg.find("/CONFIG/NP/");
+    if (category == regmgr.system_dreg.end())
+        return false;
+    const auto account = category->second.find("account_id");
+    if (account == category->second.end() || account->second.size() != 8)
+        return false;
+    std::vector<char> bytes(8);
+    for (size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<char>(account_id >> (8 * i));
+    if (account->second != bytes) {
+        account->second = std::move(bytes);
+        save_system_dreg(regmgr);
+    }
+    return true;
+}
+
 void init_regmgr(RegMgrState &regmgr, const fs::path &vita_fs_path) {
+    // Never retain another storage root's account when firmware is missing.
+    regmgr.system_dreg.clear();
+    regmgr.system_dreg_path.clear();
+    regmgr.reg_category_template.clear();
+    regmgr.reg_template.clear();
     // Load the registry template
     const auto reg = decryptRegistryFile(vita_fs_path / "os0/kd/registry.db0");
     if (reg.empty()) {

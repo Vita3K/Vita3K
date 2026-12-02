@@ -2608,63 +2608,34 @@ QGroupBox[flat=&quot;true&quot;]::title {
                  <layout class="QFormLayout" name="fake_psn_auth_form">
                   <property name="leftMargin"><number>0</number></property>
                   <property name="rightMargin"><number>0</number></property>
-                  <item row="0" column="0"><widget class="QLabel" name="label_fake_psn_online_id">
-                   <property name="text"><string>Online ID</string></property>
-                   <property name="buddy"><cstring>fake_psn_online_id</cstring></property>
-                  </widget></item>
-                  <item row="0" column="1"><widget class="QLineEdit" name="fake_psn_online_id">
-                   <property name="maxLength"><number>16</number></property>
-                  </widget></item>
-                  <item row="1" column="0"><widget class="QLabel" name="label_fake_psn_country">
-                   <property name="text"><string>Country code</string></property>
-                   <property name="buddy"><cstring>fake_psn_country</cstring></property>
-                  </widget></item>
-                  <item row="1" column="1"><widget class="QLineEdit" name="fake_psn_country">
-                   <property name="maxLength"><number>2</number></property>
-                  </widget></item>
-                  <item row="2" column="0"><widget class="QLabel" name="label_fake_psn_region">
+                  <item row="0" column="0"><widget class="QLabel" name="label_fake_psn_region">
                    <property name="text"><string>Domain code</string></property>
                    <property name="buddy"><cstring>fake_psn_region</cstring></property>
                   </widget></item>
-                  <item row="2" column="1"><widget class="QLineEdit" name="fake_psn_region">
+                  <item row="0" column="1"><widget class="QLineEdit" name="fake_psn_region">
                    <property name="maxLength"><number>2</number></property>
                   </widget></item>
-                  <item row="3" column="0" colspan="2"><widget class="QCheckBox" name="use_custom_service_id">
+                  <item row="1" column="0" colspan="2"><widget class="QCheckBox" name="use_custom_service_id">
                    <property name="text"><string>Use Custom Service ID</string></property>
                   </widget></item>
-                  <item row="4" column="0"><widget class="QLabel" name="label_fake_psn_service_id">
+                  <item row="2" column="0"><widget class="QLabel" name="label_fake_psn_service_id">
                    <property name="text"><string>Custom Service ID</string></property>
                    <property name="buddy"><cstring>fake_psn_service_id</cstring></property>
                   </widget></item>
-                  <item row="4" column="1"><widget class="QLineEdit" name="fake_psn_service_id">
+                  <item row="2" column="1"><widget class="QLineEdit" name="fake_psn_service_id">
                    <property name="maxLength"><number>24</number></property>
                   </widget></item>
-                  <item row="5" column="0"><widget class="QLabel" name="label_fake_psn_validity">
+                  <item row="3" column="0"><widget class="QLabel" name="label_fake_psn_validity">
                    <property name="text"><string>Ticket validity</string></property>
                    <property name="buddy"><cstring>fake_psn_validity</cstring></property>
                   </widget></item>
-                  <item row="5" column="1"><widget class="QSpinBox" name="fake_psn_validity">
+                  <item row="3" column="1"><widget class="QSpinBox" name="fake_psn_validity">
                    <property name="minimum"><number>1</number></property>
                    <property name="maximum"><number>86400</number></property>
                    <property name="suffix"><string> s</string></property>
                   </widget></item>
                  </layout>
                 </widget></item>
-                <item><layout class="QFormLayout" name="fake_psn_identity_form">
-                 <item row="0" column="0"><widget class="QLabel" name="label_fake_psn_account_id">
-                  <property name="text"><string>Account ID</string></property>
-                  <property name="buddy"><cstring>fake_psn_account_id</cstring></property>
-                 </widget></item>
-                 <item row="0" column="1"><layout class="QHBoxLayout" name="fake_psn_account_id_layout">
-                  <item><widget class="QLineEdit" name="fake_psn_account_id">
-                   <property name="readOnly"><bool>true</bool></property>
-                  </widget></item>
-                  <item><widget class="QPushButton" name="copy_fake_psn_account_id">
-                   <property name="text"><string>Copy</string></property>
-                   <property name="autoDefault"><bool>false</bool></property>
-                  </widget></item>
-                 </layout></item>
-                </layout></item>
                </layout>
               </widget>
              </item>

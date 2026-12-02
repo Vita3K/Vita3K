@@ -30,21 +30,13 @@ namespace np {
 inline constexpr std::size_t fake_psn_ticket_size = 256;
 using FakePsnTicket = std::array<std::uint8_t, fake_psn_ticket_size>;
 
-// Build once per authentication request; failure is reported through its callback.
-std::optional<FakePsnTicket> make_fake_psn_ticket(const Config &cfg, std::string_view profile_uuid, std::string_view requested_service_id);
-
-struct FakePsnIdentity {
-    std::array<std::uint8_t, 8> account_id;
-    std::string online_id;
-};
-
 // A random UUID v4 identifies a persistent emulator user profile, not hardware.
 std::optional<std::string> generate_profile_uuid();
 bool valid_profile_uuid(std::string_view uuid);
+// Keep the UUID-to-ID mapping stable when renaming or moving a profile.
+std::optional<std::uint64_t> profile_account_id(std::string_view profile_uuid);
 
-// Identity only, not proof of ownership.
-bool valid_fake_psn_online_id(std::string_view online_id);
-// Online ID is independent of the machine/account identity. Empty means Vita3K.
-std::optional<std::string> fake_psn_online_id(std::string_view online_id);
-std::optional<FakePsnIdentity> fake_psn_identity(std::string_view profile_uuid, std::string_view online_id = {});
+// Identity is read from the active profile and RegMgr, never from ticket settings.
+std::optional<FakePsnTicket> make_fake_psn_ticket(const Config &cfg, std::uint64_t account_id,
+    std::string_view online_id, std::string_view country, std::string_view requested_service_id);
 } // namespace np

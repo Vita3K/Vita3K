@@ -22,6 +22,7 @@
 #include <np/common.h>
 #include <np/fake_auth.h>
 #include <np/state.h>
+#include <regmgr/functions.h>
 
 #include <cstring>
 
@@ -68,10 +69,12 @@ EXPORT(int, sceNpAuthCreateStartRequest, const SceNpAuthRequestParameter *param)
             if (length >= 0 && length < static_cast<int>(sizeof(value)))
                 service_id = std::string(value, length);
         }
-        if (service_id)
-            request.ticket = np::make_fake_psn_ticket(emuenv.cfg, emuenv.io.profile_uuid, *service_id);
+        const auto account = regmgr::get_np_account_info(emuenv.regmgr);
+        if (service_id && account)
+            request.ticket = np::make_fake_psn_ticket(emuenv.cfg, account->account_id,
+                emuenv.io.user_name, account->country, *service_id);
         else
-            LOG_ERROR("FAKE PSN AUTH: invalid Service ID in authentication request");
+            LOG_ERROR("FAKE PSN AUTH: invalid Service ID or unavailable registry account");
     }
     auto &auth = emuenv.np.auth_state;
     const std::lock_guard<std::mutex> lock(auth.access_mutex);

@@ -25,23 +25,6 @@
 #include <cstring>
 #include <openssl/rand.h>
 
-bool np::valid_fake_psn_online_id(std::string_view online_id) {
-    const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
-    if (online_id.size() < 3 || online_id.size() > 16 || !letter(online_id.front()))
-        return false;
-    return std::all_of(online_id.begin(), online_id.end(), [&](char c) {
-        return letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-';
-    });
-}
-
-std::optional<std::string> np::fake_psn_online_id(std::string_view online_id) {
-    if (online_id.empty())
-        return std::string("Vita3K");
-    if (!valid_fake_psn_online_id(online_id))
-        return std::nullopt;
-    return std::string(online_id);
-}
-
 std::optional<std::string> np::generate_profile_uuid() {
     std::array<std::uint8_t, 16> bytes{};
     if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1) {
@@ -70,9 +53,8 @@ bool np::valid_profile_uuid(std::string_view uuid) {
     return true;
 }
 
-std::optional<np::FakePsnIdentity> np::fake_psn_identity(std::string_view profile_uuid, std::string_view online_id) {
-    const auto resolved_online_id = fake_psn_online_id(online_id);
-    if (!resolved_online_id || !valid_profile_uuid(profile_uuid))
+std::optional<std::uint64_t> np::profile_account_id(std::string_view profile_uuid) {
+    if (!valid_profile_uuid(profile_uuid))
         return std::nullopt;
     std::string canonical_uuid(profile_uuid);
     for (auto &c : canonical_uuid) {
@@ -82,13 +64,14 @@ std::optional<np::FakePsnIdentity> np::fake_psn_identity(std::string_view profil
     // Keep this domain and byte encoding unchanged to preserve profile Account IDs.
     const std::string seed = "Vita3K/fake-psn-profile/v1:" + canonical_uuid;
     const auto hash = sha256(seed.data(), seed.size());
-    FakePsnIdentity identity;
-    std::copy_n(hash.begin(), identity.account_id.size(), identity.account_id.begin());
-    identity.online_id = *resolved_online_id;
-    return identity;
+    std::uint64_t account_id = 0;
+    for (size_t i = 0; i < sizeof(account_id); ++i)
+        account_id = (account_id << 8) | hash[i];
+    return account_id;
 }
 
-std::optional<np::FakePsnTicket> np::make_fake_psn_ticket(const Config &cfg, std::string_view profile_uuid, std::string_view requested_service_id) {
+std::optional<np::FakePsnTicket> np::make_fake_psn_ticket(const Config &cfg, std::uint64_t account_id,
+    std::string_view online_id, std::string_view country, std::string_view requested_service_id) {
     constexpr auto ticket_size = fake_psn_ticket_size;
     const std::string service_id = cfg.fake_psn_custom_service_id
         ? cfg.fake_psn_service_id
@@ -96,22 +79,19 @@ std::optional<np::FakePsnTicket> np::make_fake_psn_ticket(const Config &cfg, std
     const auto letter = [](unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
     const auto domain_char = [&](unsigned char c) { return letter(c) || (c >= '0' && c <= '9'); };
     const auto printable = [](unsigned char c) { return c >= 0x20 && c <= 0x7e; };
-    if (cfg.fake_psn_country.size() != 2 || cfg.fake_psn_domain.size() != 2
+    if (country.size() != 2 || cfg.fake_psn_domain.size() != 2
         || service_id.empty() || service_id.size() > 24
         || cfg.fake_psn_validity_seconds < 1 || cfg.fake_psn_validity_seconds > 86400
-        || !std::all_of(cfg.fake_psn_country.begin(), cfg.fake_psn_country.end(), letter)
+        || !std::all_of(country.begin(), country.end(), letter)
         || !std::all_of(cfg.fake_psn_domain.begin(), cfg.fake_psn_domain.end(), domain_char)
         || !std::all_of(service_id.begin(), service_id.end(), printable)) {
         LOG_ERROR("FAKE PSN AUTH: invalid country/region, service ID or validity (1..86400 seconds)");
         return std::nullopt;
     }
-    if (!cfg.fake_psn_online_id.empty() && !np::valid_fake_psn_online_id(cfg.fake_psn_online_id)) {
-        LOG_ERROR("FAKE PSN AUTH: invalid Online ID (3..16 ASCII letters, digits, underscores or hyphens; first character must be a letter)");
-        return std::nullopt;
-    }
-    const auto identity = np::fake_psn_identity(profile_uuid, cfg.fake_psn_online_id);
-    if (!identity) {
-        LOG_ERROR("FAKE PSN AUTH: no valid persistent profile UUID available");
+    // Match sceNpManagerGetNpId: use the profile name verbatim, without truncation.
+    if (account_id == 0 || online_id.empty() || online_id.size() > 16
+        || online_id.find('\0') != std::string_view::npos) {
+        LOG_ERROR("FAKE PSN AUTH: invalid active profile identity (name must fit 16 bytes)");
         return std::nullopt;
     }
     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -149,10 +129,10 @@ std::optional<np::FakePsnTicket> np::make_fake_psn_ticket(const Config &cfg, std
     field(7, 8);
     be64(cursor - 8, now_ms + uint64_t(cfg.fake_psn_validity_seconds) * 1000);
     field(2, 8);
-    std::memcpy(ticket.data() + cursor - 8, identity->account_id.data(), identity->account_id.size());
+    be64(cursor - 8, account_id);
     // The online ID occupies the fixed 32-byte string field at ticket offset 84.
-    field(4, 32, identity->online_id.c_str());
-    field(8, 4, cfg.fake_psn_country.c_str());
+    field(4, 32, std::string(online_id).c_str());
+    field(8, 4, std::string(country).c_str());
     field(4, 4, cfg.fake_psn_domain.c_str());
     field(8, 24, service_id.c_str());
     field(1, 4);
