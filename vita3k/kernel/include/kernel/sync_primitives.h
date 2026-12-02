@@ -150,7 +150,8 @@ public:
     // without an option.
     static SceInt32 check_create(const char *name, SceUInt32 attr, SceSize opt_size);
 
-    SceInt32 set_event(SceUID type, SceKernelSysClock interval, SceInt32 repeats);
+    // Arms a set or pulse event, replacing the one armed before.
+    SceInt32 set_event(bool pulse, SceKernelSysClock interval, SceInt32 repeats);
     SceInt32 start();
     SceInt32 stop();
     SceInt32 cancel(SceUInt32 *num_wait_threads) override;
