@@ -512,7 +512,7 @@ msgpipe_async_wakes_receiver    fail     # a DONT_WAIT FULL send finishes at onc
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   fail     # sceKernelWaitMultipleEvents
 msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
-msgpipe_buffer_unmapped         fail     # a piece whose buffer isn't mapped fails the call before any byte moves
+msgpipe_buffer_unmapped         fail     # a freed block lookup gives 0x80024700
 msgpipe_callback_partial        pass
 msgpipe_callback_rejoin_order   pass
 msgpipe_cancel_data_exist       pass
@@ -631,7 +631,7 @@ opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
 out_past_block_end              fail     # a value that runs past the end of a block is refused before any byte is written, and the lookup of a freed block gives 0x80024700
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
-out_past_block_pipe_wrap        fail     # a pipe receive that runs past the end of a block writes nothing and leaves all the data in the pipe, and a freed block lookup gives 0x80024700
+out_past_block_pipe_wrap        fail     # a freed block lookup gives 0x80024700
 out_past_block_values           fail     # outputs written past the end of a block are not partly written, the changed byte counts are 0
 outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass

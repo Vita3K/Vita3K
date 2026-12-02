@@ -580,24 +580,27 @@ struct MsgPipeVector {
 // How far a message pipe send or receive got, kept in the caller's frame so that whoever moves
 // bytes carries it on
 struct MsgPipeTransfer {
-    std::span<const MsgPipeVector> pieces;
     MemState *mem;
+    // The guest list of pieces, read one piece at a time as the bytes move
+    Ptr<const MsgPipeVector> vectors;
+    SceUInt32 count;
     // Where the caller gets the size moved, or null
     SceSize *size;
     SceSize total;
     SceSize left;
     bool full;
-    // The piece the next byte goes to or comes from, and how far into it
-    std::size_t piece = 0;
+    // The piece the next byte goes to or comes from, how far into it, and the index of the next one
+    MsgPipeVector current{};
     SceSize offset = 0;
+    SceUInt32 next = 0;
 
-    MsgPipeTransfer(MemState &mem, std::span<const MsgPipeVector> pieces, SceSize *size, SceSize total, bool full);
+    MsgPipeTransfer(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size, SceSize total, bool full);
     // Returns whether it moved what its mode asks for
     bool done() const;
     // Returns whether it moved part of its bytes, which keeps it at the head of its queue
     bool keeps_place() const;
-    // Returns the guest bytes at its position, at most n and within one piece
-    std::span<std::byte> run(SceSize n);
+    // Steps over the moved and empty pieces, false when the next piece can't be read
+    bool seek();
     void advance(SceSize n);
     // Writes the size moved so far for the caller
     void report() const;
@@ -613,7 +616,7 @@ struct MsgPipeReceiver : MsgPipeTransfer {
     // A DONT_REMOVE receive, which copies bytes without taking them
     bool peek;
 
-    MsgPipeReceiver(MemState &mem, std::span<const MsgPipeVector> pieces, SceSize *size, SceSize total, bool full, bool peek);
+    MsgPipeReceiver(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size, SceSize total, bool full, bool peek);
 };
 
 class MsgPipe final : public WithUidClass<MsgPipe, Event, UidClass::msg_pipe> {
@@ -627,20 +630,20 @@ public:
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null.
-    SceInt32 receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
-    SceInt32 send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size, SceUInt32 *timeout, bool callbacks);
     // Both move what they can at once, without waiting
-    SceInt32 try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
-    SceInt32 try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, std::span<const MsgPipeVector> pieces, SceSize *size);
+    SceInt32 try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size);
+    SceInt32 try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize *size);
     SceInt32 cancel(SceUInt32 *num_send_wait_threads, SceUInt32 *num_receive_wait_threads);
     // Fills info with what the message pipe's info reports, or returns UNKNOWN_MSG_PIPE_ID if it was
     // deleted.
     SceInt32 info(SceKernelMppInfo &info) const;
 
 private:
-    // Returns the size of the pieces together, or the error for a piece with no buffer, pieces past
-    // the capacity or a piece that isn't mapped
-    std::expected<SceSize, SceInt32> check_pieces(const MemState &mem, std::span<const MsgPipeVector> pieces) const;
+    // Returns the size of the pieces together, or the error for a piece that can't be read, a piece
+    // with no buffer or pieces past the capacity
+    std::expected<SceSize, SceInt32> check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count) const;
     void waiter_added(ThreadState &thread) override;
     bool queues_behind_head(const ThreadState &thread) const override;
     void wait_ended(ThreadState &thread, SceInt32 result) override;
@@ -652,17 +655,21 @@ private:
     ThreadState *first_sender();
     ThreadState *first_receiver();
     // Moves the sender's bytes to the waiting receivers, then puts the rest into the pipe. Returns
-    // whether the sender is done.
-    bool give(MsgPipeSender &sender);
+    // INVALID_MEMORY_ACCESS when a piece of either side can't be reached, with the bytes before it
+    // moved.
+    SceInt32 give(MsgPipeSender &sender);
     // Moves bytes to the receiver from the pipe, then from the waiting senders, which put their rest
-    // into the pipe. Returns whether the receiver is done.
-    bool take(MsgPipeReceiver &receiver);
-    // Copies n bytes from the sender's pieces into the ring, and moves the sender on if commit
-    void copy_pieces_to_ring(MsgPipeSender &sender, SceSize n, bool commit);
-    // Copies n bytes from the ring into the receiver's pieces
-    void copy_ring_to_pieces(MsgPipeReceiver &receiver, SceSize n);
-    // Puts as much of the sender's rest into the pipe as its mode allows
-    void fill(MsgPipeSender &sender);
+    // into the pipe. Returns INVALID_MEMORY_ACCESS like give().
+    SceInt32 take(MsgPipeReceiver &receiver);
+    // Copies n bytes from the sender's pieces into the ring, and moves the sender on if commit. A
+    // piece is copied all or nothing, and false means one couldn't be read.
+    bool copy_pieces_to_ring(MsgPipeSender &sender, SceSize n, bool commit);
+    // Copies n bytes from the ring into the receiver's pieces. False means one couldn't be written,
+    // with its mapped part written and its bytes left in the ring.
+    bool copy_ring_to_pieces(MsgPipeReceiver &receiver, SceSize n);
+    // Puts as much of the sender's rest into the pipe as its mode allows, false like
+    // copy_pieces_to_ring()
+    bool fill(MsgPipeSender &sender);
     // Returns the bytes a receive can get at once, the pipe's and those the waiting senders still have
     SceSize available() const;
     // Returns whether a new call with request goes ahead of the calls already waiting on its side
