@@ -454,7 +454,7 @@ memblock_free_steps             fail     # free sizes count each block's own siz
 memblock_freed_range_access     fail     # finds in a freed block's range give 0x80024700, the Vita gives 0x80022007
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
 memblock_info_check_order       fail     # the memory block info by address and range check the struct and address in a different order, 0x80024700 for an address in no block
-memblock_info_sizes             fail     # the info calls don't check their struct size
+memblock_info_sizes             fail     # sceKernelGetMemBlockInfoByRange is unimplemented
 memblock_kernel_half            fail     # the memory block lookups give 0x80024700 for an address in no block, and info by range is unimplemented
 memblock_kind_sizes             fail     # thread stacks don't count in the free sizes
 memblock_many                   fail     # blocks take only their own size and all of it comes back
@@ -828,7 +828,7 @@ sysmodule_id_cut                fail     # sysmodule load and unload with argume
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
-system_font_blocks              crash    # opening the system font blocks by name
+system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and opens don't check their flags
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
 system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K

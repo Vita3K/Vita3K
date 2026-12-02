@@ -323,11 +323,12 @@ EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
 
 EXPORT(int, sceKernelGetMemBlockInfoByAddr, Address addr, Ptr<SceKernelMemBlockInfo> info) {
     TRACY_FUNC(sceKernelGetMemBlockInfoByAddr, addr, info);
-    // The size word is read and checked before the lookup, the whole struct must be mapped after it
+    // The size word is read and checked before the lookup, it must be the struct's size and the whole
+    // struct must be mapped after it
     SceSize size_word = 0;
     if (!copy_from_guest(emuenv.mem, &size_word, info.address(), sizeof(size_word)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size_word > sizeof(SceKernelMemBlockInfo))
+    if (size_word != sizeof(SceKernelMemBlockInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
@@ -340,7 +341,7 @@ EXPORT(int, sceKernelGetMemBlockInfoByAddr, Address addr, Ptr<SceKernelMemBlockI
         }
     }
 
-    return SCE_KERNEL_ERROR_BLOCK_ERROR;
+    return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
 }
 
 EXPORT(int, sceKernelGetMemBlockInfoByRange) {
@@ -406,6 +407,8 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
 
 EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
+    if (!pName)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> memblock_lock(state->mutex);
 
