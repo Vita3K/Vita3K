@@ -19,6 +19,7 @@
 #include "../SceProcessmgr/SceProcessmgr.h"
 
 #include <modules/module_parent.h>
+#include <modules/sysmem_state.h>
 
 #include <algorithm>
 #include <array>
@@ -3075,11 +3076,33 @@ EXPORT(int, sceGxmMapFragmentUsseMemory, Ptr<void> base, uint32_t size, uint32_t
     return 0;
 }
 
+// Whether a range stays in the memory block that holds its base, memory outside the blocks only needs to be mapped
+static bool is_map_range_in_block(EmuEnvState &emuenv, Address base, uint32_t size) {
+    // The renderer maps whole pages, so an unaligned base with size 0 still maps its page
+    const Address first_page = align_down(base, KiB(4));
+    const uint64_t end = align(static_cast<uint64_t>(base) + size, KiB(4));
+    const uint64_t length = end - first_page;
+    // A span of 4 GiB doesn't fit the length
+    if (end > (UINT64_C(1) << 32) || length > UINT32_MAX || !is_valid_addr_len(emuenv.mem, first_page, static_cast<uint32_t>(length)))
+        return false;
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    for (const auto &[_, block] : state->blocks) {
+        const Address offset = base - block->mappedBase.address();
+        if (base >= block->mappedBase.address() && offset < block->mappedSize)
+            return size <= block->mappedSize - offset;
+    }
+    return true;
+}
+
 EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
     TRACY_FUNC(sceGxmMapMemory, base, size, attribs);
     if (!base) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
+
+    if (!is_map_range_in_block(emuenv, base.address(), size))
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
 
     if ((base.address() % KiB(4) != 0) || (size % KiB(4) != 0))
         LOG_WARN_ONCE("Mapping unaligned GPU memory");

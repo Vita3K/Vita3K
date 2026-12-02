@@ -325,8 +325,8 @@ gxm_map_attrib_more_bits        fail     # sceGxmMapMemory accepts any attribute
 gxm_map_block_types             crash    # read only and device blocks and blocks for code map, the unmap of a freed block crashes
 gxm_map_enclose                 fail     # a map over others gives INVALID_POINTER instead of DRIVER
 gxm_map_many                    fail     # a map over others gives INVALID_POINTER instead of DRIVER
-gxm_map_memory                  fail     # attribute, alignment, range and overlap checks, a map before sceGxmInitialize
-gxm_map_no_block                crash    # unmapping a range in no block
+gxm_map_memory                  fail     # attribute, alignment and overlap checks, a map before sceGxmInitialize
+gxm_map_no_block                pass
 gxm_map_opened                  fail     # an opened block is its original, so the two don't map at once
 gxm_map_original_free           crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_pin_count               crash    # a block freed while GPU mapped isn't kept by a pin count, its find gives another error and a later access faults the host
