@@ -516,11 +516,14 @@ Timer::Timer(TimerService &timers, SceUInt32 attr, const char *name, SceUID crea
     : WithUidClass(attr, name, 0, system_event_user_data(creator))
     , timers(timers) {}
 
-SceInt32 Timer::check_create(const char *name, SceUInt32 attr) {
+SceInt32 Timer::check_create(const char *name, SceUInt32 attr, SceSize opt_size) {
     if (const SceInt32 error = check_name(name, attr))
         return error;
     if (attr & ~(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    // The option is only its size word
+    if (opt_size > sizeof(SceSize))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     return SCE_KERNEL_OK;
 }
 

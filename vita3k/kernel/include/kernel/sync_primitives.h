@@ -146,8 +146,9 @@ public:
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
 
-    // Returns the error for arguments a create can't use, or 0.
-    static SceInt32 check_create(const char *name, SceUInt32 attr);
+    // Returns the error for arguments a create can't use, or 0. opt_size is the option's size word, 0
+    // without an option.
+    static SceInt32 check_create(const char *name, SceUInt32 attr, SceSize opt_size);
 
     SceInt32 set_event(SceUID type, SceKernelSysClock interval, SceInt32 repeats);
     SceInt32 start();
