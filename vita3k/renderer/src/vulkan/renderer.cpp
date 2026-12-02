@@ -1184,33 +1184,13 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
         display.viewport_frame_size = frame.image_size;
-        const float fb_w = static_cast<float>(screen_renderer.extent.width);
-        const float fb_h = static_cast<float>(screen_renderer.extent.height);
-        display.viewport_drawable_w = static_cast<int>(fb_w);
-        display.viewport_drawable_h = static_cast<int>(fb_h);
-        if (fb_h > 0.0f) {
-            const float window_aspect = fb_w / fb_h;
-            const float vita_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
-            const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
-                && !(screen_renderer.extent.width % DEFAULT_RES_WIDTH)
-                && !(screen_renderer.extent.height % (DEFAULT_RES_HEIGHT - 4));
-            if (stretch_the_display_area && !pixel_perfect) {
-                display.viewport_x = 0.0f;
-                display.viewport_y = 0.0f;
-                display.viewport_w = fb_w;
-                display.viewport_h = fb_h;
-            } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
-                display.viewport_w = fb_h * vita_aspect;
-                display.viewport_h = fb_h;
-                display.viewport_x = (fb_w - display.viewport_w) / 2.0f;
-                display.viewport_y = 0.0f;
-            } else {
-                display.viewport_w = fb_w;
-                display.viewport_h = fb_w / vita_aspect;
-                display.viewport_x = 0.0f;
-                display.viewport_y = (fb_h - display.viewport_h) / 2.0f;
-            }
-        }
+        display.viewport_drawable_w = static_cast<int>(screen_renderer.extent.width);
+        display.viewport_drawable_h = static_cast<int>(screen_renderer.extent.height);
+        const DisplayRect rect = display_rect(display_aspect_ratio(frame.image_size.x, frame.image_size.y), screen_renderer.extent.width, screen_renderer.extent.height);
+        display.viewport_x = rect.x;
+        display.viewport_y = rect.y;
+        display.viewport_w = rect.w;
+        display.viewport_h = rect.h;
     }
 
     if (has_overlays && screen_renderer.current_cmd_buffer) {

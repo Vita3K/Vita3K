@@ -51,6 +51,22 @@ constexpr static int get_overlay_input_priority(std::string_view key) {
     return UINT32_MAX; // Not found
 }
 
+DisplayRect State::display_rect(const float aspect, const uint32_t width, const uint32_t height) const {
+    if (height == 0)
+        return {};
+    const float w = static_cast<float>(width);
+    const float h = static_cast<float>(height);
+    const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
+        && !(width % DEFAULT_RES_WIDTH) && !(height % (DEFAULT_RES_HEIGHT - 4));
+    if (stretch_the_display_area && !pixel_perfect)
+        return { 0.0f, 0.0f, w, h };
+    // A wide window, the frame fills the height
+    if (w / h > aspect && !pixel_perfect)
+        return { (w - h * aspect) / 2.0f, 0.0f, h * aspect, h };
+    // A tall window, the frame fills the width
+    return { 0.0f, (h - w / aspect) / 2.0f, w, w / aspect };
+}
+
 void State::update_overlays() {
     if (!overlay_manager)
         return;

@@ -883,42 +883,19 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     if (!display_frame.base && !has_overlays)
         return;
 
-    SceFVector2 vp_pos = { 0.0f, 0.0f };
-    SceFVector2 vp_size = { 0.0f, 0.0f };
-
     auto *frame_host = this->frame;
     const GLuint default_fbo = frame_host->default_fbo();
-    const float fb_w = static_cast<float>(frame_host->drawable_width());
-    const float fb_h = static_cast<float>(frame_host->drawable_height());
-
-    if (fb_h > 0.0f) {
-        const float window_aspect = fb_w / fb_h;
-        const float vita_aspect = display_aspect_ratio(display_frame.image_size.x, display_frame.image_size.y);
-        const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
-            && !(static_cast<int>(fb_w) % DEFAULT_RES_WIDTH)
-            && !(static_cast<int>(fb_h) % (DEFAULT_RES_HEIGHT - 4));
-
-        if (stretch_the_display_area && !pixel_perfect) {
-            vp_pos = { 0.0f, 0.0f };
-            vp_size = { fb_w, fb_h };
-        } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
-            vp_size.x = fb_h * vita_aspect;
-            vp_size.y = fb_h;
-            vp_pos.x = (fb_w - vp_size.x) / 2.0f;
-            vp_pos.y = 0.0f;
-        } else {
-            vp_size.x = fb_w;
-            vp_size.y = fb_w / vita_aspect;
-            vp_pos.x = 0.0f;
-            vp_pos.y = (fb_h - vp_size.y) / 2.0f;
-        }
-    }
+    const int fb_w = frame_host->drawable_width();
+    const int fb_h = frame_host->drawable_height();
+    const DisplayRect rect = display_rect(display_aspect_ratio(display_frame.image_size.x, display_frame.image_size.y), fb_w, fb_h);
+    SceFVector2 vp_pos = { rect.x, rect.y };
+    SceFVector2 vp_size = { rect.w, rect.h };
 
     // store viewport for touch
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
-        display.viewport_drawable_w = static_cast<int>(fb_w);
-        display.viewport_drawable_h = static_cast<int>(fb_h);
+        display.viewport_drawable_w = fb_w;
+        display.viewport_drawable_h = fb_h;
         display.viewport_x = vp_pos.x;
         display.viewport_y = vp_pos.y;
         display.viewport_w = vp_size.x;
