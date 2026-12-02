@@ -1212,12 +1212,17 @@ EXPORT(int, sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const ch
     return CALL_EXPORT(_sceKernelCreateLwMutex, workarea, name, attr, init_count, opt_param);
 }
 
-EXPORT(int, sceKernelCreateMsgPipe, const char *name, uint32_t type, uint32_t attr, SceSize bufSize, const SceKernelCreateMsgPipeOpt *opt) {
+EXPORT(int, sceKernelCreateMsgPipe, Ptr<const char> name, uint32_t type, uint32_t attr, SceSize bufSize, const SceKernelCreateMsgPipeOpt *opt) {
     TRACY_FUNC(sceKernelCreateMsgPipe, name, type, attr, bufSize, opt);
-    if (const SceInt32 error = MsgPipe::check_create(name, type, attr, bufSize))
+    // The first 0x20 bytes of the name are copied before any other check
+    std::array<char, SCE_UID_NAMELEN + 2> name_copy{};
+    if (name && strncpy_from_guest(emuenv.mem, name_copy.data(), name.address(), SCE_UID_NAMELEN + 1) < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const char *const host_name = name ? name_copy.data() : nullptr;
+    if (const SceInt32 error = MsgPipe::check_create(host_name, type, attr, bufSize))
         return RET_ERROR(error);
 
-    const auto msgpipe = Ref<MsgPipe>::make(attr, name, bufSize, thread_id);
+    const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, bufSize, thread_id);
     return emuenv.kernel.objects.add(msgpipe, emuenv.kernel.get_next_uid());
 }
 
