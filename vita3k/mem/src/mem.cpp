@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <mem/functions.h>
+#include <mem/ptr.h>
 #include <mem/state.h>
 
 #include <util/align.h>
@@ -175,6 +176,65 @@ bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len) {
     const uint32_t start_page = addr / STANDARD_PAGE_SIZE;
     const uint32_t end_page = static_cast<uint32_t>((end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE);
     return state.allocator.free_slot_count(start_page, end_page) == 0;
+}
+
+// The bytes from addr to the end of its page, at most left
+static uint32_t page_chunk(Address addr, uint32_t left) {
+    return std::min(left, STANDARD_PAGE_SIZE - addr % STANDARD_PAGE_SIZE);
+}
+
+uint32_t host_run_len(const MemState &state, Address addr, uint32_t size) {
+    if (!state.use_page_table)
+        return size;
+    // Pages with the same table entry are one run of host memory
+    const uint32_t first_page = addr / STANDARD_PAGE_SIZE;
+    uint32_t len = page_chunk(addr, size);
+    for (uint32_t page = first_page + 1; len < size && page < TOTAL_MEM_SIZE / STANDARD_PAGE_SIZE && state.page_table[page] == state.page_table[first_page]; page++)
+        len += std::min(size - len, STANDARD_PAGE_SIZE);
+    return len;
+}
+
+bool copy_from_guest(const MemState &state, void *dst, Address src, uint32_t size) {
+    if (!is_valid_addr_len(state, src, size))
+        return false;
+    // Each page can have its own host memory
+    for (uint32_t copied = 0; copied < size;) {
+        const Address addr = src + copied;
+        const uint32_t count = page_chunk(addr, size - copied);
+        std::memcpy(static_cast<uint8_t *>(dst) + copied, Ptr<const uint8_t>(addr).get(state), count);
+        copied += count;
+    }
+    return true;
+}
+
+bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t size) {
+    for (uint32_t copied = 0; copied < size;) {
+        const Address addr = dst + copied;
+        const uint32_t count = page_chunk(addr, size - copied);
+        if (!is_valid_addr_len(state, addr, count))
+            return false;
+        std::memcpy(Ptr<uint8_t>(addr).get(state), static_cast<const uint8_t *>(src) + copied, count);
+        copied += count;
+    }
+    return true;
+}
+
+int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max) {
+    for (uint32_t copied = 0; copied < max;) {
+        const Address addr = src + copied;
+        const uint32_t count = page_chunk(addr, max - copied);
+        if (!is_valid_addr_len(state, addr, count))
+            return -1;
+        const char *const chunk = Ptr<const char>(addr).get(state);
+        if (const void *const end = std::memchr(chunk, '\0', count)) {
+            const uint32_t length = static_cast<uint32_t>(static_cast<const char *>(end) - chunk);
+            std::memcpy(dst + copied, chunk, length + 1);
+            return static_cast<int>(copied + length);
+        }
+        std::memcpy(dst + copied, chunk, count);
+        copied += count;
+    }
+    return static_cast<int>(max);
 }
 
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force) {

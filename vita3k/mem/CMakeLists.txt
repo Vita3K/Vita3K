@@ -25,6 +25,7 @@ if(NOT ANDROID)
 	add_executable(
 		mem-tests
 		tests/allocator_tests.cpp
+		tests/guest_copy_tests.cpp
 	)
 
 	target_include_directories(mem-tests PRIVATE include)

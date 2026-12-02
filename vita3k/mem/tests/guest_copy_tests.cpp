@@ -1,0 +1,146 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include <mem/functions.h>
+#include <mem/ptr.h>
+#include <mem/state.h>
+#include <mem/util.h>
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+
+constexpr uint32_t PAGE_SIZE = KiB(4);
+
+// A two page block with the page after it unmapped
+struct GuestCopyTest : testing::Test {
+    MemState mem;
+    Address block = 0;
+    Address end = 0;
+
+    void SetUp() override {
+        ASSERT_TRUE(init(mem, false));
+        block = alloc(mem, 2 * PAGE_SIZE, "block");
+        const Address after = alloc(mem, PAGE_SIZE, "after");
+        ASSERT_EQ(after, block + 2 * PAGE_SIZE);
+        free(mem, after);
+        end = block + 2 * PAGE_SIZE;
+    }
+
+    char *host(Address addr) {
+        return Ptr<char>(addr).get(mem);
+    }
+};
+
+TEST_F(GuestCopyTest, string_ends_on_the_last_mapped_byte) {
+    std::strcpy(host(end - 4), "abc");
+    char copy[0x20];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, end - 4, sizeof(copy)), 3);
+    EXPECT_STREQ(copy, "abc");
+}
+
+TEST_F(GuestCopyTest, string_crosses_a_page) {
+    std::memcpy(host(block + PAGE_SIZE - 3), "abcdef", 7);
+    char copy[0x20];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, block + PAGE_SIZE - 3, sizeof(copy)), 6);
+    EXPECT_STREQ(copy, "abcdef");
+}
+
+TEST_F(GuestCopyTest, string_runs_into_an_unmapped_page) {
+    std::memset(host(end - 4), 'a', 4);
+    char copy[0x20];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, end - 4, sizeof(copy)), -1);
+}
+
+TEST_F(GuestCopyTest, string_without_a_terminator_in_max) {
+    std::memset(host(block), 'a', 16);
+    char copy[8];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, block, sizeof(copy)), 8);
+    EXPECT_EQ(std::memcmp(copy, "aaaaaaaa", 8), 0);
+}
+
+TEST_F(GuestCopyTest, string_in_the_null_pages) {
+    char copy[8];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, 0x10, sizeof(copy)), -1);
+}
+
+TEST_F(GuestCopyTest, copy_from_guest_needs_every_byte) {
+    std::memset(host(end - 8), 0x55, 8);
+    char copy[16];
+    std::memset(copy, 0, sizeof(copy));
+    EXPECT_FALSE(copy_from_guest(mem, copy, end - 8, sizeof(copy)));
+    EXPECT_EQ(copy[0], 0);
+    EXPECT_TRUE(copy_from_guest(mem, copy, end - 8, 8));
+    EXPECT_EQ(copy[7], 0x55);
+}
+
+TEST_F(GuestCopyTest, copy_to_guest_writes_up_to_the_unmapped_page) {
+    char data[16];
+    std::memset(data, 0x66, sizeof(data));
+    EXPECT_FALSE(copy_to_guest(mem, end - 8, data, sizeof(data)));
+    EXPECT_EQ(host(end - 1)[0], 0x66);
+    EXPECT_TRUE(copy_to_guest(mem, block + PAGE_SIZE - 4, data, 8));
+    EXPECT_EQ(host(block + PAGE_SIZE + 3)[0], 0x66);
+}
+
+// The same block in page table mode, with its second page backed by other host memory
+struct SplitBackingTest : testing::Test {
+    MemState mem;
+    Address block = 0;
+    Address second = 0;
+    std::array<uint8_t, PAGE_SIZE> other{};
+
+    void SetUp() override {
+        ASSERT_TRUE(init(mem, true));
+        block = alloc(mem, 2 * PAGE_SIZE, "block");
+        second = block + PAGE_SIZE;
+        // A table entry is the host base the guest address is added to
+        mem.page_table[second / PAGE_SIZE] = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(other.data()) - second);
+    }
+
+    uint8_t *host(Address addr) {
+        return Ptr<uint8_t>(addr).get(mem);
+    }
+};
+
+TEST_F(SplitBackingTest, run_ends_at_the_other_memory) {
+    EXPECT_EQ(host_run_len(mem, block, 2 * PAGE_SIZE), PAGE_SIZE);
+    EXPECT_EQ(host_run_len(mem, block + 16, 2 * PAGE_SIZE - 16), PAGE_SIZE - 16);
+    EXPECT_EQ(host_run_len(mem, second, PAGE_SIZE), PAGE_SIZE);
+    EXPECT_EQ(host_run_len(mem, block, 8), 8u);
+}
+
+TEST_F(SplitBackingTest, copies_across_the_boundary) {
+    const std::array<uint8_t, 8> data = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    EXPECT_TRUE(copy_to_guest(mem, second - 4, data.data(), data.size()));
+    EXPECT_EQ(host(second - 1)[0], 4);
+    EXPECT_EQ(other[0], 5);
+    EXPECT_EQ(other[3], 8);
+    std::array<uint8_t, 8> back{};
+    EXPECT_TRUE(copy_from_guest(mem, back.data(), second - 4, back.size()));
+    EXPECT_EQ(back, data);
+}
+
+TEST_F(SplitBackingTest, string_across_the_boundary) {
+    std::memcpy(host(second - 3), "abc", 3);
+    std::memcpy(other.data(), "def", 4);
+    char copy[0x20];
+    EXPECT_EQ(strncpy_from_guest(mem, copy, second - 3, sizeof(copy)), 6);
+    EXPECT_STREQ(copy, "abcdef");
+}
