@@ -218,15 +218,15 @@ EXPORT(int, __cxa_finalize) {
 }
 
 // Helper to read/write the 32-bit guard word in guest memory.
-inline static uint32_t load_guard_word(uint32_t *guard) {
+static uint32_t load_guard_word(uint32_t *guard) {
     return std::atomic_ref(*guard).load(std::memory_order_acquire);
 }
 
-inline static void store_guard_word(uint32_t *guard, uint32_t val, std::memory_order order) {
+static void store_guard_word(uint32_t *guard, uint32_t val, std::memory_order order) {
     std::atomic_ref(*guard).store(val, order);
 }
 
-inline static bool compare_exchange_guard_word(uint32_t *guard, uint32_t &expected, uint32_t desired) {
+static bool compare_exchange_guard_word(uint32_t *guard, uint32_t &expected, uint32_t desired) {
     return std::atomic_ref(*guard).compare_exchange_weak(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
@@ -901,7 +901,7 @@ EXPORT(int, memchr) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, memcmp, const void *a, const void *b, int size) {
+EXPORT(int, memcmp, const void *a, const void *b, unsigned int size) {
     TRACY_FUNC(memcmp, a, b, size);
     return memcmp(a, b, size);
 }
