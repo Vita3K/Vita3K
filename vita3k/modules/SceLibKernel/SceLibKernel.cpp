@@ -1095,14 +1095,14 @@ EXPORT(SceInt8, sceKernelAtomicXorAndGet8, SceInt8 *store, SceInt8 value) {
     return static_cast<SceInt8>(std::atomic_ref(*store).fetch_xor(value) ^ value);
 }
 
-EXPORT(int, sceKernelBacktrace) {
-    TRACY_FUNC(sceKernelBacktrace);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelBacktrace, SceUID thread, Ptr<void> frames, SceSize size, Ptr<SceUInt32> count, SceInt32 mode) {
+    TRACY_FUNC(sceKernelBacktrace, thread, frames, size, count, mode);
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PERMISSION);
 }
 
-EXPORT(int, sceKernelBacktraceSelf) {
-    TRACY_FUNC(sceKernelBacktraceSelf);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelBacktraceSelf, Ptr<void> frames, SceSize size, Ptr<SceUInt32> count, SceUInt32 flags) {
+    TRACY_FUNC(sceKernelBacktraceSelf, frames, size, count, flags);
+    return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PERMISSION);
 }
 
 EXPORT(int, sceKernelCallModuleExit) {
@@ -1212,12 +1212,17 @@ EXPORT(int, sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const ch
     return CALL_EXPORT(_sceKernelCreateLwMutex, workarea, name, attr, init_count, opt_param);
 }
 
-EXPORT(int, sceKernelCreateMsgPipe, const char *name, uint32_t type, uint32_t attr, SceSize bufSize, const SceKernelCreateMsgPipeOpt *opt) {
+EXPORT(int, sceKernelCreateMsgPipe, Ptr<const char> name, uint32_t type, uint32_t attr, SceSize bufSize, const SceKernelCreateMsgPipeOpt *opt) {
     TRACY_FUNC(sceKernelCreateMsgPipe, name, type, attr, bufSize, opt);
-    if (const SceInt32 error = MsgPipe::check_create(name, type, attr, bufSize))
+    // The first 0x20 bytes of the name are copied before any other check
+    std::array<char, SCE_UID_NAMELEN + 2> name_copy{};
+    if (name && strncpy_from_guest(emuenv.mem, name_copy.data(), name.address(), SCE_UID_NAMELEN + 1) < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const char *const host_name = name ? name_copy.data() : nullptr;
+    if (const SceInt32 error = MsgPipe::check_create(host_name, type, attr, bufSize))
         return RET_ERROR(error);
 
-    const auto msgpipe = Ref<MsgPipe>::make(attr, name, bufSize, thread_id);
+    const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, bufSize, thread_id);
     return emuenv.kernel.objects.add(msgpipe, emuenv.kernel.get_next_uid());
 }
 
@@ -1851,13 +1856,7 @@ EXPORT(int, sceKernelSignalLwCondAll, Ptr<SceKernelLwCondWork> workarea) {
 
 EXPORT(int, sceKernelSignalLwCondTo, Ptr<SceKernelLwCondWork> workarea, SceUID thread_target) {
     TRACY_FUNC(sceKernelSignalLwCondTo, workarea, thread_target);
-    SceUID condid = workarea.get(emuenv.mem)->uid;
-    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(condid);
-    if (!condvar)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
-    if (!emuenv.kernel.get_thread(thread_target))
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
-    return condvar->signal(Condvar::SignalTarget(Condvar::SignalTarget::Type::Specific, thread_target));
+    return CALL_EXPORT(_sceKernelSignalLwCondTo, workarea, thread_target);
 }
 
 EXPORT(int, sceKernelStackChkFail) {

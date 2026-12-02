@@ -21,6 +21,7 @@
 #include <io/types.h>
 #include <io/util.h>
 
+#include <array>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -139,6 +140,8 @@ struct IOState {
     SceUID next_fd = 1;
     TtyFiles tty_files;
     StdFiles std_files;
+    // The stdin, stdout and stderr the process opens at its start
+    std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
 
     std::unordered_map<std::string, std::string> cachemap;

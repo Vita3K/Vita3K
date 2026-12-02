@@ -784,6 +784,13 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
     }
     emuenv.main_thread_id = main_thread->id;
 
+    // Before any guest code runs
+    emuenv.io.stdio_fds = {
+        open_file(emuenv.io, "tty0:", SCE_O_RDONLY, 0, emuenv.vita_fs_path, "run_app"),
+        open_file(emuenv.io, "tty0:", SCE_O_WRONLY, 0, emuenv.vita_fs_path, "run_app"),
+        open_file(emuenv.io, "tty0:", SCE_O_WRONLY, 0, emuenv.vita_fs_path, "run_app"),
+    };
+
     // Before any guest code runs, module_start functions included, since they can read it too
     emuenv.set_launch_uri(emuenv.cfg.launch_uri);
 

@@ -1158,9 +1158,36 @@ EXPORT(int, _sceKernelSignalLwCondAll, Ptr<SceKernelLwCondWork> workarea) {
     return condvar->signal(Condvar::SignalTarget(Condvar::SignalTarget::Type::All));
 }
 
-EXPORT(int, _sceKernelSignalLwCondTo) {
-    TRACY_FUNC(_sceKernelSignalLwCondTo);
-    return UNIMPLEMENTED();
+// Whether uid names a thread or an object of any other class
+static bool is_known_uid(KernelState &kernel, SceUID uid) {
+    return kernel.get_thread(uid) || kernel.objects.find(uid);
+}
+
+EXPORT(SceInt32, _sceKernelSignalLwCondTo, Ptr<SceKernelLwCondWork> workarea, SceUID thread_target) {
+    TRACY_FUNC(_sceKernelSignalLwCondTo, workarea, thread_target);
+    // The work area is copied in before anything is checked
+    SceKernelLwCondWork work{};
+    if (workarea && !copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!workarea)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const SceUID condid = work.uid;
+    if (thread_target == 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID);
+    // Both UIDs are looked up as any object first, and their classes are checked after the caller
+    if (!is_known_uid(emuenv.kernel, condid))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
+    if (!is_known_uid(emuenv.kernel, thread_target))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (thread_target == thread_id)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID);
+    if (!emuenv.kernel.get_thread(thread_target))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(condid);
+    if (!condvar)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
+    // A thread that doesn't wait on the condition variable gives ILLEGAL_THREAD_ID
+    return condvar->signal(Condvar::SignalTarget(Condvar::SignalTarget::Type::Specific, thread_target));
 }
 
 EXPORT(int, _sceKernelStartThread, SceUID thid, SceSize arglen, Ptr<void> argp) {

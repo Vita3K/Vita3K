@@ -211,6 +211,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
+create_check_orders             crash    # a bad attr is checked before an unknown mutex, and sceKernelCreateThreadForUser with no block crashes
 create_modes                    pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
@@ -359,6 +360,7 @@ handoff_more                    skip     # threads ignore their core and priorit
 head_leaves_more                pass
 info                            pass
 info_fields                     pass
+info_size_before_uid            fail     # the info calls look up the UID before they check the size word
 info_sizes                      pass
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
@@ -372,10 +374,11 @@ lowered_to_shared               fail     # threads ignore their core
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
 lw_cond_delete_relock_group     pass
-lw_cond_delete_relockers        fail     # a signal to a lightweight condition waiter that relocks a deleted mutex gives 0x800281C1, and the woken waiters run in another order
-lw_cond_errors                  fail     # a signal to thread 0 gives 0x80028021
+lw_cond_delete_relockers        skip     # the woken waiters run on their own host threads, so their order and whether a relock sees the deleted mutex first is a race
+lw_cond_errors                  pass
 lw_cond_relock_requeue          pass
 lw_cond_semantics               pass
+lw_cond_signal_to_order         pass
 lw_cond_wait_work_edits         skip     # threads ignore their core and priority, so whether the signaled waiter relocked before the main thread reads the words is a race
 lw_cond_work_words              pass
 lw_copied_work_kernel_paths     pass
@@ -513,6 +516,7 @@ msgpipe_callback_rejoin_order   pass
 msgpipe_cancel_data_exist       pass
 msgpipe_check_order             pass
 msgpipe_check_order_null        pass
+msgpipe_create_check_order      fail     # message pipe create doesn't check the option size, and checks the type before the attr
 msgpipe_create_size_wrap        pass
 msgpipe_create_types            pass
 msgpipe_creator_waitable_status fail     # the creator ID of a message pipe is not the process ID and the non openable pipes give no error
@@ -565,6 +569,7 @@ mspace                          fail     # sceClib memory space info
 multi_events                    fail     # waiting on several events
 multi_events_and_delete         fail     # sceKernelWaitMultipleEvents, deleted events and the wait type and UID
 multi_events_and_pulse          fail     # sceKernelWaitMultipleEvents
+multi_events_args               fail     # the wait on several events gives 0 for a NULL list, 65 events and mode 4
 multi_events_callback_copies    fail     # sceKernelWaitMultipleEvents
 multi_events_cancel_after_end   fail     # sceKernelWaitMultipleEvents
 multi_events_errors             fail     # waiting on several events with unknown UIDs
@@ -632,6 +637,7 @@ path_copy_in                    pass
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
 path_spelling_limits            pass
+path_utf8_forms                 pass
 poll_calls                      pass
 positioned_bad_buffers          pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
@@ -646,6 +652,7 @@ priority_inheritance            fail     # threads ignore their core and priorit
 priority_queue_areas            fail     # threads ignore their core and priority
 priority_requeue_others         pass
 priority_requeue_others_more    skip     # threads ignore their core and priority, so read lock and thread end waiters woken together run in host order
+process_timer_registers         fail     # the timer registers address is 0, so libkernel reads the process time with the core calls
 queue_area_bounds               fail     # threads ignore their core and priority
 queue_order                     pass
 queue_order_matrix              pass
@@ -706,6 +713,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
+sema_16xx                       crash    # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000, and crashes with no block
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass
@@ -757,6 +765,7 @@ start_equal_priority_same_core  skip     # threads ignore their core and priorit
 start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
 stat_mode                       pass
 stat_path_checks                pass
+stdio_handles                   pass
 strings                         pass
 suspend_affinity_resume         fail     # threads that are ready can't be suspended for VM
 suspend_for_vm_edges            pass
@@ -782,14 +791,19 @@ syscall_callee_saved            pass
 syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
 syscall_io_blocks               pass
 syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
+syscall_io_path_blocks          crash    # the io syscalls don't check their argument blocks, sync on a missing device gives 0 and lseek with no block crashes
 syscall_lw_mutex_lock           pass
 syscall_module_bad_blocks       pass
 syscall_module_block_page_end   pass
 syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_module_flags            fail     # module open and close ignore the flags and give 0 for unknown modules and missing paths
+syscall_msgpipe_blocks          fail     # the message pipe vector syscalls are unimplemented and move no bytes
+syscall_msgpipe_create_block    fail     # message pipe create reads its block without checking that it is mapped
+syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
+syscall_timer_args              fail     # the timer event syscalls are unimplemented and set no event
 syscall_vfp_clobber             pass
 syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls
 syscall_wait_aliased_outputs    pass
@@ -807,6 +821,7 @@ system_font_blocks              crash    # opening the system font blocks by nam
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
 system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
+system_time_direct              fail     # the system time syscall reads another clock than sceKernelGetSystemTimeWide, and the info syscall writes nothing and doesn't check its sizes
 thread                          pass
 thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
 thread_change_attr              pass
@@ -928,6 +943,7 @@ thread_vm_fault_resume          fail     # a data abort in a thread isn't given 
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
+timeout_copy_order              fail     # the waits look up the id before they check a read only timeout, and write into it
 timeout_left_kinds              fail     # sceKernelWaitMultipleEvents
 timeout_left_kinds_more         fail     # sceKernelWaitMultipleEvents
 timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs
