@@ -77,6 +77,11 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
 Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+// The lowest page aligned address in [start, end) of size free bytes, a multiple of alignment past
+// the first page of the range, or 0
+Address find_free(const MemState &state, Address start, Address end, uint32_t size, uint32_t alignment);
+// Allocates size bytes at the address find_free gives, or returns 0
+Address alloc_first_fit(MemState &state, Address start, Address end, uint32_t size, uint32_t alignment, const char *name);
 void free(MemState &state, Address address);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);
