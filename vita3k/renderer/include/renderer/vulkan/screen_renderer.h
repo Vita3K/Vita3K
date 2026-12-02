@@ -70,6 +70,8 @@ public:
     std::vector<vkutil::Image> vita_surface;
     vma::Allocation vita_surface_staging_alloc;
     vma::AllocationInfo vita_surface_staging_info;
+    // The largest framebuffer the display takes: 1920 by 1088 with up to 511 pixels of row padding
+    static constexpr uint32_t STAGING_SIZE = (1920 + 511) * 1088 * sizeof(uint32_t);
     vk::Buffer vita_surface_staging;
 
     vk::CommandBuffer current_cmd_buffer;

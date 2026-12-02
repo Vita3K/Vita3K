@@ -1239,9 +1239,12 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
             }
 
-            // copy surface to staging buffer
-            const vk::DeviceSize texture_data_size = frame.pitch * frame.image_size.y * 4;
-            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
+            // copy surface to staging buffer, a frame larger than the display takes shows black
+            const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
+            if (texture_data_size <= ScreenRenderer::STAGING_SIZE)
+                memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
+            else
+                std::memset(screen_renderer.vita_surface_staging_info.pMappedData, 0, ScreenRenderer::STAGING_SIZE);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;

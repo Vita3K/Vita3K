@@ -692,8 +692,7 @@ void ScreenRenderer::create_surface_image() {
     vita_surface.resize(swapchain_size);
 
     vk::BufferCreateInfo buffer_info{
-        // make sure it is big enough
-        .size = 1024 * 720 * sizeof(uint32_t),
+        .size = STAGING_SIZE,
         .usage = vk::BufferUsageFlagBits::eTransferSrc,
         .sharingMode = vk::SharingMode::eExclusive
     };
