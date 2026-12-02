@@ -241,15 +241,16 @@ EXPORT(int, _sceKernelCancelSema, SceUID semaId, SceInt32 setCount, Ptr<SceUInt3
     return result;
 }
 
-EXPORT(SceInt32, _sceKernelCancelTimer, SceUID timerId, SceUInt32 *pNumWaitThreads) {
+EXPORT(SceInt32, _sceKernelCancelTimer, SceUID timerId, Ptr<SceUInt32> pNumWaitThreads) {
     TRACY_FUNC(_sceKernelCancelTimer, timerId, pNumWaitThreads);
-    // The count reads 0 if the cancel fails
-    if (pNumWaitThreads)
-        *pNumWaitThreads = 0;
     const TimerRef timer = emuenv.kernel.objects.find<Timer>(timerId);
-    if (!timer)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
-    return timer->cancel(pNumWaitThreads);
+    // The count reads 0 if the cancel fails
+    SceUInt32 count = 0;
+    SceInt32 result = timer ? timer->cancel(&count) : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
+    // The bytes before the first unmapped page are written, and a failed write replaces the result
+    if (pNumWaitThreads && !copy_to_guest(emuenv.mem, pNumWaitThreads.address(), &count, sizeof(count)))
+        result = SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
 EXPORT(SceUID, _sceKernelCreateCond, const char *pName, SceUInt32 attr, SceUID mutexId, const SceKernelCondOptParam *pOptParam) {
@@ -866,23 +867,31 @@ EXPORT(SceInt32, _sceKernelGetThreadRunStatus, SceKernelThreadRunStatus *status,
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelGetTimerBase) {
-    TRACY_FUNC(_sceKernelGetTimerBase);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelGetTimerBase, SceUID timer_handle, Ptr<SceKernelSysClock> time) {
+    TRACY_FUNC(_sceKernelGetTimerBase, timer_handle, time);
+    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
+    if (!time)
+        return RET_ERROR(timer ? SCE_KERNEL_ERROR_ILLEGAL_ADDR : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    // The base reads 0 when the call fails and while the timer is stopped
+    uint64_t base = 0;
+    SceInt32 result = timer ? timer->get_base(base) : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
+    const SceKernelSysClock value = base ? emuenv.kernel.process_time_at(base) : 0;
+    if (!copy_to_guest(emuenv.mem, time.address(), &value, sizeof(value)))
+        result = SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(SceInt32, _sceKernelGetTimerEventRemainingTime, SceUID timer_handle, SceKernelSysClock *time) {
+EXPORT(SceInt32, _sceKernelGetTimerEventRemainingTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {
     TRACY_FUNC(_sceKernelGetTimerEventRemainingTime, timer_handle, time);
+    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
     if (!time)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+        return RET_ERROR(timer ? SCE_KERNEL_ERROR_ILLEGAL_ADDR : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
     // The time reads 0 when the call fails
     uint64_t left = 0;
-    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
-    const SceInt32 result = timer ? timer->remaining_time(left) : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
-    *time = left;
-    if (result < 0)
-        return RET_ERROR(result);
-    return SCE_KERNEL_OK;
+    SceInt32 result = timer ? timer->remaining_time(left) : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
+    if (!copy_to_guest(emuenv.mem, time.address(), &left, sizeof(left)))
+        result = SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
 EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerInfo> pInfo) {
@@ -911,9 +920,17 @@ EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimer
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelGetTimerTime) {
-    TRACY_FUNC(_sceKernelGetTimerTime);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelGetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {
+    TRACY_FUNC(_sceKernelGetTimerTime, timer_handle, time);
+    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
+    if (!time)
+        return RET_ERROR(timer ? SCE_KERNEL_ERROR_ILLEGAL_ADDR : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    // The time reads 0 when the call fails
+    uint64_t count = 0;
+    SceInt32 result = timer ? timer->get_time(count) : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
+    if (!copy_to_guest(emuenv.mem, time.address(), &count, sizeof(count)))
+        result = SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
 EXPORT(int, _sceKernelLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_count, Ptr<SceUInt32> ptimeout, SceInt32 callbacks) {
@@ -1126,18 +1143,21 @@ EXPORT(int, _sceKernelSetTimerEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceKernelSetTimerTime, SceUID timer_handle, SceKernelSysClock *time) {
+EXPORT(SceInt32, _sceKernelSetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {
     TRACY_FUNC(_sceKernelSetTimerTime, timer_handle, time);
     // The new time is read before the timer is looked up, and the old one goes back in its place
-    if (!time)
+    SceKernelSysClock new_time = 0;
+    if (!copy_from_guest(emuenv.mem, &new_time, time.address(), sizeof(new_time)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
     if (!timer)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
-    const auto old_time = timer->set_time(*time);
+    const auto old_time = timer->set_time(new_time);
     if (!old_time)
         return RET_ERROR(old_time.error());
-    *time = *old_time;
+    const SceKernelSysClock old_value = *old_time;
+    if (!copy_to_guest(emuenv.mem, time.address(), &old_value, sizeof(old_value)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }
 
