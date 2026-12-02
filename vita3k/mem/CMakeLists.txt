@@ -25,6 +25,7 @@ if(NOT ANDROID)
 	add_executable(
 		mem-tests
 		tests/allocator_tests.cpp
+		tests/first_fit_tests.cpp
 		tests/guest_copy_tests.cpp
 	)
 

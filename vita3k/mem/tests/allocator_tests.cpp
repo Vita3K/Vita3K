@@ -259,3 +259,32 @@ TEST(bitmap_allocator, count_unaligned) {
     // 4 valid bits + 12 bits + 5 valid bits = 21
     ASSERT_EQ(alloc.free_slot_count(22, 92), 21);
 }
+
+TEST(bitmap_allocator, find_aligned) {
+    BitmapAllocator alloc(64);
+
+    // Slots 3, 9 and 40 are allocated
+    alloc.words[0] = ~(0x80000000U >> 3 | 0x80000000U >> 9);
+    alloc.words[1] = ~(0x80000000U >> 8);
+
+    ASSERT_EQ(alloc.find_aligned(0, 64, 3, 1), 0);
+    // Aligned slot numbers past both allocated slots, also from a start that isn't aligned
+    ASSERT_EQ(alloc.find_aligned(0, 64, 4, 4), 4);
+    ASSERT_EQ(alloc.find_aligned(1, 64, 8, 4), 12);
+    ASSERT_EQ(alloc.find_aligned(5, 64, 4, 8), 16);
+    // Across the word boundary, and past the allocated slot of the second word
+    ASSERT_EQ(alloc.find_aligned(10, 64, 30, 1), 10);
+    ASSERT_EQ(alloc.find_aligned(32, 64, 9, 1), 41);
+    // A fit ends at the end at most
+    ASSERT_EQ(alloc.find_aligned(4, 9, 5, 1), 4);
+    ASSERT_EQ(alloc.find_aligned(4, 9, 6, 1), -1);
+    ASSERT_EQ(alloc.find_aligned(41, 64, 24, 1), -1);
+    // An alignment of 0 steps one slot at a time
+    ASSERT_EQ(alloc.find_aligned(3, 64, 2, 0), 4);
+    // Nothing is taken
+    ASSERT_EQ(alloc.free_slot_count(0, 64), 61);
+    // A reset bitmap has no slots, and neither has one never given a size
+    alloc.reset();
+    ASSERT_EQ(alloc.find_aligned(0, 64, 1, 1), -1);
+    ASSERT_EQ(BitmapAllocator().find_aligned(0, 64, 1, 1), -1);
+}
