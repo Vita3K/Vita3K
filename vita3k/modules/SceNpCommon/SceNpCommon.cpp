@@ -62,18 +62,11 @@ EXPORT(int, sceNpAuthCreateStartRequest, const SceNpAuthRequestParameter *param)
         if (emuenv.cfg.fake_psn_custom_service_id) {
             service_id = std::string{}; // Explicit override; do not read the guest string.
         } else if (param->serviceId) {
-            std::string value;
-            // Read only mapped guest bytes, including a terminator within 25 bytes.
-            for (uint32_t i = 0; i <= 24; ++i) {
-                if (!is_valid_addr_len(emuenv.mem, param->serviceId.address(), i + 1))
-                    break;
-                const char c = param->serviceId.get(emuenv.mem)[i];
-                if (c == '\0') {
-                    service_id = std::move(value);
-                    break;
-                }
-                value += c;
-            }
+            // Resolve every guest page separately, including the terminator.
+            char value[25];
+            const int length = strncpy_from_guest(emuenv.mem, value, param->serviceId.address(), sizeof(value));
+            if (length >= 0 && length < static_cast<int>(sizeof(value)))
+                service_id = std::string(value, length);
         }
         if (service_id)
             request.ticket = np::make_fake_psn_ticket(emuenv.cfg, emuenv.io.profile_uuid, *service_id);
@@ -110,7 +103,7 @@ EXPORT(int, sceNpAuthGetEntitlementIdList) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceNpAuthGetTicket, SceInt32 id, void *buffer, SceSize length) {
+EXPORT(int, sceNpAuthGetTicket, SceInt32 id, Ptr<void> buffer, SceSize length) {
     TRACY_FUNC(sceNpAuthGetTicket, id, buffer, length);
     const std::lock_guard<std::mutex> lock(emuenv.np.auth_state.access_mutex);
     const auto request = emuenv.np.auth_state.requests.find(id);
@@ -121,7 +114,11 @@ EXPORT(int, sceNpAuthGetTicket, SceInt32 id, void *buffer, SceSize length) {
     const auto &ticket = request->second.ticket;
     if (!ticket || !buffer || length < ticket->size())
         return -1;
-    std::memcpy(buffer, ticket->data(), ticket->size());
+    const auto size = static_cast<uint32_t>(ticket->size());
+    // Validate the entire destination first to avoid partially writing a ticket.
+    if (!is_valid_addr_len(emuenv.mem, buffer.address(), size)
+        || !copy_to_guest(emuenv.mem, buffer.address(), ticket->data(), size))
+        return -1;
     return static_cast<int>(ticket->size());
 }
 
