@@ -31,5 +31,5 @@ void start_sync_thread(EmuEnvState &emuenv);
 SceInt32 wait_vblank_start(EmuEnvState &emuenv, ThreadState &thread, int count, bool callbacks);
 // Waits until the vblank count reaches target
 SceInt32 wait_until_vblank(EmuEnvState &emuenv, ThreadState &thread, uint64_t target, bool callbacks);
-// Makes frame the one the renderer shows next
-void set_next_rendered_frame(EmuEnvState &emuenv, const DisplayFrameInfo &frame);
+// Makes frame the one the renderer shows, from this vblank or the next one
+void set_next_rendered_frame(EmuEnvState &emuenv, const DisplayFrameInfo &frame, bool next_vblank);

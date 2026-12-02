@@ -247,7 +247,7 @@ display_vblank_cb_notify        skip     # threads ignore their core and priorit
 display_vblank_cb_notify_after_wake skip     # threads ignore their core and priority, so whether the woken waiter already passed its callback check when the notify comes is a race, and one of the two outcomes can go uncaught
 display_vblank_multi_cb_notify  skip     # timing, it passes alone and fails about one run in six with the other tests running
 display_vblank_pending_no_cb    pass
-display_vblank_wait_args        fail     # the Multi waits accept counts outside 1 to 0xFFFF, and a set framebuffer wait after an immediate set waits for the next vblank
+display_vblank_wait_args        pass
 display_vblank_wait_info        skip     # timing, under load the two threads are never in their waits for the next vblank at the same poll
 end_wait_cb_notify_then_end     skip     # threads ignore their core and priority, so whether the waiter and the target already ran when their status is read is a race
 end_wait_claim_races            fail     # threads ignore their core and priority, so a timed out waiter has already ended
