@@ -55,7 +55,7 @@ EXPORT(SceInt32, _sceDisplayGetFrameBuf, SceDisplayFrameBuf *pFrameBuf, SceDispl
     const std::lock_guard<std::mutex> guard(emuenv.display.display_info_mutex);
 
     // ignore value of sync in GetFrameBuf
-    DisplayFrameInfo *info = &emuenv.display.sce_frame;
+    const DisplayFrameInfo *info = &emuenv.display.next_rendered_frame;
 
     pFrameBuf->base = info->base;
     pFrameBuf->pitch = info->pitch;
@@ -147,14 +147,13 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
         STUBBED("SCE_DISPLAY_SETBUF_IMMEDIATE is not supported");
     }
 
-    DisplayFrameInfo &info = emuenv.display.sce_frame;
-
+    DisplayFrameInfo info;
     info.base = pFrameBuf->base;
     info.pitch = pFrameBuf->pitch;
     info.pixelformat = pFrameBuf->pixelformat;
     info.image_size.x = pFrameBuf->width;
     info.image_size.y = pFrameBuf->height;
-    update_prediction(emuenv, info);
+    set_next_rendered_frame(emuenv, info);
 
     emuenv.display.last_setframe_vblank_count = emuenv.display.vblank_count.load();
     emuenv.frame_count++;

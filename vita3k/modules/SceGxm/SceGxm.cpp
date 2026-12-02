@@ -37,7 +37,6 @@
 #endif
 
 #include <cpu/arm.h>
-#include <display/functions.h>
 #include <display/state.h>
 #include <gxm/functions.h>
 #include <gxm/state.h>
@@ -932,9 +931,6 @@ static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
             if (old_sync != new_sync && renderer::wishlist(new_sync, entry.new_sync_timestamp) == renderer::SyncWaitResult::Shutdown)
                 return false;
         }
-        // Whether the callback's sceDisplaySetFrameBuf is the frame the renderer predicted
-        emuenv.display.predicting = entry.frame_predicted;
-        emuenv.display.current_sync_object = entry.new_sync.address();
         if (!thread.call_guest(queue.callback, { entry.callback_data }))
             return false;
         // The entry's timestamps were timestamp_ahead + 1 when it was added
@@ -2369,14 +2365,12 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
     }
     DisplayQueueEntry &entry = queue.entries[queue.write_index & queue.mask];
 
-    DisplayFrameInfo *frame = predict_next_image(emuenv, newBuffer.address());
     SceGxmSyncObject *oldBufferSync = oldBuffer.get(emuenv.mem);
     SceGxmSyncObject *newBufferSync = newBuffer.get(emuenv.mem);
     entry.old_sync = oldBuffer;
     entry.new_sync = newBuffer;
     entry.old_sync_timestamp = oldBufferSync->timestamp_ahead;
     entry.new_sync_timestamp = newBufferSync->timestamp_ahead;
-    entry.frame_predicted = frame != nullptr;
     oldBufferSync->last_display = ++oldBufferSync->timestamp_ahead;
     if (oldBufferSync != newBufferSync)
         newBufferSync->last_display = ++newBufferSync->timestamp_ahead;
@@ -2396,7 +2390,7 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
             active_renderer_context = immediate_context->first->renderer.get();
     }
 
-    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, frame, &emuenv.display, active_renderer_context);
+    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context);
 
     return 0;
 }

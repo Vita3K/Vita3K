@@ -46,7 +46,6 @@ struct DisplayQueueEntry {
     Ptr<SceGxmSyncObject> new_sync;
     uint32_t old_sync_timestamp;
     uint32_t new_sync_timestamp;
-    bool frame_predicted;
     Address callback_data;
 };
 

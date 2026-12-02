@@ -31,6 +31,5 @@ void start_sync_thread(EmuEnvState &emuenv);
 SceInt32 wait_vblank_start(EmuEnvState &emuenv, ThreadState &thread, int count, bool callbacks);
 // Waits until the vblank count reaches target
 SceInt32 wait_until_vblank(EmuEnvState &emuenv, ThreadState &thread, uint64_t target, bool callbacks);
-// if the result is not nullptr, contain the predicted frame (pointer needs to be freed later)
-DisplayFrameInfo *predict_next_image(EmuEnvState &emuenv, Address sync_object);
-void update_prediction(EmuEnvState &emuenv, DisplayFrameInfo &frame);
+// Makes frame the one the renderer shows next
+void set_next_rendered_frame(EmuEnvState &emuenv, const DisplayFrameInfo &frame);
