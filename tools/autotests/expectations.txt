@@ -636,6 +636,7 @@ path_call_orders                fail     # sceIoSync by path is not implemented
 path_copy_in                    pass
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
+path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
 path_spelling_limits            pass
 path_utf8_forms                 pass
 poll_calls                      pass
@@ -660,6 +661,7 @@ queue_order_matrix_more         skip     # threads ignore their core and priorit
 queue_order_timer               pass
 queued_mask_change_busy_core    fail     # a queued affinity change runs T on the held core 0 and reports DORMANT, not STANDBY
 random_number                   pass
+random_number_repeat            pass
 read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
@@ -804,6 +806,7 @@ syscall_process_startup         fail     # no libkernel registers its addresses 
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
 syscall_timer_args              fail     # the timer event syscalls are unimplemented and set no event
+syscall_timer_info_block        fail     # the timer info syscall reads the size word of the info, not the size block
 syscall_vfp_clobber             pass
 syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls
 syscall_wait_aliased_outputs    pass
@@ -964,6 +967,7 @@ timer_edges                     pass
 timer_errors                    pass
 timer_event_interval_zero       pass
 timer_event_replaced_armed      pass
+timer_event_retype_started      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
@@ -974,6 +978,7 @@ timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
 timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
+timer_outputs_past_block        crash    # the timer time and base syscalls are unimplemented, and the remaining time is written through a host pointer past the block end
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
 timer_repeat_argument_values    pass
