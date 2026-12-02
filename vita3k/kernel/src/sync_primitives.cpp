@@ -2099,7 +2099,7 @@ SceInt32 MsgPipe::transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 
     return result;
 }
 
-std::expected<SceSize, SceInt32> MsgPipe::check_pieces(std::span<const MsgPipeVector> pieces) const {
+std::expected<SceSize, SceInt32> MsgPipe::check_pieces(const MemState &mem, std::span<const MsgPipeVector> pieces) const {
     // Each piece is read once, so the total the transfer uses is the one checked here
     uint64_t total = 0;
     for (const MsgPipeVector &piece : pieces) {
@@ -2109,6 +2109,11 @@ std::expected<SceSize, SceInt32> MsgPipe::check_pieces(std::span<const MsgPipeVe
         total += piece.size;
         if (total > capacity)
             return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+    }
+    // Every piece is mapped before any byte moves
+    for (const MsgPipeVector &piece : pieces) {
+        if (!is_valid_addr_len(mem, piece.base.address(), piece.size))
+            return std::unexpected(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     }
     return static_cast<SceSize>(total);
 }
@@ -2140,7 +2145,10 @@ std::span<std::byte> MsgPipeTransfer::run(SceSize n) {
         offset = 0;
     }
     const MsgPipeVector &current = pieces[piece];
-    return std::span{ current.base.cast<std::byte>().get(*mem), current.size }.subspan(offset, std::min(n, current.size - offset));
+    // A span ends where the run of host memory under the piece does
+    const Address addr = current.base.address() + offset;
+    const SceSize count = host_run_len(*mem, addr, std::min(n, current.size - offset));
+    return std::span{ Ptr<std::byte>(addr).get(*mem), count };
 }
 
 void MsgPipeTransfer::advance(SceSize n) {
@@ -2316,7 +2324,7 @@ SceInt32 MsgPipe::receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mod
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(pieces);
+    const std::expected<SceSize, SceInt32> total = check_pieces(mem, pieces);
     if (!total)
         return total.error();
     MsgPipeReceiver receiver(mem, pieces, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
@@ -2359,7 +2367,7 @@ SceInt32 MsgPipe::send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, 
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(pieces);
+    const std::expected<SceSize, SceInt32> total = check_pieces(mem, pieces);
     if (!total)
         return total.error();
     MsgPipeSender sender(mem, pieces, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
@@ -2392,7 +2400,7 @@ SceInt32 MsgPipe::try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(pieces);
+    const std::expected<SceSize, SceInt32> total = check_pieces(mem, pieces);
     if (!total)
         return total.error();
     MsgPipeReceiver receiver(mem, pieces, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
@@ -2407,7 +2415,7 @@ SceInt32 MsgPipe::try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mo
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(pieces);
+    const std::expected<SceSize, SceInt32> total = check_pieces(mem, pieces);
     if (!total)
         return total.error();
     MsgPipeSender sender(mem, pieces, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);

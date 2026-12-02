@@ -19,6 +19,7 @@
 #include "../SceProcessmgr/SceProcessmgr.h"
 
 #include <modules/module_parent.h>
+#include <modules/sysmem_state.h>
 
 #include <algorithm>
 #include <array>
@@ -2445,6 +2446,8 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
         }
 
         uint32_t bytes_to_copy = sizes.at(i) * 4;
+        // The bytes left in the mapped region that holds the buffer
+        uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // The region containing the address is the last one starting at or before it
             auto ite = gxm.memory_mapped_regions.upper_bound(buffers[i].address());
@@ -2452,7 +2455,8 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                 --ite;
                 if ((ite->first + ite->second.size) > buffers[i].address()) {
                     // Bound the size
-                    bytes_to_copy = std::min<uint32_t>(ite->first + ite->second.size - buffers[i].address(), bytes_to_copy);
+                    region_left = ite->first + ite->second.size - buffers[i].address();
+                    bytes_to_copy = std::min(region_left, bytes_to_copy);
                 }
             }
 
@@ -2467,6 +2471,8 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                 }
             }
         }
+        // The copy is rounded up to whole vectors, but never past the end of the region
+        bytes_to_copy = std::min(align(bytes_to_copy, 16), region_left);
         renderer::set_uniform_buffer(state, context->renderer.get(), !program.is_fragment(), i, bytes_to_copy, buffers[i]);
     }
 }
@@ -3075,11 +3081,33 @@ EXPORT(int, sceGxmMapFragmentUsseMemory, Ptr<void> base, uint32_t size, uint32_t
     return 0;
 }
 
+// Whether a range stays in the memory block that holds its base, memory outside the blocks only needs to be mapped
+static bool is_map_range_in_block(EmuEnvState &emuenv, Address base, uint32_t size) {
+    // The renderer maps whole pages, so an unaligned base with size 0 still maps its page
+    const Address first_page = align_down(base, KiB(4));
+    const uint64_t end = align(static_cast<uint64_t>(base) + size, KiB(4));
+    const uint64_t length = end - first_page;
+    // A span of 4 GiB doesn't fit the length
+    if (end > (UINT64_C(1) << 32) || length > UINT32_MAX || !is_valid_addr_len(emuenv.mem, first_page, static_cast<uint32_t>(length)))
+        return false;
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    for (const auto &[_, block] : state->blocks) {
+        const Address offset = base - block->mappedBase.address();
+        if (base >= block->mappedBase.address() && offset < block->mappedSize)
+            return size <= block->mappedSize - offset;
+    }
+    return true;
+}
+
 EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
     TRACY_FUNC(sceGxmMapMemory, base, size, attribs);
     if (!base) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
+
+    if (!is_map_range_in_block(emuenv, base.address(), size))
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
 
     if ((base.address() % KiB(4) != 0) || (size % KiB(4) != 0))
         LOG_WARN_ONCE("Mapping unaligned GPU memory");
