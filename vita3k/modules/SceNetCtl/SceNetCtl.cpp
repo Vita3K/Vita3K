@@ -491,11 +491,13 @@ EXPORT(int, sceNetCtlCheckCallback) {
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
-    // TODO: Check if the network is connected
+    // Host networking includes loopback for local servers, even without Internet.
+    // Match the simulated IP-obtained state returned by sceNetCtlInetGetState;
+    // this event does not guarantee Internet access or server reachability.
     if (emuenv.net.state != 1) {
         for (auto &callback : emuenv.netctl.callbacks) {
             if (callback.pc != 0) {
-                thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_DISCONNECTED, callback.arg });
+                thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_IPOBTAINED, callback.arg });
             }
         }
         emuenv.net.state = 1;
