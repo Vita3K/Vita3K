@@ -805,7 +805,7 @@ syscall_msgpipe_create_block    fail     # message pipe create reads its block w
 syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
-syscall_timer_args              fail     # the timer event syscalls are unimplemented and set no event
+syscall_timer_args              fail     # a freed spacer isn't found as 0x80022007 and outputs in read only memory are written
 syscall_timer_info_block        fail     # the timer info syscall reads the size word of the info, not the size block
 syscall_vfp_clobber             pass
 syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls

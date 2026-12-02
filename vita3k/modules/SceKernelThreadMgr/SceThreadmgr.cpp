@@ -1138,9 +1138,21 @@ EXPORT(int, _sceKernelSetThreadContextForVM, SceUID threadId, Ptr<SceKernelThrea
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelSetTimerEvent) {
-    TRACY_FUNC(_sceKernelSetTimerEvent);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, _sceKernelSetTimerEvent, SceUID timer_handle, SceInt32 type, Ptr<const SceKernelSysClock> interval, SceInt32 repeats) {
+    TRACY_FUNC(_sceKernelSetTimerEvent, timer_handle, type, interval, repeats);
+    // The interval is read first, then the UID, the type and a missing interval are checked
+    SceKernelSysClock value = 0;
+    if (interval && !copy_from_guest(emuenv.mem, &value, interval.address(), sizeof(value)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
+    if (!timer)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    if (static_cast<SceUInt32>(type) > SCE_KERNEL_TIMER_TYPE_PULSE_EVENT)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_TYPE);
+    if (!interval)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const SceInt32 result = timer->set_event(type == SCE_KERNEL_TIMER_TYPE_PULSE_EVENT, value, repeats);
+    return result < 0 ? RET_ERROR(result) : result;
 }
 
 EXPORT(SceInt32, _sceKernelSetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {

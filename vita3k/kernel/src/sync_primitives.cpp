@@ -640,14 +640,12 @@ void Timer::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
     Event::end_waits(deleter, guard);
 }
 
-SceInt32 Timer::set_event(SceUID type, SceKernelSysClock interval, SceInt32 repeats) {
+SceInt32 Timer::set_event(bool pulse, SceKernelSysClock interval, SceInt32 repeats) {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
-    if (type != SCE_KERNEL_TIMER_TYPE_SET_EVENT && type != SCE_KERNEL_TIMER_TYPE_PULSE_EVENT)
-        return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
 
-    is_pulse = type == SCE_KERNEL_TIMER_TYPE_PULSE_EVENT;
+    is_pulse = pulse;
     is_repeat = repeats != 0;
     event_interval = interval;
     armed = true;
