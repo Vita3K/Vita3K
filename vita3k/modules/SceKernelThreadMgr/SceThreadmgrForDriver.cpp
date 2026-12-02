@@ -99,9 +99,9 @@ EXPORT(int, ksceKernelCreateSimpleEvent) {
 EXPORT(SceUID, ksceKernelCreateThread, const char *name, SceKernelThreadEntry entry, int initPriority, SceSize stackSize, SceUInt attr, int cpuAffinityMask, void *pOptParam) {
     if (stackSize == 0)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
-    const ThreadStateRef thread = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), initPriority, cpuAffinityMask, stackSize, 0);
-    if (!thread)
-        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    ThreadStateRef thread;
+    if (const SceInt32 error = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), initPriority, cpuAffinityMask, stackSize, 0, thread))
+        return RET_ERROR(error);
     return thread->id;
 }
 

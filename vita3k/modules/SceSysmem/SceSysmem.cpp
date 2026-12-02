@@ -272,6 +272,9 @@ EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
         return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
     if (!visible(block->type))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // A block the kernel owns, like a thread's stack, has no UID for the app
+    if (!emuenv.kernel.objects.find(block->uid))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
     return block->uid;
 }
 
@@ -455,8 +458,9 @@ EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> memblock_lock(state->mutex);
 
-    const auto it = std::ranges::find_if(state->blocks, [=](const auto &block) {
-        return strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0;
+    // The blocks the kernel owns have no UID for the app, and no name it can open
+    const auto it = std::ranges::find_if(state->blocks, [&](const auto &block) {
+        return strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0 && emuenv.kernel.objects.find(block.second->uid);
     });
 
     if (it != state->blocks.end())

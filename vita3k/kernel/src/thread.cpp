@@ -117,14 +117,14 @@ void ThreadState::switch_in() {
     update_status(ThreadStatus::running);
 }
 
-ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr)
+ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, MemBlockRef stack, MemBlockRef tls)
     : WithClass(SCE_KERNEL_ATTR_TH_FIFO, name)
     , id(id)
     , entry(std::move(entry))
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
     , stack_size(align(stack_size, KiB(4)))
-    , stack(alloc_block(mem, this->stack_size, fmt::format("Stack for thread {} (#{})", name, id).c_str()))
-    , tls(alloc_block(mem, SCE_KERNEL_TLS_SIZE + kernel.tls_msize, fmt::format("TLS for thread {} (#{})", name, id).c_str()))
+    , stack(std::move(stack))
+    , tls(std::move(tls))
     , cpu(std::move(cpu))
     , init_priority(created_priority(init_priority))
     , init_affinity_mask(affinity_mask)
@@ -134,15 +134,12 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , priority(this->init_priority)
     , affinity_mask(affinity_mask) {
     uid = id;
-    // create_thread drops a thread whose stack or TLS allocation failed
-    if (!stack.get() || !tls.get())
-        return;
-    memset(stack.get_ptr<void>().get(mem), 0xcc, this->stack_size);
-    memset(tls.get_ptr<void>().get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
+    memset(Ptr<void>(stack_base()).get(mem), 0xcc, this->stack_size);
+    memset(Ptr<void>(this->tls->vbase).get(mem), 0, this->tls->size);
 
     tls_slot(TLS_THREAD_ID) = id;
-    tls_slot(TLS_SP_TOP) = stack.get() + this->stack_size;
-    tls_slot(TLS_SP_BOTTOM) = stack.get();
+    tls_slot(TLS_SP_TOP) = stack_base() + this->stack_size;
+    tls_slot(TLS_SP_BOTTOM) = stack_base();
     // The console gives each thread a word from its MT19937. One fixed word keeps runs repeatable.
     tls_slot(TLS_JMPBUF_KEY) = static_cast<int>(0xFEFA7314);
     tls_slot(TLS_STACK_CHECK_GUARD) = static_cast<int>(KernelState::STACK_CHECK_GUARD);
@@ -150,7 +147,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     tls_slot(TLS_CPU_AFFINITY_MASK) = affinity_mask;
     vfp_area.init();
 
-    const Ptr<uint8_t> user_tls_ptr = tls.get_ptr<uint8_t>() + SCE_KERNEL_TLS_SIZE;
+    const Ptr<uint8_t> user_tls_ptr(this->tls->vbase + SCE_KERNEL_TLS_SIZE);
     this->cpu->set_tpidruro(user_tls_ptr.address());
     if (kernel.tls_address) {
         assert(kernel.tls_psize <= kernel.tls_msize);
@@ -171,7 +168,7 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     if (arglen > stack_size)
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     // A thread starts with TPIDRURW at 0, also when it starts again
-    CPUContext ctx = initial_context(stack.get() + stack_size);
+    CPUContext ctx = initial_context(stack_base() + stack_size);
     // The entry gets the size of the argument data and its copy on the stack, or 0 and null for none
     Address data_addr = 0;
     if (argp && arglen > 0) {
@@ -259,11 +256,6 @@ SceInt32 ThreadState::remove_dormant() {
     request_ending(Ending::remove);
     set_deleted();
     return SCE_KERNEL_OK;
-}
-
-void ThreadState::set_deleted() {
-    update_status(ThreadStatus::deleted);
-    kernel.objects.erase(id);
 }
 
 namespace {
@@ -533,6 +525,13 @@ void ThreadState::update_status(ThreadStatus status) {
     cv.notify_all();
 }
 
+void ThreadState::set_deleted() {
+    free_kernel_block(kernel, mem, stack);
+    free_kernel_block(kernel, mem, tls);
+    update_status(ThreadStatus::deleted);
+    kernel.objects.erase(id);
+}
+
 SceInt32 ThreadState::delay_until(Deadline deadline, bool callbacks) {
     SceInt32 r = callbacks ? run_callbacks() : SCE_KERNEL_OK;
     // A callback pending again after the first pass ends the delay at once
@@ -633,7 +632,7 @@ int ThreadState::stack_free_size() const {
     // A dormant thread's whole stack is free, a started one's is free below its stack pointer
     if (status == ThreadStatus::dormant)
         return stack_size;
-    return static_cast<int>(cpu->get_sp() - stack.get());
+    return static_cast<int>(cpu->get_sp() - stack_base());
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread, std::optional<WaitTarget> shown)
@@ -919,7 +918,7 @@ SceKernelThreadInfo ThreadState::info() {
     info.processId = PROCESS_ID;
     std::ranges::copy(name, info.name);
     info.attr = thread_attr;
-    info.stack = Ptr<void>(stack.get());
+    info.stack = Ptr<void>(stack_base());
     info.stackSize = stack_size;
     info.initPriority = init_priority;
     info.currentPriority = priority;

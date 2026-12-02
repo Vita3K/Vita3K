@@ -11,10 +11,10 @@ affinity_waiting_change         fail     # threads ignore their core, so a waite
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
 app0_names                      pass
-app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
-app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
-app_memory_ranges               fail     # the app's own memory isn't in memory blocks
-app_start_free                  fail     # the app's code, data, stack and TLS aren't memory blocks, and the reported free size isn't the Vita's
+app_free_sizes                  fail     # the app's code and data aren't memory blocks, free sizes to the page
+app_memory_blocks               fail     # the app's code and data aren't memory blocks with their types
+app_memory_ranges               fail     # the app's code and data aren't in memory blocks
+app_start_free                  fail     # the app's code and data aren't memory blocks, and the reported free size isn't the Vita's
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
@@ -420,7 +420,7 @@ lw_work_layout                  pass
 lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
-memblock                        fail     # the main stack isn't a memory block, a 1 GiB allocation gives 0x8002710B
+memblock                        pass
 memblock_access_by_type         fail     # writes to read only memory block types succeed where the Vita gives 0x80022005
 memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
@@ -439,7 +439,7 @@ memblock_contents               pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the main stack and code aren't blocks
+memblock_find_node_sizes        fail     # the app's code isn't a block
 memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
@@ -460,9 +460,9 @@ memblock_freed_range_probe      crash    # a probe of a freed block's range cras
 memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
-memblock_kind_sizes             fail     # thread stacks don't count in the free sizes
+memblock_kind_sizes             fail     # the 4 KiB kernel stack of a thread doesn't count in the free sizes
 memblock_many                   fail     # blocks take only their own size and all of it comes back
-memblock_native_layout          fail     # thread stacks and Vita3K allocations take the start of the 0x80000000 region, so device blocks go after them
+memblock_native_layout          fail     # Vita3K allocations take the start of the 0x80000000 region, so device blocks go after them
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
 memblock_open                   fail     # every flag is taken, and an open gives the original block at its address instead of a new mapping
@@ -488,7 +488,7 @@ memblock_rx_contents            fail     # code and read only blocks are zeroed 
 memblock_size_granule           pass
 memblock_size_wrap              pass
 memblock_sync_kinds             pass
-memblock_threads                fail     # thread stacks don't count in the free sizes, sceKernelCloseMemBlock does nothing
+memblock_threads                fail     # the 4 KiB kernel stack of a thread doesn't count in the free sizes, sceKernelCloseMemBlock does nothing
 memblock_types_all              pass
 memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
@@ -943,15 +943,15 @@ thread_self_calls               pass
 thread_signal                   pass
 thread_signal_timeout           pass
 thread_signal_wait_id           pass
-thread_stack_block_free         fail     # thread stacks and TLS aren't memory blocks
-thread_stack_blocks             fail     # thread stacks aren't memory blocks
+thread_stack_block_free         pass
+thread_stack_blocks             pass
 thread_stack_fill               fail     # the stack free size is the room below the stack pointer
 thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
 thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
-thread_stack_guard_lookups      fail     # thread stacks aren't memory blocks and their guard page is mapped
+thread_stack_guard_lookups      pass
 thread_stack_limit              pass
 thread_stack_negative           pass
-thread_stack_no_memory          fail     # a full USER_RW partition gives 0x8002710B where the Vita gives 0x80024302
+thread_stack_no_memory          pass
 thread_stack_zero               pass
 thread_start_arg_limit          pass
 thread_start_arg_registers      pass
@@ -1031,7 +1031,7 @@ timer_wake_cores                fail     # threads ignore their core and priorit
 timer_wake_order                fail     # threads ignore their core and priority
 timer_zero_pattern_delete       pass
 tls                             pass
-tls_blocks                      fail     # TLS isn't a memory block
+tls_blocks                      pass
 tls_process_id                  pass
 tls_slot5                       pass
 tls_slot_reads                  pass
