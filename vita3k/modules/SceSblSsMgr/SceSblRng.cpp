@@ -15,15 +15,15 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "SceSblRng.h"
+
 #include <io/io.h>
 #include <mem/functions.h>
 #include <module/module.h>
 
-#include <algorithm>
 #include <array>
-#include <cstring>
+#include <kernel/state.h>
 #include <kernel/types.h>
-#include <random>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceSblRng);
@@ -41,10 +41,8 @@ EXPORT(int, _sceKernelGetRandomNumber, Ptr<void> output, unsigned int size) {
     if (!is_valid_addr_len(emuenv.mem, output.address(), size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
-    thread_local std::random_device dev;
-    thread_local std::mt19937_64 mt(dev());
     std::array<uint64_t, RANDOM_NUMBER_MAX / sizeof(uint64_t)> values;
-    std::ranges::generate(values, [] { return mt(); });
+    emuenv.kernel.random_numbers(values);
     copy_to_guest(emuenv.mem, output.address(), values.data(), size);
     return SCE_KERNEL_OK;
 }

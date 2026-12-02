@@ -33,6 +33,7 @@
 #include <SDL3/SDL_mutex.h>
 #include <SDL3/SDL_thread.h>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -147,6 +148,12 @@ void KernelState::invalidate_jit_cache(Address start, size_t length) {
     for (const auto &[_, thread] : threads) {
         thread->cpu->invalidate_jit_cache(start, length);
     }
+}
+
+void KernelState::random_numbers(std::span<uint64_t> out) {
+    const std::lock_guard<std::mutex> lock(random_mutex);
+    // By reference, so the shared generator advances
+    std::ranges::generate(out, std::ref(random_generator));
 }
 
 uint64_t KernelState::process_time_at(uint64_t clock_time) const {
