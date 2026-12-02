@@ -29,6 +29,7 @@ struct AVFormatContext;
 struct AVCodecParserContext;
 struct AVCodec;
 struct SwrContext;
+struct SwsContext;
 
 union DecoderSize {
     struct {
@@ -83,45 +84,53 @@ struct DecoderState {
     virtual ~DecoderState();
 };
 
-struct H264DecoderOptions {
-    uint32_t pts_upper;
-    uint32_t pts_lower;
-    uint32_t dts_upper;
-    uint32_t dts_lower;
+struct H264Output {
+    uint8_t *data;
+    int width;
+    int height;
+    int pitch;
+    bool planar;
 };
 
-struct H264DecoderState : public DecoderState {
-    AVCodecParserContext *parser{};
+struct H264Picture {
+    uint32_t width, height;
+    uint32_t crop_left, crop_right, crop_top, crop_bottom;
+    uint64_t pts;
+};
 
-    uint32_t width_in = 0;
-    uint32_t height_in = 0;
+enum class H264Result { NoPicture,
+    Picture,
+    RetryWithPicture,
+    InvalidStream,
+    OutOfMemory };
 
-    uint32_t width_out = 0;
-    uint32_t height_out = 0;
-
-    uint64_t pts = ~0ull;
-    uint64_t dts = ~0ull;
-    uint64_t pts_out = ~0ull;
-
-    // true means the output format is yuv420p3, false means it is yuv420p2
-    bool output_yuvp3;
-
-    bool is_stopped = true;
-
-    static uint32_t buffer_size(DecoderSize size);
-
-    uint32_t get(DecoderQuery query) override;
-
-    bool send(const uint8_t *data, uint32_t size) override;
-    bool receive(uint8_t *data, DecoderSize *size = nullptr) override;
-    void configure(void *options);
-    void set_res(const uint32_t width, const uint32_t height);
-    void get_res(uint32_t &width, uint32_t &height);
-    void get_pts(uint32_t &upper, uint32_t &lower);
-    void set_output_format(bool is_yuv_p3);
-
+class H264DecoderState {
+public:
     H264DecoderState(uint32_t width, uint32_t height);
-    ~H264DecoderState() override;
+    ~H264DecoderState();
+    bool initialized() const;
+    static uint32_t buffer_size(DecoderSize size);
+    uint32_t available_size();
+    H264Result decode(const uint8_t *data, int size, uint64_t pts, uint64_t dts, const H264Output &output, H264Picture &picture);
+    H264Result stop(const H264Output &output, H264Picture &picture);
+    void flush();
+
+private:
+    std::mutex mutex;
+    AVCodecContext *context{};
+    AVCodecParserContext *parser{};
+    AVPacket *packet{};
+    AVFrame *frame{};
+    AVFrame *scaled{};
+    SwsContext *scaler{};
+    bool started = false;
+    bool draining = false;
+    bool has_sei_clock = false;
+    uint64_t origin = UINT64_MAX;
+
+    void reset();
+    int send(const uint8_t *data, int size, uint64_t pts, uint64_t dts);
+    int receive(const H264Output &output, H264Picture &picture);
 };
 
 struct MJpegPitch {
