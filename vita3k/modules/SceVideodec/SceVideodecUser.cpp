@@ -19,6 +19,7 @@
 
 #include <codec/state.h>
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <util/lock_and_find.h>
 
 #include <util/tracy.h>
@@ -34,7 +35,11 @@ struct VideodecState {
 
 enum {
     SCE_AVCDEC_ERROR_INVALID_PARAM = 0x80620002,
+    SCE_AVCDEC_ERROR_OUT_OF_MEMORY = 0x80620003,
     SCE_AVCDEC_ERROR_INVALID_POINTER = 0x80620009,
+    SCE_AVCDEC_ERROR_ES_BUFFER_FULL = 0x8062000A,
+    SCE_AVCDEC_ERROR_INITIALIZE = 0x8062000B,
+    SCE_AVCDEC_ERROR_INVALID_STREAM = 0x8062000D,
 };
 
 enum SceVideodecType {
@@ -165,10 +170,11 @@ EXPORT(int, sceAvcdecCreateDecoder, uint32_t codec_type, SceAvcdecCtrl *decoder,
     const auto state = emuenv.kernel.obj_store.get<VideodecState>();
     std::lock_guard<std::mutex> lock(state->mutex);
 
-    SceUID handle = emuenv.kernel.get_next_uid();
-    decoder->handle = handle;
-
-    state->decoders[handle] = std::make_shared<H264DecoderState>(query->horizontal, query->vertical);
+    auto codec = std::make_shared<H264DecoderState>(query->horizontal, query->vertical);
+    if (!codec->initialized())
+        return RET_ERROR(SCE_AVCDEC_ERROR_INITIALIZE);
+    decoder->handle = emuenv.kernel.get_next_uid();
+    state->decoders[decoder->handle] = std::move(codec);
 
     return 0;
 }
@@ -193,50 +199,81 @@ EXPORT(int, sceAvcdecCscInternal) {
     return UNIMPLEMENTED();
 }
 
+static uint64_t timestamp(SceVideodecTimeStamp value) {
+    return (static_cast<uint64_t>(value.upper) << 32) | value.lower;
+}
+
+static int decode_picture(EmuEnvState &emuenv, SceAvcdecCtrl *decoder, const SceAvcdecAu *au, SceAvcdecArrayPicture *array) {
+    if (!decoder || !array)
+        return SCE_AVCDEC_ERROR_INVALID_POINTER;
+    array->numOfOutput = 0;
+
+    const auto state = emuenv.kernel.obj_store.get<VideodecState>();
+    const auto codec = lock_and_find(decoder->handle, state->decoders, state->mutex);
+    if (!codec)
+        return SCE_AVCDEC_ERROR_INVALID_PARAM;
+    if (au && timestamp(au->pts) == UINT64_MAX && timestamp(au->dts) != UINT64_MAX)
+        return SCE_AVCDEC_ERROR_INVALID_PARAM;
+
+    if (!array->numOfElm)
+        return SCE_AVCDEC_ERROR_INVALID_PARAM;
+    if (!is_valid_addr_len(emuenv.mem, array->pPicture.address(), sizeof(Ptr<SceAvcdecPicture>)))
+        return SCE_AVCDEC_ERROR_INVALID_POINTER;
+    const auto slot = *array->pPicture.get(emuenv.mem);
+    if (!is_valid_addr_len(emuenv.mem, slot.address(), sizeof(SceAvcdecPicture)))
+        return SCE_AVCDEC_ERROR_INVALID_POINTER;
+    auto *pic = slot.get(emuenv.mem);
+    auto &frame = pic->frame;
+    if ((frame.pixelType & (SCE_AVCDEC_PIXEL_YUV420_RASTER | SCE_AVCDEC_PIXEL_YUV420_PACKED_RASTER)) == 0) {
+        LOG_ERROR_ONCE("Avcdec rgba output is not implemented");
+        array->numOfOutput = au ? 1 : 0;
+        return 0;
+    }
+
+    if (!frame.frameWidth || !frame.frameHeight || frame.frameWidth > frame.framePitch || frame.framePitch > 1920
+        || frame.frameHeight > 1088 || (frame.framePitch & 1))
+        return SCE_AVCDEC_ERROR_INVALID_PARAM;
+    const uint32_t capacity = frame.framePitch * frame.frameHeight * 3 / 2;
+    if (!is_valid_addr_len(emuenv.mem, frame.pPicture[0].address(), capacity))
+        return SCE_AVCDEC_ERROR_INVALID_POINTER;
+
+    const H264Output output{ frame.pPicture[0].cast<uint8_t>().get(emuenv.mem), static_cast<int>(frame.frameWidth),
+        static_cast<int>(frame.frameHeight), static_cast<int>(frame.framePitch), (frame.pixelType & SCE_AVCDEC_PIXEL_YUV420_RASTER) != 0 };
+    H264Picture picture;
+    H264Result result;
+    if (au) {
+        if (!au->es.size || au->es.size > INT32_MAX)
+            return SCE_AVCDEC_ERROR_INVALID_PARAM;
+        if (!is_valid_addr_len(emuenv.mem, au->es.pBuf.address(), au->es.size))
+            return SCE_AVCDEC_ERROR_INVALID_POINTER;
+        result = codec->decode(au->es.pBuf.cast<uint8_t>().get(emuenv.mem), static_cast<int>(au->es.size), timestamp(au->pts), timestamp(au->dts), output, picture);
+    } else {
+        result = codec->stop(output, picture);
+    }
+    if (result == H264Result::NoPicture)
+        return 0;
+    if (result == H264Result::OutOfMemory)
+        return SCE_AVCDEC_ERROR_OUT_OF_MEMORY;
+    if (result == H264Result::InvalidStream)
+        return SCE_AVCDEC_ERROR_INVALID_STREAM;
+
+    frame.horizontalSize = picture.width;
+    frame.verticalSize = picture.height;
+    frame.frameCropLeftOffset = picture.crop_left;
+    frame.frameCropRightOffset = picture.crop_right;
+    frame.frameCropTopOffset = picture.crop_top;
+    frame.frameCropBottomOffset = picture.crop_bottom;
+    pic->info.pts = { static_cast<uint32_t>(picture.pts >> 32), static_cast<uint32_t>(picture.pts) };
+    array->numOfOutput = 1;
+    return result == H264Result::RetryWithPicture ? SCE_AVCDEC_ERROR_ES_BUFFER_FULL : 0;
+}
+
 EXPORT(int, sceAvcdecDecode, SceAvcdecCtrl *decoder, const SceAvcdecAu *au, SceAvcdecArrayPicture *picture) {
     TRACY_FUNC(sceAvcdecDecode, decoder, au, picture);
 
-    if (!decoder)
+    if (!au)
         return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_POINTER);
-
-    if (decoder->handle == 0)
-        return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
-
-    const auto state = emuenv.kernel.obj_store.get<VideodecState>();
-    const H264DecoderPtr &decoder_info = lock_and_find(decoder->handle, state->decoders, state->mutex);
-    if (!decoder_info)
-        return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
-
-    H264DecoderOptions options = {};
-    options.pts_upper = au->pts.upper;
-    options.pts_lower = au->pts.lower;
-    options.dts_upper = au->dts.upper;
-    options.dts_lower = au->dts.lower;
-
-    // This is quite long...
-    SceAvcdecPicture *pPicture = picture->pPicture.get(emuenv.mem)[0].get(emuenv.mem);
-    uint8_t *output = pPicture->frame.pPicture[0].cast<uint8_t>().get(emuenv.mem);
-
-    if ((pPicture->frame.pixelType & (SCE_AVCDEC_PIXEL_YUV420_RASTER | SCE_AVCDEC_PIXEL_YUV420_PACKED_RASTER)) == 0) {
-        LOG_ERROR_ONCE("Avcdec rgba output is not implemented");
-        picture->numOfOutput++;
-        return 0;
-    }
-    bool is_yuvp3 = static_cast<bool>(pPicture->frame.pixelType & SCE_AVCDEC_PIXEL_YUV420_RASTER);
-    decoder_info->set_output_format(is_yuvp3);
-
-    decoder_info->configure(&options);
-    const auto send = decoder_info->send(au->es.pBuf.cast<uint8_t>().get(emuenv.mem), au->es.size);
-    decoder_info->set_res(pPicture->frame.frameWidth, pPicture->frame.frameHeight);
-    if (send && decoder_info->receive(output)) {
-        decoder_info->get_res(pPicture->frame.horizontalSize, pPicture->frame.verticalSize);
-        decoder_info->get_pts(pPicture->info.pts.upper, pPicture->info.pts.lower);
-        picture->numOfOutput++;
-    }
-
-    decoder_info->is_stopped = false;
-
-    return 0;
+    return decode_picture(emuenv, decoder, au, picture);
 }
 
 EXPORT(int, sceAvcdecDecodeAuInternal) {
@@ -273,8 +310,7 @@ EXPORT(int, sceAvcdecDecodeAvailableSize, SceAvcdecCtrl *decoder) {
     if (!decoder_info)
         return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
 
-    return H264DecoderState::buffer_size(
-        { { decoder_info->get(DecoderQuery::WIDTH), decoder_info->get(DecoderQuery::HEIGHT) } });
+    return decoder_info->available_size();
 }
 
 EXPORT(int, sceAvcdecDecodeFlush, SceAvcdecCtrl *decoder) {
@@ -292,7 +328,6 @@ EXPORT(int, sceAvcdecDecodeFlush, SceAvcdecCtrl *decoder) {
         return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
 
     decoder_info->flush();
-    decoder_info->is_stopped = true;
 
     return 0;
 }
@@ -335,31 +370,7 @@ EXPORT(int, sceAvcdecDecodeSetUserDataSei1FieldMemSizeNongameapp) {
 EXPORT(int, sceAvcdecDecodeStop, SceAvcdecCtrl *decoder, SceAvcdecArrayPicture *picture) {
     TRACY_FUNC(sceAvcdecDecodeStop, decoder, picture);
 
-    if (!decoder)
-        return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_POINTER);
-
-    if (decoder->handle == 0)
-        return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
-
-    const auto state = emuenv.kernel.obj_store.get<VideodecState>();
-    const H264DecoderPtr &decoder_info = lock_and_find(decoder->handle, state->decoders, state->mutex);
-    if (!decoder_info)
-        return RET_ERROR(SCE_AVCDEC_ERROR_INVALID_PARAM);
-
-    if (!decoder_info->is_stopped) {
-        SceAvcdecPicture *pPicture = picture->pPicture.get(emuenv.mem)[0].get(emuenv.mem);
-
-        // we get the values from the last frame, maybe we should slightly increase the pts value?
-        decoder_info->get_res(pPicture->frame.horizontalSize, pPicture->frame.verticalSize);
-        decoder_info->get_pts(pPicture->info.pts.upper, pPicture->info.pts.lower);
-
-        picture->numOfOutput = 1;
-    } else {
-        picture->numOfOutput = 0;
-    }
-    decoder_info->is_stopped = true;
-
-    return 0;
+    return decode_picture(emuenv, decoder, nullptr, picture);
 }
 
 EXPORT(int, sceAvcdecDecodeStopWithWorkPicture) {
