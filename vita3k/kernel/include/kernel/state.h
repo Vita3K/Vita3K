@@ -41,6 +41,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <span>
 #include <vector>
 
 struct ThreadState;
@@ -234,6 +236,12 @@ struct KernelState {
     SceUID get_next_uid() {
         return static_cast<SceUID>(0x40000000 | next_uid++ << 1 | 1);
     }
+
+    // The random number generator of the random number calls, seeded once, and its lock
+    std::mutex random_mutex;
+    std::mt19937_64 random_generator{ std::random_device{}() };
+    // Fills out with random numbers
+    void random_numbers(std::span<uint64_t> out);
 
     bool init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt);
     void deinit(MemState &mem);
