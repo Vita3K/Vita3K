@@ -191,7 +191,8 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
                 state.complete_readbacks(mem, true);
         }
 
-        // Try to wait for a batch (about 2 or 3ms, game should be fast for this)
+        // Wait 3 microseconds for a batch
+        // Possible bug: 3 ms may have been meant here, but the loop sees should_display only between waits
         auto cmd_list = state.command_buffer_queue.top(3);
 
         if (!cmd_list || !is_cmd_ready(mem, *cmd_list)) {
