@@ -180,13 +180,8 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     } else {
         arglen = 0;
     }
-    begin_run(ctx, { arglen, data_addr }, true);
-    return SCE_KERNEL_OK;
-}
-
-void ThreadState::begin_run(CPUContext ctx, std::initializer_list<uint32_t> args, bool run_entry_callback) {
     assert(held_flags.empty() && held_mutexes.empty() && held_rwlocks.empty());
-    run_start_callback = run_entry_callback;
+    run_start_callback = true;
     returned_value = SCE_KERNEL_ERROR_NOT_DORMANT;
     // Vita3K runs every thread as CPU 0, and a later start keeps the CPU fields
     if (last_cpu == -1) {
@@ -206,9 +201,10 @@ void ThreadState::begin_run(CPUContext ctx, std::initializer_list<uint32_t> args
     tls_slot(TLS_CURRENT_PRIORITY) = priority;
     tls_slot(TLS_CPU_AFFINITY_MASK) = affinity_mask;
     if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
-        ctx.place_call(mem, guest_entry->address(), cpu->return_pc, args);
+        ctx.place_call(mem, guest_entry->address(), cpu->return_pc, { arglen, data_addr });
     cpu->set_context(ctx);
     update_status(ThreadStatus::running);
+    return SCE_KERNEL_OK;
 }
 
 void ThreadState::exit(SceInt32 status) {
@@ -527,15 +523,6 @@ std::expected<uint32_t, int> ThreadState::start_and_wait(SceSize args, const Ptr
     if (const int error = start(args, argp))
         return std::unexpected(error);
     std::unique_lock<std::mutex> lock(thread_mutex);
-    cv.wait(lock, [&] { return status == ThreadStatus::dormant || status == ThreadStatus::deleted; });
-    return returned_value;
-}
-
-uint32_t ThreadState::call_and_wait(Address arg) {
-    std::unique_lock<std::mutex> lock(thread_mutex);
-    if (status != ThreadStatus::dormant)
-        return SCE_KERNEL_ERROR_NOT_DORMANT;
-    begin_run(initial_context(stack.get() + stack_size), { arg }, false);
     cv.wait(lock, [&] { return status == ThreadStatus::dormant || status == ThreadStatus::deleted; });
     return returned_value;
 }

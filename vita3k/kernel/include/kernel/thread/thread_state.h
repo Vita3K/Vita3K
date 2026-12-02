@@ -159,9 +159,6 @@ public:
     // Starts the dormant thread from another thread and returns its exit status once it ends, or
     // the start's error. Used for module start and stop.
     std::expected<uint32_t, int> start_and_wait(SceSize args, Ptr<void> argp);
-    // Runs the dormant thread's entry as a call with one argument from another thread and returns
-    // its exit status once it ends. Used for the GXM display queue callback.
-    uint32_t call_and_wait(Address arg);
 
     // Status and info
     ThreadStatus get_status() const;
@@ -282,9 +279,6 @@ private:
     friend class Mutex;
 
     WaitRequest request;
-
-    // Resets what each run starts with and runs the entry with these arguments, under the thread lock
-    void begin_run(CPUContext ctx, std::initializer_list<uint32_t> args, bool run_entry_callback);
 
     // How a thread ends, each value stronger than the ones before it
     enum class Ending : uint8_t {
