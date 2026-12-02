@@ -128,6 +128,7 @@ struct IOState {
 
     std::string user_id;
     std::string user_name;
+    std::string profile_uuid;
 
     bool redirect_stdio;
     // Homebrew retains its existing device-root exception independently of the SELF access level.

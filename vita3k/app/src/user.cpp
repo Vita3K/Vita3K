@@ -21,10 +21,14 @@
 #include <config/state.h>
 #include <emuenv/state.h>
 #include <io/state.h>
+#include <np/fake_auth.h>
 #include <util/fs.h>
 #include <util/log.h>
 
 #include <pugixml.hpp>
+
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_filesystem.h>
 
 #include <fmt/format.h>
 
@@ -76,6 +80,7 @@ void load_users(EmuEnvState &emuenv) {
 
         auto &user = user_list.users[user_id];
         user.id = user_id;
+        user.profile_uuid = user_child.attribute("profile-uuid").as_string();
         if (!user_child.attribute("name").empty())
             user.name = user_child.attribute("name").as_string();
 
@@ -95,19 +100,36 @@ void load_users(EmuEnvState &emuenv) {
 
         for (const auto &bg : user_child.child("backgrounds"))
             user.backgrounds.emplace_back(bg.text().as_string());
+
+        // Migrate old profiles once. Never replace a present but invalid identity.
+        if (user_child.attribute("profile-uuid").empty()) {
+            const auto uuid = np::generate_profile_uuid();
+            if (uuid) {
+                user.profile_uuid = *uuid;
+                if (!save_user(emuenv, user_id))
+                    user.profile_uuid.clear(); // Do not use an identity that was not saved.
+            }
+        } else if (!np::valid_profile_uuid(user.profile_uuid)) {
+            LOG_ERROR("Invalid profile UUID for user {}", user_id);
+        }
     }
 }
 
-void save_user(EmuEnvState &emuenv, const std::string &user_id) {
+bool save_user(EmuEnvState &emuenv, const std::string &user_id) {
     const auto &user_list = emuenv.app.user_list;
     const auto it = user_list.users.find(user_id);
     if (it == user_list.users.end()) {
         LOG_ERROR("Cannot save unknown user id: {}", user_id);
-        return;
+        return false;
     }
 
     const auto user_path = emuenv.vita_fs_path / "ux0/user" / user_id;
-    fs::create_directories(user_path);
+    std::error_code error;
+    fs::create_directories(user_path, error);
+    if (error) {
+        LOG_ERROR("Cannot create user directory {}: {}", user_path, error.message());
+        return false;
+    }
 
     const auto &user = it->second;
 
@@ -119,6 +141,8 @@ void save_user(EmuEnvState &emuenv, const std::string &user_id) {
     auto user_child = user_xml.append_child("user");
     user_child.append_attribute("id") = user.id.c_str();
     user_child.append_attribute("name") = user.name.c_str();
+    if (!user.profile_uuid.empty())
+        user_child.append_attribute("profile-uuid") = user.profile_uuid.c_str();
 
     auto theme = user_child.append_child("theme");
     theme.append_attribute("use-background") = user.use_theme_bg;
@@ -132,24 +156,42 @@ void save_user(EmuEnvState &emuenv, const std::string &user_id) {
     for (const auto &bg : user.backgrounds)
         bg_path.append_child("background").append_child(pugi::node_pcdata).set_value(bg.c_str());
 
-    const auto save_xml = user_xml.save_file((user_path / "user.xml").c_str());
-    if (!save_xml)
-        LOG_ERROR("Fail save xml for user id: {}, name: {}, in path: {}", user.id, user.name, user_path);
+    const auto destination = user_path / "user.xml";
+    const auto temporary = user_path / "user.xml.tmp";
+    if (!user_xml.save_file(temporary.c_str())) {
+        LOG_ERROR("Failed to save user {} in {}", user.id, temporary);
+        fs::remove(temporary, error);
+        return false;
+    }
+    // Replace only after a complete write, so migration cannot truncate the profile.
+    if (!SDL_RenamePath(fs_utils::path_to_utf8(temporary).c_str(), fs_utils::path_to_utf8(destination).c_str())) {
+        LOG_ERROR("Failed to replace user profile {}: {}", user.id, SDL_GetError());
+        fs::remove(temporary, error);
+        return false;
+    }
+    return true;
 }
 
 std::string create_user(EmuEnvState &emuenv, const std::string &name) {
     auto &user_list = emuenv.app.user_list;
     const std::string new_id = next_free_id(user_list.users);
 
+    const auto uuid = np::generate_profile_uuid();
     User user;
     user.id = new_id;
+    // Offline profiles remain usable if secure randomness is unavailable.
+    if (uuid)
+        user.profile_uuid = *uuid;
     user.name = name;
     user.theme_id = "default";
     user.use_theme_bg = true;
     user.start_type = "default";
 
     user_list.users[new_id] = std::move(user);
-    save_user(emuenv, new_id);
+    if (!save_user(emuenv, new_id)) {
+        user_list.users.erase(new_id);
+        return {};
+    }
 
     return new_id;
 }
@@ -174,6 +216,7 @@ bool delete_user(EmuEnvState &emuenv, const std::string &user_id) {
         config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
         emuenv.io.user_id.clear();
         emuenv.io.user_name.clear();
+        emuenv.io.profile_uuid.clear();
     }
     return true;
 }
@@ -188,6 +231,7 @@ bool activate_user(EmuEnvState &emuenv, const std::string &user_id) {
 
     emuenv.io.user_id = user_id;
     emuenv.io.user_name = it->second.name;
+    emuenv.io.profile_uuid = it->second.profile_uuid;
     return true;
 }
 

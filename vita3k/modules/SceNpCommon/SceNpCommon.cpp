@@ -20,7 +20,10 @@
 #include <io/state.h>
 #include <kernel/state.h>
 #include <np/common.h>
+#include <np/fake_auth.h>
 #include <np/state.h>
+
+#include <cstring>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceNpCommon);
@@ -52,10 +55,35 @@ struct SceNpAuthRequestParameter {
 EXPORT(int, sceNpAuthCreateStartRequest, const SceNpAuthRequestParameter *param) {
     TRACY_FUNC(sceNpAuthCreateStartRequest, param);
     STUBBED("Ticket callback is called from sceNpCheckCallback");
+    NpAuthRequest request{ param->ticketCb.address(), param->cbArg.address() };
+    request.fake_authentication = emuenv.cfg.current_config.psn_signed_in;
+    if (request.fake_authentication) {
+        std::optional<std::string> service_id;
+        if (emuenv.cfg.fake_psn_custom_service_id) {
+            service_id = std::string{}; // Explicit override; do not read the guest string.
+        } else if (param->serviceId) {
+            std::string value;
+            // Read only mapped guest bytes, including a terminator within 25 bytes.
+            for (uint32_t i = 0; i <= 24; ++i) {
+                if (!is_valid_addr_len(emuenv.mem, param->serviceId.address(), i + 1))
+                    break;
+                const char c = param->serviceId.get(emuenv.mem)[i];
+                if (c == '\0') {
+                    service_id = std::move(value);
+                    break;
+                }
+                value += c;
+            }
+        }
+        if (service_id)
+            request.ticket = np::make_fake_psn_ticket(emuenv.cfg, emuenv.io.profile_uuid, *service_id);
+        else
+            LOG_ERROR("FAKE PSN AUTH: invalid Service ID in authentication request");
+    }
     auto &auth = emuenv.np.auth_state;
     const std::lock_guard<std::mutex> lock(auth.access_mutex);
     const SceInt32 id = auth.next_request_id++;
-    auth.requests.emplace(id, NpAuthRequest{ param->ticketCb.address(), param->cbArg.address() });
+    auth.requests.emplace(id, std::move(request));
     return id;
 }
 
@@ -82,9 +110,19 @@ EXPORT(int, sceNpAuthGetEntitlementIdList) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceNpAuthGetTicket) {
-    TRACY_FUNC(sceNpAuthGetTicket);
-    return UNIMPLEMENTED();
+EXPORT(int, sceNpAuthGetTicket, SceInt32 id, void *buffer, SceSize length) {
+    TRACY_FUNC(sceNpAuthGetTicket, id, buffer, length);
+    const std::lock_guard<std::mutex> lock(emuenv.np.auth_state.access_mutex);
+    const auto request = emuenv.np.auth_state.requests.find(id);
+    if (request == emuenv.np.auth_state.requests.end())
+        return -1;
+    if (!request->second.fake_authentication)
+        return UNIMPLEMENTED();
+    const auto &ticket = request->second.ticket;
+    if (!ticket || !buffer || length < ticket->size())
+        return -1;
+    std::memcpy(buffer, ticket->data(), ticket->size());
+    return static_cast<int>(ticket->size());
 }
 
 EXPORT(int, sceNpAuthGetTicketParam) {
