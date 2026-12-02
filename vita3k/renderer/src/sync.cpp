@@ -22,7 +22,6 @@
 #include <renderer/state.h>
 #include <renderer/types.h>
 
-#include <display/state.h>
 #include <renderer/gl/functions.h>
 #include <renderer/gl/state.h>
 #include <renderer/vulkan/functions.h>
@@ -91,18 +90,6 @@ COMMAND(handle_set_screen_filter) {
 
 COMMAND(new_frame) {
     TRACY_FUNC_COMMANDS(new_frame);
-    DisplayFrameInfo *next_frame = helper.pop<DisplayFrameInfo *>();
-    DisplayState *display = helper.pop<DisplayState *>();
-
-    if (next_frame) {
-        // set the predicted frame as the next one to render
-        std::lock_guard<std::mutex> guard(display->display_info_mutex);
-        display->next_rendered_frame = *next_frame;
-        delete next_frame;
-
-        renderer.should_display = true;
-    }
-
     if (renderer.current_backend == Backend::Vulkan) {
         renderer::Context *active_context = helper.pop<renderer::Context *>();
         if (active_context) {

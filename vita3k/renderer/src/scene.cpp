@@ -28,7 +28,6 @@
 #include <renderer/vulkan/functions.h>
 
 #include <config/state.h>
-#include <display/state.h>
 #include <util/log.h>
 #include <util/tracy.h>
 
@@ -56,10 +55,6 @@ void destroy_command_payload(Command &cmd) {
         delete *depth_stencil_surface;
         break;
     }
-
-    case CommandOpcode::NewFrame:
-        delete read_payload<DisplayFrameInfo *>(cmd, 0);
-        break;
 
     case CommandOpcode::SetScreenFilter:
         delete read_payload<std::string *>(cmd, 0);
