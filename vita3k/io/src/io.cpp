@@ -23,6 +23,10 @@
 #include <io/util.h>
 #include <io/vfs.h>
 
+#include <mem/functions.h>
+#include <mem/ptr.h>
+#include <mem/state.h>
+
 #include <rtc/rtc.h>
 #include <util/log.h>
 #include <util/preprocessor.h>
@@ -48,6 +52,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if defined(__aarch64__) && defined(__APPLE__)
 #define stat64 stat
@@ -1118,6 +1123,52 @@ SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, Sce
     return written;
 }
 
+// The host pointer an io call gets for a guest buffer: null when the buffer isn't all mapped, so the
+// call gives its own error, the guest memory when one run of host memory holds it, else copy, which
+// the caller moves to or from the guest so the call still runs once
+static uint8_t *host_buffer(const MemState &mem, Address buf, SceSize size, std::vector<uint8_t> &copy) {
+    if (!is_valid_addr_len(mem, buf, size))
+        return nullptr;
+    if (host_run_len(mem, buf, size) == size)
+        return Ptr<uint8_t>(buf).get(mem);
+    copy.resize(size);
+    return copy.data();
+}
+
+int read_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name) {
+    std::vector<uint8_t> copy;
+    uint8_t *const data = host_buffer(mem, buf, size, copy);
+    const int result = read_file(data, io, fd, size, export_name);
+    if (!copy.empty() && result > 0)
+        copy_to_guest(mem, buf, copy.data(), result);
+    return result;
+}
+
+int write_guest_buffer(const IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name) {
+    std::vector<uint8_t> copy;
+    const uint8_t *const data = host_buffer(mem, buf, size, copy);
+    if (!copy.empty())
+        copy_from_guest(mem, copy.data(), buf, size);
+    return write_file(fd, data, size, io, export_name);
+}
+
+SceSSize pread_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name) {
+    std::vector<uint8_t> copy;
+    uint8_t *const data = host_buffer(mem, buf, size, copy);
+    const SceSSize result = pread_file(io, fd, data, size, offset, export_name);
+    if (!copy.empty() && result > 0)
+        copy_to_guest(mem, buf, copy.data(), static_cast<uint32_t>(result));
+    return result;
+}
+
+SceSSize pwrite_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name) {
+    std::vector<uint8_t> copy;
+    const uint8_t *const data = host_buffer(mem, buf, size, copy);
+    if (!copy.empty())
+        copy_from_guest(mem, copy.data(), buf, size);
+    return pwrite_file(io, fd, data, size, offset, export_name);
+}
+
 int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name) {
     {
         const std::lock_guard<std::mutex> lock(io.fd_mutex);
@@ -1168,6 +1219,85 @@ int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSi
     default:
         LOG_WARN("{}: ioctl command {:#x} on fd {} refused", export_name, cmd, fd);
         return SCE_ERROR_ERRNO_EUNSUP;
+    }
+}
+
+// The ioctl reads its input and output from the guest after the descriptor and command checks
+int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
+    if (const int error = ioctl_check(io, fd, cmd, export_name); error < 0)
+        return error;
+    if ((indata && !is_valid_addr_len(mem, indata, inlen)) || (outdata && !is_valid_addr_len(mem, outdata, outlen)))
+        return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
+    // The buffer cache settings take 0x1C bytes, an input or output shorter than that and not mapped counts as none.
+    // They are copied, so a buffer over pages with separate host memory is read and written right.
+    std::array<SceUInt32, 7> in{}, out{};
+    const bool has_in = indata && copy_from_guest(mem, in.data(), indata, sizeof(in));
+    const bool has_out = outdata && copy_from_guest(mem, out.data(), outdata, sizeof(out));
+    const int result = ioctl_file(io, fd, cmd, has_in ? in.data() : nullptr, has_out ? out.data() : nullptr, outlen, export_name);
+    if (has_out && result >= 0)
+        copy_to_guest(mem, outdata, out.data(), sizeof(out));
+    return result;
+}
+
+int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_name, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
+    // The device name is copied with a limit of 0x400 bytes
+    std::array<char, 0x400> name;
+    if (dev_name) {
+        const int length = strncpy_from_guest(mem, name.data(), dev_name, name.size());
+        if (length < 0)
+            return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
+        if (length == static_cast<int>(name.size()))
+            return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    }
+    const char *const dev = dev_name ? name.data() : nullptr;
+    // Commands with these bits are for system programs
+    if (cmd & 0xE00)
+        return RET_ERROR(SCE_ERROR_ERRNO_EUNSUP);
+    if (indata && !is_valid_addr_len(mem, indata, inlen))
+        return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
+    if (!dev)
+        return RET_ERROR(SCE_ERROR_ERRNO_EFAULT);
+    // Only the root of a device takes commands
+    const VitaIoDevice device = device::get_device(dev);
+    if (device == VitaIoDevice::_INVALID || !device::remove_device_from_path(dev, device).empty())
+        return RET_ERROR(SCE_ERROR_ERRNO_ENODEV);
+    switch (cmd) {
+    case SCE_IO_DEVCTL_GET_FREE_SPACE: {
+        // The short answer ends before the volume fields
+        if (outlen != offsetof(SceIoDevInfo, serial) && outlen != sizeof(SceIoDevInfo))
+            return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
+
+        // A device with no host directory has no volume to report on
+        std::error_code error;
+        const fs::space_info space = fs::space(vita_fs_path / device::get_device_string(device, false), error);
+        if (error)
+            return RET_ERROR(SCE_ERROR_ERRNO_ENODEV);
+        // The devices are host directories with no cluster size, so the answer uses a fixed one that
+        // the sizes are rounded to
+        constexpr SceSize cluster_size = 4096;
+        // The answer is built in a buffer filled with 0xFF, which is copied whole
+        SceIoDevInfo info;
+        std::memset(&info, 0xFF, sizeof(info));
+        info.max_size = space.capacity / cluster_size * cluster_size;
+        info.free_size = space.available / cluster_size * cluster_size;
+        info.cluster_size = cluster_size;
+        if (outlen == sizeof(SceIoDevInfo)) {
+            info.unused = 0;
+            info.serial = 0;
+            std::ranges::fill(info.label, ' ');
+            info.end = 0;
+        }
+        if (outdata) {
+            if (!is_valid_addr_len(mem, outdata, outlen))
+                return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
+            copy_to_guest(mem, outdata, &info, outlen);
+        }
+        return 0;
+    }
+    default:
+        // The free space query is the only command a game can use
+        LOG_WARN("{}: devctl command {:#x} on {} refused", export_name, cmd, dev);
+        return RET_ERROR(SCE_ERROR_ERRNO_EUNSUP);
     }
 }
 

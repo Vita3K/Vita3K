@@ -39,22 +39,15 @@ struct _sceIoControlOpt {
     SceSize outlen;
 };
 
-// Copies a guest path to host, which stays empty for a null path
-int read_guest_path(const MemState &mem, Ptr<const char> path, std::string &host);
-
-// The devctl and dread behind both the user exports and their syscalls
-// Reads and writes of a guest buffer, one run of host memory at a time
-int read_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<void> buf, SceSize size);
-int write_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const void> buf, SceSize size);
-SceSSize pread_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<void> buf, SceSize size, SceOff offset);
-SceSSize pwrite_guest_buffer(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const void> buf, SceSize size, SceOff offset);
-
-// The chstat calls behind both the user exports and their syscalls, which read the stat first
-int chstat(EmuEnvState &emuenv, const char *export_name, Ptr<const char> path, Ptr<const SceIoStat> stat, int bits);
-int chstat_by_fd(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<const SceIoStat> stat, int bits);
-int devctl(EmuEnvState &emuenv, const char *export_name, const char *dev, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen);
-int dread(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<SceIoDirent> dir);
-int ioctl(EmuEnvState &emuenv, const char *export_name, SceUID fd, int cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen);
-// The getstat calls behind both the user exports and their syscalls
-int getstat(EmuEnvState &emuenv, const char *export_name, Ptr<const char> path, Ptr<SceIoStat> stat);
-int getstat_by_fd(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<SceIoStat> stat);
+// The syscalls the libkernel user exports call
+DECL_EXPORT(int, _sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits, Ptr<const void> opt);
+DECL_EXPORT(int, _sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits);
+DECL_EXPORT(int, _sceIoDopen, Ptr<const char> dir);
+DECL_EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir);
+DECL_EXPORT(int, _sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat);
+DECL_EXPORT(int, _sceIoGetstatByFd, const SceUID fd, Ptr<SceIoStat> stat);
+DECL_EXPORT(int, _sceIoMkdir, Ptr<const char> dir, const SceMode mode);
+DECL_EXPORT(int, _sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode);
+DECL_EXPORT(int, _sceIoRemove, Ptr<const char> path);
+DECL_EXPORT(int, _sceIoRename, Ptr<const char> old_name, Ptr<const char> new_name);
+DECL_EXPORT(int, _sceIoRmdir, Ptr<const char> path);

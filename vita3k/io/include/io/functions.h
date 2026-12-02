@@ -25,9 +25,12 @@
 #include <io/state.h>
 #include <io/types.h>
 
+#include <mem/util.h>
 #include <util/fs.h>
 
 #include <string>
+
+struct MemState;
 
 struct IOState;
 
@@ -66,10 +69,18 @@ SceOff tell_file(IOState &io, const SceUID fd, const char *export_name);
 // Read or write at an offset, the file position doesn't move
 SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff offset, const char *export_name);
 SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, SceOff offset, const char *export_name);
+// Reads and writes of a guest buffer with one io call each
+int read_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name);
+int write_guest_buffer(const IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name);
+SceSSize pread_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name);
+SceSSize pwrite_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name);
 // Answers the buffer cache commands of a file and refuses the rest
 // The descriptor and command checks an ioctl makes before it reads its input and output
 int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name);
 int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSize out_size, const char *export_name);
+// The ioctl and devctl of both the user exports and their syscalls, with guest input and output buffers
+int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name);
+int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name);
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, SceUID fd = invalid_fd);
 int stat_file_by_fd(IOState &io, const SceUID fd, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name);
 // Changes the fields of an entry that the SCE_CST bits name

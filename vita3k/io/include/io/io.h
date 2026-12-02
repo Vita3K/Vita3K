@@ -38,5 +38,9 @@ constexpr int SCE_ERROR_ERRNO_EBADFD = 0x80010051; // File descriptor is invalid
 #define SCE_IO_IOCTL_SET_BUFFER_CACHE 0x1001
 #define SCE_IO_IOCTL_GET_BUFFER_CACHE 0x1002
 constexpr int SCE_ERROR_ERRNO_ENOTEMPTY = 0x8001005A; // Directory not empty
+
+// The kernel errors the io calls give for a guest buffer that isn't mapped and a name past its copy limit
+constexpr int SCE_IO_ERROR_INVALID_MEMORY_ACCESS = 0x80022005;
+constexpr int SCE_IO_ERROR_NO_MEMORY = 0x8002710B;
 constexpr int SCE_ERROR_ERRNO_ENAMETOOLONG = 0x8001005B; // File name too long
 constexpr int SCE_ERROR_ERRNO_EOPNOTSUPP = 0x8001005F; // Operation not supported
