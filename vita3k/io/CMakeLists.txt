@@ -17,4 +17,4 @@ add_library(
 )
 
 target_include_directories(io PUBLIC include)
-target_link_libraries(io PUBLIC dirent rtc util)
+target_link_libraries(io PUBLIC dirent mem rtc util)
