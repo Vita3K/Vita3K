@@ -242,9 +242,13 @@ EXPORT(int, sceNetEpollCreate, const char *name, int flags) {
 
 EXPORT(int, sceNetEpollDestroy, int eid) {
     TRACY_FUNC(sceNetEpollDestroy, eid);
-    const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-
-    RET_NET_ERRNO(emuenv.net.epolls.erase(eid) ? 0 : SCE_NET_ERROR_EBADF);
+    bool erased;
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        erased = emuenv.net.epolls.erase(eid) != 0;
+    }
+    // Error reporting accesses thread TLS and takes kernel.mutex again.
+    RET_NET_ERRNO(erased ? 0 : SCE_NET_ERROR_EBADF);
 }
 
 EXPORT(int, sceNetEpollWait, int eid, SceNetEpollEvent *events, int maxevents, int timeout) {
