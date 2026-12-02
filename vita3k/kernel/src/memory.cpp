@@ -64,6 +64,8 @@ constexpr MemBlockKind KINDS[] = {
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE, USER_CDIALOG_NC_PARTITION, PhyMemPart::GameCDialog },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO, USER_CDIALOG_PARTITION, PhyMemPart::GameCDialog },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW, USER_CDIALOG_PARTITION, PhyMemPart::GameCDialog },
+    // Vita3K has no kernel partition, so kernel blocks share main memory's addresses
+    { SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_RW, USER_MAIN_PARTITION, PhyMemPart::Kernel },
 };
 
 // Returns where blocks of the type go. Kernel types go to main memory.

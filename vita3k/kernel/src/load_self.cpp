@@ -22,6 +22,7 @@
 
 #include <cpu/arm.h>
 #include <nids/functions.h>
+#include <util/align.h>
 #include <util/fs.h>
 #include <util/log.h>
 
@@ -680,10 +681,12 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
     };
 
     SegmentInfosForReloc segment_reloc_info;
+    std::array<MemBlockRef, MODULE_INFO_NUM_SEGMENTS> segment_blocks;
 
-    auto free_all_segments = [](MemState &mem, SegmentInfosForReloc &segs_info) {
-        for (auto &[_, segment] : segs_info) {
-            free(mem, segment.addr);
+    const auto free_all_segments = [&] {
+        for (const MemBlockRef &block : segment_blocks) {
+            if (block)
+                free_kernel_block(kernel, mem, block);
         }
     };
 
@@ -709,7 +712,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
 
         if (is_self && seg_infos[seg_index].encryption != 2) { // 0 should also be valid?
             LOG_ERROR("Cannot load ELF {}: invalid segment encryption status {}.", self_path, seg_infos[seg_index].encryption);
-            free_all_segments(mem, segment_reloc_info);
+            free_all_segments();
             return -1;
         }
 
@@ -717,28 +720,56 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
             // Nothing to do.
         } else if (seg_header.p_type == PT_LOAD) {
             if (seg_header.p_memsz != 0) {
-                Address segment_address = 0;
-                auto alloc_name = fmt::format("{}:seg{}", self_path, seg_index);
-
-                segment_address = try_alloc_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
-
-                if (!segment_address) {
-                    if (isRelocatable) { // Try allocating somewhere else
-                        segment_address = alloc(mem, seg_header.p_memsz, alloc_name.c_str());
-                    }
-
-                    if (!segment_address) {
-                        LOG_CRITICAL("Loading {} ELF {} failed: Could not allocate {} bytes @ {} for segment {}.", (isRelocatable) ? "relocatable" : "fixed", self_path, log_hex(seg_header.p_memsz), log_hex(seg_header.p_vaddr), seg_index);
-                        free_all_segments(mem, segment_reloc_info);
-                        return SCE_KERNEL_ERROR_NO_MEMORY; // TODO is this correct?
-                    }
+                if (seg_index >= MODULE_INFO_NUM_SEGMENTS) {
+                    LOG_CRITICAL("Loading ELF {} failed: segment {} is past the segments a module has.", self_path, seg_index);
+                    free_all_segments();
+                    return SCE_KERNEL_ERROR_ILLEGAL_ELF_HEADER;
                 }
+                // The file part of a segment fits in its memory
+                if (seg_header.p_filesz > seg_header.p_memsz) {
+                    LOG_CRITICAL("Loading ELF {} failed: segment {} has {} file bytes for {} bytes of memory.", self_path, seg_index, log_hex(seg_header.p_filesz), log_hex(seg_header.p_memsz));
+                    free_all_segments();
+                    return SCE_KERNEL_ERROR_MODULEMGR_NOEXEC;
+                }
+                // A block of whole pages for the segment, at its address for a fixed module
+                const Address first_page = align_down(seg_header.p_vaddr, KiB(4));
+                const uint64_t block_end = align(uint64_t(seg_header.p_vaddr) + seg_header.p_memsz, KiB(4));
+                if (block_end > UINT32_MAX) {
+                    LOG_CRITICAL("Loading ELF {} failed: segment {} runs past the address space.", self_path, seg_index);
+                    free_all_segments();
+                    return SCE_KERNEL_ERROR_MODULEMGR_NOMEM;
+                }
+                // A read and execute segment is code, the others are data. A kernel module takes
+                // kernel memory for both.
+                constexpr Elf32_Word SEGMENT_RX = 5;
+                const bool code = (seg_header.p_flags & 7) == SEGMENT_RX;
+                const bool kernel_module = self_path.starts_with("os0:kd/");
+                SceKernelAllocMemBlockOptKernel opt{};
+                opt.size = sizeof(opt);
+                opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE;
+                opt.vbase = Ptr<void>(first_page);
+                MemBlockRef &block = segment_blocks[seg_index];
+                SceKernelMemBlockType type = code ? SCE_KERNEL_MEMBLOCK_TYPE_USER_RX : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
+                if (kernel_module)
+                    type = SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_RW;
+                if (const SceInt32 error = alloc_kernel_block(kernel, mem, kernel_module ? "SceModuleMgrSegment" : "SceModuleMgrUserTextData", type, static_cast<SceSize>(block_end - first_page), isRelocatable ? nullptr : &opt, block)) {
+                    LOG_CRITICAL("Loading {} ELF {} failed: Could not allocate {} bytes @ {} for segment {}: {}.", (isRelocatable) ? "relocatable" : "fixed", self_path, log_hex(seg_header.p_memsz), log_hex(seg_header.p_vaddr), seg_index, log_hex(error));
+                    free_all_segments();
+                    return error;
+                }
+                const Address segment_address = block->vbase + seg_header.p_vaddr % KiB(4);
 
                 const Ptr<uint8_t> seg_ptr(segment_address);
                 if (is_self && seg_infos[seg_index].compression == 2) {
                     uncompress_segment(seg_ptr.get(mem));
                 } else {
                     memcpy(seg_ptr.get(mem), seg_bytes, seg_header.p_filesz);
+                }
+                // The bytes of code pages around the segment hold 0xB6
+                if (code) {
+                    uint8_t *const block_ptr = Ptr<uint8_t>(block->vbase).get(mem);
+                    std::fill(block_ptr, seg_ptr.get(mem), 0xB6);
+                    std::fill(seg_ptr.get(mem) + seg_header.p_filesz, block_ptr + block->size, 0xB6);
                 }
 
                 segment_reloc_info[seg_index] = { segment_address, seg_header.p_vaddr, seg_header.p_memsz };
@@ -754,6 +785,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
             }
 
             if (!relocate(reloc_data, seg_header.p_filesz, segment_reloc_info, mem)) {
+                free_all_segments();
                 return -1;
             }
         } else if ((seg_header.p_type == PT_SCE_COMMENT) || (seg_header.p_type == PT_SCE_VERSION)
@@ -813,6 +845,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
     const SceKernelModulePtr kernelModuleInfo = std::make_shared<KernelModule>();
 
     kernelModuleInfo->info_segment_address = module_info_segment_address;
+    kernelModuleInfo->segment_blocks = std::move(segment_blocks);
     kernelModuleInfo->info_offset = module_info_offset;
     kernelModuleInfo->flags = flags;
     kernelModuleInfo->set_state(ModuleState::loaded);
@@ -875,6 +908,10 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
 
     if (!load_imports(*kernelModuleInfo, *module_info, module_info_segment_address, segment_reloc_info, kernel, mem)) {
         load_imports(*kernelModuleInfo, *module_info, module_info_segment_address, segment_reloc_info, kernel, mem, true);
+        for (const MemBlockRef &block : kernelModuleInfo->segment_blocks) {
+            if (block)
+                free_kernel_block(kernel, mem, block);
+        }
         return -1;
     }
     const SceUID uid = kernel.get_next_uid();
@@ -927,7 +964,10 @@ int unload_self(KernelState &kernel, MemState &mem, KernelModule &module) {
             continue;
 
         kernel.invalidate_jit_cache(segment.vaddr.address(), segment.memsz);
-        free(mem, module.info.segments[i].vaddr.address());
+    }
+    for (const MemBlockRef &block : module.segment_blocks) {
+        if (block)
+            free_kernel_block(kernel, mem, block);
     }
 
     {

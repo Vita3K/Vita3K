@@ -613,16 +613,6 @@ Address alloc_first_fit(MemState &state, Address start, Address end, uint32_t si
     return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name, true);
 }
 
-Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr) {
-    const Address address = alloc(mem, size, name, start_addr);
-    // A failed allocation owns nothing to free
-    if (!address)
-        return Block();
-    return Block(address, [&mem](Address stack) {
-        free(mem, stack);
-    });
-}
-
 void free(MemState &state, Address address) {
     const std::lock_guard<std::mutex> lock(state.generation_mutex);
     const uint32_t page_num = address / STANDARD_PAGE_SIZE;

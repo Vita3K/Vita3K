@@ -20,11 +20,11 @@
 #include <cpu/common.h>
 #include <kernel/callback.h>
 #include <kernel/debugger.h>
+#include <kernel/memory.h>
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
 #include <mem/allocator.h>
-#include <mem/block.h>
 #include <mem/ptr.h>
 #include <mem/util.h>
 #include <rtc/rtc.h>
@@ -95,6 +95,8 @@ struct KernelModule {
     Address start_thread_param;
     Address stop_thread_param;
     std::vector<ExportLibrary> libraries;
+    // The blocks of the loaded segments, by segment index
+    std::array<MemBlockRef, MODULE_INFO_NUM_SEGMENTS> segment_blocks;
 
     // Sets the state and the state the module info calls report
     void set_state(ModuleState new_state);
@@ -219,7 +221,7 @@ struct KernelState {
     CallImportFunc call_import;
 
     // Thumb NOP and WFI that guest functions called by the kernel return to
-    Block halt_instruction;
+    Address halt_instruction = 0;
 
     ObjectStore obj_store;
 

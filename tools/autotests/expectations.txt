@@ -11,10 +11,10 @@ affinity_waiting_change         fail     # threads ignore their core, so a waite
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
 app0_names                      pass
-app_free_sizes                  fail     # the app's code and data aren't memory blocks, free sizes to the page
-app_memory_blocks               fail     # the app's code and data aren't memory blocks with their types
-app_memory_ranges               fail     # the app's code and data aren't in memory blocks
-app_start_free                  fail     # the app's code and data aren't memory blocks, and the reported free size isn't the Vita's
+app_free_sizes                  fail     # the fiber module doesn't load, and libgxm takes no main memory or CDRAM
+app_memory_blocks               fail     # libkernel's functions aren't in a shared module block of type 0x0320D050
+app_memory_ranges               fail     # the code block has no padding pages, so a find over its whole size finds it, and newlib's heap opens without ENABLE_OPEN
+app_start_free                  fail     # the 3 MiB process heap and the kernel stacks don't count in the free size
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
@@ -439,7 +439,7 @@ memblock_contents               pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the app's code isn't a block
+memblock_find_node_sizes        fail     # the code block has no padding pages, so a find over its whole size finds it
 memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
@@ -504,7 +504,7 @@ module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
 module_states                   pass
-module_text_padding             fail     # the app's code isn't a memory block
+module_text_padding             pass
 module_thread_param_affinity    pass
 module_thread_params            pass
 motion_sampling_state           pass

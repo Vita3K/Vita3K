@@ -110,8 +110,8 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc_block(mem, 4, "halt_instruction");
-    const auto halt_ptr = halt_instruction.get_ptr<uint16_t>().get(mem);
+    halt_instruction = alloc(mem, 4, "halt_instruction");
+    uint16_t *const halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;
 
@@ -197,7 +197,7 @@ SceInt32 KernelState::create_thread(MemState &mem, const char *name, ThreadEntry
         return SCE_KERNEL_ERROR_ERROR;
     }
     // A guest function the kernel calls returns to the halt instruction, in Thumb mode
-    cpu->return_pc = halt_instruction.get() | arm::THUMB_BIT;
+    cpu->return_pc = halt_instruction | arm::THUMB_BIT;
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
     thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr, std::move(stack), std::move(tls));
@@ -347,7 +347,8 @@ void KernelState::deinit(MemState &mem) {
 
     codec_blocks.clear();
 
-    halt_instruction = nullptr;
+    if (halt_instruction)
+        free(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
     client_vtable = Ptr<void>(0);
