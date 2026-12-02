@@ -544,7 +544,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
         sfo::load(emuenv.sfo_handle, param_sfo);
 
     init_exported_vars(emuenv);
-    create_system_font_blocks(emuenv);
+    init_process_memory(emuenv);
 
     // Load main executable
     if (!launch_request.self_path.empty()) {
