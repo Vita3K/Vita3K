@@ -13,7 +13,7 @@ app0_and_drive_roots            fail     # the picture, music and similar ux0: f
 app0_names                      pass
 app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
 app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
-app_memory_ranges               fail     # the app's own memory isn't in memory blocks, the find ignores its size
+app_memory_ranges               fail     # the app's own memory isn't in memory blocks
 app_start_free                  fail     # the app's code, data, stack and TLS aren't memory blocks, and the reported free size isn't the Vita's
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
@@ -337,7 +337,7 @@ gxm_map_size_zero               fail     # unmaps by an address inside a mapping
 gxm_map_size_zero_order         fail     # sceGxmMapMemory keeps one mapping per base, a second map at the same base fails, and unmaps go in another order
 gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is freed, and the unmap crashes
 gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
-gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, lookups of a freed block give 0x80024700
+gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_memory        crash    # render target sizes and driver memory blocks, a width of 0 aborts
@@ -412,17 +412,17 @@ lw_wait_count_words_more        pass
 lw_work                         pass
 lw_work_area_freed              pass
 lw_work_area_memory             fail     # a read only work area is accepted where the Vita refuses the create with 0x80022005, and a delete through a read only view returns 0 instead of 0x80020006
-lw_work_area_unmapped           fail     # a freed block's base still counts as in a block
+lw_work_area_unmapped           pass
 lw_work_layout                  pass
 lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
-memblock                        fail     # a find by the last byte of a block, the lookups of a freed block, the stack and small addresses, and a few argument errors give other results
+memblock                        fail     # the main stack isn't a memory block, a 1 GiB allocation gives 0x8002710B
 memblock_access_by_type         fail     # writes to read only memory block types succeed where the Vita gives 0x80022005
 memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
-memblock_alias_edges            fail     # finds of a freed spacer and of alias edge ranges give the wrong error
-memblock_alias_gaps             fail     # finds and info by range in the gaps around an alias and a freed block
+memblock_alias_edges            fail     # a 0x10 open of a USER_RW_UNCACHE block succeeds where the Vita gives 0x80024B01
+memblock_alias_gaps             pass
 memblock_alias_holes_more       fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_write_through    fail     # a 0x10 alias open succeeds where the Vita refuses it with 0x80024B01
 memblock_alignment              pass
@@ -434,16 +434,16 @@ memblock_cdram_failed_validation fail     # a CDRAM block refused for its option
 memblock_contents               pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
-memblock_find_gaps              fail     # lookups past a block give 0x80024700, the find ignores its size
-memblock_find_node_sizes        fail     # the memory block find ignores its size and gives 0x80024700 for anything unmatched, the main stack and code aren't blocks
-memblock_find_ranges            fail     # the find ignores its size, info by range is unimplemented
+memblock_find_gaps              pass
+memblock_find_node_sizes        fail     # the main stack and code aren't blocks
+memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
 memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
 memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
 memblock_for_vm_names           pass
-memblock_for_vm_refree          fail     # the find ignores its size, a block for code opens by its name
+memblock_for_vm_refree          fail     # a block for code opens by its name, sceKernelCloseMemBlock does nothing
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
@@ -451,15 +451,15 @@ memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_sizes             pass
 memblock_free_steps             fail     # free sizes count each block's own size
-memblock_freed_range_access     fail     # finds in a freed block's range give 0x80024700, the Vita gives 0x80022007
+memblock_freed_range_access     fail     # an open gives its original's UID, sceKernelCloseMemBlock does nothing
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
-memblock_info_check_order       fail     # the memory block info by address and range check the struct and address in a different order, 0x80024700 for an address in no block
-memblock_info_sizes             fail     # sceKernelGetMemBlockInfoByRange is unimplemented
-memblock_kernel_half            fail     # the memory block lookups give 0x80024700 for an address in no block, and info by range is unimplemented
+memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
+memblock_info_sizes             pass
+memblock_kernel_half            pass
 memblock_kind_sizes             fail     # thread stacks don't count in the free sizes
 memblock_many                   fail     # blocks take only their own size and all of it comes back
 memblock_native_layout          fail     # blocks aren't placed first fit and aren't aligned to their power of two size
-memblock_neighbors              fail     # skips itself as blocks are never next to each other, a find over two blocks gives the first
+memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
 memblock_open                   fail     # every flag is taken, and an open gives the original block at its address instead of a new mapping
 memblock_open_count             fail     # an open returns its original's UID
@@ -476,17 +476,17 @@ memblock_opt_effects            fail     # memory block UIDs aren't process UIDs
 memblock_opt_unused_fields      pass
 memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
 memblock_phycont_open           fail     # an alias opened with 0x10 keeps the type and access of its original
-memblock_placement              fail     # lookups past a block, the errors when memory runs out
-memblock_probe_edges            fail     # the memory block find ignores its size and the info calls give 0x80024700 for any address in no block
+memblock_placement              fail     # the errors when memory runs out
+memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
 memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
-memblock_threads                fail     # thread stacks don't count in the free sizes, lookups of a freed block give 0x80024700
+memblock_threads                fail     # thread stacks don't count in the free sizes, sceKernelCloseMemBlock does nothing
 memblock_types_all              pass
-memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, a find by a freed block's base gives 0x80024700
+memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
 memblock_unaligned_access       pass
 memblock_vaddr_paddr            pass
@@ -515,7 +515,7 @@ msgpipe_async_wakes_receiver    pass
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   fail     # sceKernelWaitMultipleEvents
 msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
-msgpipe_buffer_unmapped         fail     # a freed block lookup gives 0x80024700
+msgpipe_buffer_unmapped         pass
 msgpipe_callback_partial        pass
 msgpipe_callback_rejoin_order   pass
 msgpipe_cancel_data_exist       pass
@@ -555,7 +555,7 @@ msgpipe_rejoin_untouched_head   pass
 msgpipe_remapped_receiver       fail     # the block allocated after a free doesn't take the freed address, so the receiver's buffer isn't mapped again
 msgpipe_requeue_buffered_receiver pass
 msgpipe_requeue_same_priority   pass
-msgpipe_result_unmapped_wait    fail     # a freed block lookup gives 0x80024700
+msgpipe_result_unmapped_wait    pass
 msgpipe_ring_wrap               pass
 msgpipe_sender_head_leaves      pass
 msgpipe_sender_jump_ahead       pass
@@ -633,9 +633,9 @@ opened_outlives_delete          fail     # a delete ends an object that is still
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
-out_past_block_end              fail     # a value that runs past the end of a block is refused before any byte is written, and the lookup of a freed block gives 0x80024700
+out_past_block_end              fail     # a value that runs past the end of a block is refused before any byte is written
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
-out_past_block_pipe_wrap        fail     # a freed block lookup gives 0x80024700
+out_past_block_pipe_wrap        pass
 out_past_block_values           fail     # outputs written past the end of a block are not partly written, the changed byte counts are 0
 outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass
@@ -930,7 +930,7 @@ thread_stack_blocks             fail     # thread stacks aren't memory blocks
 thread_stack_fill               fail     # the stack free size is the room below the stack pointer
 thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
 thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
-thread_stack_guard_lookups      fail     # the memory block find and info don't know a thread's stack guard page, 0x80024700 for anything unmatched
+thread_stack_guard_lookups      fail     # thread stacks aren't memory blocks and their guard page is mapped
 thread_stack_limit              pass
 thread_stack_negative           pass
 thread_stack_no_memory          fail     # a full USER_RW partition gives 0x8002710B where the Vita gives 0x80024302
@@ -987,7 +987,7 @@ timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
 timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
-timer_outputs_past_block        fail     # a freed spacer isn't found as 0x80022007
+timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
 timer_repeat_argument_values    pass
