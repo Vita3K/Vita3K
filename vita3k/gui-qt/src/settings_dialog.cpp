@@ -283,6 +283,14 @@ void SettingsDialog::apply_text_overrides() {
     m_ui->helpText->document()->setDocumentMargin(0);
 }
 
+void SettingsDialog::refresh_account_id() {
+    const auto identity = np::fake_psn_identity(emuenv.io.profile_uuid);
+    m_ui->fake_psn_account_id->setText(identity
+            ? QStringLiteral("0x") + QString::fromStdString(hex_string(identity->account_id))
+            : QString());
+    m_ui->copy_fake_psn_account_id->setEnabled(identity.has_value());
+}
+
 void SettingsDialog::load_config() {
     Config cfg_copy;
     cfg_copy = emuenv.cfg;
@@ -554,16 +562,12 @@ void SettingsDialog::load_config() {
     m_ui->fake_psn_service_id->setEnabled(emuenv.cfg.fake_psn_custom_service_id);
     m_ui->fake_psn_service_id->setText(QString::fromStdString(emuenv.cfg.fake_psn_service_id));
     m_ui->fake_psn_validity->setValue(emuenv.cfg.fake_psn_validity_seconds);
-    const auto identity = np::fake_psn_identity(emuenv.io.profile_uuid);
-    m_ui->fake_psn_account_id->setText(identity
-            ? QStringLiteral("0x") + QString::fromStdString(hex_string(identity->account_id))
-            : QString());
+    refresh_account_id();
     m_ui->fake_psn_online_id->setText(QString::fromStdString(emuenv.cfg.fake_psn_online_id.empty()
             ? std::string("Vita3K")
             : emuenv.cfg.fake_psn_online_id));
     m_ui->fake_psn_online_id->setPlaceholderText(QStringLiteral("Vita3K"));
     m_ui->fake_psn_account_id->setPlaceholderText(tr("Unavailable: no valid active profile UUID"));
-    m_ui->copy_fake_psn_account_id->setEnabled(identity.has_value());
     m_ui->http_enable->setChecked(emuenv.cfg.http_enable);
     m_ui->http_timeout_attempts->setValue(emuenv.cfg.http_timeout_attempts);
     m_ui->http_timeout_sleep->setValue(emuenv.cfg.http_timeout_sleep_ms);
@@ -806,14 +810,14 @@ bool SettingsDialog::prompt_restart_if_needed(const app::SettingsCommitResult &r
 bool SettingsDialog::commit_changes(bool close_after) {
     if (m_app_path.empty() && m_ui->fake_psn_online_id->text().isEmpty())
         m_ui->fake_psn_online_id->setText(QStringLiteral("Vita3K"));
-    if (m_app_path.empty() && m_ui->psn_signed_in->isChecked()
-        && !m_ui->fake_psn_online_id->hasAcceptableInput()) {
+    if (m_app_path.empty() && !m_ui->fake_psn_online_id->hasAcceptableInput()) {
         QMessageBox::warning(this, tr("Fake PSN authentication"),
             tr("Online ID must contain 3 to 16 ASCII letters, digits, underscores or hyphens, and must start with a letter."));
         m_ui->fake_psn_online_id->setFocus();
         return false;
     }
-    if (m_app_path.empty() && m_ui->psn_signed_in->isChecked()) {
+    // These global fields are also used by per-game PSN Signed In settings.
+    if (m_app_path.empty()) {
         for (auto *edit : { m_ui->fake_psn_country, m_ui->fake_psn_region }) {
             if (!edit->hasAcceptableInput()) {
                 QMessageBox::warning(this, tr("Fake PSN authentication"),

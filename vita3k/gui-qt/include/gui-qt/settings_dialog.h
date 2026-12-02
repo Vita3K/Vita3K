@@ -62,6 +62,7 @@ public:
 
     void show_tab(int tab_index);
     void set_storage_path_locked(bool locked);
+    void refresh_account_id();
 
     bool storage_path_switched() const {
         return m_storage_path_switched;
