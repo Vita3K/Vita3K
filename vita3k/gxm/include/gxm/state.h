@@ -87,6 +87,8 @@ struct GxmState {
     DisplayQueue display_queue;
 
     Ptr<uint32_t> notification_region;
+    // Set by sceGxmInitialize and cleared by sceGxmTerminate
+    bool initialized = false;
 
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
@@ -108,6 +110,7 @@ struct GxmState {
         display_queue.thread = 0;
         params = {};
         notification_region = Ptr<uint32_t>(0);
+        initialized = false;
         immediate_contexts.clear();
         last_immediate_context = 0;
         deferred_contexts.clear();
