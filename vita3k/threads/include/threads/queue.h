@@ -31,17 +31,18 @@ public:
     // default value: unlimited
     unsigned int maxPendingCount_ = -1;
 
-    std::unique_ptr<T> top(const int ms = 0) {
+    // Waits up to us microseconds for an item, or until one comes if us is 0
+    std::unique_ptr<T> top(const int us = 0) {
         T item{ T() };
         {
             std::unique_lock<std::mutex> mlock(mutex_);
-            if (ms == 0) {
+            if (us == 0) {
                 while (!aborted && queue_.empty()) {
                     condempty_.wait(mlock);
                 }
             } else {
                 if (queue_.empty()) {
-                    condempty_.wait_for(mlock, std::chrono::microseconds(ms));
+                    condempty_.wait_for(mlock, std::chrono::microseconds(us));
                 }
             }
             if (aborted || queue_.empty()) {
@@ -53,17 +54,18 @@ public:
         return std::make_unique<T>(item);
     }
 
-    std::unique_ptr<T> pop(const int ms = 0) {
+    // Waits up to us microseconds for an item, or until one comes if us is 0
+    std::unique_ptr<T> pop(const int us = 0) {
         T item{ T() };
         {
             std::unique_lock<std::mutex> mlock(mutex_);
-            if (ms == 0) {
+            if (us == 0) {
                 while (!aborted && queue_.empty()) {
                     condempty_.wait(mlock);
                 }
             } else {
                 if (queue_.empty()) {
-                    condempty_.wait_for(mlock, std::chrono::microseconds(ms));
+                    condempty_.wait_for(mlock, std::chrono::microseconds(us));
                 }
             }
             if (aborted || queue_.empty()) {
