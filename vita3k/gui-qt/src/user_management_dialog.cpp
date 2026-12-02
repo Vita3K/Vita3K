@@ -94,6 +94,10 @@ void UserManagementDialog::on_create_user() {
         return;
 
     const std::string new_id = app::create_user(emuenv, name.trimmed().toStdString());
+    if (new_id.empty()) {
+        QMessageBox::warning(this, tr("Create User"), tr("Could not create the user profile. Check the log for details."));
+        return;
+    }
 
     if (emuenv.io.user_id.empty()) {
         app::activate_user(emuenv, new_id);
