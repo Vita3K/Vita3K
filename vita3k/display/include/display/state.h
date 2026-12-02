@@ -70,6 +70,8 @@ struct DisplayState {
     std::atomic<int> host_refresh_rate{ 60 };
     // the rate the vblank thread is running at right now, in Hz
     std::atomic<int> active_vblank_rate{ 60 };
+    // The vblank the last set framebuffer is shown from, the current one for an immediate set and the
+    // next one for a set for the next frame
     std::atomic<uint64_t> last_setframe_vblank_count = 0;
 
     void deinit(KernelState &kernel);

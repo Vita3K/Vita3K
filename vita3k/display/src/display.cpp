@@ -162,9 +162,11 @@ SceInt32 wait_until_vblank(EmuEnvState &emuenv, ThreadState &thread, uint64_t ta
     return SCE_KERNEL_OK;
 }
 
-void set_next_rendered_frame(EmuEnvState &emuenv, const DisplayFrameInfo &frame) {
+void set_next_rendered_frame(EmuEnvState &emuenv, const DisplayFrameInfo &frame, const bool next_vblank) {
+    // Under the lock the vblank thread counts in, so the vblank the frame is shown at stays exact
     const std::lock_guard<std::mutex> lock(emuenv.display.display_info_mutex);
     emuenv.display.next_rendered_frame = frame;
+    emuenv.display.last_setframe_vblank_count = emuenv.display.vblank_count + (next_vblank ? 1 : 0);
     emuenv.renderer->should_display = true;
 }
 

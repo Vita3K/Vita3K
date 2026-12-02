@@ -28,11 +28,15 @@
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceDisplay);
 
-static SceInt32 display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const bool is_since_setbuf, const bool is_cb) {
+static SceInt32 display_wait(EmuEnvState &emuenv, SceUID thread_id, SceUInt32 vcount, const bool is_since_setbuf, const bool is_cb) {
+    // A wait takes 1 to 0xFFFF vblanks
+    if (vcount < 1 || vcount > 0xFFFF)
+        return SCE_DISPLAY_ERROR_INVALID_VALUE;
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
+    // A wait for the set framebuffer ends vcount - 1 vblanks after the one the framebuffer is shown from
     const SceInt32 result = is_since_setbuf
-        ? wait_until_vblank(emuenv, *thread, emuenv.display.last_setframe_vblank_count + vcount, is_cb)
+        ? wait_until_vblank(emuenv, *thread, emuenv.display.last_setframe_vblank_count + vcount - 1, is_cb)
         : wait_vblank_start(emuenv, *thread, vcount, is_cb);
     if (result < 0)
         return result;
@@ -153,9 +157,7 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
     info.pixelformat = pFrameBuf->pixelformat;
     info.image_size.x = pFrameBuf->width;
     info.image_size.y = pFrameBuf->height;
-    set_next_rendered_frame(emuenv, info);
-
-    emuenv.display.last_setframe_vblank_count = emuenv.display.vblank_count.load();
+    set_next_rendered_frame(emuenv, info, sync == SCE_DISPLAY_SETBUF_NEXTFRAME);
     emuenv.frame_count++;
 
 #ifdef TRACY_ENABLE
@@ -237,12 +239,12 @@ EXPORT(SceInt32, sceDisplayWaitSetFrameBufCB) {
 
 EXPORT(SceInt32, sceDisplayWaitSetFrameBufMulti, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitSetFrameBufMulti, vcount);
-    return display_wait(emuenv, thread_id, static_cast<int>(vcount), true, false);
+    return display_wait(emuenv, thread_id, vcount, true, false);
 }
 
 EXPORT(SceInt32, sceDisplayWaitSetFrameBufMultiCB, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitSetFrameBufMultiCB, vcount);
-    return display_wait(emuenv, thread_id, static_cast<int>(vcount), true, true);
+    return display_wait(emuenv, thread_id, vcount, true, true);
 }
 
 EXPORT(SceInt32, sceDisplayWaitVblankStart) {
@@ -257,10 +259,10 @@ EXPORT(SceInt32, sceDisplayWaitVblankStartCB) {
 
 EXPORT(SceInt32, sceDisplayWaitVblankStartMulti, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitVblankStartMulti, vcount);
-    return display_wait(emuenv, thread_id, static_cast<int>(vcount), false, false);
+    return display_wait(emuenv, thread_id, vcount, false, false);
 }
 
 EXPORT(SceInt32, sceDisplayWaitVblankStartMultiCB, SceUInt vcount) {
     TRACY_FUNC(sceDisplayWaitVblankStartMultiCB, vcount);
-    return display_wait(emuenv, thread_id, static_cast<int>(vcount), false, true);
+    return display_wait(emuenv, thread_id, vcount, false, true);
 }
