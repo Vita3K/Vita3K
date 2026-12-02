@@ -86,11 +86,14 @@ void UserManagementDialog::refresh_list() {
 }
 
 void UserManagementDialog::on_create_user() {
+    if (!isVisible())
+        return;
+
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("Create User"),
         tr("Enter user name:"), QLineEdit::Normal, QStringLiteral("Vita3K"), &ok);
 
-    if (!ok || name.trimmed().isEmpty())
+    if (!isVisible() || !ok || name.trimmed().isEmpty())
         return;
 
     const std::string new_id = app::create_user(emuenv, name.trimmed().toStdString());
@@ -110,6 +113,9 @@ void UserManagementDialog::on_create_user() {
 }
 
 void UserManagementDialog::on_delete_user() {
+    if (!isVisible())
+        return;
+
     auto *item = m_list->currentItem();
     if (!item)
         return;
@@ -125,7 +131,7 @@ void UserManagementDialog::on_delete_user() {
             .arg(QString::fromStdString(it->second.name)),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 
-    if (result != QMessageBox::Yes)
+    if (!isVisible() || result != QMessageBox::Yes)
         return;
 
     if (!app::delete_user(emuenv, user_id)) {
@@ -145,6 +151,9 @@ void UserManagementDialog::on_delete_user() {
 }
 
 void UserManagementDialog::on_select_user() {
+    if (!isVisible())
+        return;
+
     auto *item = m_list->currentItem();
     if (!item)
         return;
