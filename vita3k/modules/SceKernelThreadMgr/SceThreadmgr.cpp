@@ -894,29 +894,34 @@ EXPORT(SceInt32, _sceKernelGetTimerEventRemainingTime, SceUID timer_handle, Ptr<
     return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerInfo> pInfo) {
-    TRACY_FUNC(_sceKernelGetTimerInfo, timer_handle, pInfo);
-    SceKernelTimerInfo full;
-    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
-    if (!timer || timer->timer_info(full) != SCE_KERNEL_OK)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
-
-    SceKernelTimerInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
+EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt) {
+    TRACY_FUNC(_sceKernelGetTimerInfo, timer_handle, pInfo, pOpt);
+    SceKernelInfoSizeOpt opt;
+    if (!copy_from_guest(emuenv.mem, &opt, pOpt.address(), sizeof(opt)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
+    const TimerRef timer = emuenv.kernel.objects.find<Timer>(timer_handle);
+    if (!pInfo)
+        return RET_ERROR(timer ? SCE_KERNEL_ERROR_ILLEGAL_ADDR : SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    if (opt.size > sizeof(SceKernelTimerInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
+    // The info is read in for the size the user library passed, and the size word read decides how
+    // much of the timer's info replaces it before the same bytes go back
+    SceKernelTimerInfo info{};
+    if (!copy_from_guest(emuenv.mem, &info, pInfo.address(), opt.size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceKernelTimerInfo full;
+    if (!timer || timer->timer_info(full) != SCE_KERNEL_OK)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
+    if (info.size > sizeof(info))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     // A running timer's base is the process time it counts from
     if (full.active)
         full.baseTime = emuenv.kernel.process_time_at(full.baseTime);
-    if (!write_info(emuenv.mem, pInfo, full, size))
+    full.size = sizeof(full);
+    memcpy(&info, &full, info.size);
+    if (!copy_to_guest(emuenv.mem, pInfo.address(), &info, opt.size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-
     return SCE_KERNEL_OK;
 }
 

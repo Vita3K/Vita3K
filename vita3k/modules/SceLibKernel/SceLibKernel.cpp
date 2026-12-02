@@ -1506,7 +1506,13 @@ EXPORT(SceInt32, sceKernelGetTimerEventRemainingTime, SceUID timer_handle, Ptr<S
 
 EXPORT(SceInt32, sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerInfo> pInfo) {
     TRACY_FUNC(sceKernelGetTimerInfo, timer_handle, pInfo);
-    return CALL_EXPORT(_sceKernelGetTimerInfo, timer_handle, pInfo);
+    // The size word of the info goes to the syscall in a block on the stack, 0 without an info
+    SceKernelInfoSizeOpt opt{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &opt.size, pInfo.address(), sizeof(opt.size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(opt));
+    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(emuenv.mem) = opt;
+    return CALL_EXPORT(_sceKernelGetTimerInfo, timer_handle, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClock> time) {

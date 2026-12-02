@@ -806,7 +806,7 @@ syscall_process_startup         fail     # no libkernel registers its addresses 
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
 syscall_timer_args              fail     # a freed spacer isn't found as 0x80022007 and outputs in read only memory are written
-syscall_timer_info_block        fail     # the timer info syscall reads the size word of the info, not the size block
+syscall_timer_info_block        fail     # a freed spacer isn't found as 0x80022007 and an info in read only memory is written
 syscall_vfp_clobber             pass
 syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls
 syscall_wait_aliased_outputs    pass
@@ -953,7 +953,7 @@ timeout_serves_before_run       fail     # a timed out thread isn't READY before
 timeout_threshold               skip     # timing, which short timeouts end at once
 timeouts                        pass
 timer                           pass
-timer_argument_order            fail     # the timer calls check their arguments in another order, leave the time outputs unwritten and give other errors for a bad info size or option word
+timer_argument_order            pass
 timer_base_remaining            pass
 timer_callback                  pass
 timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
