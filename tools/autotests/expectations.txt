@@ -319,7 +319,7 @@ gxm_deferred_ring_usage         fail     # the command list words are a host poi
 gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_display_queue_finish_wait   pass
 gxm_fragment_program_cache      pass
-gxm_initialize_twice            fail     # sceGxmInitialize and sceGxmTerminate don't check whether libgxm is initialized, so a second initialize and a terminate without one succeed
+gxm_initialize_twice            pass
 gxm_map_alias_close             crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_alias_pages             crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_app_memory              fail     # the app's code maps
