@@ -507,7 +507,7 @@ msgpipe_async_partial_receive   fail     # message pipe calls with DONT_WAIT fin
 msgpipe_async_pending_limit     fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
 msgpipe_async_pending_limit_rounds fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
 msgpipe_async_piece_error       fail     # DONT_WAIT FULL sends return their error at once instead of in an error event
-msgpipe_async_unmapped_args     fail     # the message pipe vector syscalls are unimplemented and move no bytes
+msgpipe_async_unmapped_args     fail     # DONT_WAIT runs at once like a try, with no later call that reads the timeout and the pieces and reports a bad one in the error bit
 msgpipe_async_wakes_receiver    pass
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   fail     # sceKernelWaitMultipleEvents
@@ -551,7 +551,7 @@ msgpipe_receivers_serve_three   pass
 msgpipe_rejoin_untouched_head   pass
 msgpipe_requeue_buffered_receiver pass
 msgpipe_requeue_same_priority   pass
-msgpipe_result_unmapped_wait    fail     # the message pipe vector syscalls are unimplemented and move no bytes
+msgpipe_result_unmapped_wait    fail     # a freed block lookup gives 0x80024700
 msgpipe_ring_wrap               pass
 msgpipe_sender_head_leaves      pass
 msgpipe_sender_jump_ahead       pass
@@ -804,7 +804,7 @@ syscall_module_block_page_end   pass
 syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_module_flags            fail     # module open and close ignore the flags and give 0 for unknown modules and missing paths
-syscall_msgpipe_blocks          fail     # the message pipe vector syscalls are unimplemented and move no bytes
+syscall_msgpipe_blocks          fail     # a read only result word isn't refused, and a freed block lookup gives 0x80024700
 syscall_msgpipe_create_block    fail     # message pipe create reads its block without checking that it is mapped
 syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
