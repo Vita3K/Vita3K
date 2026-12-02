@@ -105,6 +105,9 @@ struct State {
     bool fullscreen_hd_res_pixel_perfect;
     bool fullscreen = false;
 
+    // The rectangle a frame of the given aspect fills in a drawable of width by height
+    DisplayRect display_rect(float aspect, uint32_t width, uint32_t height) const;
+
     Context *context;
 
     GXPPtrMap gxp_ptr_map;

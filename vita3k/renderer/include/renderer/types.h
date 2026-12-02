@@ -37,6 +37,13 @@ inline float display_aspect_ratio(int width, int height) {
     return (width > 0 && height > 0) ? static_cast<float>(width) / static_cast<float>(height) : static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
 }
 
+struct DisplayRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
 struct SceGxmProgram;
 
 using UniformBufferSizes = std::array<std::uint32_t, 15>;
