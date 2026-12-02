@@ -231,8 +231,8 @@ delete_with_waiters_more        fail     # sceKernelWaitMultipleEvents
 descriptor_access               pass
 devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
 directories                     pass
-display                         fail     # the largest framebuffer size and the framebuffer pitch, format and resolution checks
-display_framebuf_blocks         fail     # no framebuffer base alignment check
+display                         fail     # the largest framebuffer size is 1280 by 725 for every title
+display_framebuf_blocks         fail     # a GXM map of a block for code isn't refused
 display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
 display_framebuf_set_freed      pass
 display_setframebuf_cb_notify   pass
