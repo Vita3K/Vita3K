@@ -26,6 +26,8 @@
 #include <util/fs.h>
 #include <util/log.h>
 
+#include <array>
+
 #include <pugixml.hpp>
 
 #include <SDL3/SDL_error.h>
@@ -51,6 +53,20 @@ static std::string next_free_id(const std::map<std::string, User> &users) {
         ++id;
     }
     return fmt::format("{:0>2d}", id);
+}
+
+// Keep profile identity serialization here; registry access uses the shared API.
+static bool sync_profile_account_id(RegMgrState &regmgr, uint64_t account_id) {
+    std::array<uint8_t, sizeof(account_id)> current{};
+    if (regmgr::get_bin_value(regmgr, "/CONFIG/NP/", "account_id", current.data(), current.size()) != current.size())
+        return false;
+
+    std::array<uint8_t, sizeof(account_id)> bytes{};
+    for (size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<uint8_t>(account_id >> (8 * i));
+    if (bytes != current)
+        regmgr::set_bin_value(regmgr, "/CONFIG/NP/", "account_id", bytes.data(), bytes.size());
+    return true;
 }
 
 } // namespace
@@ -217,7 +233,7 @@ bool delete_user(EmuEnvState &emuenv, const std::string &user_id) {
         config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
         emuenv.io.user_id.clear();
         emuenv.io.user_name.clear();
-        regmgr::set_np_account_id(emuenv.regmgr, 0);
+        sync_profile_account_id(emuenv.regmgr, 0);
     }
     return true;
 }
@@ -235,8 +251,8 @@ bool activate_user(EmuEnvState &emuenv, const std::string &user_id) {
     if (emuenv.regmgr.system_dreg_path != registry_path)
         regmgr::init_regmgr(emuenv.regmgr, emuenv.vita_fs_path);
     const auto account_id = np::profile_account_id(it->second.profile_uuid);
-    if (!regmgr::set_np_account_id(emuenv.regmgr, account_id.value_or(0)))
-        LOG_WARN("Profile Account ID is unavailable in RegMgr; install firmware to enable authentication");
+    if (!sync_profile_account_id(emuenv.regmgr, account_id.value_or(0)))
+        LOG_WARN("Cannot synchronize the profile Account ID: registry field is missing or is not 8 bytes");
 
     emuenv.io.user_id = user_id;
     emuenv.io.user_name = it->second.name;

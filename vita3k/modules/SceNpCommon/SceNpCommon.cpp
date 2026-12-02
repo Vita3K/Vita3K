@@ -24,6 +24,7 @@
 #include <np/state.h>
 #include <regmgr/functions.h>
 
+#include <array>
 #include <cstring>
 
 #include <util/tracy.h>
@@ -69,12 +70,20 @@ EXPORT(int, sceNpAuthCreateStartRequest, const SceNpAuthRequestParameter *param)
             if (length >= 0 && length < static_cast<int>(sizeof(value)))
                 service_id = std::string(value, length);
         }
-        const auto account = regmgr::get_np_account_info(emuenv.regmgr);
-        if (service_id && account)
-            request.ticket = np::make_fake_psn_ticket(emuenv.cfg, account->account_id,
-                emuenv.io.user_name, account->country, *service_id);
-        else
-            LOG_ERROR("FAKE PSN AUTH: invalid Service ID or unavailable registry account");
+        std::array<uint8_t, sizeof(uint64_t)> account_bytes{};
+        const auto account_size = regmgr::get_bin_value(emuenv.regmgr, "/CONFIG/NP/", "account_id",
+            account_bytes.data(), account_bytes.size());
+        if (service_id && account_size == account_bytes.size()) {
+            uint64_t account_id = 0;
+            for (size_t i = 0; i < account_bytes.size(); ++i)
+                account_id |= uint64_t(account_bytes[i]) << (8 * i);
+            auto country = regmgr::get_str_value(emuenv.regmgr, "/CONFIG/NP/", "country");
+            country = country.substr(0, country.find('\0'));
+            request.ticket = np::make_fake_psn_ticket(emuenv.cfg, account_id,
+                emuenv.io.user_name, country, *service_id);
+        } else {
+            LOG_ERROR("FAKE PSN AUTH: invalid Service ID or missing/malformed 8-byte registry Account ID");
+        }
     }
     auto &auth = emuenv.np.auth_state;
     const std::lock_guard<std::mutex> lock(auth.access_mutex);

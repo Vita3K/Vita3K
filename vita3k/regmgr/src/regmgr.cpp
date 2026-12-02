@@ -317,14 +317,22 @@ static std::string set_default_value(RegMgrState &regmgr, const std::string &cat
     return std::string(reg->init_value.begin(), reg->init_value.end());
 }
 
-void get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize) {
-    if (reg_category_or_name_is_empty(regmgr, category, name))
-        return;
+std::size_t get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize) {
+    const std::lock_guard lock(regmgr.mutex);
+    if (reg_category_or_name_is_empty(regmgr, category, name) || (!buf && bufSize != 0))
+        return 0;
 
-    std::lock_guard<std::mutex> lock(regmgr.mutex);
-    const auto &sys = regmgr.system_dreg[fix_category(category)][name];
+    const auto cat = regmgr.system_dreg.find(fix_category(category));
+    if (cat == regmgr.system_dreg.end())
+        return 0;
+    const auto value = cat->second.find(name);
+    if (value == cat->second.end() || value->second.size() < bufSize)
+        return 0;
 
-    memcpy(buf, sys.data(), bufSize);
+    const auto &sys = value->second;
+    if (bufSize != 0)
+        memcpy(buf, sys.data(), bufSize);
+    return sys.size();
 }
 
 void set_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, const void *buf, const uint32_t bufSize) {
@@ -379,42 +387,6 @@ void set_str_value(RegMgrState &regmgr, const std::string &category, const std::
     regmgr.system_dreg[fix_category(category)][name].assign(value, value + bufSize);
 
     save_system_dreg(regmgr);
-}
-
-std::optional<NpAccountInfo> get_np_account_info(RegMgrState &regmgr) {
-    const std::lock_guard lock(regmgr.mutex);
-    const auto category = regmgr.system_dreg.find("/CONFIG/NP/");
-    if (category == regmgr.system_dreg.end())
-        return std::nullopt;
-    const auto account = category->second.find("account_id");
-    const auto country = category->second.find("country");
-    if (account == category->second.end() || account->second.size() != 8
-        || country == category->second.end())
-        return std::nullopt;
-    NpAccountInfo result{};
-    for (size_t i = 0; i < 8; ++i)
-        result.account_id |= uint64_t(static_cast<unsigned char>(account->second[i])) << (8 * i);
-    const auto &value = country->second;
-    result.country.assign(value.begin(), std::find(value.begin(), value.end(), '\0'));
-    return result;
-}
-
-bool set_np_account_id(RegMgrState &regmgr, uint64_t account_id) {
-    const std::lock_guard lock(regmgr.mutex);
-    const auto category = regmgr.system_dreg.find("/CONFIG/NP/");
-    if (category == regmgr.system_dreg.end())
-        return false;
-    const auto account = category->second.find("account_id");
-    if (account == category->second.end() || account->second.size() != 8)
-        return false;
-    std::vector<char> bytes(8);
-    for (size_t i = 0; i < bytes.size(); ++i)
-        bytes[i] = static_cast<char>(account_id >> (8 * i));
-    if (account->second != bytes) {
-        account->second = std::move(bytes);
-        save_system_dreg(regmgr);
-    }
-    return true;
 }
 
 void init_regmgr(RegMgrState &regmgr, const fs::path &vita_fs_path) {
