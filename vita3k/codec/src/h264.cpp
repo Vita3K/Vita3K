@@ -136,10 +136,20 @@ int H264DecoderState::send(const uint8_t *data, int size, uint64_t pts, uint64_t
 }
 
 int H264DecoderState::receive(const H264Output &output, H264Picture &picture) {
-    const int result = avcodec_receive_frame(context, frame);
-    if (result < 0)
-        return result;
+    if (!frame->buf[0]) {
+        const int result = avcodec_receive_frame(context, frame);
+        if (result < 0)
+            return result;
+    }
 
+    // A fresh receive would drop this picture if an output allocation needs to be retried.
+    const int result = copy_picture(output, picture);
+    if (result != AVERROR(ENOMEM))
+        av_frame_unref(frame);
+    return result;
+}
+
+int H264DecoderState::copy_picture(const H264Output &output, H264Picture &picture) {
     const int width = std::min(frame->width, output.width);
     const int height = std::min(frame->height, output.height);
     const auto format = static_cast<AVPixelFormat>(frame->format);
@@ -164,8 +174,9 @@ int H264DecoderState::receive(const H264Output &output, H264Picture &picture) {
             if (alloc_result < 0)
                 return alloc_result;
         }
-        if (sws_scale(scaler, frame->data, frame->linesize, 0, frame->height, scaled->data, scaled->linesize) != height)
-            return AVERROR_INVALIDDATA;
+        const int rows = sws_scale(scaler, frame->data, frame->linesize, 0, frame->height, scaled->data, scaled->linesize);
+        if (rows != height)
+            return rows == AVERROR(ENOMEM) ? rows : AVERROR_INVALIDDATA;
         source = scaled;
     }
 
@@ -195,7 +206,7 @@ static H264Result picture_result(int result) {
 
 H264Result H264DecoderState::decode(const uint8_t *data, int size, uint64_t pts, uint64_t dts, const H264Output &output, H264Picture &picture) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (draining)
+    if (draining && !frame->buf[0])
         reset();
 
     // If output is already available, the caller can collect it and retry

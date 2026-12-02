@@ -131,6 +131,7 @@ private:
     void reset();
     int send(const uint8_t *data, int size, uint64_t pts, uint64_t dts);
     int receive(const H264Output &output, H264Picture &picture);
+    int copy_picture(const H264Output &output, H264Picture &picture);
 };
 
 struct MJpegPitch {
