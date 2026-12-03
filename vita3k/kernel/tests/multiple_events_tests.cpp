@@ -315,4 +315,146 @@ TEST_F(MultipleEvents, DuplicateEventsAreRejectedBeforeBlocking) {
     EXPECT_EQ(Event::wait_multiple(*thread, events, requests, false, results, &timeout, false),
         static_cast<SceInt32>(SCE_KERNEL_ERROR_INVALID_ARGUMENT));
 }
+TEST_F(MultipleEvents, QueuedAndTimeoutDoesNotConsumePartialAutoResetBits) {
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    SceUInt32 timeout = 10000;
+    EXPECT_EQ(Event::wait_multiple(*thread, events, requests, true, results, &timeout, false),
+        static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_TIMEOUT));
+    SceUInt32 pattern = 0;
+    ASSERT_EQ(events[0]->get_pattern(pattern), 0);
+    EXPECT_EQ(pattern & bit, bit);
+    for (const auto &result : results)
+        EXPECT_EQ(result.result, static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_TIMEOUT));
+}
+
+TEST_F(MultipleEvents, AndWaitersWithMixedEventOrderingDoNotSplitAutoResetBits) {
+    events[0] = Ref<SimpleEvent>::make(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO, "priority-event", 0, 1);
+    events[0]->uid = requests[0].eventId;
+    auto second_thread = make_thread(2, 0x70);
+    std::array<SceKernelResultEvent, 2> second_results{};
+    auto first = wait(true);
+    ASSERT_TRUE(queued(0));
+    auto second = std::async(std::launch::async, [&] {
+        SceUInt32 timeout = 2000000;
+        return Event::wait_multiple(*second_thread, events, requests, true, second_results, &timeout, false);
+    });
+    ASSERT_TRUE(queued(0, 2));
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 21, true), 0);
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 22, true), 0);
+    // B's FIFO order selects the first eligible AND waiter. A's priority order
+    // must not have reserved its bit for the other, incomplete AND wait.
+    EXPECT_EQ(first.get(), 0);
+    EXPECT_EQ(second.wait_for(0s), std::future_status::timeout);
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 31, true), 0);
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 32, true), 0);
+    EXPECT_EQ(second.get(), 0);
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        EXPECT_EQ(results[i].resultPattern, bit);
+        EXPECT_EQ(second_results[i].resultPattern, bit);
+    }
+}
+
+TEST_F(MultipleEvents, CancellingAnIncompleteAndPreservesItsAvailableBits) {
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(1));
+    SceUInt32 cancelled = 0;
+    EXPECT_EQ(events[0]->cancel(&cancelled), 0);
+    EXPECT_EQ(cancelled, 1);
+    EXPECT_EQ(pending.get(), static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    SceUInt32 pattern = 0;
+    ASSERT_EQ(events[0]->get_pattern(pattern), 0);
+    EXPECT_EQ(pattern & bit, bit);
+    for (const auto &result : results)
+        EXPECT_EQ(result.result, static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_CANCEL));
+}
+
+TEST_F(MultipleEvents, CancellingAnAndDoesNotRestoreExplicitlyClearedBits) {
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(1));
+    ASSERT_EQ(events[0]->clear(0), 0);
+    ASSERT_EQ(events[1]->cancel(nullptr), 0);
+    EXPECT_EQ(pending.get(), static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    SceUInt32 pattern = 0;
+    ASSERT_EQ(events[0]->get_pattern(pattern), 0);
+    EXPECT_EQ(pattern & bit, 0);
+}
+
+TEST_F(MultipleEvents, AndCompletesDuringAPulseWhenOtherEventsAreReady) {
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(1));
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 12, false), 0);
+    EXPECT_EQ(pending.get(), 0);
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        EXPECT_EQ(results[i].resultPattern, bit);
+        SceUInt32 pattern = 0;
+        ASSERT_EQ(events[i]->get_pattern(pattern), 0);
+        EXPECT_EQ(pattern & bit, 0);
+    }
+}
+
+TEST_F(MultipleEvents, AnIncompleteAndDoesNotLatchAPulseAfterItEnds) {
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(0));
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, false), 0);
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 12, true), 0);
+    EXPECT_EQ(pending.wait_for(0s), std::future_status::timeout);
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 13, true), 0);
+    EXPECT_EQ(pending.get(), 0);
+    EXPECT_EQ(results[0].userData, 13);
+}
+
+TEST_F(MultipleEvents, ConcurrentAndWaitsMayListEventsInOppositeOrder) {
+    reset_events(0);
+    auto other = make_thread(2);
+    const std::array<EventRef, 2> reversed_events{ events[1], events[0] };
+    const std::array<SceKernelWaitEvent, 2> reversed_requests{ requests[1], requests[0] };
+    std::array<SceKernelResultEvent, 2> other_results{};
+    auto first = wait(true);
+    auto second = std::async(std::launch::async, [&] {
+        SceUInt32 timeout = 2000000;
+        return Event::wait_multiple(*other, reversed_events, reversed_requests, true, other_results, &timeout, false);
+    });
+    ASSERT_TRUE(queued(0, 2));
+    auto set_first = std::async(std::launch::async, [&] { return events[0]->set_or_pulse(bit, 51, true); });
+    auto set_second = std::async(std::launch::async, [&] { return events[1]->set_or_pulse(bit, 52, true); });
+    EXPECT_EQ(set_first.get(), 0);
+    EXPECT_EQ(set_second.get(), 0);
+    EXPECT_EQ(first.get(), 0);
+    EXPECT_EQ(second.get(), 0);
+}
+
+TEST_F(MultipleEvents, AndDispatchesAnEventCallbackBeforeCompleting) {
+    kernel.objects.add(thread, thread->id);
+    auto callback = Ref<Callback>::make(thread->id, "callback", Ptr<SceKernelCallbackFunction>(0x1001), Ptr<void>());
+    thread->add_callback(callback);
+    ASSERT_EQ(events[0]->register_callback(kernel, callback, events[0]->uid), 0);
+    auto pending = wait(true, true);
+    ASSERT_TRUE(queued(0));
+    ASSERT_EQ(events[0]->set_or_pulse_and_notify(bit, 11, true, 3), 0);
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 12, true), 0);
+    EXPECT_EQ(pending.get(), 0);
+    EXPECT_EQ(static_cast<TestCPU *>(thread->cpu.get())->calls, 1);
+    ASSERT_EQ(events[0]->unregister_callback(callback->uid), 0);
+    thread->delete_callback(*callback);
+}
+TEST_F(MultipleEvents, AnIncompleteAndDoesNotReserveBitsFromASingleWaiter) {
+    reset_events(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(0));
+    auto other = make_thread(2, 0x90);
+    auto single = std::async(std::launch::async, [&] {
+        SceUInt32 timeout = 2000000;
+        return events[0]->wait(*other, bit, nullptr, nullptr, &timeout, false);
+    });
+    ASSERT_TRUE(queued(0, 2));
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    EXPECT_EQ(single.get(), 0);
+    EXPECT_EQ(pending.wait_for(0s), std::future_status::timeout);
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 12, true), 0);
+    ASSERT_EQ(events[1]->set_or_pulse(bit, 13, true), 0);
+    EXPECT_EQ(pending.get(), 0);
+}
 } // namespace

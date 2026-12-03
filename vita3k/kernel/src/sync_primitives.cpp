@@ -129,9 +129,10 @@ void Waitable::requeue(ThreadState &thread) {
     }
 }
 
-Waitable::Waitable(SceUInt32 attr, const char *name)
+Waitable::Waitable(SceUInt32 attr, const char *name, std::mutex *shared_mutex)
     : WithClass(name)
     , attr(attr)
+    , mutex(shared_mutex ? *shared_mutex : own_mutex)
     , openable(attr & SCE_KERNEL_ATTR_OPENABLE) {}
 
 void Waitable::on_delete(SceUID deleter) {
@@ -189,15 +190,22 @@ SceInt32 Waitable::check_name(const char *name, SceUInt32 attr) {
 // * Simple events *
 // *****************
 
+// A shared pattern lock lets AND inspect and consume its whole event set during
+// delivery, before a pulse is cleared. Other waitable objects keep their own lock.
+static std::mutex &event_pattern_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 Event::Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data)
-    : WithClass(attr, name)
+    : WithClass(attr, name, &event_pattern_mutex())
     , auto_reset(attr & SCE_KERNEL_EVENT_ATTR_AUTO_RESET)
     , pattern(init_pattern | SCE_KERNEL_EVENT_CREATE)
     , last_user_data(init_user_data) {}
 
 // One real thread wait, with a separate borrowed link in each participating event.
-// Lock order is event(s), this queue, then the thread. No callback or sleep runs
-// with an event locked. Keeping event references in the caller makes unlinking
+// Lock order is the shared event pattern lock, this queue, then the thread.
+// No callback or sleep runs with an event locked. Keeping event references in the caller makes unlinking
 // safe even when the guest deletes an event while the wait is asleep.
 class MultipleEventWait final : public WithClass<MultipleEventWait, Waitable> {
     friend class Ref<MultipleEventWait>;
@@ -209,8 +217,6 @@ class MultipleEventWait final : public WithClass<MultipleEventWait, Waitable> {
     const bool all;
     std::array<MultipleEventLink, SCE_KERNEL_MULTIPLE_EVENTS_MAX> links;
     std::array<bool, SCE_KERNEL_MULTIPLE_EVENTS_MAX> matched{};
-    std::vector<Event *> lock_order;
-    std::size_t remaining;
     bool active = false;
 
     MultipleEventWait(ThreadState &thread, std::span<const Ref<Event>> events,
@@ -221,24 +227,20 @@ class MultipleEventWait final : public WithClass<MultipleEventWait, Waitable> {
         , events(events)
         , requests(requests)
         , results(results)
-        , all(all)
-        , remaining(events.size()) {
+        , all(all) {
         for (std::size_t i = 0; i < events.size(); ++i) {
             links[i].wait = this;
             links[i].index = i;
-            lock_order.push_back(events[i].get());
             results[i] = { requests[i].eventId, static_cast<SceInt32>(SCE_KERNEL_ERROR_EVENT_COND), 0, 0, 0 };
         }
-        std::sort(lock_order.begin(), lock_order.end(), std::less<Event *>{});
-        lock_order.erase(std::unique(lock_order.begin(), lock_order.end()), lock_order.end());
     }
 
-    std::vector<std::unique_lock<std::mutex>> lock_events() {
-        std::vector<std::unique_lock<std::mutex>> locks;
-        locks.reserve(lock_order.size());
-        for (Event *event : lock_order)
-            locks.emplace_back(event->mutex);
-        return locks;
+    // The event pattern lock is held by the caller, including pulse delivery.
+    bool all_ready() const {
+        for (std::size_t i = 0; i < events.size(); ++i)
+            if (!(events[i]->pattern & requests[i].eventPattern))
+                return false;
+        return true;
     }
 
     void take(std::size_t index) {
@@ -248,7 +250,6 @@ class MultipleEventWait final : public WithClass<MultipleEventWait, Waitable> {
         if (event.auto_reset)
             event.pattern &= ~requests[index].eventPattern;
         matched[index] = true;
-        --remaining;
     }
 
     void unlink() {
@@ -272,9 +273,9 @@ class MultipleEventWait final : public WithClass<MultipleEventWait, Waitable> {
     }
 
 public:
-    std::optional<std::pair<int, std::uint64_t>> rank(std::size_t index) {
+    std::optional<std::pair<int, std::uint64_t>> rank(std::size_t index, bool ready_only = false) {
         const std::lock_guard guard(mutex);
-        if (!active || matched[index])
+        if (!active || matched[index] || (ready_only && all && !all_ready()))
             return std::nullopt;
         return std::pair{ thread.queued_priority,
             (events[index]->attr & SCE_KERNEL_ATTR_TH_PRIO) ? thread.queued_sequence : links[index].queued_sequence };
@@ -285,9 +286,15 @@ public:
         const std::lock_guard guard(mutex);
         if (!active || matched[index] || !(events[index]->pattern & requests[index].eventPattern))
             return false;
-        take(index);
-        if (!all || remaining == 0)
-            wake_waiter(thread);
+        if (all) {
+            if (!all_ready())
+                return false;
+            for (std::size_t i = 0; i < events.size(); ++i)
+                take(i);
+        } else {
+            take(index);
+        }
+        wake_waiter(thread);
         return true;
     }
 
@@ -307,13 +314,13 @@ public:
             if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
                 return failure(r);
             guard.unlock();
-            auto event_locks = lock_events();
+            std::unique_lock event_lock(event_pattern_mutex());
             guard.lock();
             for (std::size_t i = 0; i < events.size(); ++i)
                 if (!matched[i] && events[i]->deleted)
                     return failure(slept ? SCE_KERNEL_ERROR_WAIT_DELETE : SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
 
-            // An immediately satisfied AND is atomic: do not consume a subset.
+            // AND takes all requested events in one transaction.
             bool ready = all;
             for (std::size_t i = 0; i < events.size(); ++i) {
                 const bool present = matched[i] || (events[i]->pattern & requests[i].eventPattern);
@@ -330,7 +337,7 @@ public:
             }
             const SceInt32 queued = queue(thread, wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), {}, deadline, timeout);
             if (queued != SCE_KERNEL_OK) {
-                event_locks.clear();
+                event_lock.unlock();
                 if (queued == SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
                     continue;
                 return failure(queued);
@@ -341,24 +348,20 @@ public:
                     links[i].queued_sequence = thread.queued_sequence;
                     events[i]->multiple_waiters.push_back(links[i]);
                 }
-            // Publication and initial inspection happen with every event locked,
-            // so an event between inspection and sleep cannot be lost.
+            // Registration and the initial readiness check share the pattern
+            // lock with delivery. Incomplete AND waits never reserve any bits.
             guard.unlock();
-            // In an AND wait, a subset can already be set. Serve it after the
-            // links are visible; otherwise those bits might never change again.
-            for (Event *event : lock_order)
-                event->Event::serve();
-            event_locks.clear();
+            event_lock.unlock();
             SceInt32 result;
             {
                 std::unique_lock thread_lock(thread.thread_mutex);
                 result = thread.sleep(thread_lock, deadline);
             }
             slept = true;
-            event_locks = lock_events();
+            event_lock.lock();
             guard.lock();
             unlink();
-            event_locks.clear();
+            event_lock.unlock();
             if (result == SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
                 continue;
             if (result != SCE_KERNEL_OK)
@@ -638,7 +641,7 @@ void Event::serve() {
         if (single)
             best = rank(single->queued_priority, single->queued_sequence);
         for (auto &link : multiple_waiters) {
-            if (const auto candidate = link.wait->rank(link.index)) {
+            if (const auto candidate = link.wait->rank(link.index, true)) {
                 const auto key = rank(candidate->first, candidate->second);
                 // signal() checks the requested bits under the group's lock.
                 // Ignore nonmatching entries here to avoid selecting one forever.

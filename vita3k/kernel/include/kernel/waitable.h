@@ -34,6 +34,8 @@ struct WaitLink : MemberLink<&T::wait_link> {};
 
 // A kernel object threads can wait on, with the lock that guards its fields and its waiters
 class Waitable : public WithClass<Waitable, Cache> {
+    std::mutex own_mutex;
+
     friend class MultipleEventWait;
 
 public:
@@ -64,7 +66,7 @@ public:
     static void wake_one(ThreadState &thread, Waitable *queue, SceInt32 result);
 
 protected:
-    Waitable(SceUInt32 attr, const char *name);
+    Waitable(SceUInt32 attr, const char *name, std::mutex *shared_mutex = nullptr);
 
     // Runs the pending callbacks of a wait with callbacks and returns why it must end, or 0.
     [[nodiscard]] SceInt32 run_wait_callbacks(std::unique_lock<std::mutex> &lock, ThreadState &thread, bool callbacks);
@@ -113,7 +115,7 @@ protected:
     // queue() and requeue() link one.
     IntrusiveList<ThreadState, WaitLink<ThreadState>> waiters;
     // Guards the object's fields. Its methods check deleted with it held.
-    mutable std::mutex mutex;
+    std::mutex &mutex;
     // The object was deleted, guarded by the lock
     bool deleted = false;
 
