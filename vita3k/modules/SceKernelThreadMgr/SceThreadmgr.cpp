@@ -2190,7 +2190,7 @@ EXPORT(SceInt32, sceKernelPulseEvent, SceUID event_id, SceUInt32 set_pattern, Sc
 
 EXPORT(SceInt32, sceKernelRegisterCallbackToEvent, SceUID event_id, SceUID callback_id) {
     TRACY_FUNC(sceKernelRegisterCallbackToEvent, event_id, callback_id);
-    const EventRef event = emuenv.kernel.objects.find<Event>(event_id);
+    const Ref<RegisterCallback> event = emuenv.kernel.objects.find<RegisterCallback>(event_id);
     if (!event)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
     CallbackRef callback = emuenv.kernel.objects.find<Callback>(callback_id);
@@ -2364,7 +2364,7 @@ EXPORT(int, sceKernelUnlockWriteRWLock, SceUID lock_id) {
 
 EXPORT(SceInt32, sceKernelUnregisterCallbackFromEvent, SceUID event_id, SceUID callback_id) {
     TRACY_FUNC(sceKernelUnregisterCallbackFromEvent, event_id, callback_id);
-    const EventRef event = emuenv.kernel.objects.find<Event>(event_id);
+    const Ref<RegisterCallback> event = emuenv.kernel.objects.find<RegisterCallback>(event_id);
     if (!event)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
     return event->unregister_callback(callback_id);
@@ -2372,7 +2372,7 @@ EXPORT(SceInt32, sceKernelUnregisterCallbackFromEvent, SceUID event_id, SceUID c
 
 EXPORT(SceInt32, sceKernelUnregisterCallbackFromEventAll, SceUID event_id) {
     TRACY_FUNC(sceKernelUnregisterCallbackFromEventAll, event_id);
-    const EventRef event = emuenv.kernel.objects.find<Event>(event_id);
+    const Ref<RegisterCallback> event = emuenv.kernel.objects.find<RegisterCallback>(event_id);
     if (!event)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
     return event->unregister_callbacks();

@@ -271,7 +271,7 @@ public:
 
 private:
     friend class Waitable;
-    friend class Event;
+    friend class RegisterCallback;
     friend class Mutex;
 
     WaitRequest request;

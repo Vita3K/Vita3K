@@ -57,9 +57,36 @@ struct CallbackRegistration {
 
 class TimerService;
 
-// The event part of simple events and timers: a bit pattern, the user data of the last set, and the
-// waits for bits of the pattern.
-class Event : public WithClass<Event, Waitable> {
+// An object callbacks register to, with its registrations
+class RegisterCallback : public WithClass<RegisterCallback, Waitable> {
+public:
+    // Registers callback, which the object's notifications then reach with notify_id. One callback can
+    // be registered more than once.
+    SceInt32 register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id);
+    // Removes the first registration of the callback
+    SceInt32 unregister_callback(SceUID callback_id);
+    // Removes every registration
+    SceInt32 unregister_callbacks();
+
+protected:
+    using WithClass::WithClass;
+    ~RegisterCallback() override;
+
+    // Notifies the registered callbacks with arg and drops the ones that are gone, with the lock held
+    // through guard. The waits with callbacks on other objects end with the lock let go, so the object
+    // can change before it returns.
+    void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
+    // Takes registration off the object and frees it
+    void drop_registration(CallbackRegistration &registration);
+
+    // In callback UID order. The object owns them: register_callback makes each with new, and
+    // drop_registration frees it.
+    IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
+};
+
+// The event part of simple events, message pipes and timers: a bit pattern, the user data of the
+// last set, and the waits for bits of the pattern.
+class Event : public WithClass<Event, RegisterCallback> {
 public:
     const bool auto_reset;
 
@@ -80,17 +107,9 @@ public:
     SceInt32 get_pattern(SceUInt32 &result);
     // Fills info with what the event's info reports, or returns UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 info(SceKernelEventInfo &info);
-    // Registers callback, which the event's notifications then reach with notify_id. One callback can
-    // be registered more than once.
-    SceInt32 register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id);
-    // Removes the first registration of the callback
-    SceInt32 unregister_callback(SceUID callback_id);
-    // Removes every registration
-    SceInt32 unregister_callbacks();
 
 protected:
     Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
-    ~Event() override;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -103,19 +122,10 @@ protected:
     void fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set);
     // Gives the event's bits to the waits they match.
     void serve() override;
-    // Notifies the registered callbacks with arg and drops the ones that are gone, with the lock held
-    // through guard. The waits with callbacks on other objects end with the lock let go, so the event
-    // can change before it returns.
-    void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
-    // Takes registration off the event and frees it
-    void drop_registration(CallbackRegistration &registration);
 
     // Guarded by the lock
     SceUInt32 pattern;
     SceUInt64 last_user_data;
-    // In callback UID order. The event owns them: register_callback makes each with new, and
-    // drop_registration frees it.
-    IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
 };
 
 class SimpleEvent final : public WithClass<SimpleEvent, Event> {
@@ -140,7 +150,13 @@ using SimpleEventRef = Ref<SimpleEvent>;
 
 using EventRef = Ref<Event>;
 
-class Timer final : public WithClass<Timer, Event> {
+// The CPU timer class, the parent of the timer class
+class CpuTimer : public WithClass<CpuTimer, Event> {
+protected:
+    using WithClass::WithClass;
+};
+
+class Timer final : public WithClass<Timer, CpuTimer> {
 public:
     static constexpr UidClass uid_class = UidClass::timer;
 

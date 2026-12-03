@@ -187,7 +187,7 @@ Event::Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64
     , pattern(init_pattern | SCE_KERNEL_EVENT_CREATE)
     , last_user_data(init_user_data) {}
 
-Event::~Event() {
+RegisterCallback::~RegisterCallback() {
     while (!registrations.empty())
         drop_registration(registrations.front());
 }
@@ -216,7 +216,7 @@ void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
-SceInt32 Event::register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id) {
+SceInt32 RegisterCallback::register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id) {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
@@ -229,7 +229,7 @@ SceInt32 Event::register_callback(KernelState &kernel, CallbackRef callback, Sce
     return SCE_KERNEL_OK;
 }
 
-SceInt32 Event::unregister_callback(SceUID callback_id) {
+SceInt32 RegisterCallback::unregister_callback(SceUID callback_id) {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
@@ -242,7 +242,7 @@ SceInt32 Event::unregister_callback(SceUID callback_id) {
     return SCE_KERNEL_ERROR_CALLBACK_NOT_REGISTERED;
 }
 
-SceInt32 Event::unregister_callbacks() {
+SceInt32 RegisterCallback::unregister_callbacks() {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
@@ -255,7 +255,7 @@ SceInt32 Event::unregister_callbacks() {
     return SCE_KERNEL_OK;
 }
 
-void Event::notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg) {
+void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg) {
     for (auto it = registrations.begin(); it != registrations.end();) {
         CallbackRegistration &registration = *it++;
         // Another walk's place
@@ -298,7 +298,7 @@ void Event::notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32
     }
 }
 
-void Event::drop_registration(CallbackRegistration &registration) {
+void RegisterCallback::drop_registration(CallbackRegistration &registration) {
     registrations.remove(registration);
     delete &registration;
 }
