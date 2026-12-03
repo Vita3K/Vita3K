@@ -44,7 +44,6 @@
 #include <pugixml.hpp>
 
 #include <modules/module_parent.h>
-#include <modules/sysmem_state.h>
 #include <string>
 #include <util/log.h>
 #include <util/string_utils.h>

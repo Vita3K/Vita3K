@@ -22,7 +22,6 @@
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
-#include <modules/sysmem_state.h>
 #include <packages/functions.h>
 
 #include <chrono>
@@ -2015,18 +2014,13 @@ EXPORT(Ptr<void>, sceKernelGetThreadTLSAddr, SceUID thid, int key) {
 
 EXPORT(SceInt32, sceKernelGetThreadmgrUIDClass, SceUID uid) {
     TRACY_FUNC(sceKernelGetThreadmgrUIDClass, uid);
-    if (const Ref<KernelObject> obj = emuenv.kernel.objects.find(uid)) {
-        // A class the thread manager doesn't report
-        if (obj->get_uid_class() == UidClass::none)
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        return std::to_underlying(obj->get_uid_class());
-    }
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> lock(state->mutex);
-    // A memory block has no thread manager class
-    if (state->blocks.contains(uid))
+    const Ref<KernelObject> obj = emuenv.kernel.objects.find(uid);
+    if (!obj)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+    // A class the thread manager doesn't report, like a memory block
+    if (obj->get_uid_class() == UidClass::none)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+    return std::to_underlying(obj->get_uid_class());
 }
 
 EXPORT(uint64_t, sceKernelGetTimerBaseWide, SceUID timer_handle) {

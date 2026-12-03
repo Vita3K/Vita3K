@@ -133,6 +133,9 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , priority(this->init_priority)
     , affinity_mask(affinity_mask) {
     uid = id;
+    // create_thread drops a thread whose stack or TLS allocation failed
+    if (!stack.get() || !tls.get())
+        return;
     memset(stack.get_ptr<void>().get(mem), 0xcc, this->stack_size);
     memset(tls.get_ptr<void>().get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 

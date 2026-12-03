@@ -18,8 +18,8 @@
 #include "SceGxm.h"
 #include "../SceProcessmgr/SceProcessmgr.h"
 
+#include <kernel/memory.h>
 #include <modules/module_parent.h>
-#include <modules/sysmem_state.h>
 
 #include <algorithm>
 #include <array>
@@ -3092,11 +3092,8 @@ static bool is_map_range_in_block(EmuEnvState &emuenv, Address base, uint32_t si
         return false;
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> guard(state->mutex);
-    for (const auto &[_, block] : state->blocks) {
-        const Address offset = base - block->mappedBase.address();
-        if (base >= block->mappedBase.address() && offset < block->mappedSize)
-            return size <= block->mappedSize - offset;
-    }
+    if (const MemBlockRef block = state->find_containing(base))
+        return size <= block->size - (base - block->vbase);
     return true;
 }
 

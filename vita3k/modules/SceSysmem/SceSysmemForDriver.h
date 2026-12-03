@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <kernel/memory.h>
 #include <kernel/types.h>
 #include <module/module.h>
 
@@ -71,39 +72,6 @@ constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_VBASE = 0x00800000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE = 0x01000000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ALLOW_PARTIAL_OP = 0x04000000;
 
-// Fields of a memory block type code
-// Set for a kernel type
-constexpr SceUInt32 MEMBLOCK_TYPE_KERNEL_MASK = 0xF0000000;
-// The partition index, which picks the user address range
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_MASK = 0x0F000000;
-// The ScePhyMemPart its physical memory comes from
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_MASK = 0x00F00000;
-// The memory attributes of its pages, from the ARM TEX, C and B bits, which the info calls report the
-// SCE_KERNEL_MEMORY_TYPE_NORMAL bits of as the memory type
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_MASK = 0x0000FF00;
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_SHIFT = 8;
-// What an app may do with it, which the info calls report as the access
-constexpr SceUInt32 MEMBLOCK_TYPE_USER_ACCESS_MASK = 0x000000F0;
-constexpr SceUInt32 MEMBLOCK_TYPE_USER_ACCESS_SHIFT = 4;
-
-// The access bits of a block, which the info calls report without execute
-constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
-constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
-constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
-
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM = 0x09000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG = 0x0E000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDRAM = 0x00400000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_PHYCONT = 0x00800000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDIALOG = 0x00A00000;
-// Sharable device memory, which the info calls report as memory type 0
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_DEVICE = 0x00000800;
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
-
-// The memory types the info calls report
-constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;
-constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
-
 // The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
 // an app's block is a multiple of it too.
 constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
@@ -116,12 +84,6 @@ constexpr Address USER_CDIALOG_UNCACHED_BASE = 0x68000000;
 constexpr Address USER_UNCACHED_BASE = 0x70000000;
 constexpr Address USER_MAIN_BASE = 0x80000000;
 constexpr Address USER_CDIALOG_BASE = 0xD0000000;
-
-struct SysmemState;
-
-// Adds a block of the type at base to the blocks and counts it in its partition's free size, with the
-// state's mutex held
-SceUID add_block(SysmemState &state, SceUID uid, const char *name, SceKernelMemBlockType type, Address base, SceSize size);
 
 DECL_EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt);
 DECL_EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<void> *basep);

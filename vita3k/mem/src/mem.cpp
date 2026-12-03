@@ -237,6 +237,9 @@ int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t m
 }
 
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force) {
+    // No pages, from a size of 0 or one that wrapped when rounded up to pages, would reserve nothing
+    if (page_count == 0)
+        return 0;
     int page_num;
     if (force) {
         if (state.allocator.allocate_at(start_page, page_count) < 0) {
@@ -592,6 +595,9 @@ Address try_alloc_at(MemState &state, Address address, uint32_t size, const char
 
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr) {
     const Address address = alloc(mem, size, name, start_addr);
+    // A failed allocation owns nothing to free
+    if (!address)
+        return Block();
     return Block(address, [&mem](Address stack) {
         free(mem, stack);
     });

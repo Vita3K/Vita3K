@@ -19,10 +19,10 @@
 #include "SceSysmemForDriver.h"
 
 #include <emuenv/state.h>
+#include <kernel/memory.h>
 #include <kernel/state.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
-#include <modules/sysmem_state.h>
 
 #include <packages/sfo.h>
 
@@ -136,6 +136,39 @@ static SceInt32 alignment_error(SceKernelMemBlockType type, SceSize alignment) {
     return alignment > MiB(16) ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
 }
 
+// Whether the find and info calls show a block of the type to an app
+static bool visible(SceKernelMemBlockType type) {
+    switch (type) {
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_DEVICE_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RX:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_GAME_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_NC_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_NC_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Whether [addr, addr + size) runs past the end of the address space
+static bool wraps(Address addr, SceSize size) {
+    return addr + size < addr;
+}
+
 EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOpt *optp) {
     TRACY_FUNC(sceKernelAllocMemBlock, pName, type, size, optp);
     if (!pName)
@@ -188,12 +221,12 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     const SceUID uid = CALL_EXPORT(ksceKernelAllocMemBlock, pName, SCE_KERNEL_MEMBLOCK_TYPE_USER_RX, size, nullptr);
     lock.lock();
     // The block is missing if the allocation failed, or if another thread freed it before the lock
-    const Blocks::const_iterator block = state->blocks.find(uid);
-    if (block == state->blocks.end()) {
+    const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(uid);
+    if (!block) {
         state->vm_space_used -= size;
         return uid < 0 ? uid : RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
     }
-    state->vm_blocks.emplace(uid, SceKernelVARange{ block->second->mappedBase.address(), size });
+    state->vm_blocks.emplace(uid, SceKernelVARange{ block->vbase, size });
     return uid;
 }
 
@@ -224,19 +257,25 @@ EXPORT(int, sceKernelCloseVMDomain) {
 
 EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
     TRACY_FUNC(sceKernelFindMemBlockByAddr, addr, size);
+    if (wraps(addr, size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    if (!is_valid_addr_len(emuenv.mem, addr, std::max(size, 1u)))
+        return RET_ERROR(SCE_KERNEL_ERROR_VA2PA_FAULT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    for (auto &[id, block] : state->blocks) {
-        if (block->mappedBase.address() <= addr && (block->mappedBase.address() + block->mappedSize > addr)) {
-            return id;
-        }
-    }
-    return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
+    // Size 0 finds the block that holds addr, any other size only the block that is exactly the range
+    const MemBlockRef block = size ? state->find_exact(addr, size) : state->find_containing(addr);
+    if (!block)
+        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    if (!visible(block->type))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    return block->uid;
 }
 
 EXPORT(int, sceKernelFreeMemBlock, SceUID uid) {
     TRACY_FUNC(sceKernelFreeMemBlock, uid);
+    if (uid == -1)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
 }
 
@@ -288,6 +327,8 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     // An info that isn't all mapped is refused as an argument
     if (!is_valid_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     SceKernelFreeMemorySizeInfo info{};
 
     const uint32_t max_user = get_max_user_memory(emuenv);
@@ -310,42 +351,56 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
 
 EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
     TRACY_FUNC(sceKernelGetMemBlockBase, uid, basep);
-    Ptr<void> base;
-    if (const int error = CALL_EXPORT(ksceKernelGetMemBlockBase, uid, &base); error < 0)
-        return error;
     if (!basep)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    MemBlockRef block;
+    if (const SceInt32 error = find_block(emuenv.kernel, uid, block))
+        return RET_ERROR(error);
+    const Ptr<void> base(block->vbase);
     if (!is_valid_addr_len(emuenv.mem, basep.address(), sizeof(base)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     copy_to_guest(emuenv.mem, basep.address(), &base, sizeof(base));
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelGetMemBlockInfoByAddr, Address addr, Ptr<SceKernelMemBlockInfo> info) {
-    TRACY_FUNC(sceKernelGetMemBlockInfoByAddr, addr, info);
-    // The size word is read and checked before the lookup, the whole struct must be mapped after it
-    SceSize size_word = 0;
-    if (!copy_from_guest(emuenv.mem, &size_word, info.address(), sizeof(size_word)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size_word > sizeof(SceKernelMemBlockInfo))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+// Writes the info of the block that holds [addr, addr + size) to out, for both info calls
+static SceInt32 info_by_range(EmuEnvState &emuenv, Address addr, SceSize size, Ptr<SceKernelMemBlockInfo> out) {
+    if (wraps(addr, size))
+        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+    if (!is_valid_addr_len(emuenv.mem, addr, std::max(size, 1u)))
+        return SCE_KERNEL_ERROR_VA2PA_FAULT;
+    SceKernelMemBlockInfo info;
+    if (!copy_from_guest(emuenv.mem, &info, out.address(), sizeof(info)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (info.size != sizeof(info))
+        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
-    for (const auto &[_, block_info] : state->blocks) {
-        if (block_info->mappedBase.address() <= addr && (block_info->mappedBase.address() + block_info->mappedSize > addr)) {
-            if (!is_valid_addr_len(emuenv.mem, info.address(), sizeof(SceKernelMemBlockInfo)))
-                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-            copy_to_guest(emuenv.mem, info.address(), block_info.get(), sizeof(SceKernelMemBlockInfo));
-            return SCE_KERNEL_OK;
-        }
-    }
-
-    return SCE_KERNEL_ERROR_BLOCK_ERROR;
+    const MemBlockRef block = state->find_containing(addr);
+    if (!block)
+        return SCE_KERNEL_ERROR_ERROR;
+    if (size > block->size - (addr - block->vbase))
+        return SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR;
+    if (!visible(block->type))
+        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+    info = block->info();
+    if (!copy_to_guest(emuenv.mem, out.address(), &info, sizeof(info)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelGetMemBlockInfoByRange) {
-    TRACY_FUNC(sceKernelGetMemBlockInfoByRange);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelGetMemBlockInfoByAddr, Address addr, Ptr<SceKernelMemBlockInfo> info) {
+    TRACY_FUNC(sceKernelGetMemBlockInfoByAddr, addr, info);
+    if (const SceInt32 error = info_by_range(emuenv, addr, 0, info))
+        return RET_ERROR(error);
+    return SCE_KERNEL_OK;
+}
+
+EXPORT(int, sceKernelGetMemBlockInfoByRange, Address addr, SceSize size, Ptr<SceKernelMemBlockInfo> info) {
+    TRACY_FUNC(sceKernelGetMemBlockInfoByRange, addr, size, info);
+    if (const SceInt32 error = info_by_range(emuenv, addr, size, info))
+        return RET_ERROR(error);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceKernelGetModel) {
@@ -392,20 +447,16 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
         memcpy(address.get(emuenv.mem), data.data(), data.size());
 
         // Not add_block: the shell owns these blocks, so they must not count against the app's memory.
-        const auto block = std::make_shared<KernelMemBlock>();
-        block->type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW;
-        block->mappedBase = address;
-        block->mappedSize = size;
-        block->size = sizeof(SceKernelMemBlockInfo);
-        block->memoryType = SCE_KERNEL_MEMORY_TYPE_NORMAL;
-        block->access = SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_W;
-        std::strncpy(block->name, name, SCE_UID_NAMELEN);
-        state->blocks.emplace(emuenv.kernel.get_next_uid(), block);
+        const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, address.address(), size);
+        state->blocks.emplace(address.address(), block);
+        emuenv.kernel.objects.add(block, emuenv.kernel.get_next_uid());
     }
 }
 
 EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
+    if (!pName)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> memblock_lock(state->mutex);
 
@@ -414,7 +465,7 @@ EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     });
 
     if (it != state->blocks.end())
-        return it->first;
+        return it->second->uid;
 
     return RET_ERROR(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
 }
@@ -439,8 +490,8 @@ EXPORT(int, sceKernelSyncVMDomain, SceUID block_uid, Address base, uint32_t size
         SceKernelVARange range;
         if (const auto vm_block = state->vm_blocks.find(block_uid); vm_block != state->vm_blocks.end())
             range = vm_block->second;
-        else if (const auto block = state->blocks.find(block_uid); block != state->blocks.end())
-            range = { block->second->mappedBase.address(), block->second->mappedSize };
+        else if (const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(block_uid))
+            range = { block->vbase, block->size };
         else
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
         if (base < range.addr || uint64_t(base) + size > uint64_t(range.addr) + range.size)
