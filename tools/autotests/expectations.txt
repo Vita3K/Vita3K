@@ -317,9 +317,9 @@ gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draw
 gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
 gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
 gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
-gxm_display_queue_finish_wait   fail     # a thread in sceGxmDisplayQueueFinish waits with no wait type or ID, the Vita shows an event flag wait
+gxm_display_queue_finish_wait   pass
 gxm_fragment_program_cache      pass
-gxm_initialize_twice            crash    # a second sceGxmInitialize starts a second display queue host thread over the first, which ends Vita3K
+gxm_initialize_twice            fail     # sceGxmInitialize and sceGxmTerminate don't check whether libgxm is initialized, so a second initialize and a terminate without one succeed
 gxm_map_alias_close             crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_alias_pages             crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_app_memory              fail     # the app's code maps
@@ -344,8 +344,8 @@ gxm_render_target_memory        crash    # render target sizes and driver memory
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
-gxm_terminate_wait              fail     # a thread in sceGxmTerminate shows RUNNING with no wait, the Vita shows it waiting for the display queue thread's end
-gxm_terminate_wait_between      fail     # the idle display queue thread is DORMANT instead of waiting on an event flag
+gxm_terminate_wait              pass
+gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
