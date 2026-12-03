@@ -430,22 +430,9 @@ static bool check_memory_region(Address address, Address length, MemState &mem) 
         return true;
     }
 
-    // Check every page the range touches. Stepping by the page size from the start address skipped
-    // the last page when the range crossed a page boundary, and reading it then crashed the host.
-    const Address last = address + length - 1;
-    if (last < address) {
-        return false;
-    }
-    const Address page_mask = ~static_cast<Address>(mem.host_page_size - 1);
-    for (Address page = address & page_mask;; page += mem.host_page_size) {
-        if (!is_valid_addr(mem, std::max(page, address))) {
-            return false;
-        }
-        if (page == (last & page_mask)) {
-            break;
-        }
-    }
-    return true;
+    // Check every guest page the range touches. Stepping by the host page size from the start address
+    // skipped the last page when the range crossed a page boundary, and reading it then crashed the host.
+    return is_valid_addr_len(mem, address, length);
 }
 
 static std::string cmd_read_memory(EmuEnvState &state, PacketCommand &command) {
