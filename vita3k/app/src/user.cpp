@@ -181,8 +181,9 @@ bool save_user(EmuEnvState &emuenv, const std::string &user_id) {
         return false;
     }
     // Replace only after a complete write, so migration cannot truncate the profile.
-    if (!SDL_RenamePath(fs_utils::path_to_utf8(temporary).c_str(), fs_utils::path_to_utf8(destination).c_str())) {
-        LOG_ERROR("Failed to replace user profile {}: {}", user.id, SDL_GetError());
+    fs::rename(temporary, destination, error);
+    if (error) {
+        LOG_ERROR("Failed to replace user profile {}: {}", user.id, error.message());
         fs::remove(temporary, error);
         return false;
     }
