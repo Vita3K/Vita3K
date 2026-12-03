@@ -23,7 +23,11 @@
 
 // A callback a thread created, which only that thread runs. Its notifications, runs and link in the
 // owner's list are guarded by the owner's mutex, and the owner's callback calls change them.
-class Callback final : public WithUidClass<Callback, KernelObject, UidClass::callback> {
+class Callback final : public WithClass<Callback, KernelObject> {
+public:
+    static constexpr UidClass uid_class = UidClass::callback;
+
+private:
     friend class Ref<Callback>;
 
     Callback(SceUID thread_id, const char *name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon);
@@ -64,7 +68,11 @@ using CallbackRef = Ref<Callback>;
 
 // A registered thread event handler, run on the threads of target for the event types in mask. Its
 // deleted flag, its runs and its link in the kernel's list are guarded by the list's mutex.
-class ThreadEventHandler final : public WithUidClass<ThreadEventHandler, KernelObject, UidClass::thread_event> {
+class ThreadEventHandler final : public WithClass<ThreadEventHandler, KernelObject> {
+public:
+    static constexpr UidClass uid_class = UidClass::thread_event;
+
+private:
     friend class Ref<ThreadEventHandler>;
 
     ThreadEventHandler(const char *name, SceUID target, SceUInt32 mask, Address handler, Address common);

@@ -118,7 +118,11 @@ protected:
     IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
 };
 
-class SimpleEvent final : public WithUidClass<SimpleEvent, Event, UidClass::simple_event> {
+class SimpleEvent final : public WithClass<SimpleEvent, Event> {
+public:
+    static constexpr UidClass uid_class = UidClass::simple_event;
+
+private:
     friend class Ref<SimpleEvent>;
 
     SimpleEvent(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUID creator);
@@ -136,7 +140,11 @@ using SimpleEventRef = Ref<SimpleEvent>;
 
 using EventRef = Ref<Event>;
 
-class Timer final : public WithUidClass<Timer, Event, UidClass::timer> {
+class Timer final : public WithClass<Timer, Event> {
+public:
+    static constexpr UidClass uid_class = UidClass::timer;
+
+private:
     friend class Ref<Timer>;
     friend class TimerService;
 
@@ -224,7 +232,11 @@ private:
     std::thread thread;
 };
 
-class Semaphore final : public WithUidClass<Semaphore, Waitable, UidClass::semaphore> {
+class Semaphore final : public WithClass<Semaphore, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::semaphore;
+
+private:
     friend class Ref<Semaphore>;
 
     Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt32 max_val);
@@ -349,7 +361,11 @@ inline std::atomic_ref<std::uint64_t> lw_owner_and_waits(SceKernelLwMutexWork &w
 }
 
 // A mutex whose owner and lock count live in its work area in guest memory
-class LwMutex final : public WithUidClass<LwMutex, CondMutex, UidClass::lw_mutex> {
+class LwMutex final : public WithClass<LwMutex, CondMutex> {
+public:
+    static constexpr UidClass uid_class = UidClass::lw_mutex;
+
+private:
     friend class Ref<LwMutex>;
 
     LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
@@ -374,7 +390,11 @@ private:
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
 
-class HeavyMutex final : public WithUidClass<HeavyMutex, Mutex, UidClass::mutex> {
+class HeavyMutex final : public WithClass<HeavyMutex, Mutex> {
+public:
+    static constexpr UidClass uid_class = UidClass::mutex;
+
+private:
     friend class Ref<HeavyMutex>;
 
     HeavyMutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
@@ -386,7 +406,11 @@ public:
 
 using MutexRef = Ref<Mutex>;
 
-class RWLock final : public WithUidClass<RWLock, Waitable, UidClass::rw_lock> {
+class RWLock final : public WithClass<RWLock, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::rw_lock;
+
+private:
     friend class Ref<RWLock>;
 
     RWLock(SceUInt32 attr, const char *name);
@@ -436,7 +460,11 @@ private:
 
 using RWLockRef = Ref<RWLock>;
 
-class EventFlag final : public WithUidClass<EventFlag, Waitable, UidClass::event_flag> {
+class EventFlag final : public WithClass<EventFlag, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::event_flag;
+
+private:
     friend class Ref<EventFlag>;
 
     EventFlag(SceUInt32 attr, const char *name, SceUInt32 init_pattern);
@@ -545,7 +573,11 @@ private:
     bool lightweight() const { return get_uid_class() == UidClass::lw_cond; }
 };
 
-class LwCond final : public WithUidClass<LwCond, Condvar, UidClass::lw_cond> {
+class LwCond final : public WithClass<LwCond, Condvar> {
+public:
+    static constexpr UidClass uid_class = UidClass::lw_cond;
+
+private:
     friend class Ref<LwCond>;
 
     LwCond(SceUInt32 attr, const char *name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
@@ -558,10 +590,14 @@ public:
     const Ptr<SceKernelLwCondWork> workarea;
 };
 
-class HeavyCond final : public WithUidClass<HeavyCond, Condvar, UidClass::cond> {
+class HeavyCond final : public WithClass<HeavyCond, Condvar> {
+public:
+    static constexpr UidClass uid_class = UidClass::cond;
+
+private:
     friend class Ref<HeavyCond>;
 
-    using WithUidClass::WithUidClass;
+    using WithClass::WithClass;
 
 public:
     // Fills info with what the condition variable's info reports, or returns UNKNOWN_COND_ID if it was
@@ -619,7 +655,11 @@ struct MsgPipeReceiver : MsgPipeTransfer {
     MsgPipeReceiver(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full, bool peek);
 };
 
-class MsgPipe final : public WithUidClass<MsgPipe, Event, UidClass::msg_pipe> {
+class MsgPipe final : public WithClass<MsgPipe, Event> {
+public:
+    static constexpr UidClass uid_class = UidClass::msg_pipe;
+
+private:
     friend class Ref<MsgPipe>;
 
     MsgPipe(SceUInt32 attr, const char *name, SceSize buf_size, SceUID creator);

@@ -92,7 +92,10 @@ struct VfpArea {
     void give_back(CPUContext &context) const;
 };
 
-struct ThreadState final : public WithUidClass<ThreadState, Waitable, UidClass::thread> {
+struct ThreadState final : public WithClass<ThreadState, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::thread;
+
 private:
     friend class Ref<ThreadState>;
 

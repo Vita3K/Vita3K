@@ -2022,8 +2022,12 @@ EXPORT(SceInt32, sceKernelGetThreadmgrUIDClass, SceUID uid) {
     TRACY_FUNC(sceKernelGetThreadmgrUIDClass, uid);
     if (emuenv.kernel.get_thread(uid))
         return std::to_underlying(UidClass::thread);
-    if (const Ref<KernelObject> obj = emuenv.kernel.objects.find(uid))
+    if (const Ref<KernelObject> obj = emuenv.kernel.objects.find(uid)) {
+        // A class the thread manager doesn't report
+        if (obj->get_uid_class() == UidClass::none)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         return std::to_underlying(obj->get_uid_class());
+    }
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> lock(state->mutex);
     // A memory block has no thread manager class

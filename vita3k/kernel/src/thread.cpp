@@ -117,7 +117,7 @@ void ThreadState::switch_in() {
 }
 
 ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, Address entry_point, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr)
-    : WithUidClass(SCE_KERNEL_ATTR_TH_FIFO, name)
+    : WithClass(SCE_KERNEL_ATTR_TH_FIFO, name)
     , id(id)
     , entry_point(entry_point)
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)

@@ -18,7 +18,7 @@
 #include <kernel/callback.h>
 
 Callback::Callback(SceUID thread_id, const char *name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon)
-    : WithUidClass(name)
+    : WithClass(name)
     , thread_id(thread_id)
     , cb_func(cb_func)
     , userdata(pCommon) {}
@@ -30,7 +30,7 @@ void Callback::note(SceInt32 arg, SceUID notifier_id) {
 }
 
 ThreadEventHandler::ThreadEventHandler(const char *name, SceUID target, SceUInt32 mask, Address handler, Address common)
-    : WithUidClass(name)
+    : WithClass(name)
     , target(target)
     , mask(mask)
     , handler(handler)
