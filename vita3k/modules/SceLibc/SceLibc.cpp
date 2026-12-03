@@ -16,12 +16,12 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceLibc.h"
-#include "rtc/rtc.h"
 
 #include <module/module.h>
 
 #include <io/functions.h>
 #include <kernel/state.h>
+#include <rtc/rtc.h>
 #include <util/lock_and_find.h>
 #include <util/log.h>
 #include <util/tracy.h>
@@ -32,7 +32,6 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include <string>
 #include <thread>
 
 TRACY_MODULE_NAME(SceLibc);
