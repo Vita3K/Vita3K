@@ -116,10 +116,10 @@ void ThreadState::switch_in() {
     update_status(ThreadStatus::running);
 }
 
-ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, Address entry_point, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr)
+ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr)
     : WithClass(SCE_KERNEL_ATTR_TH_FIFO, name)
     , id(id)
-    , entry_point(entry_point)
+    , entry(std::move(entry))
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
     , stack_size(align(stack_size, KiB(4)))
     , stack(alloc_block(mem, this->stack_size, fmt::format("Stack for thread {} (#{})", name, id).c_str()))
@@ -205,7 +205,8 @@ void ThreadState::begin_run(CPUContext ctx, std::initializer_list<uint32_t> args
     affinity_mask = init_affinity_mask;
     tls_slot(TLS_CURRENT_PRIORITY) = priority;
     tls_slot(TLS_CPU_AFFINITY_MASK) = affinity_mask;
-    ctx.place_call(mem, entry_point, cpu->return_pc, args);
+    if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
+        ctx.place_call(mem, guest_entry->address(), cpu->return_pc, args);
     cpu->set_context(ctx);
     update_status(ThreadStatus::running);
 }
@@ -286,7 +287,7 @@ void ThreadState::run_loop() {
     std::unique_lock<std::mutex> lock(thread_mutex);
     do {
         // A thread that returns from its entry ends like one that exits, end handler included
-        if (const std::optional<uint32_t> returned = run_guest(lock, false)) {
+        if (const std::optional<uint32_t> returned = std::holds_alternative<HostEntry>(entry) ? run_host(lock) : run_guest(lock, false)) {
             returned_value = *returned;
             // The return lands in libkernel's exit stub, which pushes two words before its exit call
             cpu->stack_alloc(8);
@@ -427,6 +428,24 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             return exit.value;
         // A thread that doesn't run here anymore parks again at the top
     }
+}
+
+std::optional<uint32_t> ThreadState::run_host(std::unique_lock<std::mutex> &lock) {
+    cv.wait(lock, [&] { return status == ThreadStatus::running || exiting(); });
+    if (exiting())
+        return std::nullopt;
+    if (std::exchange(run_start_callback, false))
+        run_event_handlers(lock, SCE_KERNEL_THREAD_EVENT_TYPE_START);
+    stop_for_holds(lock);
+    if (exiting())
+        return std::nullopt;
+    lock.unlock();
+    const uint32_t returned = std::get<HostEntry>(entry)(*this);
+    lock.lock();
+    // An exit or a delete the entry made keeps its own exit status
+    if (exiting())
+        return std::nullopt;
+    return returned;
 }
 
 std::optional<uint32_t> ThreadState::enter_guest(std::unique_lock<std::mutex> &lock, CPUContext ctx, Address fn, std::initializer_list<uint32_t> args) {
@@ -918,7 +937,9 @@ SceKernelThreadInfo ThreadState::info() {
     info.currentPriority = priority;
     info.initCpuAffinityMask = init_affinity_mask;
     info.currentCpuAffinityMask = affinity_mask;
-    info.entry = SceKernelThreadEntry(entry_point);
+    // A host entry has no guest address
+    if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
+        info.entry = SceKernelThreadEntry(guest_entry->address());
     // The target shows only while the thread is WAITING, since on a Vita a wait stores both at once
     const WaitTarget reported = status == ThreadStatus::waiting ? wait_target : WaitTarget{};
     info.status = std::to_underlying(shown_status());
