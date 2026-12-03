@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <memory>
 
 // Vita3K emulator project
@@ -425,16 +426,26 @@ static bool check_memory_region(Address address, Address length, MemState &mem) 
     if (!address) {
         return false;
     }
+    if (length == 0) {
+        return true;
+    }
 
-    Address it = address;
-    bool valid = true;
-    for (; it < address + length; it += mem.host_page_size) {
-        if (!is_valid_addr(mem, it)) {
-            valid = false;
+    // Check every page the range touches. Stepping by the page size from the start address skipped
+    // the last page when the range crossed a page boundary, and reading it then crashed the host.
+    const Address last = address + length - 1;
+    if (last < address) {
+        return false;
+    }
+    const Address page_mask = ~static_cast<Address>(mem.host_page_size - 1);
+    for (Address page = address & page_mask;; page += mem.host_page_size) {
+        if (!is_valid_addr(mem, std::max(page, address))) {
+            return false;
+        }
+        if (page == (last & page_mask)) {
             break;
         }
     }
-    return valid;
+    return true;
 }
 
 static std::string cmd_read_memory(EmuEnvState &state, PacketCommand &command) {
