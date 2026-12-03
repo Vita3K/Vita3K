@@ -756,7 +756,7 @@ static int vm_uid_error(EmuEnvState &emuenv, SceUID thread_id, SceUID target_id)
     if (target_id == thread_id)
         return SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID;
     // Any object's UID gets past this, the thread lookup comes after the block checks
-    if (!emuenv.kernel.get_thread(target_id) && !emuenv.kernel.objects.find(target_id))
+    if (!emuenv.kernel.objects.find(target_id))
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     return 0;
 }
@@ -1281,11 +1281,6 @@ EXPORT(int, _sceKernelSignalLwCondAll, Ptr<SceKernelLwCondWork> workarea) {
     return condvar->signal(Condvar::SignalTarget(Condvar::SignalTarget::Type::All));
 }
 
-// Whether uid names a thread or an object of any other class
-static bool is_known_uid(KernelState &kernel, SceUID uid) {
-    return kernel.get_thread(uid) || kernel.objects.find(uid);
-}
-
 EXPORT(SceInt32, _sceKernelSignalLwCondTo, Ptr<SceKernelLwCondWork> workarea, SceUID thread_target) {
     TRACY_FUNC(_sceKernelSignalLwCondTo, workarea, thread_target);
     // The work area is copied in before anything is checked
@@ -1298,9 +1293,9 @@ EXPORT(SceInt32, _sceKernelSignalLwCondTo, Ptr<SceKernelLwCondWork> workarea, Sc
     if (thread_target == 0)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID);
     // Both UIDs are looked up as any object first, and their classes are checked after the caller
-    if (!is_known_uid(emuenv.kernel, condid))
+    if (!emuenv.kernel.objects.find(condid))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
-    if (!is_known_uid(emuenv.kernel, thread_target))
+    if (!emuenv.kernel.objects.find(thread_target))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
     if (thread_target == thread_id)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID);
@@ -2020,8 +2015,6 @@ EXPORT(Ptr<void>, sceKernelGetThreadTLSAddr, SceUID thid, int key) {
 
 EXPORT(SceInt32, sceKernelGetThreadmgrUIDClass, SceUID uid) {
     TRACY_FUNC(sceKernelGetThreadmgrUIDClass, uid);
-    if (emuenv.kernel.get_thread(uid))
-        return std::to_underlying(UidClass::thread);
     if (const Ref<KernelObject> obj = emuenv.kernel.objects.find(uid)) {
         // A class the thread manager doesn't report
         if (obj->get_uid_class() == UidClass::none)

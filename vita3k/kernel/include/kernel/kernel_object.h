@@ -180,6 +180,13 @@ public:
         return true;
     }
 
+    // Takes the object with this UID out of the table without its on_delete(), for an object whose
+    // delete ends elsewhere
+    void erase(SceUID uid) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        objects.erase(uid);
+    }
+
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
     // deleted meanwhile, and fn locks the ones it reads.
     template <KernelObjectClass T>
