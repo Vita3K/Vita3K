@@ -57,9 +57,36 @@ struct CallbackRegistration {
 
 class TimerService;
 
-// The event part of simple events and timers: a bit pattern, the user data of the last set, and the
-// waits for bits of the pattern.
-class Event : public WithClass<Event, Waitable> {
+// An object callbacks register to, with its registrations
+class RegisterCallback : public WithClass<RegisterCallback, Waitable> {
+public:
+    // Registers callback, which the object's notifications then reach with notify_id. One callback can
+    // be registered more than once.
+    SceInt32 register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id);
+    // Removes the first registration of the callback
+    SceInt32 unregister_callback(SceUID callback_id);
+    // Removes every registration
+    SceInt32 unregister_callbacks();
+
+protected:
+    using WithClass::WithClass;
+    ~RegisterCallback() override;
+
+    // Notifies the registered callbacks with arg and drops the ones that are gone, with the lock held
+    // through guard. The waits with callbacks on other objects end with the lock let go, so the object
+    // can change before it returns.
+    void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
+    // Takes registration off the object and frees it
+    void drop_registration(CallbackRegistration &registration);
+
+    // In callback UID order. The object owns them: register_callback makes each with new, and
+    // drop_registration frees it.
+    IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
+};
+
+// The event part of simple events, message pipes and timers: a bit pattern, the user data of the
+// last set, and the waits for bits of the pattern.
+class Event : public WithClass<Event, RegisterCallback> {
 public:
     const bool auto_reset;
 
@@ -80,17 +107,9 @@ public:
     SceInt32 get_pattern(SceUInt32 &result);
     // Fills info with what the event's info reports, or returns UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 info(SceKernelEventInfo &info);
-    // Registers callback, which the event's notifications then reach with notify_id. One callback can
-    // be registered more than once.
-    SceInt32 register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id);
-    // Removes the first registration of the callback
-    SceInt32 unregister_callback(SceUID callback_id);
-    // Removes every registration
-    SceInt32 unregister_callbacks();
 
 protected:
     Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
-    ~Event() override;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -103,22 +122,17 @@ protected:
     void fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set);
     // Gives the event's bits to the waits they match.
     void serve() override;
-    // Notifies the registered callbacks with arg and drops the ones that are gone, with the lock held
-    // through guard. The waits with callbacks on other objects end with the lock let go, so the event
-    // can change before it returns.
-    void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
-    // Takes registration off the event and frees it
-    void drop_registration(CallbackRegistration &registration);
 
     // Guarded by the lock
     SceUInt32 pattern;
     SceUInt64 last_user_data;
-    // In callback UID order. The event owns them: register_callback makes each with new, and
-    // drop_registration frees it.
-    IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
 };
 
-class SimpleEvent final : public WithUidClass<SimpleEvent, Event, UidClass::simple_event> {
+class SimpleEvent final : public WithClass<SimpleEvent, Event> {
+public:
+    static constexpr UidClass uid_class = UidClass::simple_event;
+
+private:
     friend class Ref<SimpleEvent>;
 
     SimpleEvent(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUID creator);
@@ -136,7 +150,17 @@ using SimpleEventRef = Ref<SimpleEvent>;
 
 using EventRef = Ref<Event>;
 
-class Timer final : public WithUidClass<Timer, Event, UidClass::timer> {
+// The CPU timer class, the parent of the timer class
+class CpuTimer : public WithClass<CpuTimer, Event> {
+protected:
+    using WithClass::WithClass;
+};
+
+class Timer final : public WithClass<Timer, CpuTimer> {
+public:
+    static constexpr UidClass uid_class = UidClass::timer;
+
+private:
     friend class Ref<Timer>;
     friend class TimerService;
 
@@ -224,7 +248,11 @@ private:
     std::thread thread;
 };
 
-class Semaphore final : public WithUidClass<Semaphore, Waitable, UidClass::semaphore> {
+class Semaphore final : public WithClass<Semaphore, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::semaphore;
+
+private:
     friend class Ref<Semaphore>;
 
     Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt32 max_val);
@@ -349,7 +377,11 @@ inline std::atomic_ref<std::uint64_t> lw_owner_and_waits(SceKernelLwMutexWork &w
 }
 
 // A mutex whose owner and lock count live in its work area in guest memory
-class LwMutex final : public WithUidClass<LwMutex, CondMutex, UidClass::lw_mutex> {
+class LwMutex final : public WithClass<LwMutex, CondMutex> {
+public:
+    static constexpr UidClass uid_class = UidClass::lw_mutex;
+
+private:
     friend class Ref<LwMutex>;
 
     LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
@@ -374,7 +406,11 @@ private:
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
 
-class HeavyMutex final : public WithUidClass<HeavyMutex, Mutex, UidClass::mutex> {
+class HeavyMutex final : public WithClass<HeavyMutex, Mutex> {
+public:
+    static constexpr UidClass uid_class = UidClass::mutex;
+
+private:
     friend class Ref<HeavyMutex>;
 
     HeavyMutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
@@ -386,7 +422,11 @@ public:
 
 using MutexRef = Ref<Mutex>;
 
-class RWLock final : public WithUidClass<RWLock, Waitable, UidClass::rw_lock> {
+class RWLock final : public WithClass<RWLock, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::rw_lock;
+
+private:
     friend class Ref<RWLock>;
 
     RWLock(SceUInt32 attr, const char *name);
@@ -436,7 +476,11 @@ private:
 
 using RWLockRef = Ref<RWLock>;
 
-class EventFlag final : public WithUidClass<EventFlag, Waitable, UidClass::event_flag> {
+class EventFlag final : public WithClass<EventFlag, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::event_flag;
+
+private:
     friend class Ref<EventFlag>;
 
     EventFlag(SceUInt32 attr, const char *name, SceUInt32 init_pattern);
@@ -545,7 +589,11 @@ private:
     bool lightweight() const { return get_uid_class() == UidClass::lw_cond; }
 };
 
-class LwCond final : public WithUidClass<LwCond, Condvar, UidClass::lw_cond> {
+class LwCond final : public WithClass<LwCond, Condvar> {
+public:
+    static constexpr UidClass uid_class = UidClass::lw_cond;
+
+private:
     friend class Ref<LwCond>;
 
     LwCond(SceUInt32 attr, const char *name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
@@ -558,10 +606,14 @@ public:
     const Ptr<SceKernelLwCondWork> workarea;
 };
 
-class HeavyCond final : public WithUidClass<HeavyCond, Condvar, UidClass::cond> {
+class HeavyCond final : public WithClass<HeavyCond, Condvar> {
+public:
+    static constexpr UidClass uid_class = UidClass::cond;
+
+private:
     friend class Ref<HeavyCond>;
 
-    using WithUidClass::WithUidClass;
+    using WithClass::WithClass;
 
 public:
     // Fills info with what the condition variable's info reports, or returns UNKNOWN_COND_ID if it was
@@ -619,7 +671,11 @@ struct MsgPipeReceiver : MsgPipeTransfer {
     MsgPipeReceiver(MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceSize total, bool full, bool peek);
 };
 
-class MsgPipe final : public WithUidClass<MsgPipe, Event, UidClass::msg_pipe> {
+class MsgPipe final : public WithClass<MsgPipe, Event> {
+public:
+    static constexpr UidClass uid_class = UidClass::msg_pipe;
+
+private:
     friend class Ref<MsgPipe>;
 
     MsgPipe(SceUInt32 attr, const char *name, SceSize buf_size, SceUID creator);

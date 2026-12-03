@@ -162,16 +162,8 @@ uint64_t KernelState::process_time_at(uint64_t clock_time) const {
 }
 
 ThreadStateRef KernelState::get_thread(SceUID thread_id) {
-    ThreadStateRef thread;
-    {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (const auto it = threads.find(thread_id); it != threads.end())
-            thread = it->second;
-    }
-    // A deleted thread stays in threads until its host thread ends, but guest calls can't find it
-    if (thread && thread->get_status() == ThreadStatus::deleted)
-        return nullptr;
-    return thread;
+    // A deleted thread stays in threads until its host thread ends, but it left the object table
+    return objects.find<ThreadState>(thread_id);
 }
 
 ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Ptr<const void> entry_point, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
@@ -193,6 +185,7 @@ ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Ptr<c
     {
         const std::lock_guard<std::mutex> lock(mutex);
         threads.emplace(thread->id, thread);
+        objects.add(thread, thread->id);
         // A new thread starts with the debugger's hold every thread has, and sees the pause too
         thread->set_suspended(threads_suspended);
         if (process_exiting)

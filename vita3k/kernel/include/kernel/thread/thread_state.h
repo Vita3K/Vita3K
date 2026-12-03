@@ -92,7 +92,10 @@ struct VfpArea {
     void give_back(CPUContext &context) const;
 };
 
-struct ThreadState final : public WithUidClass<ThreadState, Waitable, UidClass::thread> {
+struct ThreadState final : public WithClass<ThreadState, Waitable> {
+public:
+    static constexpr UidClass uid_class = UidClass::thread;
+
 private:
     friend class Ref<ThreadState>;
 
@@ -268,7 +271,7 @@ public:
 
 private:
     friend class Waitable;
-    friend class Event;
+    friend class RegisterCallback;
     friend class Mutex;
 
     WaitRequest request;
@@ -289,6 +292,8 @@ private:
 
     // The private methods are called with thread_mutex held, unless they say otherwise
     void update_status(ThreadStatus status);
+    // Marks the thread deleted and takes its UID out of the object table, so no guest call finds it
+    void set_deleted();
     // Shows the thread WAITING on the target, which switches it out in its call, so its VFP state goes
     // to the save area first. The lock must be held.
     void enter_wait(WaitTarget target);

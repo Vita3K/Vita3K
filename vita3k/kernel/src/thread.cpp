@@ -117,7 +117,7 @@ void ThreadState::switch_in() {
 }
 
 ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, Address entry_point, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr)
-    : WithUidClass(SCE_KERNEL_ATTR_TH_FIFO, name)
+    : WithClass(SCE_KERNEL_ATTR_TH_FIFO, name)
     , id(id)
     , entry_point(entry_point)
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
@@ -232,7 +232,7 @@ void ThreadState::remove() {
     request_ending(Ending::remove);
     // A dormant thread is gone at once
     if (status == ThreadStatus::dormant)
-        update_status(ThreadStatus::deleted);
+        set_deleted();
     else if (status == ThreadStatus::running)
         cpu->request_stop();
     // A kernel wait ends here with THREAD_STOPPED, a host wait with its host call
@@ -256,8 +256,13 @@ SceInt32 ThreadState::remove_dormant() {
         return SCE_KERNEL_ERROR_NOT_DORMANT;
     // A dormant thread is gone at once, and the status change wakes its parked host thread to end
     request_ending(Ending::remove);
-    update_status(ThreadStatus::deleted);
+    set_deleted();
     return SCE_KERNEL_OK;
+}
+
+void ThreadState::set_deleted() {
+    update_status(ThreadStatus::deleted);
+    kernel.objects.erase(id);
 }
 
 namespace {
@@ -336,7 +341,10 @@ bool ThreadState::finish_run(std::unique_lock<std::mutex> &lock) {
         // they are woken, so a start can't come in between.
         const std::lock_guard<std::mutex> end_guard(mutex);
         lock.lock();
-        update_status(ending == Ending::exit ? ThreadStatus::dormant : ThreadStatus::deleted);
+        if (ending == Ending::exit)
+            update_status(ThreadStatus::dormant);
+        else
+            set_deleted();
         wake_all_if([&](auto &waiter) {
             if (waiter.wait_request().out_status)
                 *waiter.wait_request().out_status = static_cast<SceInt32>(returned_value);

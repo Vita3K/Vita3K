@@ -31,6 +31,8 @@
 
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
 enum class UidClass : SceUInt32 {
+    // A class the thread manager doesn't report, like a waitable or a memory block
+    none = 0,
     thread = 1,
     semaphore = 2,
     event_flag = 3,
@@ -46,9 +48,10 @@ enum class UidClass : SceUInt32 {
     simple_event = 13,
 };
 
-// A class of kernel objects, and the class it is a subclass of
+// A class of kernel objects, the class it is a subclass of and its thread manager number
 struct KernelClass {
     const KernelClass *parent;
+    UidClass uid_class;
 };
 
 class KernelObject;
@@ -60,7 +63,7 @@ concept KernelObjectClass = std::derived_from<T, KernelObject> && std::same_as<t
 // A kernel object that guest code refers to by UID.
 class KernelObject : public RefCounted {
 public:
-    static constexpr KernelClass kernel_class{ nullptr };
+    static constexpr KernelClass kernel_class{ nullptr, UidClass::none };
 
     // Whether the object is a T
     template <KernelObjectClass T>
@@ -77,7 +80,7 @@ public:
     // Returns the class of the object.
     virtual const KernelClass &get_class() const = 0;
     // Returns the class reported by sceKernelGetThreadmgrUIDClass.
-    virtual UidClass get_uid_class() const = 0;
+    UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
     // Ends what the object is doing when the thread deleter deletes it, which happens once
@@ -106,17 +109,20 @@ class WithClass : public Base {
 public:
     using Base::Base;
     using Self = S;
-    static constexpr KernelClass kernel_class{ &Base::kernel_class };
+    // The number sceKernelGetThreadmgrUIDClass reports, none unless S sets its own
+    static constexpr UidClass uid_class = UidClass::none;
+    static const KernelClass kernel_class;
     const KernelClass &get_class() const override { return kernel_class; }
 };
 
-// A leaf class, with the number sceKernelGetThreadmgrUIDClass reports
-template <typename S, std::derived_from<KernelObject> Base, UidClass C>
-class WithUidClass : public WithClass<S, Base> {
-public:
-    using WithClass<S, Base>::WithClass;
-    static constexpr UidClass uid_class = C;
-    UidClass get_uid_class() const final { return C; }
+// Defined outside the class, so it reads S::uid_class once S is complete
+template <typename S, std::derived_from<KernelObject> Base>
+inline constinit const KernelClass WithClass<S, Base>::kernel_class{ &Base::kernel_class, S::uid_class };
+
+// The cache class, the parent of the waitable class
+class Cache : public WithClass<Cache, KernelObject> {
+protected:
+    using WithClass::WithClass;
 };
 
 // The kernel objects by UID. UIDs are shared by objects of all classes.
@@ -172,6 +178,13 @@ public:
         // Without the table lock, so lookups never wait for on_delete()
         obj->on_delete(deleter);
         return true;
+    }
+
+    // Takes the object with this UID out of the table without its on_delete(), for an object whose
+    // delete ends elsewhere
+    void erase(SceUID uid) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        objects.erase(uid);
     }
 
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
