@@ -457,4 +457,62 @@ TEST_F(MultipleEvents, AnIncompleteAndDoesNotReserveBitsFromASingleWaiter) {
     ASSERT_EQ(events[1]->set_or_pulse(bit, 13, true), 0);
     EXPECT_EQ(pending.get(), 0);
 }
+class CallbackHandoffGate final : public WithClass<CallbackHandoffGate, Waitable> {
+public:
+    CallbackHandoffGate()
+        : WithClass(0, "handoff-gate") {}
+    auto hold() { return std::unique_lock(mutex); }
+    bool queued() {
+        const std::lock_guard lock(mutex);
+        return !waiters.empty();
+    }
+    SceInt32 park(ThreadState &owner) {
+        std::unique_lock lock(mutex);
+        SceUInt32 timeout = 2000000;
+        return Waitable::wait(lock, owner, wait_type(SCE_KERNEL_WAITTYPE_SIGNAL, true), {}, deadline_from(&timeout), &timeout);
+    }
+};
+TEST_F(MultipleEvents, DeletedParticipantCannotCompleteDuringCallbackHandoff) {
+    auto owner = make_thread(2);
+    kernel.objects.add(owner, owner->id);
+    auto callback = Ref<Callback>::make(owner->id, "callback", Ptr<SceKernelCallbackFunction>(0x1001), Ptr<void>());
+    owner->add_callback(callback);
+    ASSERT_EQ(events[0]->register_callback(kernel, callback, events[0]->uid), 0);
+    auto gate = Ref<CallbackHandoffGate>::make();
+    auto owner_wait = std::async(std::launch::async, [&] { return gate->park(*owner); });
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (!gate->queued() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_TRUE(gate->queued());
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(1));
+    auto held_gate = gate->hold();
+    auto deleting = std::async(std::launch::async, [&] { events[0]->on_delete(7); });
+    SceUInt32 pattern = 0;
+    const auto deleting_deadline = std::chrono::steady_clock::now() + 1s;
+    bool deleted = false;
+    while (!(deleted = events[0]->get_pattern(pattern) == static_cast<SceInt32>(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID)) && std::chrono::steady_clock::now() < deleting_deadline)
+        std::this_thread::yield();
+    EXPECT_TRUE(deleted);
+    EXPECT_EQ(events[1]->set_or_pulse(bit, 12, true), 0);
+    const auto result = pending.get();
+    held_gate.unlock();
+    deleting.get();
+    EXPECT_EQ(owner_wait.get(), static_cast<SceInt32>(SCE_KERNEL_ERROR_NOTIFY_CALLBACK));
+    owner->delete_callback(*callback);
+    EXPECT_EQ(result, static_cast<SceInt32>(SCE_KERNEL_ERROR_WAIT_DELETE));
+    EXPECT_EQ(results[0].resultPattern, SCE_KERNEL_EVENT_ERROR);
+    EXPECT_EQ(events[1]->get_pattern(pattern), 0);
+    EXPECT_EQ(pattern & bit, bit);
+}
+TEST_F(MultipleEvents, DeleteNotificationMaySatisfyAnExplicitAndRequest) {
+    requests[1].eventPattern = SCE_KERNEL_EVENT_DELETE;
+    ASSERT_EQ(events[0]->set_or_pulse(bit, 11, true), 0);
+    auto pending = wait(true);
+    ASSERT_TRUE(queued(1));
+    events[1]->on_delete(7);
+    EXPECT_EQ(pending.get(), 0);
+    EXPECT_EQ(results[1].resultPattern, SCE_KERNEL_EVENT_DELETE);
+}
 } // namespace

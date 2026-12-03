@@ -419,9 +419,11 @@ SceInt32 SimpleEvent::check_create(const char *name, SceUInt32 attr, SceUInt32 i
 void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
     // The waits for the delete event get it with the deleting thread's user data, then the others end
     fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true);
+    // A notify handoff can release the event lock. End the remaining multiple
+    // waits first, so another event cannot complete them using this deleted one.
+    cancel_multiple(SCE_KERNEL_ERROR_WAIT_DELETE);
     notify_event_callbacks(guard, SCE_KERNEL_EVENT_DELETE);
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
-    cancel_multiple(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
 SceInt32 RegisterCallback::register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id) {
