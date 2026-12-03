@@ -32,7 +32,8 @@ jobs:
             qt_install_deps: 'true'
 
           - platform: windows-x64
-            runs_on: windows-latest
+            # MSVC 14.52 (VS 2026 image) emits AVX in generic code and breaks CPUs without AVX (#4502); stay on VS 2022
+            runs_on: windows-2022
             arch: x86_64
             cmake_preset: ci-windows-msvc
             vcpkg_root: C:\vcpkg
