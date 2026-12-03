@@ -1467,14 +1467,68 @@ EXPORT(SceInt32, _sceKernelWaitLwCondCB, Ptr<SceKernelLwCondWork> pWork, SceUInt
     return result;
 }
 
-EXPORT(SceInt32, _sceKernelWaitMultipleEvents, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, SceKernelWaitMultipleEventsOpt *opt) {
-    TRACY_FUNC(_sceKernelWaitMultipleEvents, events, count, mode, opt);
-    return UNIMPLEMENTED();
+SceInt32 wait_multiple_events(EmuEnvState &emuenv, SceUID thread_id,
+    Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode,
+    Ptr<SceKernelResultEvent> result_list, Ptr<SceUInt32> timeout_ptr, bool callbacks) {
+    if (count == 0 || count > SCE_KERNEL_MULTIPLE_EVENTS_MAX)
+        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+    if (mode != SCE_KERNEL_EVENT_WAIT_MODE_OR && mode != SCE_KERNEL_EVENT_WAIT_MODE_AND)
+        return SCE_KERNEL_ERROR_ILLEGAL_MODE;
+
+    const SceKernelWaitMultipleEventsOpt block{ result_list, timeout_ptr };
+    std::vector<SceKernelWaitEvent> requests(count);
+    if (!copy_from_guest(emuenv.mem, requests.data(), events.address(), count * sizeof(requests[0])))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (block.results && !is_valid_addr_len(emuenv.mem, block.results.address(), count * sizeof(SceKernelResultEvent)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    SceUInt32 timeout = 0;
+    if (block.timeout && !copy_from_guest(emuenv.mem, &timeout, block.timeout.address(), sizeof(timeout)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+
+    std::vector<EventRef> objects;
+    objects.reserve(count);
+    for (SceUInt32 i = 0; i < count; ++i) {
+        // One event cannot own two links for the same wait.
+        for (SceUInt32 j = 0; j < i; ++j)
+            if (requests[i].eventId == requests[j].eventId)
+                return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+        EventRef event = emuenv.kernel.objects.find<Event>(requests[i].eventId);
+        if (!event)
+            return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
+        for (const EventRef &other : objects)
+            if (other.get() == event.get())
+                return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+        objects.push_back(std::move(event));
+    }
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+    std::vector<SceKernelResultEvent> results(count);
+    const SceInt32 result = Event::wait_multiple(*thread, objects, requests,
+        mode == SCE_KERNEL_EVENT_WAIT_MODE_AND, results, block.timeout ? &timeout : nullptr, callbacks);
+    if ((block.results && !copy_to_guest(emuenv.mem, block.results.address(), results.data(), count * sizeof(results[0])))
+        || (block.timeout && !copy_to_guest(emuenv.mem, block.timeout.address(), &timeout, sizeof(timeout))))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return result;
 }
 
-EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, SceKernelWaitMultipleEventsOpt *opt) {
+static SceInt32 wait_multiple_events_syscall(EmuEnvState &emuenv, SceUID thread_id,
+    Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode,
+    Ptr<const SceKernelWaitMultipleEventsOpt> opt, bool callbacks) {
+    SceKernelWaitMultipleEventsOpt block{};
+    if (opt && !copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return wait_multiple_events(emuenv, thread_id, events, count, mode, block.results, block.timeout, callbacks);
+}
+
+EXPORT(SceInt32, _sceKernelWaitMultipleEvents, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt) {
+    TRACY_FUNC(_sceKernelWaitMultipleEvents, events, count, mode, opt);
+    return wait_multiple_events_syscall(emuenv, thread_id, events, count, mode, opt, false);
+}
+
+EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt) {
     TRACY_FUNC(_sceKernelWaitMultipleEventsCB, events, count, mode, opt);
-    return UNIMPLEMENTED();
+    return wait_multiple_events_syscall(emuenv, thread_id, events, count, mode, opt, true);
 }
 
 EXPORT(SceInt32, _sceKernelWaitSema, SceUID semaId, SceInt32 needCount, SceUInt32 *pTimeout) {

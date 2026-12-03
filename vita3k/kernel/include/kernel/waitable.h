@@ -23,6 +23,7 @@
 #include <util/intrusive_list.h>
 
 #include <concepts>
+#include <cstdint>
 #include <mutex>
 
 struct ThreadState;
@@ -33,7 +34,10 @@ struct WaitLink : MemberLink<&T::wait_link> {};
 
 // A kernel object threads can wait on, with the lock that guards its fields and its waiters
 class Waitable : public WithClass<Waitable, Cache> {
+    friend class MultipleEventWait;
+
 public:
+    static std::uint64_t next_wait_sequence();
     // Returns the error for a name the guest can't use, or 0.
     static SceInt32 check_name(const char *name, SceUInt32 attr);
 

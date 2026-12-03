@@ -57,6 +57,14 @@ struct CallbackRegistration {
 
 class TimerService;
 
+class MultipleEventWait;
+struct MultipleEventLink {
+    IntrusiveLink<MultipleEventLink> event_link;
+    MultipleEventWait *wait = nullptr;
+    std::size_t index = 0;
+    std::uint64_t queued_sequence = 0;
+};
+
 // An object callbacks register to, with its registrations
 class RegisterCallback : public WithClass<RegisterCallback, Waitable> {
 public:
@@ -87,10 +95,16 @@ protected:
 // The event part of simple events, message pipes and timers: a bit pattern, the user data of the
 // last set, and the waits for bits of the pattern.
 class Event : public WithClass<Event, RegisterCallback> {
+    friend class MultipleEventWait;
+
 public:
     const bool auto_reset;
 
     SceInt32 wait(ThreadState &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
+
+    static SceInt32 wait_multiple(ThreadState &thread, std::span<const Ref<Event>> events,
+        std::span<const SceKernelWaitEvent> requests, bool all,
+        std::span<SceKernelResultEvent> results, SceUInt32 *timeout, bool callbacks);
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
     SceInt32 set_or_pulse(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set);
@@ -110,6 +124,10 @@ public:
 
 protected:
     Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+
+    // A multiple wait has its own queue; each event only owns a borrowed link.
+    IntrusiveList<MultipleEventLink, MemberLink<&MultipleEventLink::event_link>> multiple_waiters;
+    std::size_t cancel_multiple(SceInt32 result);
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.

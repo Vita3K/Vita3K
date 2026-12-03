@@ -130,6 +130,7 @@ public:
     const WaitRequest &wait_request() const { return request; }
     // Its priority when it was queued or last requeued
     int queued_priority = 0;
+    std::uint64_t queued_sequence = 0;
 
     // Lifecycle
     // Starts a dormant thread at entry_point, and its START handlers run first
@@ -271,6 +272,7 @@ public:
 
 private:
     friend class Waitable;
+    friend class MultipleEventWait;
     friend class RegisterCallback;
     friend class Mutex;
 
