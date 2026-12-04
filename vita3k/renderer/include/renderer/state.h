@@ -137,7 +137,6 @@ struct State {
 
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
-    std::atomic<bool> precompile_complete{ false };
     int precompile_progress = 0;
     int precompile_total = 0;
     std::string precompile_bg_path;

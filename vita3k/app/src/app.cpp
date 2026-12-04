@@ -272,7 +272,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_total = 0;
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
-    renderer.precompile_complete.store(false, std::memory_order_relaxed);
 
     const auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";
     if (fs::exists(bg_path))
@@ -281,7 +280,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     if (renderer::get_shaders_cache_hashs(renderer) && emuenv.cfg.shader_cache) {
         renderer.precompile_queue = renderer.shaders_cache_hashs;
         renderer.precompile_progress = 0;
-        renderer.precompile_complete.store(false, std::memory_order_relaxed);
         renderer.precompile_requested = true;
     }
 }

@@ -175,9 +175,6 @@ struct SceGxmSyncObject {
     // timestamp for the last time the object was displayed
     std::atomic<uint32_t> last_display;
 
-    // last signal operation done, given using the global timestamp
-    uint32_t last_operation_global = 0;
-
     // Set during emulated app shutdown to release any waiters blocked on this sync object.
     bool being_deleted = false;
 

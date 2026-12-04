@@ -192,6 +192,4 @@ void DisplayState::deinit(KernelState &kernel) {
     last_setframe_vblank_count = 0;
 
     vblank_rate = 60;
-    // pretty sure we set this on game boot
-    fullscreen = false;
 }
