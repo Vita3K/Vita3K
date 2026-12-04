@@ -17,7 +17,7 @@
 
 #include <module/module.h>
 
-#include <atomic>
+#include <kernel/state.h>
 
 EXPORT(int, sceNpBandwidthTestAbort) {
     return UNIMPLEMENTED();
@@ -55,9 +55,8 @@ EXPORT(int, sceNpLookupCreateRequest) {
 // a failure: LittleBigPlanet PS Vita then counts its connection as failed. Lookups themselves are
 // still not implemented.
 EXPORT(int, sceNpLookupCreateTitleCtx) {
-    static std::atomic<int> next_ctx_id = 1;
     STUBBED("Ever increasing ctx id");
-    return next_ctx_id++;
+    return emuenv.kernel.get_next_uid();
 }
 
 EXPORT(int, sceNpLookupDeleteRequest) {
