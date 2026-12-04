@@ -151,6 +151,10 @@ protected:
     // Ends every wait on the event with result, and returns how many waiting threads and taken
     // multiple event entries it ended. The lock must be held.
     SceUInt32 end_all_waits(SceInt32 result);
+    // Ends every event wait on the event with WAIT_CANCEL, and returns how many waiting threads and
+    // taken multiple event entries it ended. A message pipe's send or receive goes on. The lock must
+    // be held.
+    SceUInt32 cancel_waits();
     // Ends node, an entry of a multiple event wait, with result, bits and user data, and wakes its
     // thread once the wait is done. Returns whether the wait still took the entry. The lock must be
     // held, takes the waiter's.

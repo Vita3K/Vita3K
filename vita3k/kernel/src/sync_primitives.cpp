@@ -492,6 +492,25 @@ SceUInt32 Event::end_all_waits(SceInt32 result) {
     return ended;
 }
 
+SceUInt32 Event::cancel_waits() {
+    SceUInt32 ended = 0;
+    for (auto it = waiters.begin(); it != waiters.end();) {
+        WaitNode &node = *it++;
+        if (node.multiple) {
+            if (end_node(node, SCE_KERNEL_ERROR_WAIT_CANCEL, SCE_KERNEL_EVENT_ERROR, 0, nullptr))
+                ++ended;
+            continue;
+        }
+        // A send or receive isn't an event wait
+        const WaitRequest &request = node.thread.wait_request();
+        if (request.sender || request.receiver)
+            continue;
+        wake_waiter(node.thread, SCE_KERNEL_ERROR_WAIT_CANCEL);
+        ++ended;
+    }
+    return ended;
+}
+
 bool Event::end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 user_data, const SceInt32 *notify_arg) {
     MultipleEventWait &wait = *node.multiple;
     ThreadState &thread = node.thread;
@@ -588,7 +607,7 @@ SceInt32 Event::cancel(SceUInt32 *num_wait_threads) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
 
-    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
+    const SceUInt32 nb_threads = cancel_waits();
     if (num_wait_threads)
         *num_wait_threads = nb_threads;
 
@@ -602,7 +621,7 @@ SceInt32 Event::cancel(SceUInt32 set_pattern, SceUInt64 user_data, SceUInt32 *nu
     if (set_pattern & ~SCE_KERNEL_EVENT_USER_DEFINED_MASK)
         return SCE_KERNEL_ERROR_ILLEGAL_PATTERN;
 
-    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
+    const SceUInt32 nb_threads = cancel_waits();
     // Every bit is replaced, the create event too, and no waiter is left to get them
     pattern = set_pattern;
     last_user_data = user_data;
