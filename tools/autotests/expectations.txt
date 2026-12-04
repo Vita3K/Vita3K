@@ -262,6 +262,8 @@ event_bits                      pass
 event_call_error_order          pass
 event_callback_cancel_rearm     pass
 event_callback_two_events       pass
+event_cancel_pipe_waiters       fail     # an event cancel of a message pipe also ends and counts its blocked senders and receivers
+event_delete_pipe_waiters       fail     # sceKernelWaitMultipleEvents
 event_edges                     pass
 event_flag                      pass
 event_flag_delete_bits          pass
@@ -284,6 +286,7 @@ event_notify_deleted_wait_outputs pass
 event_notify_ends_every_wait    skip     # with no scheduler the notified threads run at once, so their status right after the set is a race
 event_notify_multi_wait         fail     # waiting on several events
 event_notify_other_waits        fail     # with no scheduler the notified thread runs its callback at once, so it is not READY with its notification pending right after the notify
+event_notify_two_owners_other_objects skip     # with no scheduler the notified threads run their callbacks as soon as the notify wakes them, so whether they are still READY with their notifications pending right after the notify is a race
 event_set_walk_before_dispatch  fail     # event flag waiters wake out of FIFO order when the flag is set
 event_take_past_queue           pass
 event_timeout_then_set          fail     # a timed out waiter reports DORMANT where the Vita reports READY, and sceKernelWaitMultipleEvents
@@ -530,6 +533,7 @@ msgpipe_edges                   pass
 msgpipe_errors                  fail     # a create with a huge size gets a pipe, the Vita fails the buffer allocation with 0x80024804
 msgpipe_event_before_callbacks  pass
 msgpipe_event_waiter_ahead_of_partial pass
+msgpipe_event_waiter_ahead_of_partial_sender pass
 msgpipe_failed_sizes            pass
 msgpipe_info_event_waiter       pass
 msgpipe_mixed_queue             pass
@@ -580,15 +584,27 @@ multi_events_and_pulse          fail     # sceKernelWaitMultipleEvents
 multi_events_args               fail     # the wait on several events gives 0 for a NULL list, 65 events and mode 4
 multi_events_callback_copies    fail     # sceKernelWaitMultipleEvents
 multi_events_cancel_after_end   fail     # sceKernelWaitMultipleEvents
+multi_events_cancel_kinds       fail     # sceKernelWaitMultipleEvents
+multi_events_cb_passes          fail     # sceKernelWaitMultipleEvents
+multi_events_delete_bit         fail     # sceKernelWaitMultipleEvents
 multi_events_errors             fail     # waiting on several events with unknown UIDs
 multi_events_final_check        fail     # sceKernelWaitMultipleEvents
+multi_events_nested_in_callback fail     # sceKernelWaitMultipleEvents
+multi_events_notify_two_callbacks fail     # sceKernelWaitMultipleEvents
+multi_events_null_pointers      fail     # sceKernelWaitMultipleEvents
 multi_events_pipe               fail     # sceKernelWaitMultipleEvents
+multi_events_pipe_leave_sender  fail     # sceKernelWaitMultipleEvents
 multi_events_plain_mix          fail     # sceKernelWaitMultipleEvents
+multi_events_prio_insert        fail     # sceKernelWaitMultipleEvents
+multi_events_pulse_notify       fail     # sceKernelWaitMultipleEvents
 multi_events_requeue            fail     # sceKernelWaitMultipleEvents
 multi_events_results_past       fail     # sceKernelWaitMultipleEvents
 multi_events_same_event         fail     # sceKernelWaitMultipleEvents
+multi_events_set_walk           fail     # sceKernelWaitMultipleEvents
+multi_events_suspend            fail     # sceKernelWaitMultipleEvents
 multi_events_timer_and          fail     # sceKernelWaitMultipleEvents
 multi_events_two_handles        fail     # sceKernelWaitMultipleEvents, and an opened event's UID is its creating one
+multi_events_uid_map            fail     # sceKernelWaitMultipleEvents
 multi_events_unknown_uid        fail     # sceKernelWaitMultipleEvents with unusable entries and cancels
 multi_events_waits              fail     # multiple event wait results, wait type and auto reset
 mutex                           pass
@@ -968,6 +984,7 @@ timer_callback                  pass
 timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
 timer_callback_other_wait       pass
 timer_cancel_clear_valid        fail     # timer cancel and clear leave the waiter results and the waiting count wrong
+timer_cancel_event_keeps_firing fail     # an event cancel of a timer also stops the timer's event, so a waiter after the cancel never gets it
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
 timer_create_attr_mask          pass
