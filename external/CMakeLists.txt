@@ -123,6 +123,10 @@ if(WIN32)
 	target_link_libraries(winsock INTERFACE WSOCK32 WS2_32 IPHLPAPI)
 endif()
 
+
+# Force Dynarmic to use bundled Xbyak to fix bad mem size crash (#4529)
+set(CMAKE_DISABLE_FIND_PACKAGE_xbyak ON)
+
 set(DYNARMIC_TESTS OFF CACHE BOOL "")
 set(DYNARMIC_NO_BUNDLED_FMT ON CACHE BOOL "")
 set(DYNARMIC_FRONTENDS "A32" CACHE STRING "")
