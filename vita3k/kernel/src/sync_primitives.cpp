@@ -336,9 +336,9 @@ SceInt32 Event::try_take(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceU
     if (result_pattern)
         *result_pattern = pattern & wait_pattern;
 
+    // An auto reset takes the waited bits but the data exist bit
     if (auto_reset)
-        // all common bits are zeroed
-        pattern &= ~wait_pattern;
+        pattern &= ~(wait_pattern & ~SCE_KERNEL_EVENT_DATA_EXIST);
 
     if (user_data)
         *user_data = last_user_data;
@@ -471,8 +471,7 @@ void Event::serve_bits(const SceInt32 *notify_arg) {
             *wait.out_user_data = last_user_data;
 
         if (auto_reset)
-            // all common bit are zeroed
-            pattern &= ~wait.pattern;
+            pattern &= ~(wait.pattern & ~SCE_KERNEL_EVENT_DATA_EXIST);
 
         wake_waiter(waiter);
     }
