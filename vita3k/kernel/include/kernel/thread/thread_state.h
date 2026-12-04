@@ -135,8 +135,6 @@ public:
     // The thread's current wait, guarded by the lock of the object it waits on
     // What it asked for, which the wakers read. Only queueing the thread sets it.
     const WaitRequest &wait_request() const { return request; }
-    // Its priority when it was queued or last requeued
-    int queued_priority = 0;
 
     // Lifecycle
     // Starts a dormant thread at its entry, and its START handlers run first
@@ -277,6 +275,8 @@ private:
     friend class Waitable;
     friend class RegisterCallback;
     friend class Mutex;
+    friend class Event;
+    friend struct MultipleEventWait;
 
     WaitRequest request;
 
@@ -466,8 +466,9 @@ private:
 };
 
 ThreadState *Waitable::find_waiter(std::predicate<ThreadState &> auto pick) {
+    // The entries of multiple event waits are no thread's own wait
     for (WaitNode &node : waiters) {
-        if (pick(node.thread))
+        if (!node.multiple && pick(node.thread))
             return &node.thread;
     }
     return nullptr;
@@ -476,10 +477,10 @@ ThreadState *Waitable::find_waiter(std::predicate<ThreadState &> auto pick) {
 std::size_t Waitable::wake_all_if(std::predicate<ThreadState &> auto pick, SceInt32 result) {
     std::size_t woken = 0;
     for (auto it = waiters.begin(); it != waiters.end();) {
-        ThreadState &thread = (it++)->thread;
-        if (!pick(thread))
+        WaitNode &node = *it++;
+        if (node.multiple || !pick(node.thread))
             continue;
-        wake_waiter(thread, result);
+        wake_waiter(node.thread, result);
         ++woken;
     }
     return woken;

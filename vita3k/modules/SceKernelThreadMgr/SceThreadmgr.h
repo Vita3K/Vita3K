@@ -28,12 +28,15 @@ struct sceKernelRegisterThreadEventHandlerOpt {
     int reserved1;
 };
 
-// The result list and the timeout, packed in a struct by the user wrappers of
-// sceKernelWaitMultipleEvents
+// The result list and the timeout, packed in a 0x10 byte block by the user wrappers of
+// sceKernelWaitMultipleEvents, which the syscall copies whole
 struct SceKernelWaitMultipleEventsOpt {
     Ptr<SceKernelResultEvent> results;
     Ptr<SceUInt32> timeout;
+    // Not read
+    SceUInt32 reserved[2];
 };
+static_assert(sizeof(SceKernelWaitMultipleEventsOpt) == 0x10, "Incorrect size");
 
 // The result pattern and timeout pointers, packed in a struct by the user wrappers of
 // sceKernelWaitEventFlag and sceKernelWaitEventFlagCB
@@ -85,8 +88,8 @@ struct SceKernelInfoSizeOpt {
 SceInt32 wait_event(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUID event_id, SceUInt32 bit_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
 SceInt32 wait_event_flag(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceUID evf_id, SceUInt32 bit_pattern, SceUInt32 wait_mode, SceUInt32 *out_bits, SceUInt32 *timeout, bool callbacks);
 
-DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEvents, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, SceKernelWaitMultipleEventsOpt *opt);
-DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, SceKernelWaitMultipleEventsOpt *opt);
+DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEvents, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
+DECL_EXPORT(SceInt32, _sceKernelWaitMultipleEventsCB, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<const SceKernelWaitMultipleEventsOpt> opt);
 
 DECL_EXPORT(SceInt32, _sceKernelSetEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt);
 DECL_EXPORT(SceInt32, _sceKernelPulseEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt);

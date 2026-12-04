@@ -998,6 +998,8 @@ static_assert(sizeof(SceKernelEventInfo) == 0x40, "Incorrect size");
 #define SCE_KERNEL_EVENT_WAIT_MODE_AND 0x00000002U
 // Maximum number of events in one sceKernelWaitMultipleEvents call
 #define SCE_KERNEL_MULTIPLE_EVENTS_MAX 64
+// The wait UID a thread shows while it waits in sceKernelWaitMultipleEvents
+#define SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID static_cast<SceUID>(0x80000000)
 
 // One event passed to sceKernelWaitMultipleEvents and the bits to wait for
 struct SceKernelWaitEvent {

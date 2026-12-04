@@ -48,7 +48,7 @@ public:
     bool change_wait(ThreadState &thread, std::unique_lock<std::mutex> &thread_lock, Step step);
 
     // The steps a change to a wait runs, with the lock and the waiter's lock held
-    // Moves thread to its place for its queued priority.
+    // Moves thread to its place for the priority of its wait node.
     void requeue(ThreadState &thread);
     // Ends the wait of thread with result: takes it off queue if it waits on one, stores the result
     // and writes the time left, runs queue's hook, clears the target and makes it READY. With
@@ -73,8 +73,9 @@ protected:
     // object. Returns why it can't wait instead: it is ending, the deadline is gone, or a callback is
     // pending for a wait with callbacks.
     [[nodiscard]] SceInt32 queue(ThreadState &thread, SceUInt32 type, const WaitRequest &request, Deadline deadline, SceUInt32 *timeout);
-    // Links thread behind every waiter of its queued priority or a higher one, and behind a head that keeps its place.
-    void insert_waiter_by_priority(ThreadState &thread);
+    // Links node behind every node of its priority or a higher one, and behind a head
+    // that keeps its place.
+    void insert_waiter_by_priority(WaitNode &node);
     // Returns the first waiter, or null.
     ThreadState *first_waiter();
     // Returns whether a new waiter of this priority would be first, ahead of every waiter.

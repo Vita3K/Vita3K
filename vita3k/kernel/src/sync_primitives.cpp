@@ -18,6 +18,8 @@
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 
+#include <kernel/multiple_events.h>
+
 #include <kernel/types.h>
 #include <mem/functions.h>
 #include <util/align.h>
@@ -44,7 +46,7 @@ bool Waitable::first_for(int priority) const {
     if (waiters.empty())
         return true;
     // Lower value is higher priority, and equal priorities keep FIFO order
-    return (attr & SCE_KERNEL_ATTR_TH_PRIO) && waiters.front().thread.queued_priority > priority;
+    return (attr & SCE_KERNEL_ATTR_TH_PRIO) && waiters.front().priority > priority;
 }
 
 void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
@@ -87,7 +89,7 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
     // Only a wait that queues adds its side counts, so a refused one has none to undo. The hook reads
     // the priority the thread queues with.
     thread.request = request;
-    thread.queued_priority = thread.priority;
+    thread.wait_node.priority = thread.priority;
     waiter_added(thread);
     // The thread shows the wait from here, and its link and its target change together
     thread.time_left = deadline == Deadline::max() ? nullptr : timeout;
@@ -95,29 +97,29 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
     thread.waited = this;
     thread.enter_wait({ type, uid });
     if (attr & SCE_KERNEL_ATTR_TH_PRIO)
-        insert_waiter_by_priority(thread);
+        insert_waiter_by_priority(thread.wait_node);
     else
         waiters.push_back(thread.wait_node);
     return SCE_KERNEL_OK;
 }
 
-void Waitable::insert_waiter_by_priority(ThreadState &thread) {
+void Waitable::insert_waiter_by_priority(WaitNode &node) {
     // Lower value is higher priority, equal priorities keep FIFO order
     auto pos = waiters.begin();
-    while (pos != waiters.end() && pos->thread.queued_priority <= thread.queued_priority)
+    while (pos != waiters.end() && pos->priority <= node.priority)
         ++pos;
     // A thread whose place is the front goes right behind a head that keeps its place, so it
     // lands ahead of the threads already behind that head, whatever their priority
-    if (pos == waiters.begin() && pos != waiters.end() && queues_behind_head(thread))
+    if (pos == waiters.begin() && pos != waiters.end() && queues_behind_head(node.thread))
         ++pos;
-    waiters.insert(pos, thread.wait_node);
+    waiters.insert(pos, node);
 }
 
 void Waitable::requeue(ThreadState &thread) {
     // A FIFO queue keeps its order, and the same priority still moves the thread behind its equals
     if (attr & SCE_KERNEL_ATTR_TH_PRIO) {
         waiters.remove(thread.wait_node);
-        insert_waiter_by_priority(thread);
+        insert_waiter_by_priority(thread.wait_node);
     }
 }
 
@@ -213,9 +215,10 @@ SceInt32 SimpleEvent::check_create(const char *name, SceUInt32 attr, SceUInt32 i
 
 void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
     // The waits for the delete event get it with the deleting thread's user data, then the others end
-    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true);
-    notify_event_callbacks(guard, SCE_KERNEL_EVENT_DELETE);
-    wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
+    const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
+    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
+    notify_event_callbacks(guard, notify_arg);
+    end_all_waits(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
 SceInt32 RegisterCallback::register_callback(KernelState &kernel, CallbackRef callback, SceUID notify_id) {
@@ -256,6 +259,9 @@ SceInt32 RegisterCallback::unregister_callbacks() {
 void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg) {
     for (auto it = registrations.begin(); it != registrations.end();) {
         CallbackRegistration &registration = *it++;
+        // Noted already by this set's serve walk
+        if (std::exchange(registration.noted, false))
+            continue;
         Callback &callback = *registration.callback;
         const ThreadStateRef owner = registration.kernel.get_thread(callback.thread_id);
         std::unique_lock<std::mutex> lock;
@@ -299,6 +305,20 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
                 Waitable::wake_one(*owner, queue, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
+    }
+}
+
+void RegisterCallback::note_callbacks_of(ThreadState &owner, SceInt32 arg) {
+    for (CallbackRegistration &registration : registrations) {
+        if (registration.callback->thread_id != owner.id)
+            continue;
+        // A closed callback is left to the notify walk, which drops it
+        if (registration.callback->owner_link.linked()) {
+            registration.callback->note(arg, registration.notify_id);
+            owner.callback_pending = true;
+            registration.noted = true;
+        }
+        return;
     }
 }
 
@@ -372,7 +392,7 @@ SceInt32 Event::set_or_pulse(SceUInt32 set_pattern, SceUInt64 user_data, bool is
     if (set_pattern & ~SCE_KERNEL_EVENT_USER_DEFINED_MASK)
         return SCE_KERNEL_ERROR_ILLEGAL_PATTERN;
 
-    fire(set_pattern, user_data, is_set);
+    fire(set_pattern, user_data, is_set, nullptr);
     return SCE_KERNEL_OK;
 }
 
@@ -386,7 +406,7 @@ SceInt32 Event::set_or_pulse_and_notify(SceUInt32 set_pattern, SceUInt64 user_da
         return SCE_KERNEL_OK;
 
     // The waiters get the bits before the callbacks are notified
-    fire(set_pattern, user_data, is_set);
+    fire(set_pattern, user_data, is_set, &notify_arg);
     notify_event_callbacks(guard, notify_arg);
     return SCE_KERNEL_OK;
 }
@@ -395,7 +415,7 @@ void SimpleEvent::pulse_and_notify(SceUInt32 pattern, SceInt32 notify_arg) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return;
-    fire(pattern, 0, false);
+    fire(pattern, 0, false, &notify_arg);
     notify_event_callbacks(guard, notify_arg);
 }
 
@@ -403,20 +423,21 @@ SceInt32 Event::set_system_event(SceUInt32 event, SceUInt64 user_data) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
-    fire(event, user_data, true);
+    const SceInt32 notify_arg = static_cast<SceInt32>(event);
+    fire(event, user_data, true, &notify_arg);
     // The callbacks get the event's bit as the argument
-    notify_event_callbacks(guard, event);
+    notify_event_callbacks(guard, notify_arg);
     return SCE_KERNEL_OK;
 }
 
-void Event::fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set) {
+void Event::fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set, const SceInt32 *notify_arg) {
     // A set or pulse of no bits changes nothing, not even the user data
     if (set_pattern == 0)
         return;
 
     pattern |= set_pattern;
     last_user_data = user_data;
-    Event::serve();
+    serve_bits(notify_arg);
 
     // A pulse clears its bits once the waiters had them, also the ones set before it, and keeps its
     // user data
@@ -425,10 +446,23 @@ void Event::fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set) {
 }
 
 void Event::serve() {
-    wake_all_if([&](auto &waiter) {
+    serve_bits(nullptr);
+}
+
+void Event::serve_bits(const SceInt32 *notify_arg) {
+    for (auto it = waiters.begin(); it != waiters.end();) {
+        WaitNode &node = *it++;
+        if (node.multiple) {
+            // An auto reset takes the matched bits but the data exist bit, only for an entry the wait took
+            const SceUInt32 matched = pattern & node.multiple->list[node.entry].eventPattern;
+            if (matched && end_node(node, SCE_KERNEL_OK, matched, last_user_data, notify_arg) && auto_reset)
+                pattern &= ~(matched & ~SCE_KERNEL_EVENT_DATA_EXIST);
+            continue;
+        }
+        ThreadState &waiter = node.thread;
         const WaitRequest &wait = waiter.wait_request();
         if (!(pattern & wait.pattern))
-            return false;
+            continue;
 
         if (wait.out_pattern)
             *wait.out_pattern = pattern & wait.pattern;
@@ -440,8 +474,102 @@ void Event::serve() {
             // all common bit are zeroed
             pattern &= ~wait.pattern;
 
+        wake_waiter(waiter);
+    }
+}
+
+SceUInt32 Event::end_all_waits(SceInt32 result) {
+    SceUInt32 ended = 0;
+    for (auto it = waiters.begin(); it != waiters.end();) {
+        WaitNode &node = *it++;
+        if (node.multiple) {
+            if (end_node(node, result, SCE_KERNEL_EVENT_ERROR, 0, nullptr))
+                ++ended;
+            continue;
+        }
+        wake_waiter(node.thread, result);
+        ++ended;
+    }
+    return ended;
+}
+
+bool Event::end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 user_data, const SceInt32 *notify_arg) {
+    MultipleEventWait &wait = *node.multiple;
+    ThreadState &thread = node.thread;
+    const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
+    waiters.remove(node);
+    --wait.queued;
+    // A wait that already ended only lets go of the node
+    if (!wait.takes_results())
+        return false;
+    wait.finish(node.entry, result, bits, user_data);
+    if (thread.status == ThreadStatus::waiting && (wait.queued == 0 || wait.or_mode)) {
+        if (notify_arg)
+            note_callbacks_of(thread, *notify_arg);
+        Waitable::wake_one(thread, nullptr, SCE_KERNEL_OK);
+    }
+    return true;
+}
+
+bool Event::scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queueing) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    ThreadState &thread = wait.thread;
+    if (deleted) {
+        const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
+        wait.finish(entry, SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID, SCE_KERNEL_EVENT_ERROR, 0);
         return true;
-    });
+    }
+    const SceUInt32 wanted = wait.list[entry].eventPattern;
+    if (const SceUInt32 matched = pattern & wanted) {
+        {
+            const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
+            wait.finish(entry, SCE_KERNEL_OK, matched, last_user_data);
+        }
+        if (auto_reset)
+            pattern &= ~(wanted & ~SCE_KERNEL_EVENT_DATA_EXIST);
+        return true;
+    }
+    if (!queueing)
+        return false;
+    const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
+    ++wait.queued;
+    wait.events[entry] = EventRef::from(*this);
+    WaitNode &node = wait.nodes[entry];
+    // The priority now, which can change between two inserts of the scan
+    node.priority = thread.priority;
+    if (attr & SCE_KERNEL_ATTR_TH_PRIO)
+        insert_waiter_by_priority(node);
+    else
+        waiters.push_back(node);
+    return false;
+}
+
+void Event::leave_multiple(WaitNode &node) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    {
+        const std::lock_guard<std::mutex> thread_lock(node.thread.thread_mutex);
+        if (!node.link.linked())
+            return;
+        waiters.remove(node);
+        --node.multiple->queued;
+    }
+    if (!deleted)
+        serve();
+}
+
+void Event::requeue_multiple(ThreadState &thread, const MultipleEventWait *wait, SceUInt32 entry) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
+    if (thread.wait_request().multiple != wait || thread.status != ThreadStatus::waiting)
+        return;
+    MultipleEventWait &current = *thread.wait_request().multiple;
+    WaitNode &node = current.nodes[entry];
+    if (current.events[entry].get() != this || !node.link.linked() || !(attr & SCE_KERNEL_ATTR_TH_PRIO))
+        return;
+    // A FIFO queue keeps its order, and the same priority still moves the node behind its equals
+    node.priority = thread.priority;
+    waiters.remove(node);
+    insert_waiter_by_priority(node);
 }
 
 SceInt32 Event::clear(SceUInt32 clear_pattern) {
@@ -461,7 +589,7 @@ SceInt32 Event::cancel(SceUInt32 *num_wait_threads) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
 
-    const auto nb_threads = static_cast<SceUInt32>(wake_all(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
     if (num_wait_threads)
         *num_wait_threads = nb_threads;
 
@@ -475,7 +603,7 @@ SceInt32 Event::cancel(SceUInt32 set_pattern, SceUInt64 user_data, SceUInt32 *nu
     if (set_pattern & ~SCE_KERNEL_EVENT_USER_DEFINED_MASK)
         return SCE_KERNEL_ERROR_ILLEGAL_PATTERN;
 
-    const auto nb_threads = static_cast<SceUInt32>(wake_all(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
     // Every bit is replaced, the create event too, and no waiter is left to get them
     pattern = set_pattern;
     last_user_data = user_data;
@@ -631,14 +759,16 @@ void Timer::expire(uint64_t cutoff) {
     // A delete, stop, cancel or new event since the service took the timer can leave nothing due
     if (deleted || !timers.take_due(*this, cutoff))
         return;
-    fire(SCE_KERNEL_EVENT_TIMER, 0, !is_pulse);
+    // The callbacks are notified with 0 after the walk
+    const SceInt32 notify_arg = 0;
+    fire(SCE_KERNEL_EVENT_TIMER, 0, !is_pulse, &notify_arg);
     // A one shot event stays armed, so a start or a set time arms it again
     if (is_repeat) {
         const uint64_t next = deadline + std::max(event_interval, TIMER_EVENT_FLOOR);
         schedule = next - base;
         timers.arm(*this, next);
     }
-    notify_event_callbacks(guard, 0);
+    notify_event_callbacks(guard, notify_arg);
 }
 
 void Timer::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
@@ -774,7 +904,7 @@ SceInt32 Timer::cancel(SceUInt32 *num_wait_threads) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
 
-    const auto nb_threads = static_cast<SceUInt32>(wake_all(SCE_KERNEL_ERROR_WAIT_CANCEL));
+    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
     // The event set with sceKernelSetTimerEvent is canceled too, but the timer keeps running with
     // the event's interval and type
     armed = false;
@@ -2048,7 +2178,7 @@ void MsgPipe::waiter_added(ThreadState &thread) {
     const WaitRequest &request = thread.wait_request();
     if (!request.sender && !request.receiver)
         return;
-    if (goes_first(request, thread.queued_priority))
+    if (goes_first(request, thread.wait_node.priority))
         head_partial = request.sender ? request.sender->keeps_place() : request.receiver->keeps_place();
     const bool priority = by_priority(attr, request);
     attr = (attr & ~SCE_KERNEL_ATTR_TH_PRIO) | (priority ? SCE_KERNEL_ATTR_TH_PRIO : 0);
@@ -2104,8 +2234,9 @@ SceInt32 MsgPipe::transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 
     if (bits) {
         const SceUInt64 data = static_cast<SceUInt32>(result)
             | (static_cast<SceUInt64>(result < 0 ? ~0U : moved) << 32);
-        fire(bits, data, true);
-        notify_event_callbacks(guard, bits);
+        const SceInt32 notify_arg = static_cast<SceInt32>(bits);
+        fire(bits, data, true, &notify_arg);
+        notify_event_callbacks(guard, notify_arg);
     }
     return result;
 }
@@ -2222,6 +2353,8 @@ bool MsgPipe::fill(MsgPipeSender &sender) {
 SceSize MsgPipe::available() const {
     SceSize bytes = held;
     for (const WaitNode &node : waiters) {
+        if (node.multiple)
+            continue;
         if (const MsgPipeSender *const sender = node.thread.wait_request().sender)
             bytes += sender->left;
     }
@@ -2230,7 +2363,7 @@ SceSize MsgPipe::available() const {
 
 ThreadState *MsgPipe::first_sender() {
     for (WaitNode &node : waiters) {
-        if (node.thread.wait_request().sender)
+        if (!node.multiple && node.thread.wait_request().sender)
             return &node.thread;
     }
     return nullptr;
@@ -2238,7 +2371,7 @@ ThreadState *MsgPipe::first_sender() {
 
 ThreadState *MsgPipe::first_receiver() {
     for (WaitNode &node : waiters) {
-        if (node.thread.wait_request().receiver)
+        if (!node.multiple && node.thread.wait_request().receiver)
             return &node.thread;
     }
     return nullptr;
@@ -2330,7 +2463,10 @@ void MsgPipe::serve() {
     if (waiting_side != Side::senders)
         return;
     for (auto it = waiters.begin(); it != waiters.end();) {
-        ThreadState &waiter = (it++)->thread;
+        WaitNode &node = *it++;
+        if (node.multiple)
+            continue;
+        ThreadState &waiter = node.thread;
         MsgPipeSender *const sender = waiter.wait_request().sender;
         if (!sender)
             continue;
@@ -2351,7 +2487,7 @@ bool MsgPipe::goes_first(const WaitRequest &request, int priority) {
     if (!head)
         return true;
     // Lower value is higher priority, and nothing goes ahead of a head that moved part of its bytes
-    return by_priority(attr, request) && head->queued_priority > priority && !head_partial;
+    return by_priority(attr, request) && head->wait_node.priority > priority && !head_partial;
 }
 
 SceInt32 MsgPipe::receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {

@@ -56,6 +56,9 @@ struct CallbackRegistration {
     // The registration's place in the event's wakes still to do, for an owner that waits on another
     // object
     IntrusiveLink<CallbackRegistration> wake_link;
+    // Set by a set's serve walk for the owner it woke, so the set's notify walk skips it. Both run in
+    // one hold of the event's lock.
+    bool noted = false;
 };
 
 class TimerService;
@@ -79,6 +82,10 @@ protected:
     // through guard. The waits with callbacks on other objects end after the walk with the lock let
     // go, so the object can change before it returns.
     void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
+    // Notes arg to the first callback owner registered, before a set with notification wakes owner,
+    // so it runs at the end of its wait, and marks it for the set's notify walk. With owner's lock
+    // held.
+    void note_callbacks_of(ThreadState &owner, SceInt32 arg);
     // Takes registration off the object and frees it, or leaves it to the wake it still waits for
     void drop_registration(CallbackRegistration &registration);
 
@@ -114,6 +121,17 @@ public:
     // Fills info with what the event's info reports, or returns UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 info(SceKernelEventInfo &info);
 
+    // The steps of a multiple event wait, which take the lock, then the waiter's
+    // Takes the bits for entry of wait if they match it, else queues its node while queueing.
+    // Returns whether the entry finished: it got the bits, or the event was deleted.
+    bool scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queueing);
+    // Takes node off the queue if it is still there, after its wait ended, and serves the others.
+    void leave_multiple(WaitNode &node);
+    // Moves the node of entry to its place for the thread's priority if thread still waits in wait,
+    // the node is queued here and the event orders its waiters by priority. The call may be gone,
+    // so wait is only compared until then.
+    void requeue_multiple(ThreadState &thread, const MultipleEventWait *wait, SceUInt32 entry);
+
 protected:
     Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
 
@@ -123,11 +141,20 @@ protected:
     // Returns the guest's result of a wait, and gives a wait that a delete or a cancel ended the error
     // event.
     SceInt32 wait_result(SceInt32 r, SceUInt32 *result_pattern);
-    // Sets or pulses the bits with user_data and gives them to the waits they match. The lock must be
-    // held.
-    void fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set);
-    // Gives the event's bits to the waits they match.
+    // Sets or pulses the bits with user_data and gives them to the waits they match. notify_arg is the
+    // argument of the notification that follows, or null. The lock must be held.
+    void fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set, const SceInt32 *notify_arg);
+    // Gives the event's bits to the waits they match, in queue order.
     void serve() override;
+    // serve() for a set whose notification with notify_arg follows, or null
+    void serve_bits(const SceInt32 *notify_arg);
+    // Ends every wait on the event with result, and returns how many waiting threads and taken
+    // multiple event entries it ended. The lock must be held.
+    SceUInt32 end_all_waits(SceInt32 result);
+    // Ends node, an entry of a multiple event wait, with result, bits and user data, and wakes its
+    // thread once the wait is done. Returns whether the wait still took the entry. The lock must be
+    // held, takes the waiter's.
+    bool end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 user_data, const SceInt32 *notify_arg);
 
     // Guarded by the lock
     SceUInt32 pattern;

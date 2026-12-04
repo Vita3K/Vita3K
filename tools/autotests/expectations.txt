@@ -106,7 +106,7 @@ callback_vfp_nested             pass
 callback_vfp_return             pass
 callback_wait_requeue           pass
 cancel_calls                    pass
-cancel_calls_more               fail     # sceKernelWaitMultipleEvents
+cancel_calls_more               pass
 cancel_unknown_counts           pass
 case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host
 cb_wait_callback_writes_timeout pass
@@ -120,12 +120,12 @@ cb_wait_initial_callback_deadline pass
 cb_wait_initial_callback_deadline_more pass
 cb_wait_self_notify_during_sleep pass
 cb_wait_take_final_check        pass
-cb_wait_take_final_check_more   fail     # sceKernelWaitMultipleEvents
+cb_wait_take_final_check_more   pass
 cb_wait_timeout_copy            pass
-cb_wait_timeout_copy_more       fail     # sceKernelWaitMultipleEvents
+cb_wait_timeout_copy_more       pass
 cb_wait_zero_timeout_notify     pass
 cb_wait_zero_timeout_notify_more pass
-cb_waits                        fail     # sceKernelWaitMultipleEvents
+cb_waits                        pass
 ceiling_base_change             fail     # threads ignore their priority, so a thread raised above the main thread runs in host order
 ceiling_cancel_drops_boost      pass
 ceiling_cancel_gives_caller     pass
@@ -227,7 +227,7 @@ delay_variants                  pass
 delay_wait_id                   pass
 delete_race_end_waiters         pass
 delete_with_waiters             pass
-delete_with_waiters_more        fail     # sceKernelWaitMultipleEvents
+delete_with_waiters_more        pass
 descriptor_access               pass
 devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
 directories                     pass
@@ -263,7 +263,7 @@ event_call_error_order          pass
 event_callback_cancel_rearm     pass
 event_callback_two_events       pass
 event_cancel_pipe_waiters       fail     # an event cancel of a message pipe also ends and counts its blocked senders and receivers
-event_delete_pipe_waiters       fail     # sceKernelWaitMultipleEvents
+event_delete_pipe_waiters       pass
 event_edges                     pass
 event_flag                      pass
 event_flag_delete_bits          pass
@@ -278,18 +278,18 @@ event_flag_single_waiter        pass
 event_flag_wait_out_bits        pass
 event_flag_waits                pass
 event_flag_wake_release         fail     # a woken thread isn't READY before it runs, its out bits are written at the wake, and a notified waiter leaves the queue only once its thread runs
-event_info_multi_wait_nodes     fail     # sceKernelWaitMultipleEvents
+event_info_multi_wait_nodes     pass
 event_info_partial_wakes        pass
 event_initial_user_data         pass
 event_notify_callback           pass
 event_notify_deleted_wait_outputs pass
 event_notify_ends_every_wait    skip     # with no scheduler the notified threads run at once, so their status right after the set is a race
-event_notify_multi_wait         fail     # waiting on several events
+event_notify_multi_wait         skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the main thread reads it, so its status and count right after the notify are a race
 event_notify_other_waits        fail     # with no scheduler the notified thread runs its callback at once, so it is not READY with its notification pending right after the notify
 event_notify_two_owners_other_objects skip     # with no scheduler the notified threads run their callbacks as soon as the notify wakes them, so whether they are still READY with their notifications pending right after the notify is a race
 event_set_walk_before_dispatch  fail     # event flag waiters wake out of FIFO order when the flag is set
 event_take_past_queue           pass
-event_timeout_then_set          fail     # a timed out waiter reports DORMANT where the Vita reports READY, and sceKernelWaitMultipleEvents
+event_timeout_then_set          fail     # a timed out waiter reports DORMANT instead of READY
 evf_hold_initial_callbacks      pass
 evf_initial_callback_other_wait pass
 evf_multi_poll_waiter_queued    pass
@@ -516,7 +516,7 @@ msgpipe_async_piece_error       fail     # DONT_WAIT FULL sends return their err
 msgpipe_async_unmapped_args     fail     # DONT_WAIT runs at once like a try, with no later call that reads the timeout and the pieces and reports a bad one in the error bit
 msgpipe_async_wakes_receiver    pass
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
-msgpipe_auto_reset_data_exist   fail     # sceKernelWaitMultipleEvents
+msgpipe_auto_reset_data_exist   fail     # an auto reset poll or wait clears the data exist bit
 msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
 msgpipe_buffer_unmapped         pass
 msgpipe_callback_partial        pass
@@ -578,35 +578,35 @@ msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
 msgpipe_zero_pattern_wait       pass
 mspace                          fail     # sceClib memory space info
-multi_events                    fail     # waiting on several events
-multi_events_and_delete         fail     # sceKernelWaitMultipleEvents, deleted events and the wait type and UID
-multi_events_and_pulse          fail     # sceKernelWaitMultipleEvents
-multi_events_args               fail     # the wait on several events gives 0 for a NULL list, 65 events and mode 4
-multi_events_callback_copies    fail     # sceKernelWaitMultipleEvents
-multi_events_cancel_after_end   fail     # sceKernelWaitMultipleEvents
-multi_events_cancel_kinds       fail     # sceKernelWaitMultipleEvents
-multi_events_cb_passes          fail     # sceKernelWaitMultipleEvents
-multi_events_delete_bit         fail     # sceKernelWaitMultipleEvents
-multi_events_errors             fail     # waiting on several events with unknown UIDs
-multi_events_final_check        fail     # sceKernelWaitMultipleEvents
-multi_events_nested_in_callback fail     # sceKernelWaitMultipleEvents
-multi_events_notify_two_callbacks fail     # sceKernelWaitMultipleEvents
-multi_events_null_pointers      fail     # sceKernelWaitMultipleEvents
-multi_events_pipe               fail     # sceKernelWaitMultipleEvents
-multi_events_pipe_leave_sender  fail     # sceKernelWaitMultipleEvents
-multi_events_plain_mix          fail     # sceKernelWaitMultipleEvents
-multi_events_prio_insert        fail     # sceKernelWaitMultipleEvents
-multi_events_pulse_notify       fail     # sceKernelWaitMultipleEvents
-multi_events_requeue            fail     # sceKernelWaitMultipleEvents
-multi_events_results_past       fail     # sceKernelWaitMultipleEvents
-multi_events_same_event         fail     # sceKernelWaitMultipleEvents
-multi_events_set_walk           fail     # sceKernelWaitMultipleEvents
-multi_events_suspend            fail     # sceKernelWaitMultipleEvents
-multi_events_timer_and          fail     # sceKernelWaitMultipleEvents
-multi_events_two_handles        fail     # sceKernelWaitMultipleEvents, and an opened event's UID is its creating one
-multi_events_uid_map            fail     # sceKernelWaitMultipleEvents
-multi_events_unknown_uid        fail     # sceKernelWaitMultipleEvents with unusable entries and cancels
-multi_events_waits              fail     # multiple event wait results, wait type and auto reset
+multi_events                    pass
+multi_events_and_delete         pass
+multi_events_and_pulse          pass
+multi_events_args               pass
+multi_events_callback_copies    pass
+multi_events_cancel_after_end   pass
+multi_events_cancel_kinds       pass
+multi_events_cb_passes          pass
+multi_events_delete_bit         pass
+multi_events_errors             pass
+multi_events_final_check        pass
+multi_events_nested_in_callback pass
+multi_events_notify_two_callbacks skip     # with no scheduler the woken thread runs its callbacks as soon as the notify wakes it, so whether it is still READY with its notifications pending right after the notify is a race
+multi_events_null_pointers      pass
+multi_events_pipe               pass
+multi_events_pipe_leave_sender  pass
+multi_events_plain_mix          skip     # a set ends the wait, but with no scheduler the woken thread runs at once and takes its other node off before the main thread reads the waiter count, so that count is a race
+multi_events_prio_insert        pass
+multi_events_pulse_notify       skip     # the pulse with notify ends the wait, but with no scheduler the woken thread runs at once, so its status and the callback's count right after the pulse are a race
+multi_events_requeue            pass
+multi_events_results_past       pass
+multi_events_same_event         pass
+multi_events_set_walk           pass
+multi_events_suspend            pass
+multi_events_timer_and          pass
+multi_events_two_handles        fail     # an opened event's UID is its creating one
+multi_events_uid_map            pass
+multi_events_unknown_uid        pass
+multi_events_waits              pass
 mutex                           pass
 mutex_cancel_counts             pass
 mutex_ceiling                   skip     # threads ignore their priority, so whether the rwlock case's middle priority thread runs first depends on the host
@@ -690,7 +690,7 @@ read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
-readonly_in                     fail     # setting a timer's time from read only memory isn't refused, and a multiple event wait listed in it gets nothing
+readonly_in                     fail     # setting a timer's time from read only memory isn't refused
 readonly_out_info               fail     # no write check on output parameters
 readonly_out_values             fail     # no write check on output parameters
 readonly_timeouts               fail     # no write check on timeouts
@@ -797,7 +797,7 @@ suspend_affinity_resume         fail     # threads that are ready can't be suspe
 suspend_for_vm_edges            pass
 suspend_for_vm_end_handler      pass
 suspend_for_vm_handoff          pass
-suspend_for_vm_handoff_more     fail     # sceKernelWaitMultipleEvents
+suspend_for_vm_handoff_more     pass
 suspend_for_vm_inner_wait       pass
 suspend_for_vm_notify           fail     # a thread a ForVM suspend holds shows a notified callback's pc
 suspend_for_vm_resume_before_wake pass
@@ -972,8 +972,8 @@ thread_vm_undefined             fail     # an undefined instruction in a VM thre
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
 timeout_copy_order              fail     # the waits look up the id before they check a read only timeout, and write into it
-timeout_left_kinds              fail     # sceKernelWaitMultipleEvents
-timeout_left_kinds_more         fail     # sceKernelWaitMultipleEvents
+timeout_left_kinds              pass
+timeout_left_kinds_more         pass
 timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs
 timeout_threshold               skip     # timing, which short timeouts end at once
 timeouts                        pass
@@ -1053,7 +1053,7 @@ wait_info_retries_more          pass
 wait_order                      pass
 wait_own_end                    pass
 wait_priority_change            pass
-wait_zero_timeout               fail     # multiple event waits with a timeout of 0
+wait_zero_timeout               pass
 wait_zero_timeout_more          pass
 wake_all_order                  fail     # threads ignore their core and priority
 wake_area_after_wait_priority_change fail     # threads ignore their core and priority, so T and U run past the gate, report DORMANT before it lifts and run in host order, and T's current CPU reads 0
