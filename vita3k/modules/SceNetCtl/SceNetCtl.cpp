@@ -553,9 +553,12 @@ EXPORT(int, sceNetCtlGetNatInfo, SceNetCtlNatInfo *natinfo) {
         return RET_ERROR(SCE_NET_CTL_ERROR_INVALID_ADDR);
     }
 
-    // There is no STUN check behind this: report a finished check and NAT type 2, the common case
-    // behind a home router. Games wait for the check before going online (LittleBigPlanet PS Vita
-    // waits 30 seconds when the result never arrives).
+    // Temporary workaround: no STUN check is done, so this result is assumed, not measured. A finished
+    // check with NAT type 2 (the common case behind a home router) is reported because games wait for
+    // the check before going online (LittleBigPlanet PS Vita waits 30 seconds when no result arrives).
+    // mapped_addr stays empty since no mapping was discovered; P2P code must not rely on it. A real
+    // check could use the address an RPCN server sees for the emulator's UDP traffic.
+    STUBBED("No STUN check, reports NAT type 2");
     natinfo->stun_status = SCE_NET_CTL_NATINFO_STUN_OK;
     natinfo->nat_type = SCE_NET_CTL_NATINFO_NAT_TYPE_2;
     natinfo->mapped_addr = {};
