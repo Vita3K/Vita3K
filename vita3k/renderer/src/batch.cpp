@@ -292,8 +292,6 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             state.render_frame(display, gxm, mem);
             state.swap_window();
         }
-
-        state.precompile_complete.store(true, std::memory_order_release);
     }
 
     if (!state.precompile_requested
