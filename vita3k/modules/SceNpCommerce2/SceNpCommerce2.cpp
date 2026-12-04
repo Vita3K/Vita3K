@@ -39,6 +39,7 @@ EXPORT(int, sceNpCommerce2CreateCtx, SceUInt32 version, SceUInt32 *ctx_id) {
     static std::atomic<SceUInt32> next_ctx_id = 1;
     if (!ctx_id)
         return SCE_NP_COMMERCE2_ERROR_INVALID_ARGUMENT;
+    STUBBED("Ever increasing ctx id");
     *ctx_id = next_ctx_id++;
     return 0;
 }
