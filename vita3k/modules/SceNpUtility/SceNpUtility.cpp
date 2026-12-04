@@ -56,6 +56,7 @@ EXPORT(int, sceNpLookupCreateRequest) {
 // still not implemented.
 EXPORT(int, sceNpLookupCreateTitleCtx) {
     static std::atomic<int> next_ctx_id = 1;
+    STUBBED("Ever increasing ctx id");
     return next_ctx_id++;
 }
 
