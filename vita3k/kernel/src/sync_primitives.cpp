@@ -37,14 +37,14 @@ static bool by_priority(SceUInt32 attr, const WaitRequest &request) {
 }
 
 ThreadState *Waitable::first_waiter() {
-    return waiters.empty() ? nullptr : &waiters.front();
+    return waiters.empty() ? nullptr : &waiters.front().thread;
 }
 
 bool Waitable::first_for(int priority) const {
     if (waiters.empty())
         return true;
     // Lower value is higher priority, and equal priorities keep FIFO order
-    return (attr & SCE_KERNEL_ATTR_TH_PRIO) && waiters.front().queued_priority > priority;
+    return (attr & SCE_KERNEL_ATTR_TH_PRIO) && waiters.front().thread.queued_priority > priority;
 }
 
 void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
@@ -54,7 +54,7 @@ void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
 
 void Waitable::wake_one(ThreadState &thread, Waitable *queue, SceInt32 result) {
     if (queue) {
-        queue->waiters.remove(thread);
+        queue->waiters.remove(thread.wait_node);
         thread.waited = nullptr;
     }
     // The result and the time left are stored before the class's hook runs
@@ -71,7 +71,7 @@ std::size_t Waitable::wake_all(SceInt32 result) {
 }
 
 SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest &request, Deadline deadline, SceUInt32 *timeout) {
-    assert(!thread.wait_link.linked());
+    assert(!thread.wait_node.link.linked());
     const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
     // The thread's end comes first, then a deadline already gone, then a pending callback
     if (thread.exiting())
@@ -97,26 +97,26 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
     if (attr & SCE_KERNEL_ATTR_TH_PRIO)
         insert_waiter_by_priority(thread);
     else
-        waiters.push_back(thread);
+        waiters.push_back(thread.wait_node);
     return SCE_KERNEL_OK;
 }
 
 void Waitable::insert_waiter_by_priority(ThreadState &thread) {
     // Lower value is higher priority, equal priorities keep FIFO order
     auto pos = waiters.begin();
-    while (pos != waiters.end() && pos->queued_priority <= thread.queued_priority)
+    while (pos != waiters.end() && pos->thread.queued_priority <= thread.queued_priority)
         ++pos;
     // A thread whose place is the front goes right behind a head that keeps its place, so it
     // lands ahead of the threads already behind that head, whatever their priority
     if (pos == waiters.begin() && pos != waiters.end() && queues_behind_head(thread))
         ++pos;
-    waiters.insert(pos, thread);
+    waiters.insert(pos, thread.wait_node);
 }
 
 void Waitable::requeue(ThreadState &thread) {
     // A FIFO queue keeps its order, and the same priority still moves the thread behind its equals
     if (attr & SCE_KERNEL_ATTR_TH_PRIO) {
-        waiters.remove(thread);
+        waiters.remove(thread.wait_node);
         insert_waiter_by_priority(thread);
     }
 }
@@ -1451,8 +1451,8 @@ SceInt32 RWLock::info(SceKernelRWLockInfo &info) const {
     info.lockCount = lock_count;
     info.writeOwnerId = write_owner ? write_owner->id : 0;
     SceUInt32 writers = 0;
-    for (const ThreadState &waiter : waiters) {
-        if (waiter.wait_request().write)
+    for (const WaitNode &node : waiters) {
+        if (node.thread.wait_request().write)
             ++writers;
     }
     info.numReadWaitThreads = static_cast<SceUInt32>(waiters.size()) - writers;
@@ -2215,25 +2215,25 @@ bool MsgPipe::fill(MsgPipeSender &sender) {
 
 SceSize MsgPipe::available() const {
     SceSize bytes = held;
-    for (const ThreadState &waiter : waiters) {
-        if (const MsgPipeSender *const sender = waiter.wait_request().sender)
+    for (const WaitNode &node : waiters) {
+        if (const MsgPipeSender *const sender = node.thread.wait_request().sender)
             bytes += sender->left;
     }
     return bytes;
 }
 
 ThreadState *MsgPipe::first_sender() {
-    for (ThreadState &waiter : waiters) {
-        if (waiter.wait_request().sender)
-            return &waiter;
+    for (WaitNode &node : waiters) {
+        if (node.thread.wait_request().sender)
+            return &node.thread;
     }
     return nullptr;
 }
 
 ThreadState *MsgPipe::first_receiver() {
-    for (ThreadState &waiter : waiters) {
-        if (waiter.wait_request().receiver)
-            return &waiter;
+    for (WaitNode &node : waiters) {
+        if (node.thread.wait_request().receiver)
+            return &node.thread;
     }
     return nullptr;
 }
@@ -2324,7 +2324,7 @@ void MsgPipe::serve() {
     if (waiting_side != Side::senders)
         return;
     for (auto it = waiters.begin(); it != waiters.end();) {
-        ThreadState &waiter = *it++;
+        ThreadState &waiter = (it++)->thread;
         MsgPipeSender *const sender = waiter.wait_request().sender;
         if (!sender)
             continue;

@@ -27,10 +27,6 @@
 
 struct ThreadState;
 
-// Picks the wait link of a thread, for the queue declared before ThreadState is complete
-template <class T>
-struct WaitLink : MemberLink<&T::wait_link> {};
-
 // A kernel object threads can wait on, with the lock that guards its fields and its waiters
 class Waitable : public WithClass<Waitable, Cache> {
 public:
@@ -105,9 +101,9 @@ protected:
     // guard, which an event's notify walk lets go of and takes again.
     virtual void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {}
 
-    // The waiting threads in queue order, borrowed, guarded by the lock and each thread's lock. Only
-    // queue() and requeue() link one.
-    IntrusiveList<ThreadState, WaitLink<ThreadState>> waiters;
+    // The places of the waiting threads in queue order, borrowed, guarded by the lock and each
+    // thread's lock. Only queue() and requeue() link one.
+    IntrusiveList<WaitNode, MemberLink<&WaitNode::link>> waiters;
     // Guards the object's fields. Its methods check deleted with it held.
     mutable std::mutex mutex;
     // The object was deleted, guarded by the lock

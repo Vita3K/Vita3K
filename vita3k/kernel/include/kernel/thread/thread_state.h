@@ -111,7 +111,7 @@ private:
 
 public:
     // The thread's place in the queue of the object it waits on
-    IntrusiveLink<ThreadState> wait_link;
+    WaitNode wait_node{ *this };
 
     // Fixed when the thread is created
     const SceUID id;
@@ -466,9 +466,9 @@ private:
 };
 
 ThreadState *Waitable::find_waiter(std::predicate<ThreadState &> auto pick) {
-    for (ThreadState &thread : waiters) {
-        if (pick(thread))
-            return &thread;
+    for (WaitNode &node : waiters) {
+        if (pick(node.thread))
+            return &node.thread;
     }
     return nullptr;
 }
@@ -476,7 +476,7 @@ ThreadState *Waitable::find_waiter(std::predicate<ThreadState &> auto pick) {
 std::size_t Waitable::wake_all_if(std::predicate<ThreadState &> auto pick, SceInt32 result) {
     std::size_t woken = 0;
     for (auto it = waiters.begin(); it != waiters.end();) {
-        ThreadState &thread = *it++;
+        ThreadState &thread = (it++)->thread;
         if (!pick(thread))
             continue;
         wake_waiter(thread, result);

@@ -18,10 +18,22 @@
 #pragma once
 
 #include <kernel/types.h>
+#include <util/intrusive_list.h>
 
 #include <chrono>
 
 using Deadline = std::chrono::steady_clock::time_point;
+
+struct ThreadState;
+
+// A place in the wait queue of an object, which the waiting thread owns
+struct WaitNode {
+    explicit WaitNode(ThreadState &thread)
+        : thread(thread) {}
+
+    IntrusiveLink<WaitNode> link;
+    ThreadState &thread;
+};
 
 // What a waiting thread is blocked on, as sceKernelGetThreadInfo reports it.
 struct WaitTarget {
