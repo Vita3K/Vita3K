@@ -53,6 +53,9 @@ struct CallbackRegistration {
     const SceUID notify_id;
     // The registration's place in the event's list
     IntrusiveLink<CallbackRegistration> event_link;
+    // The registration's place in the event's wakes still to do, for an owner that waits on another
+    // object
+    IntrusiveLink<CallbackRegistration> wake_link;
 };
 
 class TimerService;
@@ -73,15 +76,18 @@ protected:
     ~RegisterCallback() override;
 
     // Notifies the registered callbacks with arg and drops the ones that are gone, with the lock held
-    // through guard. The waits with callbacks on other objects end with the lock let go, so the object
-    // can change before it returns.
+    // through guard. The waits with callbacks on other objects end after the walk with the lock let
+    // go, so the object can change before it returns.
     void notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg);
-    // Takes registration off the object and frees it
+    // Takes registration off the object and frees it, or leaves it to the wake it still waits for
     void drop_registration(CallbackRegistration &registration);
 
     // In callback UID order. The object owns them: register_callback makes each with new, and
-    // drop_registration frees it.
+    // drop_registration or the wake it waits for frees it.
     IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::event_link>> registrations;
+    // The registrations whose owner waits on another object and still needs its wake. Every
+    // notify walk ends with it empty.
+    IntrusiveList<CallbackRegistration, MemberLink<&CallbackRegistration::wake_link>> pending_wakes;
 };
 
 // The event part of simple events, message pipes and timers: a bit pattern, the user data of the

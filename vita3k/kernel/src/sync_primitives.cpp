@@ -188,6 +188,8 @@ Event::Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64
     , last_user_data(init_user_data) {}
 
 RegisterCallback::~RegisterCallback() {
+    // A notify walk holds the object until its wakes are done
+    assert(pending_wakes.empty());
     while (!registrations.empty())
         drop_registration(registrations.front());
 }
@@ -222,7 +224,7 @@ SceInt32 RegisterCallback::register_callback(KernelState &kernel, CallbackRef ca
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
     // After the registrations of the same callback
     auto pos = registrations.begin();
-    while (pos != registrations.end() && (!pos->callback || pos->callback->uid <= callback->uid))
+    while (pos != registrations.end() && pos->callback->uid <= callback->uid)
         ++pos;
     CallbackRegistration *const registration = new CallbackRegistration(kernel, std::move(callback), notify_id);
     registrations.insert(pos, *registration);
@@ -234,7 +236,7 @@ SceInt32 RegisterCallback::unregister_callback(SceUID callback_id) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
     for (CallbackRegistration &registration : registrations) {
-        if (registration.callback && registration.callback->uid == callback_id) {
+        if (registration.callback->uid == callback_id) {
             drop_registration(registration);
             return SCE_KERNEL_OK;
         }
@@ -246,21 +248,14 @@ SceInt32 RegisterCallback::unregister_callbacks() {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
-    // Leaves the places of walks in progress
-    for (auto it = registrations.begin(); it != registrations.end();) {
-        CallbackRegistration &registration = *it++;
-        if (registration.callback)
-            drop_registration(registration);
-    }
+    while (!registrations.empty())
+        drop_registration(registrations.front());
     return SCE_KERNEL_OK;
 }
 
 void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guard, SceInt32 arg) {
     for (auto it = registrations.begin(); it != registrations.end();) {
         CallbackRegistration &registration = *it++;
-        // Another walk's place
-        if (!registration.callback)
-            continue;
         Callback &callback = *registration.callback;
         const ThreadStateRef owner = registration.kernel.get_thread(callback.thread_id);
         std::unique_lock<std::mutex> lock;
@@ -282,25 +277,36 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
             Waitable::wake_one(*owner, object, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
             continue;
         }
-        // A wait on another object ends with the event let go, since its lock can't come before
-        // theirs. The walk keeps its place in the list meanwhile with a registration of no callback.
-        CallbackRegistration place(registration.kernel, nullptr, 0);
-        auto at = registrations.insert(it, place);
+        // A wait on another object ends after the walk with the event let go, since its lock can't
+        // come before theirs. One wake covers the notes of every walk that queued it.
+        if (!registration.wake_link.linked())
+            pending_wakes.push_back(registration);
+    }
+    while (!pending_wakes.empty()) {
+        CallbackRegistration &registration = pending_wakes.front();
+        pending_wakes.remove(registration);
+        const ThreadStateRef owner = registration.kernel.get_thread(registration.callback->thread_id);
+        // One unregistered meanwhile was left to this wake
+        if (!registration.event_link.linked())
+            delete &registration;
+        if (!owner)
+            continue;
         guard.unlock();
-        // Read in the step, since the wait may end while no lock is held
+        std::unique_lock<std::mutex> lock(owner->thread_mutex);
+        // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&](Waitable *queue) {
             if (queue && owner->status == ThreadStatus::waiting && (owner->wait_target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
                 Waitable::wake_one(*owner, queue, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
-        it = ++at;
-        registrations.remove(place);
     }
 }
 
 void RegisterCallback::drop_registration(CallbackRegistration &registration) {
     registrations.remove(registration);
-    delete &registration;
+    // A wake still to do frees it
+    if (!registration.wake_link.linked())
+        delete &registration;
 }
 
 SceInt32 Event::try_take(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data) {
