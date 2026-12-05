@@ -46,22 +46,6 @@ struct VitaTimezone {
     int tz_dsttime;
 };
 
-using VitaTime = uint32_t;
-struct VitaTM {
-    int tm_sec;
-    int tm_min;
-    int tm_hour;
-    int tm_mday;
-    int tm_mon;
-    int tm_year;
-    int tm_wday;
-    int tm_yday;
-    int tm_isdst;
-};
-
-static_assert(sizeof(VitaTM) == 36);
-static_assert(sizeof(VitaTM) <= sizeof(struct tm));
-
 struct SceKernelLibkernelAddresses {
     SceSize size;
     std::array<Address, LIBKERNEL_ADDRESS_COUNT> addresses;
