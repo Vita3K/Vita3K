@@ -203,6 +203,10 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "vblank-rate", 60, vblank_rate)                                                           \
     code(uint64_t, "current-ime-lang", 4, current_ime_lang)                                             \
     code(int, "psn-signed-in", false, psn_signed_in)                                                    \
+    code(std::string, "fake-psn-domain", std::string{"un"}, fake_psn_domain)             \
+    code(bool, "fake-psn-custom-service-id", false, fake_psn_custom_service_id)                        \
+    code(std::string, "fake-psn-service-id", std::string{}, fake_psn_service_id)\
+    code(int, "fake-psn-validity-seconds", 600, fake_psn_validity_seconds)               \
     code(bool, "http-enable", true, http_enable)                                                        \
     code(int, "http-timeout-attempts", 50, http_timeout_attempts)                                       \
     code(int, "http-timeout-sleep-ms", 100, http_timeout_sleep_ms)                                      \
