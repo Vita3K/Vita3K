@@ -568,7 +568,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return { info_added.texture.view, &info_added.texture };
 }
 
-std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only, bool search_overlapping) {
     // Create the key to access the cache struct
     const uint32_t address = (texture.data_addr << 2);
 
@@ -577,25 +577,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
     const uint32_t width = static_cast<uint32_t>(original_width * state.res_multiplier);
     const uint32_t height = static_cast<uint32_t>(original_height * state.res_multiplier);
-
-    bool overlap = true;
-    // Of course, this works under the assumption that range must be unique :D
-    auto ite = color_address_lookup.upper_bound(address);
-    if (ite == color_address_lookup.begin())
-        // no match
-        overlap = false;
-    else
-        --ite;
-    // ite is now the first item with an address lower or equal to key
-
-    overlap = (overlap && (ite->first + ite->second->total_bytes) > address);
-
-    if (!overlap)
-        return std::nullopt;
-
-    if (*ite->second->dirty)
-        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
-        return std::nullopt;
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
     vk::Format vk_format = color::translate_surface_format(base_format,
@@ -638,34 +619,85 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     }
     uint32_t total_surface_size = stride_bytes * original_height;
 
+    const uint32_t bytes_per_pixel_requested = gxm::bits_per_pixel(base_format) / 8;
+    // can the texture be read from this surface?
+    const auto is_compatible = [&](Address surface_address, const ColorSurfaceCacheInfo &surface) {
+        const bool expanded_rgba4 = surface_sync_needs_u4u4u4u4_repack(surface)
+            || (base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && vk_format != vk::Format::eR4G4B4A4UnormPack16);
+        if ((base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || surface.format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8
+                || expanded_rgba4)
+            && base_format != surface.format)
+            // Expanded surfaces cannot be reinterpreted as a different guest format.
+            return false;
+
+        if (tiling != surface.tiling || surface.stride_bytes != stride_bytes)
+            // if the tiling is different, also don't try to match them
+            // about the strides, I've yet to see a case where the byte stride is different
+            return false;
+
+        // Check if we can use this surface
+        const bool addr_in_range_of_cache = ((address + total_surface_size) <= (surface_address + surface.total_bytes + 4));
+
+        if (surface_address != address && !addr_in_range_of_cache)
+            // persona 4 sample from the top of a texture while the bottom wasn't rendered to, the fact that both the surface and
+            // the texture start at the same location should be enough
+            return false;
+
+        const uint32_t bytes_per_pixel_in_store = gxm::bits_per_pixel(surface.format) / 8;
+        return std::max(bytes_per_pixel_requested, bytes_per_pixel_in_store) % std::min(bytes_per_pixel_requested, bytes_per_pixel_in_store) == 0;
+    };
+
+    // the closest surface starting at or below the address
+    auto ite = color_address_lookup.upper_bound(address);
+    if (ite == color_address_lookup.begin())
+        // no match
+        return std::nullopt;
+    --ite;
+
+    const bool closest_overlaps = (ite->first + ite->second->total_bytes) > address;
+    if (closest_overlaps && *ite->second->dirty)
+        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
+        return std::nullopt;
+
+    const bool closest_usable = closest_overlaps && is_compatible(ite->first, *ite->second);
+    if (!closest_usable && !search_overlapping)
+        return std::nullopt;
+
+    if (!closest_usable) {
+        // Surfaces can overlap: LittleBigPlanet PS Vita renders an atlas of downscaled images over its shadow map and
+        // then samples the atlas, while the shadow map is the closest surface. Look for the last rendered one among
+        // the other surfaces, only where the texture is a rectangle lying entirely inside the surface.
+        const auto closest = ite;
+        ite = color_address_lookup.end();
+        for (auto it = color_address_lookup.begin(); it != closest; ++it) {
+            const ColorSurfaceCacheInfo &surface = *it->second;
+            if (*surface.dirty || tiling == SurfaceTiling::Swizzled || !is_compatible(it->first, surface))
+                continue;
+
+            const uint32_t delta = address - it->first;
+            if (tiling == SurfaceTiling::Tiled && delta % (stride_bytes * 32) != 0)
+                // inside a row of tiles the offset is not a line and a column
+                continue;
+
+            const uint32_t row_bytes = original_width * bytes_per_pixel_requested;
+            const uint32_t surface_row_bytes = surface.original_width * gxm::bits_per_pixel(surface.format) / 8;
+            if (delta % stride_bytes + row_bytes > surface_row_bytes || delta / stride_bytes + original_height > surface.original_height)
+                continue;
+
+            if (delta % stride_bytes % bytes_per_pixel_requested != 0)
+                // the texture must start on a whole pixel
+                continue;
+
+            if (ite == color_address_lookup.end() || surface.written_scene >= ite->second->written_scene)
+                ite = it;
+        }
+
+        if (ite == color_address_lookup.end())
+            return std::nullopt;
+    }
+
     ColorSurfaceCacheInfo &info = *ite->second;
-
-    const bool expanded_rgba4 = surface_sync_needs_u4u4u4u4_repack(info)
-        || (base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && vk_format != vk::Format::eR4G4B4A4UnormPack16);
-    if ((base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || info.format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8
-            || expanded_rgba4)
-        && base_format != info.format)
-        // Expanded surfaces cannot be reinterpreted as a different guest format.
-        return std::nullopt;
-
-    if (tiling != info.tiling || info.stride_bytes != stride_bytes)
-        // if the tiling is different, also don't try to match them
-        // about the strides, I've yet to see a case where the byte stride is different
-        return std::nullopt;
-
-    // Check if we can use this surface
-    bool addr_in_range_of_cache = ((address + total_surface_size) <= (ite->first + info.total_bytes + 4));
-
-    if (ite->first != address && !addr_in_range_of_cache)
-        // persona 4 sample from the top of a texture while the bottom wasn't rendered to, the fact that both the surface and
-        // the texture start at the same location should be enough
-        return std::nullopt;
-
-    uint32_t bytes_per_pixel_requested = gxm::bits_per_pixel(base_format) / 8;
-    uint32_t bytes_per_pixel_in_store = gxm::bits_per_pixel(info.format) / 8;
-
-    if (std::max(bytes_per_pixel_requested, bytes_per_pixel_in_store) % std::min(bytes_per_pixel_requested, bytes_per_pixel_in_store) != 0)
-        return std::nullopt;
+    const uint32_t bytes_per_pixel_in_store = gxm::bits_per_pixel(info.format) / 8;
 
     // TODO: this is true only for linear textures (and also kind of for tiled textures) (and in this case start_x = 0),
     // for swizzled textures this is different
