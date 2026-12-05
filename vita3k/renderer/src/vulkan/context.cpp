@@ -28,6 +28,8 @@
 #include <util/log.h>
 #include <util/overloaded.h>
 
+#include <chrono>
+
 namespace renderer::vulkan {
 
 void VKState::wait_thread_function(const MemState &mem) {
@@ -95,7 +97,10 @@ void VKState::wait_thread_function(const MemState &mem) {
                            new_frame_condv.notify_one();
                        },
                        [&](BufferSyncRequest &request) {
+                           const auto wait_start = std::chrono::steady_clock::now();
                            wait_for_fences();
+                           LOG_TRACE("Surface sync: buffer sync of {} bytes at {} waited {} us for the GPU", request.size, log_hex(request.location),
+                               std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_start).count());
                            auto mem_it = mapped_memories.lower_bound(request.location);
                            if (mem_it == mapped_memories.end() || mem_it->first + mem_it->second.size < request.location + request.size) {
                                LOG_ERROR("Buffer Sync request for {}-{} is not fully mapped", log_hex(request.location), log_hex(request.location + request.size));
@@ -106,7 +111,10 @@ void VKState::wait_thread_function(const MemState &mem) {
                            memcpy(Ptr<void>(request.location).get(mem), src, request.size);
                        },
                        [&](PostSurfaceSyncRequest &request) {
+                           const auto wait_start = std::chrono::steady_clock::now();
                            wait_for_fences();
+                           LOG_TRACE("Surface sync: post surface sync waited {} us for the GPU",
+                               std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_start).count());
 
                            surface_cache.perform_post_surface_sync(mem, request.cache_info);
                        },
