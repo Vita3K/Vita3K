@@ -201,11 +201,14 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
         const auto sys_lang = static_cast<SceSystemParamLang>(fontmgr::get_system_lang());
         const bool is_chinese = (sys_lang == SCE_SYSTEM_PARAM_LANG_CHINESE_T) || (sys_lang == SCE_SYSTEM_PARAM_LANG_CHINESE_S);
         if (bold) {
-            result.font_names.emplace_back(is_chinese ? "cn1.pvf" : "jpn2.pvf");
-            result.font_names.emplace_back(is_chinese ? "jpn2.pvf" : "cn1.pvf");
+            result.font_names.emplace_back("jpn2.pvf");
         }
-        result.font_names.emplace_back(is_chinese ? "cn0.pvf" : "jpn0.pvf");
-        result.font_names.emplace_back(is_chinese ? "jpn0.pvf" : "cn0.pvf");
+        result.font_names.emplace_back("jpn0.pvf");
+        if (is_chinese) {
+            result.font_names.emplace(result.font_names.begin(), "cn0.pvf");
+        } else {
+            result.font_names.emplace_back("cn0.pvf");
+        }
 
         // Known system fonts
         result.font_names.emplace_back("Yu Gothic.ttf");
