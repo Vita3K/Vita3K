@@ -183,6 +183,7 @@ private:
         QSlider *slider_analog_multiplier = nullptr;
         QLabel *lbl_analog_multiplier_value = nullptr;
         QCheckBox *chk_disable_motion = nullptr;
+        QCheckBox *chk_stick_touch_pointer = nullptr;
         QPushButton *btn_reset = nullptr;
 
         std::vector<ControllerButtonBinding> bindings;
