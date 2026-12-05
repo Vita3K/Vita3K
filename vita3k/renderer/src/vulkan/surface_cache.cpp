@@ -146,7 +146,7 @@ static void protect_surface(MemState &mem, ColorSurfaceCacheInfo &info) {
     MemPerm perm = trap_reads ? MemPerm::None : MemPerm::ReadOnly;
     std::shared_ptr<bool> need_sync = trap_reads ? info.need_surface_sync : nullptr;
     // Don't track dirty for small surfaces to avoid false positives from unrelated writes
-    std::shared_ptr<bool> dirty = small_surface ? nullptr : info.dirty;
+    std::shared_ptr<std::atomic<bool>> dirty = small_surface ? nullptr : info.dirty;
 
     add_protect(mem, addr_start, addr_end - addr_start, perm,
         [dirty, need_sync](Address, bool write) {
@@ -457,9 +457,10 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         } else {
             color_surface_queue.set_as_mru(&info);
 
-            if (info.data && *info.dirty)
+            // Clear the flag before re-protecting: a write faulting after the protect sets it again
+            // instead of having its flag overwritten by a clear that runs after it.
+            if (info.dirty->exchange(false) && info.data)
                 protect_surface(mem, info);
-            *info.dirty = false;
 
             last_written_surface = &info;
             info.written_scene = context->scene_timestamp;
@@ -549,7 +550,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     last_written_surface = &info_added;
     info_added.need_surface_sync.reset();
     info_added.need_surface_sync = std::make_shared<bool>(false);
-    info_added.dirty = std::make_shared<bool>(false);
+    info_added.dirty = std::make_shared<std::atomic<bool>>(false);
 
     // we only support surface sync of linear surfaces for now
     if (!can_mprotect_mapped_memory) {
