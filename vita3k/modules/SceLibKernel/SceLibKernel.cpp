@@ -1976,16 +1976,22 @@ EXPORT(SceInt32, sceKernelWaitLwCondCB, Ptr<SceKernelLwCondWork> pWork, SceUInt3
     return CALL_EXPORT(_sceKernelWaitLwCondCB, pWork, pTimeout);
 }
 
-EXPORT(SceInt32, sceKernelWaitMultipleEvents, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, Ptr<SceKernelResultEvent> results, Ptr<SceUInt32> timeout) {
-    TRACY_FUNC(sceKernelWaitMultipleEvents, events, count, mode, results, timeout);
-    SceKernelWaitMultipleEventsOpt opt{ results, timeout };
-    return CALL_EXPORT(_sceKernelWaitMultipleEvents, events, count, mode, &opt);
+// The results and the timeout go to the syscall in a block on the stack
+static Ptr<const SceKernelWaitMultipleEventsOpt> wait_multiple_events_block(EmuEnvState &emuenv, const GuestStackAlloc &block, Ptr<SceKernelResultEvent> results, Ptr<SceUInt32> timeout) {
+    *Ptr<SceKernelWaitMultipleEventsOpt>(block.address()).get(emuenv.mem) = { results, timeout, {} };
+    return Ptr<const SceKernelWaitMultipleEventsOpt>(block.address());
 }
 
-EXPORT(SceInt32, sceKernelWaitMultipleEventsCB, SceKernelWaitEvent *events, SceUInt32 count, SceUInt32 mode, Ptr<SceKernelResultEvent> results, Ptr<SceUInt32> timeout) {
+EXPORT(SceInt32, sceKernelWaitMultipleEvents, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<SceKernelResultEvent> results, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitMultipleEvents, events, count, mode, results, timeout);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelWaitMultipleEventsOpt));
+    return CALL_EXPORT(_sceKernelWaitMultipleEvents, events, count, mode, wait_multiple_events_block(emuenv, block, results, timeout));
+}
+
+EXPORT(SceInt32, sceKernelWaitMultipleEventsCB, Ptr<const SceKernelWaitEvent> events, SceUInt32 count, SceUInt32 mode, Ptr<SceKernelResultEvent> results, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(sceKernelWaitMultipleEventsCB, events, count, mode, results, timeout);
-    SceKernelWaitMultipleEventsOpt opt{ results, timeout };
-    return CALL_EXPORT(_sceKernelWaitMultipleEventsCB, events, count, mode, &opt);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelWaitMultipleEventsOpt));
+    return CALL_EXPORT(_sceKernelWaitMultipleEventsCB, events, count, mode, wait_multiple_events_block(emuenv, block, results, timeout));
 }
 
 EXPORT(SceInt32, sceKernelWaitSema, SceUID semaId, SceInt32 needCount, SceUInt32 *pTimeout) {

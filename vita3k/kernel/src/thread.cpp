@@ -19,6 +19,7 @@
 #include <cpu/state.h>
 #include <kernel/thread/thread_state.h>
 
+#include <kernel/multiple_events.h>
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 #include <mem/ptr.h>
@@ -974,11 +975,30 @@ void ThreadState::take_priority_place() {
 }
 
 void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
+    // A multiple event wait has a node in the queue of each event it still waits on, which move in
+    // entry order. The call can end once the lock is let go, so its events are copied first. A node's
+    // link belongs to its event's lock, so the event checks it.
+    if (request.multiple && status == ThreadStatus::waiting) {
+        const MultipleEventWait *const wait = request.multiple;
+        std::array<EventRef, SCE_KERNEL_MULTIPLE_EVENTS_MAX> events;
+        std::array<SceUInt32, SCE_KERNEL_MULTIPLE_EVENTS_MAX> entries;
+        SceUInt32 queued = 0;
+        for (SceUInt32 i = 0; i < wait->count; ++i) {
+            if (!wait->events[i])
+                continue;
+            events[queued] = wait->events[i];
+            entries[queued++] = i;
+        }
+        lock.unlock();
+        for (SceUInt32 i = 0; i < queued; ++i)
+            events[i]->requeue_multiple(*this, wait, entries[i]);
+        return;
+    }
     // A wait that moved to another object meanwhile moves there. The priority is read in the step,
     // since a newer change may come in while no lock is held, and the last one wins.
     while (!change_wait(lock, [&](Waitable *queue) {
         if (queue) {
-            queued_priority = priority;
+            wait_node.priority = priority;
             queue->requeue(*this);
         }
     }))

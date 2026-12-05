@@ -18,10 +18,34 @@
 #pragma once
 
 #include <kernel/types.h>
+#include <util/intrusive_list.h>
 
 #include <chrono>
 
 using Deadline = std::chrono::steady_clock::time_point;
+
+struct ThreadState;
+struct MultipleEventWait;
+
+// A place in the wait queue of an object, which the waiting thread owns: its own wait, or one entry
+// of a multiple event wait
+struct WaitNode {
+    explicit WaitNode(ThreadState &thread)
+        : thread(thread) {}
+    WaitNode(ThreadState &thread, MultipleEventWait &multiple, SceUInt32 entry)
+        : thread(thread)
+        , multiple(&multiple)
+        , entry(entry) {}
+
+    IntrusiveLink<WaitNode> link;
+    ThreadState &thread;
+    // The thread's priority when the node was queued or last requeued, guarded by the lock of the
+    // queue the node is in
+    int priority = 0;
+    // The multiple event wait the node is an entry of, or null for the thread's own wait
+    MultipleEventWait *const multiple = nullptr;
+    const SceUInt32 entry = 0;
+};
 
 // What a waiting thread is blocked on, as sceKernelGetThreadInfo reports it.
 struct WaitTarget {
@@ -55,6 +79,8 @@ struct WaitRequest {
     MsgPipeSender *sender = nullptr;
     // The message pipe transfer of a receive, or null
     MsgPipeReceiver *receiver = nullptr;
+    // The multiple event wait the thread is in, or null
+    MultipleEventWait *multiple = nullptr;
 };
 
 // Returns the wait type with the callback bit if callbacks is set.
