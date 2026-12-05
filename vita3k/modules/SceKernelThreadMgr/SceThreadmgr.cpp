@@ -153,9 +153,7 @@ EXPORT(SceInt32, _sceKernelCancelEvent, SceUID eventId, SceUInt32 *pNumWaitThrea
     const EventRef event = emuenv.kernel.objects.find<Event>(eventId);
     if (!event)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
-    const SceInt32 result = event->cancel(pNumWaitThreads);
-    // A timer deleted since the lookup is reported like the other event functions do
-    return result == SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID ? SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID : result;
+    return event->cancel(pNumWaitThreads);
 }
 
 EXPORT(SceInt32, _sceKernelCancelEventFlag, SceUID event_id, SceUInt pattern, SceUInt32 *num_wait_thread) {

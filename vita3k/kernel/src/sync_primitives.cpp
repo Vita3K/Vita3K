@@ -922,7 +922,7 @@ SceInt32 Timer::cancel(SceUInt32 *num_wait_threads) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID;
 
-    const SceUInt32 nb_threads = end_all_waits(SCE_KERNEL_ERROR_WAIT_CANCEL);
+    const SceUInt32 nb_threads = cancel_waits();
     // The event set with sceKernelSetTimerEvent is canceled too, but the timer keeps running with
     // the event's interval and type
     armed = false;

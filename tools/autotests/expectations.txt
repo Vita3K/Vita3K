@@ -983,8 +983,8 @@ timer_base_remaining            pass
 timer_callback                  pass
 timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
 timer_callback_other_wait       pass
-timer_cancel_clear_valid        fail     # timer cancel and clear leave the waiter results and the waiting count wrong
-timer_cancel_event_keeps_firing fail     # an event cancel of a timer also stops the timer's event, so a waiter after the cancel never gets it
+timer_cancel_clear_valid        pass
+timer_cancel_event_keeps_firing pass
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
 timer_create_attr_mask          pass
