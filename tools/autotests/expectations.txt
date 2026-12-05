@@ -434,6 +434,7 @@ memblock_alignment_zero         pass
 memblock_base_block             pass
 memblock_cdialog_partition      fail     # USER_CDIALOG_RW holds more than the Vita, and its full error is 0x8002710B
 memblock_cdram_failed_validation fail     # a CDRAM block refused for its options takes nothing from the CDRAM free size
+memblock_cdram_fragmented       fail     # CDRAM has no size limit, so filling it with 256 KiB blocks never fails
 memblock_contents               pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
@@ -845,6 +846,7 @@ sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and opens don't check their flags
+system_font_free_budget         fail     # the system fonts are only memory blocks when the font package is installed
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
 system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
