@@ -28,6 +28,7 @@
 
 #include <cpu/state.h>
 #include <mem/ptr.h>
+#include <util/align.h>
 #include <util/log.h>
 
 #include <SDL3/SDL_mutex.h>
@@ -109,8 +110,8 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc_block(mem, 4, "halt_instruction");
-    const auto halt_ptr = halt_instruction.get_ptr<uint16_t>().get(mem);
+    halt_instruction = alloc(mem, 4, "halt_instruction");
+    uint16_t *const halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;
 
@@ -166,26 +167,40 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+SceInt32 KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, ThreadStateRef &thread) {
     const SceUID id = get_next_uid();
+    // The stack has a guard page with no pages below it
+    SceKernelAllocMemBlockOptKernel stack_opt{};
+    stack_opt.size = sizeof(stack_opt);
+    stack_opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW;
+    stack_opt.extraLow = KiB(4);
+    MemBlockRef stack;
+    if (const SceInt32 error = alloc_kernel_block(*this, mem, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, align(stack_size, KiB(4)) + KiB(4), &stack_opt, stack))
+        return error;
+    // The kernel's slots and the module's TLS image, in whole pages
+    MemBlockRef tls;
+    if (const SceInt32 error = alloc_kernel_block(*this, mem, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, align(SCE_KERNEL_TLS_SIZE + tls_msize, KiB(4)), nullptr, tls)) {
+        free_kernel_block(*this, mem, stack);
+        return error;
+    }
+
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)
         LOG_ERROR("Out of core number to allocate, use 0");
     const int core_num = std::max(new_core_num, 0);
     CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem);
-    if (!cpu)
-        return nullptr;
-    // A guest function the kernel calls returns to the halt instruction, in Thumb mode
-    cpu->return_pc = halt_instruction.get() | arm::THUMB_BIT;
-    cpu->set_log_code(debugger.watch_code);
-    cpu->set_log_mem(debugger.watch_memory);
-    ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr);
-    // A stack size of 0 or no free memory leaves the thread without a stack or TLS
-    if (!thread->stack.get() || !thread->tls.get()) {
+    if (!cpu) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);
-        return nullptr;
+        free_kernel_block(*this, mem, stack);
+        free_kernel_block(*this, mem, tls);
+        return SCE_KERNEL_ERROR_ERROR;
     }
+    // A guest function the kernel calls returns to the halt instruction, in Thumb mode
+    cpu->return_pc = halt_instruction | arm::THUMB_BIT;
+    cpu->set_log_code(debugger.watch_code);
+    cpu->set_log_mem(debugger.watch_memory);
+    thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr, std::move(stack), std::move(tls));
 
     {
         const std::lock_guard<std::mutex> lock(mutex);
@@ -206,7 +221,7 @@ ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Threa
     SDL_WaitSemaphore(params.host_may_destroy_params);
     SDL_DestroySemaphore(params.host_may_destroy_params);
 
-    return thread;
+    return SCE_KERNEL_OK;
 }
 
 Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id, int key) {
@@ -215,7 +230,7 @@ Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id,
     const ThreadStateRef thread = get_thread(thread_id);
     if (!thread)
         return Ptr<Ptr<void>>();
-    return thread->tls.get_ptr<Ptr<void>>() + key;
+    return Ptr<Ptr<void>>(thread->tls->vbase) + key;
 }
 
 void KernelState::remove_threads() {
@@ -302,6 +317,7 @@ void KernelState::deinit(MemState &mem) {
             thread_event_handlers.remove(thread_event_handlers.front());
     }
     objects.clear();
+    kernel_objects.clear();
 
     loaded_modules.clear();
     sysmodules.records = {};
@@ -331,7 +347,8 @@ void KernelState::deinit(MemState &mem) {
 
     codec_blocks.clear();
 
-    halt_instruction = nullptr;
+    if (halt_instruction)
+        free(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
     client_vtable = Ptr<void>(0);

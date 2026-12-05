@@ -1,5 +1,6 @@
 set(SOURCE_LIST
 	include/kernel/state.h
+	include/kernel/memory.h
 	include/kernel/types.h
 	include/kernel/thread/thread_state.h
 	include/kernel/thread/wait.h
@@ -9,16 +10,15 @@ set(SOURCE_LIST
 	include/kernel/debugger.h
 	include/kernel/load_self.h
 	include/kernel/callback.h
-	include/kernel/memory.h
 	include/kernel/multiple_events.h
 	src/kernel.cpp
+	src/memory.cpp
 	src/thread.cpp
 	src/debugger.cpp
 	src/load_self.cpp
 	src/sync_primitives.cpp
 	src/relocation.cpp
 	src/callback.cpp
-	src/memory.cpp
 	src/multiple_events.cpp
 )
 

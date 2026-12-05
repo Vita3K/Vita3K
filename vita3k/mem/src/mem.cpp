@@ -593,14 +593,24 @@ Address try_alloc_at(MemState &state, Address address, uint32_t size, const char
     return addr ? address : 0;
 }
 
-Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr) {
-    const Address address = alloc(mem, size, name, start_addr);
-    // A failed allocation owns nothing to free
-    if (!address)
-        return Block();
-    return Block(address, [&mem](Address stack) {
-        free(mem, stack);
-    });
+Address find_free(const MemState &state, Address start, Address end, uint32_t size, uint32_t alignment) {
+    const auto page_count = static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE);
+    // Only whole pages inside the range count, and the alignment is at least one page
+    const uint64_t first_page = align(static_cast<uint64_t>(start), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
+    const uint64_t end_page = end / STANDARD_PAGE_SIZE;
+    if (page_count == 0 || end_page <= first_page)
+        return 0;
+    const auto page_align = static_cast<uint32_t>(std::max<uint64_t>(align(static_cast<uint64_t>(alignment), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE, 1));
+    const int page_num = state.allocator.find_aligned(static_cast<uint32_t>(first_page), static_cast<uint32_t>(end_page), page_count, page_align);
+    return page_num < 0 ? 0 : static_cast<Address>(page_num) * STANDARD_PAGE_SIZE;
+}
+
+Address alloc_first_fit(MemState &state, Address start, Address end, uint32_t size, uint32_t alignment, const char *name) {
+    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const Address addr = find_free(state, start, end, size, alignment);
+    if (!addr)
+        return 0;
+    return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name, true);
 }
 
 void free(MemState &state, Address address) {

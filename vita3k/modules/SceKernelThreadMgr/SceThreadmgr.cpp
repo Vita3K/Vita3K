@@ -1860,9 +1860,9 @@ EXPORT(int, sceKernelCreateThreadForUser, const char *name, SceKernelThreadEntry
     if (init_priority == SCE_KERNEL_CURRENT_THREAD_PRIORITY)
         init_priority = emuenv.kernel.get_thread(thread_id)->get_priority();
 
-    const ThreadStateRef thread = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), init_priority, options->cpu_affinity_mask, options->stack_size, options->attr);
-    if (!thread)
-        return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
+    ThreadStateRef thread;
+    if (const SceInt32 error = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), init_priority, options->cpu_affinity_mask, options->stack_size, options->attr, thread))
+        return RET_ERROR(error);
     return thread->id;
 }
 

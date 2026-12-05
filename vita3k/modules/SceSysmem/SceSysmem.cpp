@@ -23,6 +23,7 @@
 #include <kernel/state.h>
 #include <kernel/types.h>
 #include <mem/functions.h>
+#include <modules/module_parent.h>
 
 #include <packages/sfo.h>
 
@@ -200,6 +201,8 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         k_opt.attr |= SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
         k_opt.alignment = optp->alignment;
     }
+    if (optp)
+        k_opt.attr |= optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
 
     return CALL_EXPORT(ksceKernelAllocMemBlock, pName, type, size, optp ? &k_opt : nullptr);
 }
@@ -269,6 +272,9 @@ EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
         return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
     if (!visible(block->type))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // A block the kernel owns, like a thread's stack, has no UID for the app
+    if (!emuenv.kernel.objects.find(block->uid))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
     return block->uid;
 }
 
@@ -330,19 +336,13 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     SceKernelFreeMemorySizeInfo info{};
-
-    const uint32_t max_user = get_max_user_memory(emuenv);
-
-    // Define other memory limits
-    constexpr uint32_t max_cdram = MiB(112); // Max cdram memory (112 MiB)
-    constexpr uint32_t max_phycont = MiB(26); // Max physically contiguous memory (26 MiB)
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    // Set the free memory size info
-    info.size_cdram = std::max<int>(max_cdram - state->allocated_cdram, 0);
-    info.size_user = std::max<int>(max_user - state->allocated_user, 0);
-    info.size_phycont = std::max<int>(max_phycont - state->allocated_phycont, 0);
+    // Whole MiB of each part, and main keeps 2 MiB back
+    constexpr SceSize MIB_MASK = ~(MiB(1) - 1);
+    info.size_user = static_cast<int>((state->part_free(PhyMemPart::Game) & MIB_MASK) - MiB(2));
+    info.size_cdram = static_cast<int>(state->part_free(PhyMemPart::GameCdram) & MIB_MASK);
+    info.size_phycont = static_cast<int>(state->part_free(PhyMemPart::PhyCont) & MIB_MASK);
     // The caller's size word stays as it is
     copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize));
 
@@ -423,15 +423,15 @@ EXPORT(bool, sceKernelIsPSVitaTV) {
     return emuenv.cfg.current_config.pstv_mode;
 }
 
-void create_system_font_blocks(EmuEnvState &emuenv) {
+void init_process_memory(EmuEnvState &emuenv) {
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
+    state->part_sizes[static_cast<size_t>(PhyMemPart::Game)] = get_max_user_memory(emuenv);
+
     constexpr std::array<std::pair<const char *, const char *>, 2> fonts = { {
         { "SceSysDefaultLtnFont", "ltn0.pvf" },
         { "SceSysDefaultJpnFont", "jpn0.pvf" },
     } };
-
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> guard(state->mutex);
-
     for (const auto &[name, file] : fonts) {
         std::vector<uint8_t> data;
         if (!fs_utils::read_data(emuenv.vita_fs_path / "sa0/data/font/pvf" / file, data) || data.empty()) {
@@ -446,10 +446,8 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
             continue;
         memcpy(address.get(emuenv.mem), data.data(), data.size());
 
-        // Not add_block: the shell owns these blocks, so they must not count against the app's memory.
-        const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, address.address(), size);
-        state->blocks.emplace(address.address(), block);
-        emuenv.kernel.objects.add(block, emuenv.kernel.get_next_uid());
+        // The shell owns these blocks, so their pages come from its part and not the app's
+        add_block(emuenv.kernel, *state, MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, address.address(), size, PhyMemPart::Shell));
     }
 }
 
@@ -460,8 +458,9 @@ EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> memblock_lock(state->mutex);
 
-    const auto it = std::ranges::find_if(state->blocks, [=](const auto &block) {
-        return strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0;
+    // The blocks the kernel owns have no UID for the app, and no name it can open
+    const auto it = std::ranges::find_if(state->blocks, [&](const auto &block) {
+        return strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0 && emuenv.kernel.objects.find(block.second->uid);
     });
 
     if (it != state->blocks.end())

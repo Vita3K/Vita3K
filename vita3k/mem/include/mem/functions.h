@@ -17,7 +17,6 @@
 
 #pragma once
 
-#include <mem/block.h>
 #include <mem/util.h>
 
 #include <functional>
@@ -74,9 +73,13 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
-Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
 Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+// The lowest page aligned address in [start, end) of size free bytes, a multiple of alignment past
+// the first page of the range, or 0
+Address find_free(const MemState &state, Address start, Address end, uint32_t size, uint32_t alignment);
+// Allocates size bytes at the address find_free gives, or returns 0
+Address alloc_first_fit(MemState &state, Address start, Address end, uint32_t size, uint32_t alignment, const char *name);
 void free(MemState &state, Address address);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);

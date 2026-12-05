@@ -19,9 +19,9 @@
 
 #include <cpu/common.h>
 #include <kernel/callback.h>
+#include <kernel/memory.h>
 #include <kernel/types.h>
 #include <kernel/waitable.h>
-#include <mem/block.h>
 #include <mem/ptr.h>
 
 #include <algorithm>
@@ -106,8 +106,8 @@ public:
 private:
     friend class Ref<ThreadState>;
 
-    // A dormant thread with its stack and TLS, which runs on cpu
-    ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
+    // A dormant thread with its stack and TLS blocks, which runs on cpu
+    ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, MemBlockRef stack, MemBlockRef tls);
 
 public:
     // The thread's place in the queue of the object it waits on
@@ -120,8 +120,10 @@ public:
     const SceUInt32 thread_attr;
     // The stack size, a whole number of pages
     const int stack_size;
-    const Block stack;
-    const Block tls;
+    // The stack's block, which has a guard page below the stack, and the TLS block. A delete
+    // frees them.
+    const MemBlockRef stack;
+    const MemBlockRef tls;
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
@@ -165,7 +167,9 @@ public:
     // The room left on the stack, all of it for a dormant thread
     int stack_free_size() const;
     // A word of the thread's TLS, by its TLS_* index
-    int &tls_slot(int index) const { return tls.get_ptr<int>().get(mem)[index]; }
+    int &tls_slot(int index) const { return Ptr<int>(tls->vbase).get(mem)[index]; }
+    // The lowest address of the stack, above its guard page
+    Address stack_base() const { return stack->vbase + stack->extra_low; }
 
     // Priority and affinity
     // The priority the thread runs at
@@ -293,7 +297,8 @@ private:
 
     // The private methods are called with thread_mutex held, unless they say otherwise
     void update_status(ThreadStatus status);
-    // Marks the thread deleted and takes its UID out of the object table, so no guest call finds it
+    // Shows the thread DELETED and takes its UID out of the object table, so guest calls no longer
+    // find it, and frees its stack and TLS
     void set_deleted();
     // Shows the thread WAITING on the target, which switches it out in its call, so its VFP state goes
     // to the save area first. The lock must be held.
