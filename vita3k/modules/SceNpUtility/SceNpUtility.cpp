@@ -17,6 +17,8 @@
 
 #include <module/module.h>
 
+#include <kernel/state.h>
+
 EXPORT(int, sceNpBandwidthTestAbort) {
     return UNIMPLEMENTED();
 }
@@ -49,8 +51,12 @@ EXPORT(int, sceNpLookupCreateRequest) {
     return UNIMPLEMENTED();
 }
 
+// Returns the new context id. Games create a lookup context while going online and treat 0 as
+// a failure: LittleBigPlanet PS Vita then counts its connection as failed. Lookups themselves are
+// still not implemented.
 EXPORT(int, sceNpLookupCreateTitleCtx) {
-    return UNIMPLEMENTED();
+    STUBBED("Ever increasing ctx id");
+    return emuenv.kernel.get_next_uid();
 }
 
 EXPORT(int, sceNpLookupDeleteRequest) {
@@ -58,7 +64,7 @@ EXPORT(int, sceNpLookupDeleteRequest) {
 }
 
 EXPORT(int, sceNpLookupDeleteTitleCtx) {
-    return UNIMPLEMENTED();
+    return 0;
 }
 
 EXPORT(int, sceNpLookupInit) {
