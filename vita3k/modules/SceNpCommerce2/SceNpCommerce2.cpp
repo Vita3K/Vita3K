@@ -17,16 +17,30 @@
 
 #include <module/module.h>
 
+#include <kernel/state.h>
+
 enum SceNpErrorCode : uint32_t {
     SCE_NP_ERROR_SIGNED_OUT = 0x80550006,
+};
+
+// Guessed: the NP commerce2 error range is 0x80551xxx and games only check for a negative result
+enum SceNpCommerce2ErrorCode : uint32_t {
+    SCE_NP_COMMERCE2_ERROR_INVALID_ARGUMENT = 0x80551003,
 };
 
 EXPORT(int, sceNpCommerce2AbortReq) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceNpCommerce2CreateCtx) {
-    return UNIMPLEMENTED();
+// Games create a commerce context while going online and treat a context id of 0 as a failure:
+// LittleBigPlanet PS Vita then counts its whole online connection as failed and greys out the
+// online menus. There is no store to talk to, but the context itself is handed out.
+EXPORT(int, sceNpCommerce2CreateCtx, SceUInt32 version, SceUInt32 *ctx_id) {
+    if (!ctx_id)
+        return SCE_NP_COMMERCE2_ERROR_INVALID_ARGUMENT;
+    STUBBED("Ever increasing ctx id");
+    *ctx_id = emuenv.kernel.get_next_uid();
+    return 0;
 }
 
 EXPORT(int, sceNpCommerce2CreateSessionCreateReq) {
@@ -42,8 +56,8 @@ EXPORT(int, sceNpCommerce2CreateSessionStart) {
     return RET_ERROR(SCE_NP_ERROR_SIGNED_OUT);
 }
 
-EXPORT(int, sceNpCommerce2DestroyCtx) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceNpCommerce2DestroyCtx, SceUInt32 ctx_id) {
+    return 0;
 }
 
 EXPORT(int, sceNpCommerce2DestroyGetCategoryContentsResult) {
