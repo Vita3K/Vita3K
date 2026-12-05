@@ -113,7 +113,8 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
-    virtual SceInt32 cancel(SceUInt32 *num_wait_threads);
+    // Ends the waits and leaves the bits, and a timer's event stays armed.
+    SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
     SceInt32 cancel(SceUInt32 set_pattern, SceUInt64 user_data, SceUInt32 *num_wait_threads);
     // Sets result to the event's bit pattern, or returns UNKNOWN_EVENT_ID if it was deleted.
@@ -215,7 +216,8 @@ public:
     SceInt32 set_event(bool pulse, SceKernelSysClock interval, SceInt32 repeats);
     SceInt32 start();
     SceInt32 stop();
-    SceInt32 cancel(SceUInt32 *num_wait_threads) override;
+    // Ends the waits like Event::cancel and drops the armed event, the timer keeps counting.
+    SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Replaces the count and returns its old value, or the error.
     std::expected<uint64_t, SceInt32> set_time(uint64_t new_time);
     // Sets time to how much time the timer counted, or returns UNKNOWN_TIMER_ID if it was deleted.
