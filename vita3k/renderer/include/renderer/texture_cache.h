@@ -22,6 +22,7 @@
 #include <util/fs.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -54,8 +55,8 @@ struct TextureCacheInfo {
     int index = 0;
     uint32_t texture_size = 0;
     bool use_hash = false;
-    // no need for it to be atomic
-    bool dirty = false;
+    // set by the protect callback on a guest thread, read and cleared by the render thread
+    std::atomic<bool> dirty = false;
     // used for texture importation
     bool is_imported = false;
     bool is_srgb = false;
