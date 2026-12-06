@@ -489,7 +489,7 @@ memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000
 memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
-memblock_size_alignment         fail     # a block is aligned to the lowest set bit of its size, not its biggest power of two up to 1 MiB
+memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
