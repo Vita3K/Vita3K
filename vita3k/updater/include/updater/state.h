@@ -51,7 +51,7 @@ struct UpdateInfo {
     // Human-readable release name or tag.
     std::string version;
     // Numeric build identifier parsed from the release notes.
-    std::uint64_t build_number = 0;
+    std::uint32_t build_number = 0;
     // Browser URL for the release page the user can open.
     std::string release_url;
     // GitHub publication timestamp in ISO-8601 format.
@@ -60,6 +60,8 @@ struct UpdateInfo {
     std::string notes;
     // Optional changelog entries returned by the release payload.
     std::vector<ChangelogEntry> changelog;
+    // Lowercase hex SHA-256 GitHub reports for this platform's asset, empty when it reports none.
+    std::string asset_sha256;
 };
 
 struct UpdateCheckResult {
