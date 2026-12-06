@@ -94,7 +94,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
     const bool unclamped_depth = renderer.surface_cache.support_unclamped_depth && context.record.viewport_flat
         && context.record.depth_stencil_surface.depth_data.address()
-        && is_float_depth_format(context.record.depth_stencil_surface.get_format())
+        && gxm::is_float_depth_format(context.record.depth_stencil_surface.get_format())
         && !gxm_fragment_program.is_maskupdate && !early_depth;
     context.shader_hints.gl_depth_replacement = unclamped_depth;
 

@@ -32,6 +32,14 @@
 #include <vector>
 
 namespace renderer::gl {
+const Sha256Hash &GLShaderStatics::get_hash(const Sha256Hash &base_hash, bool depth_replacement) {
+    if (!depth_replacement)
+        return base_hash;
+    if (!depth_replacement_hash)
+        depth_replacement_hash = get_depth_variant_hash(base_hash, true);
+    return *depth_replacement_hash;
+}
+
 // Report the compilation log of a shader. This blocks until the driver is done with it,
 // so it must only be called once the owning program is known to have finished linking.
 static void log_shader_error(GLuint shader, const char *type_str) {
@@ -602,14 +610,14 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     SceGxmVertexProgram &vertex_program_gxm = *state.vertex_program.get(mem);
     SceGxmFragmentProgram &fragment_program_gxm = *state.fragment_program.get(mem);
 
-    const GLFragmentProgram &fragment_program = *reinterpret_cast<GLFragmentProgram *>(
+    GLFragmentProgram &fragment_program = *reinterpret_cast<GLFragmentProgram *>(
         fragment_program_gxm.renderer_data.get());
 
-    const GLVertexProgram &vertex_program = *reinterpret_cast<GLVertexProgram *>(
+    GLVertexProgram &vertex_program = *reinterpret_cast<GLVertexProgram *>(
         vertex_program_gxm.renderer_data.get());
 
-    const Sha256Hash fragment_hash = get_depth_variant_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
-    const Sha256Hash vertex_hash = get_depth_variant_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
+    const Sha256Hash &fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    const Sha256Hash &vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
     const ProgramHashes hashes(fragment_hash, vertex_hash);
 
     // Draws with effects that cannot be dropped wait for their program instead of being skipped while

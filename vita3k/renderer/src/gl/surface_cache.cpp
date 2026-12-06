@@ -946,7 +946,7 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
         return 0;
     }
 
-    const GLenum internal_format = support_unclamped_depth && is_float_depth_format(surface.get_format())
+    const GLenum internal_format = support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
         ? UNCLAMPED_DEPTH_STENCIL_FORMAT
         : GL_DEPTH24_STENCIL8;
     if (force_width > 0)

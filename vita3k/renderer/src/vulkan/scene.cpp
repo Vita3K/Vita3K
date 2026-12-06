@@ -619,10 +619,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     const auto depth_format = context.record.depth_stencil_surface.get_format();
-    const bool float_depth = depth_format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32
-        || depth_format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8
-        || depth_format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M
-        || depth_format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8;
+    const bool float_depth = gxm::is_float_depth_format(depth_format);
     const bool unclamped_depth = !maskupdate && context.record.viewport_flat && float_depth
         && context.state.support_unclamped_depth
         && context.state.deep_stencil_use == vk::Format::eD32SfloatS8Uint;
