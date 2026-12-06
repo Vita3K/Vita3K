@@ -174,8 +174,8 @@ struct SysmemState {
 SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
 // Makes a block like make_block that the Game budget never refuses, for a range the caller commits later
 SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
-// Adds a block over pages the caller took, charged to part, with the state's mutex held
-MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size);
+// Makes a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
+MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size);
 // Frees the block with this UID and its pages
 SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held

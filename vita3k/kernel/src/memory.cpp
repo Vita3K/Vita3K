@@ -19,6 +19,7 @@
 
 #include <kernel/state.h>
 #include <mem/functions.h>
+#include <util/align.h>
 
 #include <algorithm>
 #include <array>
@@ -111,6 +112,7 @@ struct MemPartition {
 // The index of a user partition in a code
 enum UserPartitionIndex : SceUInt32 {
     SCE_KERNEL_USER_CDRAM = 9,
+    SCE_KERNEL_USER_SHARED = 10,
     SCE_KERNEL_USER_IO = 11,
     SCE_KERNEL_USER_MAIN = 12,
     SCE_KERNEL_USER_UNCACHE = 13,
@@ -122,6 +124,7 @@ enum UserPartitionIndex : SceUInt32 {
 static constexpr auto USER_PARTITIONS = [] {
     std::array<MemPartition, 16> partitions{};
     partitions[SCE_KERNEL_USER_CDRAM] = { USER_CDRAM_BASE, MiB(128) };
+    partitions[SCE_KERNEL_USER_SHARED] = { USER_SHARED_BASE, MiB(256) };
     partitions[SCE_KERNEL_USER_IO] = { USER_IO_BASE, MiB(16) };
     partitions[SCE_KERNEL_USER_MAIN] = { USER_MAIN_BASE, USER_MAIN_SIZE };
     partitions[SCE_KERNEL_USER_UNCACHE] = { USER_UNCACHE_BASE, MiB(256) };
@@ -174,7 +177,8 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
+// Adds a block over pages the caller took, charged to part, with the state's mutex held
+static MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
     const MemBlockRef block = MemBlockRef::make(name, type, part, base, size);
     state.blocks.emplace(base, block);
     state.part_used[static_cast<size_t>(part)] += size;
@@ -221,6 +225,16 @@ SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, c
         return error;
     block = add_block(kernel, state, name, info.type, part_of(info), base, size);
     return 0;
+}
+
+MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size) {
+    const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
+    size = align(size, MEMBLOCK_MIN_ALIGNMENT);
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_MIN_ALIGNMENT, name);
+    if (!base)
+        return nullptr;
+    return add_block(kernel, state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size);
 }
 
 SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id) {

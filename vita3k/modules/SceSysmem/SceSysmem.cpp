@@ -26,7 +26,6 @@
 
 #include <packages/sfo.h>
 
-#include <util/align.h>
 #include <util/fs.h>
 #include <util/string_utils.h>
 
@@ -320,8 +319,10 @@ void init_app_memory(EmuEnvState &emuenv) {
     } };
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> guard(state->mutex);
-    state->game_size = GAME_PART_SIZE + game_growth(emuenv);
+    {
+        const std::lock_guard<std::mutex> guard(state->mutex);
+        state->game_size = GAME_PART_SIZE + game_growth(emuenv);
+    }
 
     for (const auto &[name, file] : fonts) {
         std::vector<uint8_t> data;
@@ -329,16 +330,8 @@ void init_app_memory(EmuEnvState &emuenv) {
             LOG_WARN("Missing {} for {}, install the firmware font package", file, name);
             continue;
         }
-
-        const uint32_t size = align(static_cast<uint32_t>(data.size()), 0x1000);
-        // Below main memory and far above the uncached range, so app allocations keep their addresses.
-        const Address address = alloc_aligned(emuenv.mem, size, name, 0x1000, 0x7F000000);
-        if (!address)
-            continue;
-        memcpy(Ptr<uint8_t>(address).get(emuenv.mem), data.data(), data.size());
-
-        // The shell owns these blocks, so they take nothing from the app's memory
-        add_block(emuenv.kernel, *state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, PhyMemPart::Other, address, size);
+        if (const MemBlockRef block = make_shared_block(emuenv.kernel, emuenv.mem, *state, name, static_cast<SceSize>(data.size())))
+            memcpy(Ptr<uint8_t>(block->vbase).get(emuenv.mem), data.data(), data.size());
     }
 }
 
