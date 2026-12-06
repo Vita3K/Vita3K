@@ -1047,29 +1047,4 @@ void sync_visibility_index(GLContext &context, bool enable, uint32_t index, bool
     context.visibility_increment = is_increment;
 }
 
-// same results as the Vulkan reduction: samples are summed with INCREMENT, SET only writes 1 when visible
-void resolve_visibility_queries(GLContext &context, MemState &mem) {
-    if (context.visibility_queries.empty())
-        return;
-
-    std::map<Address, uint32_t> results;
-    for (const auto &query : context.visibility_queries) {
-        // a draw dropped while its program was compiling is counted as visible
-        GLuint samples = 1;
-        if (query.query)
-            glGetQueryObjectuiv(query.query, GL_QUERY_RESULT, &samples);
-        uint32_t &result = results[query.slot.address()];
-        if (query.increment)
-            result += samples;
-        else if (samples != 0)
-            result = 1;
-        if (query.query)
-            context.free_visibility_queries.push_back(query.query);
-    }
-    context.visibility_queries.clear();
-
-    for (const auto &[address, result] : results)
-        *Ptr<uint32_t>(address).get(mem) = result;
-}
-
 } // namespace renderer::gl

@@ -447,11 +447,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         // the disabled program still runs here, its discards must not hide the samples
         context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
     } else if (counts_visibility) {
-        if (context.free_visibility_queries.empty()) {
+        if (renderer.free_visibility_queries.empty()) {
             glGenQueries(1, &visibility_query);
         } else {
-            visibility_query = context.free_visibility_queries.back();
-            context.free_visibility_queries.pop_back();
+            visibility_query = renderer.free_visibility_queries.back();
+            renderer.free_visibility_queries.pop_back();
         }
         context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, visibility_query });
         glBeginQuery(GL_SAMPLES_PASSED, visibility_query);

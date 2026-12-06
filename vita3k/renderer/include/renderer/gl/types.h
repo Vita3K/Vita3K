@@ -279,7 +279,6 @@ struct GLContext : public renderer::Context {
     uint32_t visibility_requested_index = 0;
     bool visibility_increment = false;
     std::vector<VisibilityQuery> visibility_queries;
-    std::vector<GLuint> free_visibility_queries;
     GLuint current_framebuffer_height{ 0 };
 
     uint64_t bound_vertex_program_id = 0;
