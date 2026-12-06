@@ -940,13 +940,53 @@ GLuint GLSurfaceCache::retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &in
     return info.sample_texture[0];
 }
 
+// Preserve loaded depth/stencil while changing packed storage. The transfer type
+// contains one float depth and one stencil word per pixel; GL converts depth to
+// the new format and copies stencil. A PBO avoids a synchronous CPU readback.
+static bool respecify_depth_stencil_texture(GLenum internal_format, GLsizei old_width, GLsizei old_height, GLsizei width, GLsizei height) {
+    GLObjectArray<1> transfer;
+    if (!transfer.init(glGenBuffers, glDeleteBuffers))
+        return false;
+
+    constexpr std::array<GLenum, 10> pixel_store = {
+        GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS, GL_PACK_SWAP_BYTES,
+        GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SWAP_BYTES
+    };
+    std::array<GLint, pixel_store.size()> previous;
+    for (size_t i = 0; i < pixel_store.size(); i++) {
+        glGetIntegerv(pixel_store[i], &previous[i]);
+        glPixelStorei(pixel_store[i], i % 5 == 0 ? 8 : 0);
+    }
+    GLint pack_buffer, unpack_buffer;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, transfer[0]);
+    glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(old_width) * old_height * 8, nullptr, GL_STREAM_COPY);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, transfer[0]);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, old_width);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(old_width, width), std::min(old_height, height),
+        GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack_buffer);
+    for (size_t i = 0; i < pixel_store.size(); i++)
+        glPixelStorei(pixel_store[i], previous[i]);
+    return true;
+}
+
 GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width, std::int32_t force_height, const bool is_reading) {
     if (!target) {
         LOG_ERROR("Unable to retrieve Depth Stencil texture with no active render target!");
         return 0;
     }
 
-    const GLenum internal_format = support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
+    // Sampling lookups contain only addresses; their format field is not initialized.
+    const GLenum internal_format = !is_reading && support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
         ? UNCLAMPED_DEPTH_STENCIL_FORMAT
         : GL_DEPTH24_STENCIL8;
     if (force_width > 0)
@@ -985,27 +1025,28 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
             // Growing the surface to the size of the texture would throw away what was drawn in it
             return retrieve_depth_samples(cached_info, force_width, force_height);
 
-        bool need_remake = false;
-        if (!is_reading && cached_info.internal_format != internal_format) {
-            cached_info.internal_format = internal_format;
-            cached_info.sample_texture.cleanup();
-            cached_info.sample_texture_width = cached_info.sample_texture_height = 0;
-            need_remake = true;
-        }
-        if (cached_info.width < force_width) {
-            cached_info.width = force_width;
-            need_remake = true;
-        }
-
-        if (cached_info.height < force_height) {
-            cached_info.height = force_height;
-            need_remake = true;
-        }
-
-        if (need_remake) {
-            glBindTexture(GL_TEXTURE_2D, depth_stencil_textures[found_index].gl_texture[0]);
-            glTexImage2D(GL_TEXTURE_2D, 0, cached_info.internal_format, cached_info.width, cached_info.height, 0, GL_DEPTH_STENCIL,
-                cached_info.internal_format == UNCLAMPED_DEPTH_STENCIL_FORMAT ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8, nullptr);
+        // A stencil-only binding can keep either packed format. Reallocating it
+        // would discard stencil loaded from an earlier depth/stencil binding.
+        const GLenum new_format = is_reading || is_stencil_only ? cached_info.internal_format : internal_format;
+        const GLsizei width = std::max(cached_info.width, force_width);
+        const GLsizei height = std::max(cached_info.height, force_height);
+        const bool format_changed = cached_info.internal_format != new_format;
+        if (format_changed || width != cached_info.width || height != cached_info.height) {
+            glBindTexture(GL_TEXTURE_2D, cached_info.gl_texture[0]);
+            if (!is_reading && surface.force_load) {
+                if (!respecify_depth_stencil_texture(new_format, cached_info.width, cached_info.height, width, height))
+                    return 0;
+            } else {
+                glTexImage2D(GL_TEXTURE_2D, 0, new_format, width, height, 0, GL_DEPTH_STENCIL,
+                    new_format == UNCLAMPED_DEPTH_STENCIL_FORMAT ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8, nullptr);
+            }
+            if (format_changed) {
+                cached_info.sample_texture.cleanup();
+                cached_info.sample_texture_width = cached_info.sample_texture_height = 0;
+            }
+            cached_info.internal_format = new_format;
+            cached_info.width = width;
+            cached_info.height = height;
         }
 
         return depth_stencil_textures[found_index].gl_texture[0];

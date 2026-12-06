@@ -471,6 +471,15 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             // TODO how about centroid?
             if (input_id == 0xD000) {
                 pa_iter_var = b.createLoad(translation_state.frag_coord_id, spv::NoPrecision);
+                if (translation_state.window_depth_id != spv::NoResult) {
+                    const auto window_depth = b.createLoad(translation_state.window_depth_id, spv::NoPrecision);
+                    const auto depth = b.createCompositeExtract(window_depth, f32, 0);
+                    const auto flag = b.createCompositeExtract(window_depth, f32, 1);
+                    const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
+                    const auto ordinary_depth = b.createCompositeExtract(pa_iter_var, f32, 2);
+                    const auto restored_depth = b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth);
+                    pa_iter_var = b.createOp(spv::OpCompositeInsert, v4, { restored_depth, pa_iter_var, 2 });
+                }
 
                 // divide by the resolution multiplier
                 spv::Id res_multiplier = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_res_multiplier) });
@@ -2121,9 +2130,6 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
         }
     }
 
-    // Generate parameters
-    SpirvShaderParameters parameters = create_parameters(b, program, utils, features, translation_state, program_type, texture_queries);
-
     if (!translation_state.is_maskupdate) {
         const bool early_depth = program.is_fragment() && program.is_frag_color_used() && features.should_use_shader_interlock();
         if (!translation_state.is_vulkan && translation_state.hints->gl_depth_replacement && !early_depth) {
@@ -2136,9 +2142,15 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
             if (program.is_fragment()) {
                 translation_state.default_frag_depth_id = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, b.makeFloatType(32), "gl_FragDepth");
                 b.addDecoration(translation_state.default_frag_depth_id, spv::DecorationBuiltIn, spv::BuiltInFragDepth);
-                parameters.default_frag_depth_id = translation_state.default_frag_depth_id;
             }
         }
+    }
+
+    // Generate parameters
+    SpirvShaderParameters parameters = create_parameters(b, program, utils, features, translation_state, program_type, texture_queries);
+    parameters.default_frag_depth_id = translation_state.default_frag_depth_id;
+
+    if (!translation_state.is_maskupdate) {
         if (program.is_fragment()) {
             if (!translation_state.is_vulkan)
                 begin_hook_func = make_frag_initialize_function(b, translation_state);

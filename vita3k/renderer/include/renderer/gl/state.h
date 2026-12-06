@@ -78,6 +78,8 @@ struct GLState : public renderer::State {
     OverlayRenderer overlay_renderer;
 
     bool context_is_current = false;
+    // Back-face GXM bias commands do not change the applied OpenGL offset.
+    bool depth_bias_active = false;
 #ifndef __ANDROID__
     PFNGLCLEARDEPTHPROC clear_depth_unclamped = nullptr;
 #else

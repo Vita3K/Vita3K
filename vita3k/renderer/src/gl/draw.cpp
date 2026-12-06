@@ -95,7 +95,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const bool unclamped_depth = renderer.surface_cache.support_unclamped_depth && context.record.viewport_flat
         && context.record.depth_stencil_surface.depth_data.address()
         && gxm::is_float_depth_format(context.record.depth_stencil_surface.get_format())
-        && !gxm_fragment_program.is_maskupdate && !early_depth;
+        && !gxm_fragment_program.is_maskupdate && !early_depth
+        // gl_FragDepth replaces the rasterizer's depth, including polygon offset.
+        && !renderer.depth_bias_active;
     context.shader_hints.gl_depth_replacement = unclamped_depth;
 
     renderer.apply_async_compilation();
@@ -123,6 +125,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         // Use it
         program_id = program->get();
         context.last_draw_program = program_id;
+        context.last_depth_replacement = unclamped_depth;
+        context.last_draw_vertex_program_hash = context.record.vertex_program.get(mem)->renderer_data->hash;
+        context.last_draw_fragment_program_hash = context.record.fragment_program.get(mem)->renderer_data->hash;
     } else {
         program_id = context.last_draw_program;
     }
@@ -367,10 +372,6 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     restore_state();
-
-    context.last_depth_replacement = unclamped_depth;
-    context.last_draw_vertex_program_hash = context.record.vertex_program.get(mem)->renderer_data->hash;
-    context.last_draw_fragment_program_hash = context.record.fragment_program.get(mem)->renderer_data->hash;
 
     context.vertex_stream_ring_buffer.draw_call_done();
     context.index_stream_ring_buffer.draw_call_done();

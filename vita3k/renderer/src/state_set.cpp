@@ -241,7 +241,7 @@ COMMAND_SET_STATE(depth_bias) {
     switch (renderer.current_backend) {
     case Backend::OpenGL:
         if (is_front)
-            gl::sync_depth_bias(factor, unit, is_front);
+            gl::sync_depth_bias(static_cast<gl::GLState &>(renderer), factor, unit, is_front);
         break;
 
     case Backend::Vulkan:
