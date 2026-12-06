@@ -1843,7 +1843,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     screen_scale = b.makeCompositeConstant(v4, { two, two, one, one });
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, neg_one, zero, zero });
                 } else {
-                    screen_scale = b.makeCompositeConstant(v4, { two, neg_two, two, two });
+                    screen_scale = b.makeCompositeConstant(v4, { two, neg_two, one, one });
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, one, zero, zero });
                 }
 
@@ -1861,6 +1861,12 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 const spv::Id scale = b.createBinOp(spv::OpFDiv, v4, screen_scale, screen_coords);
                 spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, o_val, scale);
                 o_val2 = b.createBinOp(spv::OpFAdd, v4, o_val2, screen_offset);
+
+                // Window X/Y bypass perspective division on the Vita. Encode them
+                // in host clip space while retaining W for varying interpolation.
+                const spv::Id position_w = b.createCompositeExtract(o_val, f32, 3);
+                const spv::Id homogeneous_scale = b.createCompositeConstruct(v4, { position_w, position_w, one, one });
+                o_val2 = b.createBinOp(spv::OpFMul, v4, o_val2, homogeneous_scale);
 
                 // on vulkan this is done using the viewport directly
                 if (!translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult) {
