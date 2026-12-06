@@ -22,6 +22,8 @@
 
 #include <mem/util.h>
 
+struct MemState;
+
 #include <array>
 #include <map>
 #include <mutex>
@@ -30,12 +32,6 @@
 struct KernelState;
 
 // Fields of a memory block type code
-// Set for a kernel type
-constexpr SceUInt32 MEMBLOCK_TYPE_KERNEL_MASK = 0xF0000000;
-// The partition index, which picks the user address range
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_MASK = 0x0F000000;
-// The ScePhyMemPart its physical memory comes from
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_MASK = 0x00F00000;
 // The memory attributes of its pages, from the ARM TEX, C and B bits, which the info calls report the
 // SCE_KERNEL_MEMORY_TYPE_NORMAL bits of as the memory type
 constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_MASK = 0x0000FF00;
@@ -49,49 +45,70 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
 
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM = 0x09000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG = 0x0E000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDRAM = 0x00400000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_PHYCONT = 0x00800000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDIALOG = 0x00A00000;
-// Sharable device memory, which the info calls report as memory type 0
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_DEVICE = 0x00000800;
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
-
 // The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
 // an app's block is a multiple of it too.
 constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
 constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
 
-// Where an app's blocks go, by user region
-constexpr Address USER_CDRAM_BASE = 0x60000000;
-constexpr Address USER_CDIALOG_UNCACHED_BASE = 0x68000000;
-constexpr Address USER_UNCACHED_BASE = 0x70000000;
-constexpr Address USER_MAIN_BASE = 0x80000000;
-constexpr Address USER_CDIALOG_BASE = 0xD0000000;
+// Fields of the code a memory block type stands for
+// The index of the user partition its blocks go in
+constexpr SceUInt32 MEMBLOCK_CODE_PARTITION_INDEX_SHIFT = 24;
+// The slot of the physical part its pages come from
+constexpr SceUInt32 MEMBLOCK_CODE_PHYMEMPART_SHIFT = 20;
 
-// The physical memory a block's pages come from
+// Attributes of a memory block type
+// The find and info calls show its blocks to an app
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
+// Only with the tool DIP switch
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_TOOL_ONLY = 0x00000020;
+// CDRAM, in 256 KiB units
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
+// Whole MiB sections
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
+
+// A row of the memory block type table
+struct MemBlockTypeInfo {
+    SceKernelMemBlockType type;
+    SceUInt32 code;
+    SceUInt32 attr;
+    // The biggest alignment a block of the type may ask for
+    SceSize max_alignment;
+};
+
+// Returns the row of type, or null
+const MemBlockTypeInfo *find_type_info(SceKernelMemBlockType type);
+// Returns whether the find and info calls show blocks of the type to an app
+bool is_visible_type(SceKernelMemBlockType type);
+
+// Checks of an app's block, which return 0 or the error. The type check gives the type's row.
+SceInt32 check_user_type(SceKernelMemBlockType type, const MemBlockTypeInfo *&info);
+SceInt32 check_user_size(const MemBlockTypeInfo &info, SceSize size);
+SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment);
+
+// The base address of each user partition
+constexpr Address USER_CDRAM_BASE = 0x60000000;
+constexpr Address USER_CDIALOG_NC_BASE = 0x68000000;
+constexpr Address USER_UNCACHE_BASE = 0x70000000;
+constexpr Address USER_IO_BASE = 0x80000000;
+constexpr Address USER_MAIN_BASE = 0x81000000;
+constexpr Address USER_CDIALOG_BASE = 0xD0000000;
+constexpr Address USER_SHARED_BASE = 0xE0000000;
+// The main partition runs up to the common dialog one
+constexpr SceSize USER_MAIN_SIZE = USER_CDIALOG_BASE - USER_MAIN_BASE;
+
 enum class PhyMemPart {
     Game,
     PhyCont,
     GameCdram,
     GameCDialog,
+    // Memory no free size of the app counts
+    Other,
     Count,
 };
 
-// Where blocks of a type go
-struct MemBlockKind {
-    // The address the search for a free range starts at
-    Address start;
-    // The physical memory the pages come from
-    PhyMemPart part;
-    // The smallest alignment
-    SceSize unit;
-};
-
-// Returns where blocks of the type go
-MemBlockKind kind_of(SceKernelMemBlockType type);
+// The bytes of an app's Game part before its title grows it
+constexpr SceSize GAME_PART_SIZE = MiB(256);
 
 // The memory types the info calls report
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;
@@ -100,9 +117,10 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(const char *name, SceKernelMemBlockType type, Address vbase, SceSize size)
+    MemBlock(const char *name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size)
         : WithClass(name)
         , type(type)
+        , part(part)
         , vbase(vbase)
         , size(size) {}
 
@@ -110,6 +128,8 @@ public:
     SceKernelMemBlockInfo info() const;
 
     const SceKernelMemBlockType type;
+    // The part its pages are charged to
+    const PhyMemPart part;
     const Address vbase;
     const SceSize size;
 };
@@ -123,9 +143,11 @@ struct SysmemState {
 
     // The bytes the blocks take from each physical part
     std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
+    // The bytes of the app's Game part
+    SceSize game_size = GAME_PART_SIZE;
 
-    // The blocks for code. Only sceKernelFreeMemBlockForVM takes one out and gives its space back.
-    std::map<SceUID, SceKernelVARange> vm_blocks;
+    // The address space of each block for code, kept until sceKernelFreeMemBlockForVM
+    std::map<SceUID, SceSize> vm_blocks;
     // The address space they take, of the 16 MiB they share
     SceSize vm_space_used = 0;
     bool vm_domain_open = false;
@@ -148,11 +170,15 @@ struct SysmemState {
     }
 };
 
-// Adds size, negative for a freed block, to the bytes taken from the physical part of a block of the
-// type, with the state's mutex held
-void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size);
-// Adds a block of the type at base to the blocks and the kernel objects and counts it in its
-// partition's free size, with the state's mutex held. Returns its UID.
-SceUID add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, Address base, SceSize size);
+// Makes a block of the row's type at fixed_base, or else at the lowest address of its partition that fits
+SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
+// Makes a block like make_block that the Game budget never refuses, for a range the caller commits later
+SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
+// Makes a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
+MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size);
+// Frees the block with this UID and its pages
+SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
+// Returns the free bytes of a part the free sizes report, with the state's mutex held
+SceSize free_size(const SysmemState &state, PhyMemPart part);
 // Finds the block with this UID. Returns 0, INVALID_UID, or INVALID_UID_CLASS for another class or a thread.
 SceInt32 find_block(KernelState &kernel, SceUID uid, MemBlockRef &block);

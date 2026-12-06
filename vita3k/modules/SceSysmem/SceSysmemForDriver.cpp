@@ -16,14 +16,13 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "SceSysmemForDriver.h"
-#include "SceSysmem.h"
 
 #include <kernel/state.h>
 #include <mem/functions.h>
-#include <util/align.h>
 
 #include <util/log.h>
 
+#include <bit>
 #include <cstring>
 
 EXPORT(int, ksceGUIDClose) {
@@ -71,53 +70,30 @@ EXPORT(int, ksceKernelAllocHeapMemoryWithOption) {
 }
 
 EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt) {
-    MemState &mem = emuenv.mem;
-
-    if (!name || !size) {
+    if (!name)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    }
-
-    const MemBlockKind kind = kind_of(type);
-    SceSize alignment = kind.unit;
-    Address base_address = 0;
-
+    const MemBlockTypeInfo *info = find_type_info(type);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
+    SceSize alignment = 0;
+    Address fixed_base = 0;
     if (opt) {
         constexpr SceUInt32 IMPLEMENTED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
         if (const SceUInt32 ignored = opt->attr & ~IMPLEMENTED_ATTRS)
             LOG_WARN("ksceKernelAllocMemBlock: ignoring attributes {} of block {}", log_hex(ignored), name);
-        if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE) {
-            base_address = opt->vbase.address();
-        }
+        if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE)
+            fixed_base = opt->vbase.address();
         if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) {
-            if (opt->alignment & (opt->alignment - 1))
+            if (opt->alignment && !std::has_single_bit(opt->alignment))
                 return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-            alignment = std::max(alignment, opt->alignment);
+            alignment = opt->alignment;
         }
     }
-
-    alignment = std::max(alignment, size & -size);
-
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    if (kind.part == PhyMemPart::Game && (static_cast<uint64_t>(state->part_used[static_cast<size_t>(PhyMemPart::Game)]) + size > get_max_user_memory(emuenv)))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-
-    Ptr<void> address;
-    if (base_address) {
-        const Address addr = try_alloc_at(mem, base_address, size, name);
-        if (!addr) {
-            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-        }
-        address = Ptr<void>(addr);
-    } else {
-        address = Ptr<void>(alloc_aligned(mem, size, name, alignment, kind.start));
-        if (!address) {
-            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-        }
-    }
-
-    return add_block(emuenv.kernel, *state, name, type, address.address(), size);
+    MemBlockRef block;
+    if (const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, name, *info, size, alignment, fixed_base, block))
+        return RET_ERROR(error);
+    return block->uid;
 }
 
 EXPORT(int, ksceKernelAllocMemBlockWithInfo) {
@@ -201,19 +177,9 @@ EXPORT(int, ksceKernelFreeHeapMemoryFromGlobalHeap) {
 }
 
 EXPORT(int, ksceKernelFreeMemBlock, SceUID uid) {
-    MemBlockRef block;
-    if (const SceInt32 error = find_block(emuenv.kernel, uid, block))
-        return RET_ERROR(error);
-
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
-    // Another thread freed it first
-    if (!emuenv.kernel.objects.remove<MemBlock>(uid, thread_id))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
-
-    state->blocks.erase(block->vbase);
-    free(emuenv.mem, block->vbase);
-    count_block(*state, block->type, -static_cast<SceSSize>(block->size));
+    if (const SceInt32 error = free_block(emuenv.kernel, emuenv.mem, *state, uid, thread_id))
+        return RET_ERROR(error);
     return SCE_KERNEL_OK;
 }
 

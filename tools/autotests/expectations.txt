@@ -425,7 +425,7 @@ memblock_access_by_type         fail     # writes to read only memory block type
 memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
 memblock_alias_edges            fail     # a 0x10 open of a USER_RW_UNCACHE block succeeds where the Vita gives 0x80024B01
-memblock_alias_gaps             pass
+memblock_alias_gaps             fail     # an opened block is the original block, not an alias with an address of its own
 memblock_alias_holes_more       fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_write_through    fail     # a 0x10 alias open succeeds where the Vita refuses it with 0x80024B01
 memblock_alignment              pass
@@ -433,8 +433,12 @@ memblock_alignment_free_size    pass
 memblock_alignment_zero         pass
 memblock_base_block             pass
 memblock_cdialog_partition      fail     # USER_CDIALOG_RW holds more than the Vita, and its full error is 0x8002710B
+memblock_cdram_big_alignment    fail     # CDRAM blocks are aligned by their virtual address, not their physical one
 memblock_cdram_failed_validation fail     # a CDRAM block refused for its options takes nothing from the CDRAM free size
+memblock_cdram_first_fit        fail     # CDRAM blocks start at the base of the CDRAM range, not 16 MiB into it
+memblock_cdram_fragmented       fail     # a CDRAM block with no free range big enough is still made, never 0x80024309
 memblock_contents               pass
+memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
 memblock_find_gaps              pass
@@ -452,6 +456,7 @@ memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
 memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
+memblock_free_size_exhausted    fail     # a block past main memory fails with 0x8002710B, and the main free size stops at 0
 memblock_free_sizes             pass
 memblock_free_steps             fail     # free sizes count each block's own size
 memblock_freed_range_access     fail     # an open gives its original's UID, sceKernelCloseMemBlock does nothing
@@ -487,11 +492,14 @@ memblock_rx_contents            fail     # code and read only blocks are zeroed 
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
+memblock_thread_stack           fail     # thread stacks aren't memory blocks
 memblock_threads                fail     # thread stacks don't count in the free sizes, sceKernelCloseMemBlock does nothing
 memblock_types_all              pass
 memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
 memblock_unaligned_access       pass
+memblock_uncache_budget         fail     # a block past main memory fails with 0x8002710B, not 0x80024302
+memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
 misc_edges                      fail     # two openable objects with the same name
 module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
@@ -845,6 +853,7 @@ sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and opens don't check their flags
+system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
 system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
