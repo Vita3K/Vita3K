@@ -145,7 +145,7 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
 
     Ptr<void> address;
     if (base_address) {
-        Address addr = alloc_at(mem, base_address, size, name);
+        const Address addr = try_alloc_at(mem, base_address, size, name);
         if (!addr) {
             return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
         }

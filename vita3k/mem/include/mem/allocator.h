@@ -22,7 +22,7 @@
 
 struct BitmapAllocator {
     std::vector<std::uint32_t> words;
-    std::size_t max_offset;
+    std::size_t max_offset = 0;
 
 protected:
     int force_fill(const std::uint32_t offset, const std::uint32_t size, const bool or_mode = false);
@@ -33,11 +33,21 @@ public:
 
     void set_maximum(const std::size_t total_bits);
 
-    int allocate_from(const std::uint32_t start_offset, std::uint32_t &size, const bool best_fit = false);
+    // Takes the lowest size free slots from start_offset on, and returns the first of them or -1
+    int allocate_from(const std::uint32_t start_offset, const std::uint32_t size);
     int allocate_at(const std::uint32_t start_offset, std::uint32_t size);
     void free(const std::uint32_t offset, const std::uint32_t size);
     void reset();
 
     // Count free bits in [offset, offset_end) (exclusive), safe while another thread allocates or frees
     int free_slot_count(const std::uint32_t offset, const std::uint32_t offset_end) const;
+    // The lowest offset of count free slots in [start, end) that is a multiple of align, or -1. An
+    // align of 0 counts as 1.
+    int find_aligned(const std::uint32_t start, const std::uint32_t end, const std::uint32_t count, const std::uint32_t align) const;
+
+private:
+    // The last allocated slot in [offset, offset_end), or -1
+    int last_used(const std::uint32_t offset, const std::uint32_t offset_end) const;
+    // The first free slot in [offset, offset_end), or offset_end
+    std::uint32_t first_free(std::uint32_t offset, const std::uint32_t offset_end) const;
 };

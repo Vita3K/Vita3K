@@ -75,8 +75,13 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
-Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+// Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+// The lowest address in the range_size bytes from base of size free bytes that is a multiple of
+// alignment, a power of two, and of a page, or 0
+Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment);
+// Allocates size bytes at the address find_free gives, or returns 0
+Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
 void free(MemState &state, Address address);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);

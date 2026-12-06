@@ -556,7 +556,7 @@ msgpipe_receiver_leaves         pass
 msgpipe_receiver_requeue        pass
 msgpipe_receivers_serve_three   pass
 msgpipe_rejoin_untouched_head   pass
-msgpipe_remapped_receiver       fail     # the block allocated after a free doesn't take the freed address, so the receiver's buffer isn't mapped again
+msgpipe_remapped_receiver       pass
 msgpipe_requeue_buffered_receiver pass
 msgpipe_requeue_same_priority   pass
 msgpipe_result_unmapped_wait    pass

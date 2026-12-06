@@ -122,7 +122,7 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
     Address allocated_addr;
 
     if (requested_addr) {
-        allocated_addr = alloc_at(mem, requested_addr, size, "kubridge_reserve");
+        allocated_addr = try_alloc_at(mem, requested_addr, size, "kubridge_reserve");
     } else {
         allocated_addr = alloc(mem, size, "kubridge_reserve");
     }
