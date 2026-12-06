@@ -2454,17 +2454,18 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
             continue;
         }
 
+        const Address address = buffers[i].address();
         uint32_t bytes_to_copy = sizes.at(i) * 4;
         // The bytes left in the mapped region that holds the buffer
         uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // The region containing the address is the last one starting at or before it
-            auto ite = gxm.memory_mapped_regions.upper_bound(buffers[i].address());
+            auto ite = gxm.memory_mapped_regions.upper_bound(address);
             if (ite != gxm.memory_mapped_regions.begin()) {
                 --ite;
-                if ((ite->first + ite->second.size) > buffers[i].address()) {
+                if ((ite->first + ite->second.size) > address) {
                     // Bound the size
-                    region_left = ite->first + ite->second.size - buffers[i].address();
+                    region_left = ite->first + ite->second.size - address;
                     bytes_to_copy = std::min(region_left, bytes_to_copy);
                 }
             }
@@ -2475,13 +2476,19 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                     continue;
                 }
 
-                if (buffers[j].address() > buffers[i].address()) {
-                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - buffers[i].address(), bytes_to_copy);
+                if (buffers[j].address() > address) {
+                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - address, bytes_to_copy);
                 }
             }
         }
+
         // The copy is rounded up to whole vectors, but never past the end of the region
         bytes_to_copy = std::min(align(bytes_to_copy, 16), region_left);
+        // a buffer read through dynamic indices is declared bigger than what follows it in memory
+        while (bytes_to_copy && !is_valid_addr_len(mem, address, bytes_to_copy)) {
+            const Address last_page = (address + bytes_to_copy - 1) & ~Address(KiB(4) - 1);
+            bytes_to_copy = last_page > address ? last_page - address : 0;
+        }
         renderer::set_uniform_buffer(state, context->renderer.get(), !program.is_fragment(), i, bytes_to_copy, buffers[i]);
     }
 }

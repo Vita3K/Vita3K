@@ -222,7 +222,10 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         // Deliberately not part of FeatureState: this does not change the shaders we generate,
         // so it must not end up in get_features_mask() and invalidate the shader cache.
         { "GL_ARB_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
-        { "GL_KHR_parallel_shader_compile", &gl_state.support_parallel_shader_compile }
+        { "GL_KHR_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
+#ifndef __ANDROID__
+        { "GL_ARB_clip_control", &gl_state.features.support_zero_to_one_depth },
+#endif
     };
 
     for (int i = 0; i < total_extensions; i++) {
@@ -243,6 +246,14 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     LOG_INFO("OpenGL unnormalized depth: {}", gl_state.surface_cache.support_unclamped_depth ? "NV floating depth enabled" : "normalized fallback");
 #ifndef __ANDROID__
     gl_state.support_vertex_attrib_binding = glBindVertexBuffer && glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glVertexBindingDivisor;
+#endif
+
+#ifndef __ANDROID__
+    // Depth clamped to 0 must stay exactly 0, which the [-1,1] remap in the shader does not guarantee
+    if (gl_state.features.support_zero_to_one_depth && glClipControl)
+        glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+    else
+        gl_state.features.support_zero_to_one_depth = false;
 #endif
 
     if (gl_state.features.direct_fragcolor) {
