@@ -340,9 +340,10 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
 
     // Set the free memory size info
-    info.size_cdram = std::max<int>(max_cdram - state->allocated_cdram, 0);
-    info.size_user = std::max<int>(max_user - state->allocated_user, 0);
-    info.size_phycont = std::max<int>(max_phycont - state->allocated_phycont, 0);
+    const auto used = [&](PhyMemPart part) { return state->part_used[static_cast<size_t>(part)]; };
+    info.size_cdram = std::max<int>(max_cdram - used(PhyMemPart::GameCdram), 0);
+    info.size_user = std::max<int>(max_user - used(PhyMemPart::Game), 0);
+    info.size_phycont = std::max<int>(max_phycont - used(PhyMemPart::PhyCont), 0);
     // The caller's size word stays as it is
     copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize));
 

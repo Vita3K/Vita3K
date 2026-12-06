@@ -19,22 +19,43 @@
 
 #include <kernel/state.h>
 
-void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size) {
-    if ((type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK) == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        return;
+MemBlockKind kind_of(SceKernelMemBlockType type) {
+    const bool kernel = type & MEMBLOCK_TYPE_KERNEL_MASK;
+    const SceUInt32 partition = type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK;
+    const bool uncached = (type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) == MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC;
+    MemBlockKind kind{ uncached ? USER_UNCACHED_BASE : USER_MAIN_BASE, PhyMemPart::Game, MEMBLOCK_MIN_ALIGNMENT };
+    // A kernel type goes to main memory, a user type by the partition index of its user region
+    if (kernel)
+        kind.start = USER_MAIN_BASE;
+    else if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM)
+        kind.start = USER_CDRAM_BASE;
+    else if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
+        kind.start = uncached ? USER_CDIALOG_UNCACHED_BASE : USER_CDIALOG_BASE;
+    // The part comes from the ScePhyMemPart field, and the common dialog region has its own
     switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
     case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-        state.allocated_cdram += size;
+        kind.part = PhyMemPart::GameCdram;
+        if (!kernel)
+            kind.unit = MEMBLOCK_CDRAM_MIN_ALIGNMENT;
         break;
     case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-        state.allocated_phycont += size;
+        kind.part = PhyMemPart::PhyCont;
+        if (!kernel)
+            kind.unit = MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
         break;
     case MEMBLOCK_TYPE_PHYMEMPART_CDIALOG:
+        kind.part = PhyMemPart::GameCDialog;
         break;
     default:
-        state.allocated_user += size;
         break;
     }
+    if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
+        kind.part = PhyMemPart::GameCDialog;
+    return kind;
+}
+
+void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size) {
+    state.part_used[static_cast<size_t>(kind_of(type).part)] += size;
 }
 
 SceKernelMemBlockInfo MemBlock::info() const {
