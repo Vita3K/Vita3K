@@ -1035,7 +1035,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1059,6 +1059,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(screen_height);
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
+        ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1867,12 +1868,17 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 // Viewport-disabled vertices already contain window-space depth.
                 // Forcing them to the far plane hides screen-space UI behind
                 // previously rendered geometry even when the guest supplied Z=0.
-                // Guest depth clipping is disabled, so clamp to the window range
-                // and encode that depth in the host's homogeneous clip space.
+                // Vita DF32 surfaces retain depths above 1. When the renderer
+                // can disable depth clipping, keep that range in host clip space.
+                // Other paths retain the normalized-depth fallback.
                 spv::Id z_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(2) });
                 spv::Id w_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(3) });
                 spv::Id window_depth = b.createCompositeExtract(o_val, f32, 2);
-                window_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FClamp, { window_depth, zero, one });
+                const spv::Id unclamped_ref = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_unclamped_depth) });
+                const spv::Id unclamped = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), b.createLoad(unclamped_ref, spv::NoPrecision), zero);
+                const spv::Id nonnegative_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { window_depth, zero });
+                const spv::Id normalized_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FClamp, { window_depth, zero, one });
+                window_depth = b.createTriOp(spv::OpSelect, f32, unclamped, nonnegative_depth, normalized_depth);
                 if (!translation_state.is_vulkan)
                     window_depth = b.createBinOp(spv::OpFSub, f32, b.createBinOp(spv::OpFMul, f32, window_depth, two), one);
                 const spv::Id clip_depth = b.createBinOp(spv::OpFMul, f32, window_depth, b.createLoad(w_ref, spv::NoPrecision));
