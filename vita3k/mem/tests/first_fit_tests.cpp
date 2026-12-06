@@ -67,3 +67,10 @@ TEST_F(FirstFitTest, frees_its_range) {
     free(mem, a);
     EXPECT_EQ(find_free(mem, START, RANGE, KiB(8), 0), START);
 }
+
+TEST_F(FirstFitTest, allocates_from_address_0) {
+    // The null pages are taken at init, so the first free page past them comes back
+    const Address a = alloc(mem, KiB(4), "a", 0);
+    EXPECT_NE(a, 0U);
+    EXPECT_EQ(a % KiB(4), 0U);
+}

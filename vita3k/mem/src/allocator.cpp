@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <limits>
 
 BitmapAllocator::BitmapAllocator(const std::size_t total_bits)
     : words((total_bits >> 5) + ((total_bits % 32 != 0) ? 1 : 0), 0xFFFFFFFF)
@@ -92,83 +91,11 @@ void BitmapAllocator::free(const std::uint32_t offset, const std::uint32_t size)
     force_fill(offset, size, true);
 }
 
-int BitmapAllocator::allocate_from(const std::uint32_t start_offset, std::uint32_t &size, const bool best_fit) {
-    if (words.empty()) {
-        return -1;
-    }
-
-    // the tail bits of the last word are set, but the slots past max_offset don't exist
-    const std::uint32_t total_bits = static_cast<std::uint32_t>(std::min(words.size() << 5, max_offset));
-
-    // start scanning at the word holding start_offset, a free slot is a set bit
-    std::uint32_t cursor = start_offset & ~31U;
-
-    if (cursor >= total_bits) {
-        return -1;
-    }
-
-    std::uint32_t best_offset = 0;
-    std::uint32_t best_length = std::numeric_limits<std::uint32_t>::max();
-
-    // Slots are numbered from the most significant bit, so a run of free slots is a
-    // run of leading ones once the already visited bits have been shifted out.
-    const auto visible_from = [this](const std::uint32_t bit) {
-        const std::uint32_t word = std::atomic_ref(words[bit >> 5]).load(std::memory_order_relaxed);
-        return static_cast<std::uint32_t>(word << (bit & 31));
-    };
-
-    while (cursor < total_bits) {
-        const std::uint32_t remaining = visible_from(cursor);
-
-        if (remaining == 0) {
-            // nothing free left in this word
-            cursor += 32 - (cursor & 31);
-            continue;
-        }
-
-        // jump over the allocated slots, then measure the free run starting there
-        cursor += std::countl_zero(remaining);
-        if (cursor >= total_bits) {
-            break;
-        }
-
-        const std::uint32_t offset = cursor;
-        std::uint32_t length = 0;
-
-        while (cursor < total_bits) {
-            const std::uint32_t run = std::min<std::uint32_t>(std::countl_one(visible_from(cursor)), total_bits - cursor);
-            if (run == 0) {
-                break;
-            }
-
-            length += run;
-            cursor += run;
-
-            // the run ended on an allocated slot rather than on a word boundary
-            if ((cursor & 31) != 0) {
-                break;
-            }
-        }
-
-        if (length >= size) {
-            if (!best_fit) {
-                // Force allocate and then return
-                size = force_fill(offset, size, false);
-                return static_cast<int>(offset);
-            } else if (length < best_length) {
-                best_length = length;
-                best_offset = offset;
-            }
-        }
-    }
-
-    if (best_fit && best_length != std::numeric_limits<std::uint32_t>::max()) {
-        // Force allocate and then return
-        size = force_fill(best_offset, size, false);
-        return static_cast<int>(best_offset);
-    }
-
-    return -1;
+int BitmapAllocator::allocate_from(const std::uint32_t start_offset, const std::uint32_t size) {
+    const int offset = find_aligned(start_offset, static_cast<std::uint32_t>(max_offset), size, 1);
+    if (offset >= 0)
+        force_fill(static_cast<std::uint32_t>(offset), size, false);
+    return offset;
 }
 
 int BitmapAllocator::allocate_at(const std::uint32_t start_offset, std::uint32_t size) {
@@ -225,17 +152,34 @@ int BitmapAllocator::last_used(const std::uint32_t offset, const std::uint32_t o
     return -1;
 }
 
+std::uint32_t BitmapAllocator::first_free(std::uint32_t offset, const std::uint32_t offset_end) const {
+    // A free slot is a set bit, so the free slots from offset on are the set bits left of it after a shift
+    while (offset < offset_end) {
+        const std::uint32_t word = std::atomic_ref(const_cast<std::uint32_t &>(words[offset >> 5])).load(std::memory_order_relaxed);
+        if (const std::uint32_t visible = word << (offset & 31))
+            return std::min(offset + std::countl_zero(visible), offset_end);
+        offset = (offset & ~31U) + 32;
+    }
+    return offset_end;
+}
+
 int BitmapAllocator::find_aligned(const std::uint32_t start, const std::uint32_t end, const std::uint32_t count, const std::uint32_t align) const {
     // The slots there are, which a reset bitmap has none of
     const std::uint32_t limit = static_cast<std::uint32_t>(std::min({ static_cast<std::size_t>(end), max_offset, words.size() << 5 }));
     const std::uint64_t step = std::max(align, 1U);
     std::uint64_t base = (start + step - 1) / step * step;
+    // The slots below free_end and from base on are known to be free, so each slot is looked at once
+    std::uint64_t free_end = base;
     while (base < limit && limit - base >= count) {
-        const int used = last_used(static_cast<std::uint32_t>(base), static_cast<std::uint32_t>(base + count));
+        const std::uint64_t end_of_try = base + count;
+        const int used = last_used(static_cast<std::uint32_t>(std::max(base, free_end)), static_cast<std::uint32_t>(end_of_try));
         if (used < 0)
             return static_cast<int>(base);
-        // The next try starts at the first aligned slot past the allocated one
-        base = (static_cast<std::uint64_t>(used) + step) / step * step;
+        // The last allocated slot of the try is the highest, so the next try starts at the first
+        // aligned slot of the free run past it, found a word at a time
+        free_end = end_of_try;
+        const std::uint64_t next_free = first_free(static_cast<std::uint32_t>(used) + 1, limit);
+        base = (next_free + step - 1) / step * step;
     }
     return -1;
 }

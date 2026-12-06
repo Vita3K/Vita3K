@@ -33,7 +33,8 @@ public:
 
     void set_maximum(const std::size_t total_bits);
 
-    int allocate_from(const std::uint32_t start_offset, std::uint32_t &size, const bool best_fit = false);
+    // Takes the lowest size free slots from start_offset on, and returns the first of them or -1
+    int allocate_from(const std::uint32_t start_offset, const std::uint32_t size);
     int allocate_at(const std::uint32_t start_offset, std::uint32_t size);
     void free(const std::uint32_t offset, const std::uint32_t size);
     void reset();
@@ -47,4 +48,6 @@ public:
 private:
     // The last allocated slot in [offset, offset_end), or -1
     int last_used(const std::uint32_t offset, const std::uint32_t offset_end) const;
+    // The first free slot in [offset, offset_end), or offset_end
+    std::uint32_t first_free(std::uint32_t offset, const std::uint32_t offset_end) const;
 };

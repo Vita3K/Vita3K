@@ -54,7 +54,7 @@ constexpr bool PAGE_NAME_TRACKING = true;
 static AccessViolationHandler access_violation_handler;
 static void register_access_violation_handler(const AccessViolationHandler &handler);
 
-static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force);
+static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name);
 static void delete_memory(uint8_t *memory);
 
 #ifdef _WIN32
@@ -118,7 +118,7 @@ bool init(MemState &state, const bool use_page_table) {
     };
     register_access_violation_handler(handler);
 
-    const Address null_address = alloc_inner(state, 0, state.host_page_size / STANDARD_PAGE_SIZE, "null", true);
+    const Address null_address = alloc_inner(state, 0, state.host_page_size / STANDARD_PAGE_SIZE, "null");
     assert(null_address == 0);
 #ifdef _WIN32
     DWORD old_protect = 0;
@@ -236,21 +236,14 @@ int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t m
     return static_cast<int>(max);
 }
 
-static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force) {
+// Maps page_count pages from start_page on, which must be free
+static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name) {
     // No pages, from a size of 0 or one that wrapped when rounded up to pages, would reserve nothing
     if (page_count == 0)
         return 0;
-    int page_num;
-    if (force) {
-        if (state.allocator.allocate_at(start_page, page_count) < 0) {
-            return 0;
-        }
-        page_num = start_page;
-    } else {
-        page_num = state.allocator.allocate_from(start_page, page_count, false);
-        if (page_num < 0)
-            return 0;
-    }
+    if (state.allocator.allocate_at(start_page, page_count) < 0)
+        return 0;
+    const uint32_t page_num = start_page;
 
     const uint32_t size = page_count * STANDARD_PAGE_SIZE;
     const Address addr = page_num * STANDARD_PAGE_SIZE;
@@ -294,21 +287,9 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
 Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr) {
     if (alignment == 0)
         return alloc(state, size, name, start_addr);
-    // A size and an alignment that together don't fit the address space can't be given
-    constexpr uint32_t MAX_SIZE = UINT32_MAX - STANDARD_PAGE_SIZE + 1;
-    if (size > MAX_SIZE || alignment > MAX_SIZE - size)
-        return 0;
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    // The padded size only finds room for the aligned block, which is the only part that gets allocated
-    uint32_t padded_page_count = align(size + alignment, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
-    const int page_num = state.allocator.allocate_from(start_addr / STANDARD_PAGE_SIZE, padded_page_count, false);
-    if (page_num < 0)
-        return 0;
-    state.allocator.free(page_num, padded_page_count);
-    const Address align_addr = align(static_cast<Address>(page_num) * STANDARD_PAGE_SIZE, alignment);
     // An empty block keeps one page
-    const uint32_t page_count = std::max(align(size, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE, 1U);
-    return alloc_inner(state, align_addr / STANDARD_PAGE_SIZE, page_count, name, true);
+    const Address start = std::max(start_addr, STANDARD_PAGE_SIZE);
+    return alloc_first_fit(state, start, 0 - start, std::max(size, STANDARD_PAGE_SIZE), alignment, name);
 }
 
 static void align_to_page(MemState &state, Address &addr, Address &size) {
@@ -571,11 +552,11 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     }
 }
 
+// Allocates from start_addr up to the top of the address space. Page 0 is never free, so the
+// search starts past it at the earliest.
 Address alloc(MemState &state, uint32_t size, const char *name, Address start_addr) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    const uint32_t page_count = align(size, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
-    const Address addr = alloc_inner(state, start_addr / STANDARD_PAGE_SIZE, page_count, name, false);
-    return addr;
+    const Address start = std::max(start_addr, STANDARD_PAGE_SIZE);
+    return alloc_first_fit(state, start, 0 - start, size, 0, name);
 }
 
 Address alloc_at(MemState &state, Address address, uint32_t size, const char *name) {
@@ -589,7 +570,7 @@ Address try_alloc_at(MemState &state, Address address, uint32_t size, const char
     const uint32_t wanted_page = address / STANDARD_PAGE_SIZE;
     size += address % STANDARD_PAGE_SIZE;
     const uint32_t page_count = align(size, STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
-    const Address addr = alloc_inner(state, wanted_page, page_count, name, true);
+    const Address addr = alloc_inner(state, wanted_page, page_count, name);
     return addr ? address : 0;
 }
 
@@ -610,7 +591,7 @@ Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint
     const Address addr = find_free(state, base, range_size, size, alignment);
     if (!addr)
         return 0;
-    return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name, true);
+    return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name);
 }
 
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr) {
