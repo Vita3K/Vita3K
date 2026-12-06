@@ -146,8 +146,8 @@ struct SysmemState {
     // The bytes of the app's Game part
     SceSize game_size = GAME_PART_SIZE;
 
-    // The blocks for code. Only sceKernelFreeMemBlockForVM takes one out and gives its space back.
-    std::map<SceUID, SceKernelVARange> vm_blocks;
+    // The address space of each block for code, kept until sceKernelFreeMemBlockForVM
+    std::map<SceUID, SceSize> vm_blocks;
     // The address space they take, of the 16 MiB they share
     SceSize vm_space_used = 0;
     bool vm_domain_open = false;

@@ -132,7 +132,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
         state->vm_space_used -= size;
         return RET_ERROR(error ? error : SCE_KERNEL_ERROR_INVALID_UID);
     }
-    state->vm_blocks.emplace(block->uid, SceKernelVARange{ block->vbase, size });
+    state->vm_blocks.emplace(block->uid, size);
     return block->uid;
 }
 
@@ -193,7 +193,7 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
         const auto block = state->vm_blocks.find(uid);
         if (block == state->vm_blocks.end())
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        state->vm_space_used -= block->second.size;
+        state->vm_space_used -= block->second;
         state->vm_blocks.erase(block);
     }
     return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
@@ -368,15 +368,11 @@ EXPORT(int, sceKernelSyncVMDomain, SceUID block_uid, Address base, uint32_t size
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
         const auto guard = std::lock_guard<std::mutex>(state->mutex);
-        // The blocks for code first, then any block
-        SceKernelVARange range;
-        if (const auto vm_block = state->vm_blocks.find(block_uid); vm_block != state->vm_blocks.end())
-            range = vm_block->second;
-        else if (const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(block_uid))
-            range = { block->vbase, block->size };
-        else
+        const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(block_uid);
+        if (!block)
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
-        if (base < range.addr || uint64_t(base) + size > uint64_t(range.addr) + range.size)
+        const Address offset = base - block->vbase;
+        if (offset > block->size || size > block->size - offset)
             return RET_ERROR(SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR);
     }
     // Every thread drops its old code, and the kernel lock comes after the sysmem one is released
