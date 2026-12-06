@@ -95,7 +95,7 @@ int Context::copy_file_data_from_trophy_file(const char *filename, void *buffer,
     return 0;
 }
 
-bool Context::init_info_from_trp() {
+bool Context::init_info_from_trp(bool reset_progress) {
     // Read the trophy config
     std::string tropcfg;
     if (!read_trophy_entry_to_buffer(trophy_file, "TROPCONF.SFM", tropcfg))
@@ -108,11 +108,15 @@ bool Context::init_info_from_trp() {
         return false;
     }
 
-    std::fill_n(trophy_progress, (MAX_TROPHIES >> 5), 0);
-    std::fill_n(trophy_availability, (MAX_TROPHIES >> 5), 0);
+    if (reset_progress) {
+        std::fill_n(trophy_progress, (MAX_TROPHIES >> 5), 0);
+        std::fill_n(trophy_availability, (MAX_TROPHIES >> 5), 0);
+        std::ranges::fill(unlock_timestamps, 0);
+    }
     std::ranges::fill(trophy_count_by_group, 0);
-    std::ranges::fill(unlock_timestamps, 0);
     std::ranges::fill(trophy_kinds, SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_UNKNOWN);
+    trophy_parent_ids.fill(-1);
+    has_platinum_linked_trophies = false;
     platinum_trophy_id = SCE_NP_TROPHY_INVALID_TROPHY_ID;
 
     group_count = 0;
@@ -127,6 +131,7 @@ bool Context::init_info_from_trp() {
             // Get ID
             const std::uint32_t id = trop.attribute("id").as_uint();
             const std::uint32_t gid = trop.attribute("gid").as_uint();
+            const std::int32_t pid = trop.attribute("pid").as_int(-1);
             const std::string hidden = trop.attribute("hidden").as_string();
             const std::string type = trop.attribute("ttype").as_string();
 
@@ -148,12 +153,23 @@ bool Context::init_info_from_trp() {
             if (type == "B")
                 trophy_kinds[id] = SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE;
 
+            trophy_parent_ids[id] = pid;
             trophy_count++;
             trophy_count_by_group[gid]++;
         }
     }
 
-    save_trophy_progress_file();
+    if (platinum_trophy_id != SCE_NP_TROPHY_INVALID_TROPHY_ID) {
+        for (uint32_t id = 0; id < MAX_TROPHIES; id++) {
+            if (id != static_cast<uint32_t>(platinum_trophy_id) && trophy_parent_ids[id] == platinum_trophy_id) {
+                has_platinum_linked_trophies = true;
+                break;
+            }
+        }
+    }
+
+    if (reset_progress)
+        save_trophy_progress_file();
     return true;
 }
 
@@ -269,6 +285,24 @@ bool Context::is_trophy_hidden(const uint32_t &trophy_index) {
 
 bool Context::is_trophy_unlocked(const uint32_t &trophy_index) {
     return trophy_progress[trophy_index >> 5] & (1 << (trophy_index & 31));
+}
+
+bool Context::is_platinum_requirement_met() {
+    if (platinum_trophy_id == SCE_NP_TROPHY_INVALID_TROPHY_ID)
+        return false;
+
+    if (has_platinum_linked_trophies) {
+        for (uint32_t id = 0; id < MAX_TROPHIES; id++) {
+            if (id != static_cast<uint32_t>(platinum_trophy_id)
+                && trophy_parent_ids[id] == platinum_trophy_id
+                && !is_trophy_unlocked(id)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    return total_trophy_unlocked() == static_cast<int>(trophy_count - 1);
 }
 
 int Context::total_trophy_unlocked() {
@@ -448,8 +482,10 @@ np::trophy::ContextHandle create_trophy_context(NpState &np, IOState *io, const 
     new_context->install_trophy_conf(io, vita_fs_path, unique_trophy_folder);
 
     if (trophy_progress_file_inp > 0) {
-        new_context->load_trophy_progress_file(trophy_progress_file_inp);
+        const bool progress_loaded = new_context->load_trophy_progress_file(trophy_progress_file_inp);
         close_file(*io, trophy_progress_file_inp, "create_trophy_context");
+        if (progress_loaded)
+            new_context->init_info_from_trp(false);
     } else {
         new_context->init_info_from_trp();
     }
