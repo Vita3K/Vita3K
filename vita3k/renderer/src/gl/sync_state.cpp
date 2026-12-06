@@ -142,13 +142,10 @@ void sync_viewport_flat(const GLState &state, GLContext &context) {
 
 void sync_viewport_real(const GLState &state, GLContext &context, const float xOffset, const float yOffset, const float zOffset,
     const float xScale, const float yScale, const float zScale) {
-    const GLfloat ymin = yOffset + yScale;
-    const GLfloat ymax = yOffset - yScale - 1;
-
     const GLfloat w = std::abs(2 * xScale);
     const GLfloat h = std::abs(2 * yScale);
     const GLfloat x = xOffset - std::abs(xScale);
-    const GLfloat y = std::min<GLfloat>(ymin, ymax);
+    const GLfloat y = yOffset - std::abs(yScale);
 
     glViewport(x * state.res_multiplier, y * state.res_multiplier, w * state.res_multiplier, h * state.res_multiplier);
     glDepthRangef(0.0f, 1.0f);

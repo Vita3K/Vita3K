@@ -166,11 +166,8 @@ COMMAND_SET_STATE(viewport) {
         const float yScale = helper.pop<float>() * factor;
         const float zScale = helper.pop<float>();
 
-        const float ymin = yOffset + yScale;
-        const float ymax = yOffset - yScale - 1;
-
         render_context->record.viewport_flip[0] = 1.0f;
-        render_context->record.viewport_flip[1] = (ymin < ymax) ? -1.0f : 1.0f;
+        render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[2] = 1.0f;
         render_context->record.viewport_flip[3] = 1.0f;
         render_context->record.z_offset = zOffset;
