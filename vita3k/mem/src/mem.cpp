@@ -559,12 +559,6 @@ Address alloc(MemState &state, uint32_t size, const char *name, Address start_ad
     return alloc_first_fit(state, start, 0 - start, size, 0, name);
 }
 
-Address alloc_at(MemState &state, Address address, uint32_t size, const char *name) {
-    auto addr = try_alloc_at(state, address, size, name);
-    LOG_CRITICAL_IF(addr == 0, "Failed to allocate at specific page. Memory address:{}, size:{}, name:{}", log_hex(address), log_hex(size), name);
-    return addr;
-}
-
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name) {
     const std::lock_guard<std::mutex> lock(state.generation_mutex);
     const uint32_t wanted_page = address / STANDARD_PAGE_SIZE;
