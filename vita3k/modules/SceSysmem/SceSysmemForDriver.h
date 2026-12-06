@@ -72,19 +72,6 @@ constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_VBASE = 0x00800000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE = 0x01000000;
 constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ALLOW_PARTIAL_OP = 0x04000000;
 
-// The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
-// an app's block is a multiple of it too.
-constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
-constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
-constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
-
-// Where an app's blocks go, by user region
-constexpr Address USER_CDRAM_BASE = 0x60000000;
-constexpr Address USER_CDIALOG_UNCACHED_BASE = 0x68000000;
-constexpr Address USER_UNCACHED_BASE = 0x70000000;
-constexpr Address USER_MAIN_BASE = 0x80000000;
-constexpr Address USER_CDIALOG_BASE = 0xD0000000;
-
 DECL_EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt);
 DECL_EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<void> *basep);
 DECL_EXPORT(int, ksceKernelFreeMemBlock, SceUID uid);

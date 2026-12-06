@@ -20,6 +20,9 @@
 #include <kernel/kernel_object.h>
 #include <kernel/types.h>
 
+#include <mem/util.h>
+
+#include <array>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -55,6 +58,41 @@ constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDIALOG = 0x00A00000;
 constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_DEVICE = 0x00000800;
 constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
 
+// The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
+// an app's block is a multiple of it too.
+constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
+constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
+constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
+
+// Where an app's blocks go, by user region
+constexpr Address USER_CDRAM_BASE = 0x60000000;
+constexpr Address USER_CDIALOG_UNCACHED_BASE = 0x68000000;
+constexpr Address USER_UNCACHED_BASE = 0x70000000;
+constexpr Address USER_MAIN_BASE = 0x80000000;
+constexpr Address USER_CDIALOG_BASE = 0xD0000000;
+
+// The physical memory a block's pages come from
+enum class PhyMemPart {
+    Game,
+    PhyCont,
+    GameCdram,
+    GameCDialog,
+    Count,
+};
+
+// Where blocks of a type go
+struct MemBlockKind {
+    // The address the search for a free range starts at
+    Address start;
+    // The physical memory the pages come from
+    PhyMemPart part;
+    // The smallest alignment
+    SceSize unit;
+};
+
+// Returns where blocks of the type go
+MemBlockKind kind_of(SceKernelMemBlockType type);
+
 // The memory types the info calls report
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
@@ -83,9 +121,8 @@ struct SysmemState {
     // The blocks that own their pages, by base address
     std::map<Address, MemBlockRef> blocks;
 
-    uint32_t allocated_user = 0;
-    uint32_t allocated_cdram = 0;
-    uint32_t allocated_phycont = 0;
+    // The bytes the blocks take from each physical part
+    std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
 
     // The blocks for code. Only sceKernelFreeMemBlockForVM takes one out and gives its space back.
     std::map<SceUID, SceKernelVARange> vm_blocks;
@@ -111,8 +148,8 @@ struct SysmemState {
     }
 };
 
-// Adds size, negative for a freed block, to the allocated count of the partition a block of the type
-// takes from, with the state's mutex held. Common dialog blocks take from none.
+// Adds size, negative for a freed block, to the bytes taken from the physical part of a block of the
+// type, with the state's mutex held
 void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size);
 // Adds a block of the type at base to the blocks and the kernel objects and counts it in its
 // partition's free size, with the state's mutex held. Returns its UID.
