@@ -73,97 +73,6 @@ LIBRARY_INIT(SceSysmem) {
     emuenv.kernel.obj_store.create<SysmemState>();
 }
 
-// The error for a block type an app can't allocate, or 0
-static SceInt32 type_error(SceKernelMemBlockType type) {
-    switch (type) {
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_DEVICE_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_GAME_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_NC_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW:
-        return 0;
-    // Types a Vita knows but keeps from apps
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_NC_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RX_UNCACHE:
-        return SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE;
-    default:
-        return SCE_KERNEL_ERROR_ILLEGAL_BLOCK_TYPE;
-    }
-}
-
-// The error for a size a block of a user type can't have, or 0
-static SceInt32 size_error(SceKernelMemBlockType type, SceSize size) {
-    if (size == 0)
-        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
-    switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
-    case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-        return size % MEMBLOCK_CDRAM_MIN_ALIGNMENT ? SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM : 0;
-    case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-        return size % MEMBLOCK_PHYCONT_MIN_ALIGNMENT ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-    default:
-        return size % MEMBLOCK_MIN_ALIGNMENT ? SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE : 0;
-    }
-}
-
-// The error for an alignment a block of a user type can't ask for, or 0
-static SceInt32 alignment_error(SceKernelMemBlockType type, SceSize alignment) {
-    // 0 asks for no alignment, which every type takes
-    if (alignment == 0)
-        return 0;
-    const SceUInt32 phymempart = type & MEMBLOCK_TYPE_PHYMEMPART_MASK;
-    if ((alignment & (alignment - 1)) != 0)
-        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
-    // Under a page the alignment is below what every block has anyway
-    if (phymempart == MEMBLOCK_TYPE_PHYMEMPART_PHYCONT)
-        return alignment >= MEMBLOCK_MIN_ALIGNMENT ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-    if (phymempart == MEMBLOCK_TYPE_PHYMEMPART_CDRAM) {
-        if (alignment >= MEMBLOCK_MIN_ALIGNMENT && alignment < MEMBLOCK_CDRAM_MIN_ALIGNMENT)
-            return SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM;
-        return alignment > MiB(64) ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-    }
-    return alignment > MiB(16) ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-}
-
-// Whether the find and info calls show a block of the type to an app
-static bool visible(SceKernelMemBlockType type) {
-    switch (type) {
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_DEVICE_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RX:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_GAME_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_CDIALOG_NC_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_TOOL_NC_RW:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO:
-    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW:
-        return true;
-    default:
-        return false;
-    }
-}
-
 // Whether [addr, addr + size) runs past the end of the address space
 static bool wraps(Address addr, SceSize size) {
     return addr + size < addr;
@@ -186,16 +95,17 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         if (optp->attr & ~ALLOWED_ATTRS)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
-    if (const SceInt32 error = type_error(type))
+    const MemBlockTypeInfo *info;
+    if (const SceInt32 error = check_user_type(type, info))
         return RET_ERROR(error);
-    if (const SceInt32 error = size_error(type, size))
+    if (const SceInt32 error = check_user_size(*info, size))
         return RET_ERROR(error);
 
     // Build kernel opts from user opts
     SceKernelAllocMemBlockOptKernel k_opt = {};
     k_opt.size = sizeof(k_opt);
     if (optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT)) {
-        if (const SceInt32 error = alignment_error(type, optp->alignment))
+        if (const SceInt32 error = check_user_alignment(*info, optp->alignment))
             return RET_ERROR(error);
         k_opt.attr |= SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
         k_opt.alignment = optp->alignment;
@@ -267,7 +177,7 @@ EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
     const MemBlockRef block = size ? state->find_exact(addr, size) : state->find_containing(addr);
     if (!block)
         return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
-    if (!visible(block->type))
+    if (!is_visible_type(block->type))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     return block->uid;
 }
@@ -382,7 +292,7 @@ static SceInt32 info_by_range(EmuEnvState &emuenv, Address addr, SceSize size, P
         return SCE_KERNEL_ERROR_ERROR;
     if (size > block->size - (addr - block->vbase))
         return SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR;
-    if (!visible(block->type))
+    if (!is_visible_type(block->type))
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     info = block->info();
     if (!copy_to_guest(emuenv.mem, out.address(), &info, sizeof(info)))

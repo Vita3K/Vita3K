@@ -435,7 +435,7 @@ memblock_base_block             pass
 memblock_cdialog_partition      fail     # USER_CDIALOG_RW holds more than the Vita, and its full error is 0x8002710B
 memblock_cdram_big_alignment    fail     # CDRAM blocks are aligned by their virtual address, not their physical one
 memblock_cdram_failed_validation fail     # a CDRAM block refused for its options takes nothing from the CDRAM free size
-memblock_cdram_first_fit        fail     # CDRAM blocks start at the base of the CDRAM range, and a 128 MiB alignment is refused
+memblock_cdram_first_fit        fail     # CDRAM blocks start at the base of the CDRAM range, not 16 MiB into it
 memblock_cdram_fragmented       fail     # a CDRAM block with no free range big enough is still made, never 0x80024309
 memblock_contents               pass
 memblock_device_partition       fail     # USER_MAIN_DEVICE_RW blocks have no 16 MiB range of their own

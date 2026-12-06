@@ -54,8 +54,6 @@ constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG = 0x0E000000;
 constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDRAM = 0x00400000;
 constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_PHYCONT = 0x00800000;
 constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDIALOG = 0x00A00000;
-// Sharable device memory, which the info calls report as memory type 0
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_DEVICE = 0x00000800;
 constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
 
 // The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
@@ -63,6 +61,35 @@ constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
 constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
 constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
+
+// Attributes of a memory block type
+// The find and info calls show its blocks to an app
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
+// Only with the tool DIP switch
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_TOOL_ONLY = 0x00000020;
+// CDRAM, in 256 KiB units
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
+// Whole MiB sections
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
+
+// A row of the memory block type table
+struct MemBlockTypeInfo {
+    SceKernelMemBlockType type;
+    SceUInt32 code;
+    SceUInt32 attr;
+    // The biggest alignment a block of the type may ask for
+    SceSize max_alignment;
+};
+
+// Returns the row of type, or null
+const MemBlockTypeInfo *find_type_info(SceKernelMemBlockType type);
+// Returns whether the find and info calls show blocks of the type to an app
+bool is_visible_type(SceKernelMemBlockType type);
+
+// Checks of an app's block, which return 0 or the error. The type check gives the type's row.
+SceInt32 check_user_type(SceKernelMemBlockType type, const MemBlockTypeInfo *&info);
+SceInt32 check_user_size(const MemBlockTypeInfo &info, SceSize size);
+SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment);
 
 // Where an app's blocks go, by user region
 constexpr Address USER_CDRAM_BASE = 0x60000000;
