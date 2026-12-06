@@ -51,6 +51,9 @@ constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
 constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
 
+// The most alignment a block gets from its size
+constexpr SceSize MEMBLOCK_SIZE_MAX_ALIGNMENT = MiB(1);
+
 // Fields of the code a memory block type stands for
 // The index of the user partition its blocks go in
 constexpr SceUInt32 MEMBLOCK_CODE_PARTITION_INDEX_SHIFT = 24;

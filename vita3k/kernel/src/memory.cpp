@@ -193,7 +193,9 @@ static SceInt32 place_block(MemState &mem, const char *name, const MemBlockTypeI
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     const MemPartition &partition = partition_of(info);
     const SceSize unit = unit_of(info);
-    alignment = std::max({ alignment, unit, size & -size });
+    // A block other than CDRAM is aligned to the biggest power of two in its size, up to 1 MiB
+    const SceSize size_alignment = info.attr & MEMBLOCK_TYPE_ATTR_CDRAM ? 0 : std::min(std::bit_floor(size), MEMBLOCK_SIZE_MAX_ALIGNMENT);
+    alignment = std::max({ alignment, unit, size_alignment });
     if (fixed_base) {
         if (fixed_base % unit)
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;

@@ -489,6 +489,7 @@ memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000
 memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
+memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
@@ -499,6 +500,7 @@ memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, 
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
 memblock_unaligned_access       pass
 memblock_uncache_budget         fail     # a block past main memory fails with 0x8002710B, not 0x80024302
+memblock_uncache_big            fail     # a 128 MiB USER_RW_UNCACHE block after a 64 MiB one fails with 0x8002710B, not 0x80024302
 memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
 misc_edges                      fail     # two openable objects with the same name
