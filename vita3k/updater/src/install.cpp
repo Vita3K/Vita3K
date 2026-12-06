@@ -17,11 +17,11 @@
 
 #include <updater/functions.h>
 
+#include <util/archive_utils.h>
 #include <util/fs.h>
 #include <util/log.h>
 
 #include <fmt/format.h>
-#include <miniz.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -195,31 +195,22 @@ bool carry_over_exec_bits(const stdfs::perms previous, const stdfs::path &destin
 }
 
 // Returns false if the archive is corrupt or holds an entry that would be written outside of `out_dir`
-bool extract_zip(std::span<const uint8_t> data, const stdfs::path &out_dir) {
-    mz_zip_archive zip{};
-    if (!mz_zip_reader_init_mem(&zip, data.data(), data.size(), 0)) {
-        LOG_ERROR("Failed to open the update archive");
-        return false;
-    }
-
-    bool success = true;
-    const mz_uint file_count = mz_zip_reader_get_num_files(&zip);
-    for (mz_uint i = 0; i < file_count && success; ++i) {
-        mz_zip_archive_file_stat stat;
-        if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
-            success = false;
-            break;
-        }
-        if (stat.m_is_directory)
-            continue;
-
-        const std::string name(stat.m_filename);
-        const stdfs::path relative = fs_utils::utf8_to_path(name);
+bool extract_archive(std::span<const uint8_t> data, const stdfs::path &out_dir) {
+    return archive_utils::for_each_7z_file(data, [&](const archive_utils::ArchiveFile &file) {
+        const stdfs::path &relative = file.path;
+        const std::string name = fs_utils::path_to_utf8(relative);
         if (relative.empty() || relative.has_root_path()
             || std::any_of(relative.begin(), relative.end(), [](const stdfs::path &part) { return part == ".."; })) {
             LOG_ERROR("Refusing to extract {} outside of the staging directory", name);
-            success = false;
-            break;
+            return false;
+        }
+
+        // Symlinks and other special files are never part of a release
+        constexpr uint32_t k_unix_type_mask = 0170000;
+        constexpr uint32_t k_unix_regular_file = 0100000;
+        if (file.unix_mode != 0 && (file.unix_mode & k_unix_type_mask) != k_unix_regular_file) {
+            LOG_ERROR("Refusing to extract {}, it is not a regular file", name);
+            return false;
         }
 
         const stdfs::path destination = out_dir / relative;
@@ -227,30 +218,21 @@ bool extract_zip(std::span<const uint8_t> data, const stdfs::path &out_dir) {
         stdfs::create_directories(destination.parent_path(), ec);
 
         UniqueFile out = create_new_file(destination);
-        const auto write = [](void *opaque, mz_uint64, const void *buffer, size_t size) -> size_t {
-            return std::fwrite(buffer, 1, size, static_cast<std::FILE *>(opaque));
-        };
-        const bool extracted = out && mz_zip_reader_extract_to_callback(&zip, i, write, out.get(), 0);
-        if (!out || !close_file(out) || !extracted) {
+        const bool written = out && write_to_file(out.get(), file.data);
+        if (!out || !close_file(out) || !written) {
             LOG_ERROR("Failed to extract {} from the update archive", name);
-            success = false;
-            break;
+            return false;
         }
 
-        // The Unix mode is kept in the upper 16 bits of the external attributes, only for archives made on Unix
-        constexpr mz_uint16 k_zip_host_unix = 3;
-        if ((stat.m_version_made_by >> 8) == k_zip_host_unix && ((stat.m_external_attr >> 16) & 0111)) {
+        if (file.unix_mode & 0111) {
             stdfs::permissions(destination, k_exec_bits, stdfs::perm_options::add, ec);
             if (ec) {
                 LOG_ERROR("Could not make {} executable: {}", name, ec.message());
-                success = false;
-                break;
+                return false;
             }
         }
-    }
-
-    mz_zip_reader_end(&zip);
-    return success;
+        return true;
+    });
 }
 
 bool install_appimage(std::span<const uint8_t> payload, const stdfs::path &appimage, std::string &error_message) {
@@ -420,15 +402,15 @@ std::string appimage_path() {
 std::string release_asset_name() {
 #if defined(_WIN32)
 #if defined(_M_ARM64) || defined(__aarch64__)
-    return "windows-arm64-latest.zip";
+    return "windows-arm64-latest.7z";
 #else
-    return "windows-latest.zip";
+    return "windows-latest.7z";
 #endif
 #elif defined(__linux__) && !defined(__ANDROID__)
 #if defined(__aarch64__)
-    return appimage_path().empty() ? "ubuntu-aarch64-latest.zip" : "Vita3K-aarch64.AppImage";
+    return appimage_path().empty() ? "ubuntu-aarch64-latest.7z" : "Vita3K-aarch64.AppImage";
 #else
-    return appimage_path().empty() ? "ubuntu-latest.zip" : "Vita3K-x86_64.AppImage";
+    return appimage_path().empty() ? "ubuntu-latest.7z" : "Vita3K-x86_64.AppImage";
 #endif
 #else
     return {};
@@ -517,7 +499,7 @@ bool install_update(std::span<const uint8_t> archive_data, const stdfs::path &in
         return false;
     };
 
-    if (!extract_zip(archive_data, staging))
+    if (!extract_archive(archive_data, staging))
         return fail("The downloaded update archive could not be extracted.");
 
     std::vector<stdfs::path> staged_files;
