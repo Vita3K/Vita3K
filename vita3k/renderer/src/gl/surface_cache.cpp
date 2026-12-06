@@ -941,9 +941,61 @@ GLuint GLSurfaceCache::retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &in
 }
 
 // Preserve loaded depth/stencil while changing packed storage. The transfer type
-// contains one float depth and one stencil word per pixel; GL converts depth to
-// the new format and copies stencil. A PBO avoids a synchronous CPU readback.
+// on desktop contains one float depth and one stencil word per pixel; GL converts
+// depth to the new format and copies stencil. ES resizes same-format storage.
 static bool respecify_depth_stencil_texture(GLenum internal_format, GLsizei old_width, GLsizei old_height, GLsizei width, GLsizei height) {
+#ifdef __ANDROID__
+    // Android keeps packed depth/stencil in GL_DEPTH24_STENCIL8. A same-format
+    // framebuffer blit preserves both aspects without desktop-only readback.
+    GLObjectArray<1> temporary;
+    GLObjectArray<2> framebuffers;
+    if (!temporary.init(glGenTextures, glDeleteTextures) || !framebuffers.init(glGenFramebuffers, glDeleteFramebuffers))
+        return false;
+
+    GLint texture, read_framebuffer, draw_framebuffer, unpack_buffer;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_framebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_framebuffer);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_buffer);
+    const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+    const auto restore_state = [&]() {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read_framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_framebuffer);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack_buffer);
+        if (scissor_enabled)
+            glEnable(GL_SCISSOR_TEST);
+    };
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, temporary[0]);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, old_width, old_height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[0]);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    glReadBuffer(GL_NONE);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, temporary[0], 0);
+    const GLenum no_color = GL_NONE;
+    glDrawBuffers(1, &no_color);
+    if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE
+        || glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        restore_state();
+        return false;
+    }
+
+    glDisable(GL_SCISSOR_TEST);
+    glBlitFramebuffer(0, 0, old_width, old_height, 0, 0, old_width, old_height,
+        GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, temporary[0], 0);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    glBlitFramebuffer(0, 0, std::min(old_width, width), std::min(old_height, height),
+        0, 0, std::min(old_width, width), std::min(old_height, height),
+        GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    restore_state();
+    return true;
+#else
     GLObjectArray<1> transfer;
     if (!transfer.init(glGenBuffers, glDeleteBuffers))
         return false;
@@ -977,6 +1029,7 @@ static bool respecify_depth_stencil_texture(GLenum internal_format, GLsizei old_
     for (size_t i = 0; i < pixel_store.size(); i++)
         glPixelStorei(pixel_store[i], previous[i]);
     return true;
+#endif
 }
 
 GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width, std::int32_t force_height, const bool is_reading) {

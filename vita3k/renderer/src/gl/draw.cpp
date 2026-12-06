@@ -92,12 +92,16 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
     // Keep that path unchanged until depth replacement can preserve its ordering.
     const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
+    // Polygon offset does not affect independent points or lines. Triangle
+    // polygon modes still use it, including triangles rasterized as points/lines.
+    const bool polygon_bias = renderer.depth_bias_active
+        && type != SCE_GXM_PRIMITIVE_POINTS && type != SCE_GXM_PRIMITIVE_LINES;
     const bool unclamped_depth = renderer.surface_cache.support_unclamped_depth && context.record.viewport_flat
         && context.record.depth_stencil_surface.depth_data.address()
         && gxm::is_float_depth_format(context.record.depth_stencil_surface.get_format())
         && !gxm_fragment_program.is_maskupdate && !early_depth
         // gl_FragDepth replaces the rasterizer's depth, including polygon offset.
-        && !renderer.depth_bias_active;
+        && !polygon_bias;
     context.shader_hints.gl_depth_replacement = unclamped_depth;
 
     renderer.apply_async_compilation();
