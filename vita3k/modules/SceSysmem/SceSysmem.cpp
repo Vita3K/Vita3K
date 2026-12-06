@@ -100,18 +100,15 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         return RET_ERROR(error);
     if (const SceInt32 error = check_user_size(*info, size))
         return RET_ERROR(error);
+    const SceSize alignment = optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) ? optp->alignment : 0;
+    if (const SceInt32 error = check_user_alignment(*info, alignment))
+        return RET_ERROR(error);
 
-    // Build kernel opts from user opts
-    SceKernelAllocMemBlockOptKernel k_opt = {};
-    k_opt.size = sizeof(k_opt);
-    if (optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT)) {
-        if (const SceInt32 error = check_user_alignment(*info, optp->alignment))
-            return RET_ERROR(error);
-        k_opt.attr |= SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
-        k_opt.alignment = optp->alignment;
-    }
-
-    return CALL_EXPORT(ksceKernelAllocMemBlock, pName, type, size, optp ? &k_opt : nullptr);
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    MemBlockRef block;
+    if (const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, pName, *info, size, alignment, 0, block))
+        return RET_ERROR(error);
+    return block->uid;
 }
 
 EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
@@ -128,16 +125,16 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     state->vm_space_used += size;
     lock.unlock();
 
-    const SceUID uid = CALL_EXPORT(ksceKernelAllocMemBlock, pName, SCE_KERNEL_MEMBLOCK_TYPE_USER_RX, size, nullptr);
+    MemBlockRef block;
+    const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, block);
     lock.lock();
-    // The block is missing if the allocation failed, or if another thread freed it before the lock
-    const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(uid);
-    if (!block) {
+    // Another thread may have freed the block before the lock
+    if (error || !emuenv.kernel.objects.find<MemBlock>(block->uid)) {
         state->vm_space_used -= size;
-        return uid < 0 ? uid : RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+        return RET_ERROR(error ? error : SCE_KERNEL_ERROR_INVALID_UID);
     }
-    state->vm_blocks.emplace(uid, SceKernelVARange{ block->vbase, size });
-    return uid;
+    state->vm_blocks.emplace(block->uid, SceKernelVARange{ block->vbase, size });
+    return block->uid;
 }
 
 EXPORT(int, sceKernelAllocUnmapMemBlock) {
@@ -203,35 +200,6 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
     return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
 }
 
-uint32_t get_max_user_memory(EmuEnvState &emuenv) {
-    // Default memory configuration
-    uint32_t max_user = MiB(256);
-
-    // if DevKit then max_user = MB(512); else check sfo file for memory expansion mode
-    // Fetch the "ATTRIBUTE2" key from the SFO file to check for memory expansion mode
-    std::string attribute2;
-    if (sfo::get_data_by_key(attribute2, emuenv.sfo_handle, "ATTRIBUTE2")) {
-        // Convert the string to an unsigned 32-bit integer
-        const uint32_t attr_val = string_utils::stoi_def(attribute2, 0, "memory expansion mode");
-
-        switch (attr_val & 0x0C) {
-        case 0x4: // Check for the +29MiB mode
-            max_user += MiB(29);
-            break;
-        case 0x8: // Check for the +77MiB mode
-            max_user += MiB(77);
-            break;
-        case 0xC: // Check for the +109MiB mode
-            max_user += MiB(109);
-            break;
-        default: break;
-        }
-    } else
-        LOG_WARN_ONCE("ATTRIBUTE2 key not found in SFO data.");
-
-    return max_user;
-}
-
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     TRACY_FUNC(sceKernelGetFreeMemorySize, out);
     // An info that isn't all mapped is refused as an argument
@@ -240,20 +208,13 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     SceKernelFreeMemorySizeInfo info{};
-
-    const uint32_t max_user = get_max_user_memory(emuenv);
-
-    // Define other memory limits
-    constexpr uint32_t max_cdram = MiB(112); // Max cdram memory (112 MiB)
-    constexpr uint32_t max_phycont = MiB(26); // Max physically contiguous memory (26 MiB)
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    // Set the free memory size info
-    const auto used = [&](PhyMemPart part) { return state->part_used[static_cast<size_t>(part)]; };
-    info.size_cdram = std::max<int>(max_cdram - used(PhyMemPart::GameCdram), 0);
-    info.size_user = std::max<int>(max_user - used(PhyMemPart::Game), 0);
-    info.size_phycont = std::max<int>(max_phycont - used(PhyMemPart::PhyCont), 0);
+    {
+        const auto guard = std::lock_guard<std::mutex>(state->mutex);
+        info.size_user = free_size(*state, PhyMemPart::Game);
+        info.size_cdram = free_size(*state, PhyMemPart::GameCdram);
+        info.size_phycont = free_size(*state, PhyMemPart::PhyCont);
+    }
     // The caller's size word stays as it is
     copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize));
 
@@ -334,7 +295,25 @@ EXPORT(bool, sceKernelIsPSVitaTV) {
     return emuenv.cfg.current_config.pstv_mode;
 }
 
-void create_system_font_blocks(EmuEnvState &emuenv) {
+// Memory expansion mode in bits 3..2 of ATTRIBUTE2
+static constexpr SceUInt32 MEMORY_EXPANSION_MODE_SHIFT = 2;
+static constexpr SceUInt32 MEMORY_EXPANSION_MODE_MASK = 0x3;
+
+// Game memory expansion of each memory expansion mode
+static constexpr std::array<SceSize, 4> GAME_GROWTH = { 0, MiB(29), MiB(77), MiB(109) };
+
+// Returns the Game memory expansion from ATTRIBUTE2
+static SceSize game_growth(const EmuEnvState &emuenv) {
+    std::string attribute2;
+    if (!sfo::get_data_by_key(attribute2, emuenv.sfo_handle, "ATTRIBUTE2")) {
+        LOG_WARN_ONCE("ATTRIBUTE2 key not found in SFO data.");
+        return 0;
+    }
+    const SceUInt32 attr = string_utils::stoi_def(attribute2, 0, "memory expansion mode");
+    return GAME_GROWTH[(attr >> MEMORY_EXPANSION_MODE_SHIFT) & MEMORY_EXPANSION_MODE_MASK];
+}
+
+void init_app_memory(EmuEnvState &emuenv) {
     constexpr std::array<std::pair<const char *, const char *>, 2> fonts = { {
         { "SceSysDefaultLtnFont", "ltn0.pvf" },
         { "SceSysDefaultJpnFont", "jpn0.pvf" },
@@ -342,6 +321,7 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const std::lock_guard<std::mutex> guard(state->mutex);
+    state->game_size = GAME_PART_SIZE + game_growth(emuenv);
 
     for (const auto &[name, file] : fonts) {
         std::vector<uint8_t> data;
@@ -352,15 +332,13 @@ void create_system_font_blocks(EmuEnvState &emuenv) {
 
         const uint32_t size = align(static_cast<uint32_t>(data.size()), 0x1000);
         // Below main memory and far above the uncached range, so app allocations keep their addresses.
-        const Ptr<uint8_t> address(alloc_aligned(emuenv.mem, size, name, 0x1000, 0x7F000000));
+        const Address address = alloc_aligned(emuenv.mem, size, name, 0x1000, 0x7F000000);
         if (!address)
             continue;
-        memcpy(address.get(emuenv.mem), data.data(), data.size());
+        memcpy(Ptr<uint8_t>(address).get(emuenv.mem), data.data(), data.size());
 
-        // Not add_block: the shell owns these blocks, so they must not count against the app's memory.
-        const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, address.address(), size);
-        state->blocks.emplace(address.address(), block);
-        emuenv.kernel.objects.add(block, emuenv.kernel.get_next_uid());
+        // The shell owns these blocks, so they take nothing from the app's memory
+        add_block(emuenv.kernel, *state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, PhyMemPart::Other, address, size);
     }
 }
 

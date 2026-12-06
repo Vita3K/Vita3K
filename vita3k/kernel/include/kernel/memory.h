@@ -22,6 +22,8 @@
 
 #include <mem/util.h>
 
+struct MemState;
+
 #include <array>
 #include <map>
 #include <mutex>
@@ -111,6 +113,9 @@ enum class PhyMemPart {
     Count,
 };
 
+// The bytes of an app's Game part before its title grows it
+constexpr SceSize GAME_PART_SIZE = MiB(256);
+
 // Return the partition, the physical part and the size unit of blocks of the row's type
 const MemPartition &partition_of(const MemBlockTypeInfo &info);
 PhyMemPart part_of(const MemBlockTypeInfo &info);
@@ -123,9 +128,10 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(const char *name, SceKernelMemBlockType type, Address vbase, SceSize size)
+    MemBlock(const char *name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size)
         : WithClass(name)
         , type(type)
+        , part(part)
         , vbase(vbase)
         , size(size) {}
 
@@ -133,6 +139,8 @@ public:
     SceKernelMemBlockInfo info() const;
 
     const SceKernelMemBlockType type;
+    // The part its pages are charged to
+    const PhyMemPart part;
     const Address vbase;
     const SceSize size;
 };
@@ -146,6 +154,8 @@ struct SysmemState {
 
     // The bytes the blocks take from each physical part
     std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
+    // The bytes of the app's Game part
+    SceSize game_size = GAME_PART_SIZE;
 
     // The blocks for code. Only sceKernelFreeMemBlockForVM takes one out and gives its space back.
     std::map<SceUID, SceKernelVARange> vm_blocks;
@@ -171,11 +181,13 @@ struct SysmemState {
     }
 };
 
-// Adds size, negative for a freed block, to the bytes taken from the physical part of a block of the
-// type, with the state's mutex held
-void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size);
-// Adds a block of the type at base to the blocks and the kernel objects and counts it in its
-// partition's free size, with the state's mutex held. Returns its UID.
-SceUID add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, Address base, SceSize size);
+// Makes a block of the row's type at fixed_base, or else at the lowest address of its partition that fits
+SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
+// Adds a block over pages the caller took, charged to part, with the state's mutex held
+MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size);
+// Frees the block with this UID and its pages
+SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
+// Returns the free bytes of a part the free sizes report, with the state's mutex held
+SceSize free_size(const SysmemState &state, PhyMemPart part);
 // Finds the block with this UID. Returns 0, INVALID_UID, or INVALID_UID_CLASS for another class or a thread.
 SceInt32 find_block(KernelState &kernel, SceUID uid, MemBlockRef &block);

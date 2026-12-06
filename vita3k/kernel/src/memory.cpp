@@ -18,7 +18,9 @@
 #include <kernel/memory.h>
 
 #include <kernel/state.h>
+#include <mem/functions.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 
@@ -151,11 +153,6 @@ PhyMemPart part_of(const MemBlockTypeInfo &info) {
     }
 }
 
-void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size) {
-    const MemBlockTypeInfo *info = find_type_info(type);
-    state.part_used[static_cast<size_t>(info ? part_of(*info) : PhyMemPart::Other)] += size;
-}
-
 SceKernelMemBlockInfo MemBlock::info() const {
     SceKernelMemBlockInfo info{};
     info.size = sizeof(info);
@@ -168,11 +165,72 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-SceUID add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, Address base, SceSize size) {
-    const MemBlockRef block = MemBlockRef::make(name, type, base, size);
+MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
+    const MemBlockRef block = MemBlockRef::make(name, type, part, base, size);
     state.blocks.emplace(base, block);
-    count_block(state, type, size);
-    return kernel.objects.add(block, kernel.get_next_uid());
+    state.part_used[static_cast<size_t>(part)] += size;
+    kernel.objects.add(block, kernel.get_next_uid());
+    return block;
+}
+
+SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
+    if (!size)
+        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+    const MemPartition &partition = partition_of(info);
+    const PhyMemPart part = part_of(info);
+    const SceSize unit = unit_of(info);
+    alignment = std::max({ alignment, unit, size & -size });
+
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    const SceSize game_used = state.part_used[static_cast<size_t>(PhyMemPart::Game)];
+    if (part == PhyMemPart::Game && (game_used > state.game_size || size > state.game_size - game_used))
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    Address base;
+    if (fixed_base) {
+        if (fixed_base % unit)
+            return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+        const Address offset = fixed_base - partition.base;
+        const bool in_partition = offset < partition.size && size <= partition.size - offset;
+        base = in_partition ? try_alloc_at(mem, fixed_base, size, name) : 0;
+    } else
+        base = alloc_first_fit(mem, partition.base, partition.size, size, alignment, name);
+    if (!base)
+        return SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
+    block = add_block(kernel, state, name, info.type, part, base, size);
+    return 0;
+}
+
+SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id) {
+    MemBlockRef block;
+    if (const SceInt32 error = find_block(kernel, uid, block))
+        return error;
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    // Another thread freed it first
+    if (!kernel.objects.remove<MemBlock>(uid, thread_id))
+        return SCE_KERNEL_ERROR_INVALID_UID;
+    state.blocks.erase(block->vbase);
+    free(mem, block->vbase);
+    state.part_used[static_cast<size_t>(block->part)] -= block->size;
+    return 0;
+}
+
+SceSize free_size(const SysmemState &state, PhyMemPart part) {
+    SceSize size = 0;
+    switch (part) {
+    case PhyMemPart::Game:
+        size = state.game_size;
+        break;
+    case PhyMemPart::PhyCont:
+        size = MiB(26);
+        break;
+    case PhyMemPart::GameCdram:
+        size = MiB(112);
+        break;
+    default:
+        break;
+    }
+    const SceSize used = state.part_used[static_cast<size_t>(part)];
+    return used < size ? size - used : 0;
 }
 
 SceInt32 find_block(KernelState &kernel, SceUID uid, MemBlockRef &block) {

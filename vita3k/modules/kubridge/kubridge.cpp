@@ -134,7 +134,8 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
     *addr.get(mem) = Ptr<void>(allocated_addr);
 
     // Track it like any other memory block
-    const SceUID uid = add_block(emuenv.kernel, *state, "kubridge_reserve", memBlockType, allocated_addr, size);
+    const MemBlockTypeInfo *info = find_type_info(memBlockType);
+    const SceUID uid = add_block(emuenv.kernel, *state, "kubridge_reserve", memBlockType, info ? part_of(*info) : PhyMemPart::Other, allocated_addr, size)->uid;
 
     LOG_DEBUG("kuKernelMemReserve: addr=0x{:08X} size={} type=0x{:08X} uid=0x{:08X}",
         allocated_addr, size, static_cast<uint32_t>(memBlockType), uid);
