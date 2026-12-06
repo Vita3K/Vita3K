@@ -105,41 +105,26 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
     return 0;
 }
 
-// kuKernelMemReserve — reserve virtual address space.
-// On real Vita, this allocates virtual address space without physical backing.
-// In Vita3K, we allocate real memory immediately (no lazy allocation).
+// Makes a block of the type at the address addr holds, or anywhere in its partition for NULL, and
+// writes its base to addr
 EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelMemBlockType memBlockType) {
     TRACY_FUNC(kuKernelMemReserve, addr, size, memBlockType);
-    // An empty reservation takes no pages, so its base could be another block's
-    if (!addr || size == 0)
+    if (!addr)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    const MemBlockTypeInfo *info = find_type_info(memBlockType);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
 
     auto &mem = emuenv.mem;
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    Address requested_addr = (*addr.get(mem)).address();
-    Address allocated_addr;
-
-    if (requested_addr) {
-        allocated_addr = try_alloc_at(mem, requested_addr, size, "kubridge_reserve");
-    } else {
-        allocated_addr = alloc(mem, size, "kubridge_reserve");
-    }
-
-    if (!allocated_addr)
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-
-    // Store the allocated address back
-    *addr.get(mem) = Ptr<void>(allocated_addr);
-
-    // Track it like any other memory block
-    const MemBlockTypeInfo *info = find_type_info(memBlockType);
-    const SceUID uid = add_block(emuenv.kernel, *state, "kubridge_reserve", memBlockType, info ? part_of(*info) : PhyMemPart::Other, allocated_addr, size)->uid;
+    MemBlockRef block;
+    if (const SceInt32 error = reserve_block(emuenv.kernel, mem, *state, "kubridge_reserve", *info, size, (*addr.get(mem)).address(), block))
+        return RET_ERROR(error);
+    *addr.get(mem) = Ptr<void>(block->vbase);
 
     LOG_DEBUG("kuKernelMemReserve: addr=0x{:08X} size={} type=0x{:08X} uid=0x{:08X}",
-        allocated_addr, size, static_cast<uint32_t>(memBlockType), uid);
-    return uid;
+        block->vbase, size, static_cast<uint32_t>(memBlockType), block->uid);
+    return block->uid;
 }
 
 // kuKernelMemCommit — commit physical pages to a reserved range.

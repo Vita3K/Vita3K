@@ -54,7 +54,8 @@ const MemBlockTypeInfo *find_type_info(SceKernelMemBlockType type) {
     return nullptr;
 }
 
-SceSize unit_of(const MemBlockTypeInfo &info) {
+// Returns the size a block of the row's type is a multiple of
+static SceSize unit_of(const MemBlockTypeInfo &info) {
     if (info.attr & MEMBLOCK_TYPE_ATTR_SECTION)
         return MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
     if (info.attr & MEMBLOCK_TYPE_ATTR_CDRAM)
@@ -101,6 +102,12 @@ SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment) {
     return alignment > info.max_alignment ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
 }
 
+// A range of addresses blocks go in
+struct MemPartition {
+    Address base;
+    SceSize size;
+};
+
 // The index of a user partition in a code
 enum UserPartitionIndex : SceUInt32 {
     SCE_KERNEL_USER_CDRAM = 9,
@@ -133,11 +140,13 @@ enum PhyMemPartSlot : SceUInt32 {
     SCE_PHYMEMPART_GAME_CDRAM = 12,
 };
 
-const MemPartition &partition_of(const MemBlockTypeInfo &info) {
+// Returns the partition blocks of the row's type go in
+static const MemPartition &partition_of(const MemBlockTypeInfo &info) {
     return USER_PARTITIONS[(info.code >> MEMBLOCK_CODE_PARTITION_INDEX_SHIFT) & 0xF];
 }
 
-PhyMemPart part_of(const MemBlockTypeInfo &info) {
+// Returns the part blocks of the row's type are charged to
+static PhyMemPart part_of(const MemBlockTypeInfo &info) {
     switch ((info.code >> MEMBLOCK_CODE_PHYMEMPART_SHIFT) & 0xF) {
     case SCE_PHYMEMPART_GAME_RW:
     case SCE_PHYMEMPART_GAME:
@@ -173,19 +182,14 @@ MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name,
     return block;
 }
 
-SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
+// Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
+// partition that fits, with the state's mutex held
+static SceInt32 place_block(MemState &mem, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, Address &base) {
     if (!size)
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     const MemPartition &partition = partition_of(info);
-    const PhyMemPart part = part_of(info);
     const SceSize unit = unit_of(info);
     alignment = std::max({ alignment, unit, size & -size });
-
-    const std::lock_guard<std::mutex> guard(state.mutex);
-    const SceSize game_used = state.part_used[static_cast<size_t>(PhyMemPart::Game)];
-    if (part == PhyMemPart::Game && (game_used > state.game_size || size > state.game_size - game_used))
-        return SCE_KERNEL_ERROR_NO_MEMORY;
-    Address base;
     if (fixed_base) {
         if (fixed_base % unit)
             return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
@@ -194,9 +198,28 @@ SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, cons
         base = in_partition ? try_alloc_at(mem, fixed_base, size, name) : 0;
     } else
         base = alloc_first_fit(mem, partition.base, partition.size, size, alignment, name);
-    if (!base)
-        return SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
+    return base ? 0 : SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
+}
+
+SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
+    const PhyMemPart part = part_of(info);
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    const SceSize game_used = state.part_used[static_cast<size_t>(PhyMemPart::Game)];
+    if (part == PhyMemPart::Game && (game_used > state.game_size || size > state.game_size - game_used))
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    Address base;
+    if (const SceInt32 error = place_block(mem, name, info, size, alignment, fixed_base, base))
+        return error;
     block = add_block(kernel, state, name, info.type, part, base, size);
+    return 0;
+}
+
+SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    Address base;
+    if (const SceInt32 error = place_block(mem, name, info, size, 0, fixed_base, base))
+        return error;
+    block = add_block(kernel, state, name, info.type, part_of(info), base, size);
     return 0;
 }
 

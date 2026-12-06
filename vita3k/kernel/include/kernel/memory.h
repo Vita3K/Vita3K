@@ -97,12 +97,6 @@ constexpr Address USER_SHARED_BASE = 0xE0000000;
 // The main partition runs up to the common dialog one
 constexpr SceSize USER_MAIN_SIZE = USER_CDIALOG_BASE - USER_MAIN_BASE;
 
-// A range of addresses blocks go in
-struct MemPartition {
-    Address base;
-    SceSize size;
-};
-
 enum class PhyMemPart {
     Game,
     PhyCont,
@@ -115,11 +109,6 @@ enum class PhyMemPart {
 
 // The bytes of an app's Game part before its title grows it
 constexpr SceSize GAME_PART_SIZE = MiB(256);
-
-// Return the partition, the physical part and the size unit of blocks of the row's type
-const MemPartition &partition_of(const MemBlockTypeInfo &info);
-PhyMemPart part_of(const MemBlockTypeInfo &info);
-SceSize unit_of(const MemBlockTypeInfo &info);
 
 // The memory types the info calls report
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;
@@ -183,6 +172,8 @@ struct SysmemState {
 
 // Makes a block of the row's type at fixed_base, or else at the lowest address of its partition that fits
 SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
+// Makes a block like make_block that the Game budget never refuses, for a range the caller commits later
+SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
 // Adds a block over pages the caller took, charged to part, with the state's mutex held
 MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size);
 // Frees the block with this UID and its pages
