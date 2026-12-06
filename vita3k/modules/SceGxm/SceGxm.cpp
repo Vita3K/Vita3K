@@ -2666,13 +2666,13 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
             continue;
         }
 
+        const Address address = buffers[i].address();
         uint32_t bytes_to_copy = sizes.at(i) * 4;
         // The bytes left in the mapped region that holds the buffer
         uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // Bound the size by the mapping that holds the address
             const std::lock_guard<std::mutex> guard(gxm.gpu_mem_blocks_mutex);
-            const Address address = buffers[i].address();
             const auto region = std::ranges::find_if(gxm.memory_mapped_regions, [&](const MemoryMapInfo &mapped) { return address - mapped.base < mapped.size; });
             if (region != gxm.memory_mapped_regions.end()) {
                 region_left = region->size - (address - region->base);
@@ -2685,13 +2685,19 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                     continue;
                 }
 
-                if (buffers[j].address() > buffers[i].address()) {
-                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - buffers[i].address(), bytes_to_copy);
+                if (buffers[j].address() > address) {
+                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - address, bytes_to_copy);
                 }
             }
         }
+
         // The copy is rounded up to whole vectors, but never past the end of the region
         bytes_to_copy = std::min(align(bytes_to_copy, 16), region_left);
+        // a buffer read through dynamic indices is declared bigger than what follows it in memory
+        while (bytes_to_copy && !is_valid_addr_len(mem, address, bytes_to_copy)) {
+            const Address last_page = (address + bytes_to_copy - 1) & ~Address(KiB(4) - 1);
+            bytes_to_copy = last_page > address ? last_page - address : 0;
+        }
         renderer::set_uniform_buffer(state, context->renderer.get(), !program.is_fragment(), i, bytes_to_copy, buffers[i]);
     }
 }
