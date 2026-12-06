@@ -608,7 +608,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     const GLVertexProgram &vertex_program = *reinterpret_cast<GLVertexProgram *>(
         vertex_program_gxm.renderer_data.get());
 
-    const ProgramHashes hashes(fragment_program.hash, vertex_program.hash);
+    const Sha256Hash fragment_hash = get_depth_variant_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    const Sha256Hash vertex_hash = get_depth_variant_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
+    const ProgramHashes hashes(fragment_hash, vertex_hash);
 
     // Draws with effects that cannot be dropped wait for their program instead of being skipped while
     // it compiles: mask updates, stores to guest memory and passes that only write depth or stencil
@@ -644,9 +646,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         bool vert_translating = false;
 
         auto frag_source = get_translated_source(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on,
-            fragment_program.hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, frag_translating);
+            fragment_hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, frag_translating);
         auto vert_source = get_translated_source(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
-            vertex_program.hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, false, vert_translating);
+            vertex_hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
             if (is_compiling)
@@ -659,9 +661,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
             return SharedGLObject();
         }
 
-        const auto shader_cache_hash_index = get_shaders_hash_index(renderer.shaders_cache_hashs, fragment_program.hash, vertex_program.hash);
+        const auto shader_cache_hash_index = get_shaders_hash_index(renderer.shaders_cache_hashs, fragment_hash, vertex_hash);
         if (shader_cache_hash_index == renderer.shaders_cache_hashs.end()) {
-            renderer.shaders_cache_hashs.push_back({ fragment_program.hash, vertex_program.hash });
+            renderer.shaders_cache_hashs.push_back({ fragment_hash, vertex_hash });
             save_shaders_cache_hashs(renderer, renderer.shaders_cache_hashs);
         }
 
@@ -682,11 +684,11 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         bool vert_translating = false;
 
         fragment_shader = get_or_translate_shader(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on,
-            fragment_program.hash, renderer.fragment_shader_cache, GL_FRAGMENT_SHADER, context.shader_hints,
+            fragment_hash, renderer.fragment_shader_cache, GL_FRAGMENT_SHADER, context.shader_hints,
             shader_cache, spirv, maskupdate, frag_translating);
 
         vertex_shader = get_or_translate_shader(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on,
-            vertex_program.hash, renderer.vertex_shader_cache, GL_VERTEX_SHADER, context.shader_hints,
+            vertex_hash, renderer.vertex_shader_cache, GL_VERTEX_SHADER, context.shader_hints,
             shader_cache, spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
@@ -698,32 +700,32 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
             return SharedGLObject();
         }
     } else {
-        wait_for_translation(renderer, fragment_program.hash, use_spirv);
-        wait_for_translation(renderer, vertex_program.hash, use_spirv);
+        wait_for_translation(renderer, fragment_hash, use_spirv);
+        wait_for_translation(renderer, vertex_hash, use_spirv);
 
-        fragment_shader = get_or_compile_shader(fragment_program_gxm.program.get(mem), features, fragment_program.hash, renderer.fragment_shader_cache,
+        fragment_shader = get_or_compile_shader(fragment_program_gxm.program.get(mem), features, fragment_hash, renderer.fragment_shader_cache,
             GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
 
-        vertex_shader = get_or_compile_shader(vertex_program_gxm.program.get(mem), features, vertex_program.hash, renderer.vertex_shader_cache,
+        vertex_shader = get_or_compile_shader(vertex_program_gxm.program.get(mem), features, vertex_hash, renderer.vertex_shader_cache,
             GL_VERTEX_SHADER, context.shader_hints, shader_cache, spirv, false, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
     }
 
     if (!fragment_shader) {
-        LOG_CRITICAL("Error in get/compile fragment vertex shader:\n{}", hex_string(fragment_program.hash));
+        LOG_CRITICAL("Error in get/compile fragment vertex shader:\n{}", hex_string(fragment_hash));
         renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
         return SharedGLObject();
     }
 
     if (!vertex_shader) {
-        LOG_CRITICAL("Error in get/compiled vertex shader:\n{}", hex_string(vertex_program.hash));
+        LOG_CRITICAL("Error in get/compiled vertex shader:\n{}", hex_string(vertex_hash));
         renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
         return SharedGLObject();
     }
 
     // Save shader cache haches
-    const auto shader_cache_hash_index = get_shaders_hash_index(renderer.shaders_cache_hashs, fragment_program.hash, vertex_program.hash);
+    const auto shader_cache_hash_index = get_shaders_hash_index(renderer.shaders_cache_hashs, fragment_hash, vertex_hash);
     if (shader_cache_hash_index == renderer.shaders_cache_hashs.end()) {
-        renderer.shaders_cache_hashs.push_back({ fragment_program.hash, vertex_program.hash });
+        renderer.shaders_cache_hashs.push_back({ fragment_hash, vertex_hash });
         save_shaders_cache_hashs(renderer, renderer.shaders_cache_hashs);
     }
 

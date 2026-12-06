@@ -898,7 +898,8 @@ GLuint GLSurfaceCache::retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &in
             return 0;
         }
         glBindTexture(GL_TEXTURE_2D, info.sample_texture[0]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, width, height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, info.internal_format, width, height, 0, GL_DEPTH_STENCIL,
+            info.internal_format == UNCLAMPED_DEPTH_STENCIL_FORMAT ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8, nullptr);
         info.sample_texture_width = width;
         info.sample_texture_height = height;
     }
@@ -945,6 +946,9 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
         return 0;
     }
 
+    const GLenum internal_format = support_unclamped_depth && is_float_depth_format(surface.get_format())
+        ? UNCLAMPED_DEPTH_STENCIL_FORMAT
+        : GL_DEPTH24_STENCIL8;
     if (force_width > 0)
         force_width = static_cast<int32_t>(force_width * state.res_multiplier);
     else
@@ -982,6 +986,12 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
             return retrieve_depth_samples(cached_info, force_width, force_height);
 
         bool need_remake = false;
+        if (!is_reading && cached_info.internal_format != internal_format) {
+            cached_info.internal_format = internal_format;
+            cached_info.sample_texture.cleanup();
+            cached_info.sample_texture_width = cached_info.sample_texture_height = 0;
+            need_remake = true;
+        }
         if (cached_info.width < force_width) {
             cached_info.width = force_width;
             need_remake = true;
@@ -994,7 +1004,8 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
 
         if (need_remake) {
             glBindTexture(GL_TEXTURE_2D, depth_stencil_textures[found_index].gl_texture[0]);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, cached_info.width, cached_info.height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, cached_info.internal_format, cached_info.width, cached_info.height, 0, GL_DEPTH_STENCIL,
+                cached_info.internal_format == UNCLAMPED_DEPTH_STENCIL_FORMAT ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8, nullptr);
         }
 
         return depth_stencil_textures[found_index].gl_texture[0];
@@ -1055,7 +1066,14 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
     depth_stencil_textures[found_index].multisample_mode = target->multisample_mode;
 
     glBindTexture(GL_TEXTURE_2D, depth_stencil_textures[found_index].gl_texture[0]);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, force_width, force_height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+    // A reused cache slot can retain a sample texture with the previous format.
+    if (depth_stencil_textures[found_index].internal_format != internal_format) {
+        depth_stencil_textures[found_index].sample_texture.cleanup();
+        depth_stencil_textures[found_index].sample_texture_width = depth_stencil_textures[found_index].sample_texture_height = 0;
+    }
+    depth_stencil_textures[found_index].internal_format = internal_format;
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, force_width, force_height, 0, GL_DEPTH_STENCIL,
+        internal_format == UNCLAMPED_DEPTH_STENCIL_FORMAT ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_UNSIGNED_INT_24_8, nullptr);
 
     return depth_stencil_textures[found_index].gl_texture[0];
 }

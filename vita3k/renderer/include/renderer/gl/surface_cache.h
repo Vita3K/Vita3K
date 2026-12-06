@@ -91,8 +91,17 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     std::vector<std::unique_ptr<GLCastedTexture>> casted_textures;
 };
 
+// GL_NV_depth_buffer_float format; unlike the ARB format, it retains unnormalized depth.
+inline constexpr GLenum UNCLAMPED_DEPTH_STENCIL_FORMAT = 0x8DAC; // GL_DEPTH32F_STENCIL8_NV
+
+inline bool is_float_depth_format(SceGxmDepthStencilFormat format) {
+    return format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32 || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8
+        || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8;
+}
+
 struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     SceGxmDepthStencilSurface surface;
+    GLenum internal_format = GL_DEPTH24_STENCIL8;
     GLObjectArray<1> gl_texture;
     std::int32_t width;
     std::int32_t height;
@@ -151,6 +160,7 @@ private:
 
 public:
     bool support_srgb_decode = false;
+    bool support_unclamped_depth = false;
 
     explicit GLSurfaceCache();
 

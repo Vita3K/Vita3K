@@ -215,13 +215,17 @@ void sync_depth_write_enable(const SceGxmDepthWriteMode mode, const bool is_fron
         glDepthMask(mode == SCE_GXM_DEPTH_WRITE_ENABLED ? GL_TRUE : GL_FALSE);
 }
 
-void sync_depth_data(const renderer::GxmRecordState &state) {
+void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state) {
     // Depth test.
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
 
     if (!state.depth_stencil_surface.force_load) {
-        glClearDepthf(state.depth_stencil_surface.background_depth);
+        if (renderer.surface_cache.support_unclamped_depth && state.depth_stencil_surface.depth_data.address()
+            && is_float_depth_format(state.depth_stencil_surface.get_format()))
+            renderer.clear_depth_unclamped(state.depth_stencil_surface.background_depth);
+        else
+            glClearDepthf(state.depth_stencil_surface.background_depth);
         glClear(GL_DEPTH_BUFFER_BIT);
     }
 }
@@ -258,7 +262,7 @@ void sync_stencil_data(const GxmRecordState &state, const MemState &mem) {
     }
 }
 
-void sync_depth_stencil_data(const GxmRecordState &state) {
+void sync_depth_stencil_data(const GLState &renderer, const GxmRecordState &state) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
     glDepthMask(GL_TRUE);
@@ -269,7 +273,11 @@ void sync_depth_stencil_data(const GxmRecordState &state) {
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer
-    glClearDepthf(state.depth_stencil_surface.background_depth);
+    if (renderer.surface_cache.support_unclamped_depth && state.depth_stencil_surface.depth_data.address()
+        && is_float_depth_format(state.depth_stencil_surface.get_format()))
+        renderer.clear_depth_unclamped(state.depth_stencil_surface.background_depth);
+    else
+        glClearDepthf(state.depth_stencil_surface.background_depth);
     glClearStencil(state.depth_stencil_surface.stencil);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 }
