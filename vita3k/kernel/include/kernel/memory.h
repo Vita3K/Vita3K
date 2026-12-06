@@ -30,12 +30,6 @@
 struct KernelState;
 
 // Fields of a memory block type code
-// Set for a kernel type
-constexpr SceUInt32 MEMBLOCK_TYPE_KERNEL_MASK = 0xF0000000;
-// The partition index, which picks the user address range
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_MASK = 0x0F000000;
-// The ScePhyMemPart its physical memory comes from
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_MASK = 0x00F00000;
 // The memory attributes of its pages, from the ARM TEX, C and B bits, which the info calls report the
 // SCE_KERNEL_MEMORY_TYPE_NORMAL bits of as the memory type
 constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_MASK = 0x0000FF00;
@@ -49,18 +43,17 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
 
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM = 0x09000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG = 0x0E000000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDRAM = 0x00400000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_PHYCONT = 0x00800000;
-constexpr SceUInt32 MEMBLOCK_TYPE_PHYMEMPART_CDIALOG = 0x00A00000;
-constexpr SceUInt32 MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC = 0x00008000;
-
 // The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
 // an app's block is a multiple of it too.
 constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
 constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
+
+// Fields of the code a memory block type stands for
+// The index of the user partition its blocks go in
+constexpr SceUInt32 MEMBLOCK_CODE_PARTITION_INDEX_SHIFT = 24;
+// The slot of the physical part its pages come from
+constexpr SceUInt32 MEMBLOCK_CODE_PHYMEMPART_SHIFT = 20;
 
 // Attributes of a memory block type
 // The find and info calls show its blocks to an app
@@ -91,34 +84,37 @@ SceInt32 check_user_type(SceKernelMemBlockType type, const MemBlockTypeInfo *&in
 SceInt32 check_user_size(const MemBlockTypeInfo &info, SceSize size);
 SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment);
 
-// Where an app's blocks go, by user region
+// The base address of each user partition
 constexpr Address USER_CDRAM_BASE = 0x60000000;
-constexpr Address USER_CDIALOG_UNCACHED_BASE = 0x68000000;
-constexpr Address USER_UNCACHED_BASE = 0x70000000;
-constexpr Address USER_MAIN_BASE = 0x80000000;
+constexpr Address USER_CDIALOG_NC_BASE = 0x68000000;
+constexpr Address USER_UNCACHE_BASE = 0x70000000;
+constexpr Address USER_IO_BASE = 0x80000000;
+constexpr Address USER_MAIN_BASE = 0x81000000;
 constexpr Address USER_CDIALOG_BASE = 0xD0000000;
+constexpr Address USER_SHARED_BASE = 0xE0000000;
+// The main partition runs up to the common dialog one
+constexpr SceSize USER_MAIN_SIZE = USER_CDIALOG_BASE - USER_MAIN_BASE;
 
-// The physical memory a block's pages come from
+// A range of addresses blocks go in
+struct MemPartition {
+    Address base;
+    SceSize size;
+};
+
 enum class PhyMemPart {
     Game,
     PhyCont,
     GameCdram,
     GameCDialog,
+    // Memory no free size of the app counts
+    Other,
     Count,
 };
 
-// Where blocks of a type go
-struct MemBlockKind {
-    // The address the search for a free range starts at
-    Address start;
-    // The physical memory the pages come from
-    PhyMemPart part;
-    // The smallest alignment
-    SceSize unit;
-};
-
-// Returns where blocks of the type go
-MemBlockKind kind_of(SceKernelMemBlockType type);
+// Return the partition, the physical part and the size unit of blocks of the row's type
+const MemPartition &partition_of(const MemBlockTypeInfo &info);
+PhyMemPart part_of(const MemBlockTypeInfo &info);
+SceSize unit_of(const MemBlockTypeInfo &info);
 
 // The memory types the info calls report
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;

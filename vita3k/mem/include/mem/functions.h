@@ -74,7 +74,8 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
-Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
+// Allocates size bytes at the lowest free address in the range_size bytes from base, freed with the block
+Block alloc_block(MemState &mem, uint32_t size, const char *name, Address base = user_main_memory_start, uint32_t range_size = 0 - user_main_memory_start);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
 // The lowest address in the range_size bytes from base of size free bytes that is a multiple of

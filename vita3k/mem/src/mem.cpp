@@ -588,8 +588,8 @@ Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint
     return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name);
 }
 
-Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr) {
-    const Address address = alloc(mem, size, name, start_addr);
+Block alloc_block(MemState &mem, uint32_t size, const char *name, Address base, uint32_t range_size) {
+    const Address address = alloc_first_fit(mem, base, range_size, size, 0, name);
     // A failed allocation owns nothing to free
     if (!address)
         return Block();

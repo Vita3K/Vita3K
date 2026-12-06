@@ -77,8 +77,12 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
 
-    const MemBlockKind kind = kind_of(type);
-    SceSize alignment = kind.unit;
+    const MemBlockTypeInfo *info = find_type_info(type);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
+    const MemPartition &partition = partition_of(*info);
+    const SceSize unit = unit_of(*info);
+    SceSize alignment = unit;
     Address base_address = 0;
 
     if (opt) {
@@ -100,20 +104,23 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
 
-    if (kind.part == PhyMemPart::Game && (static_cast<uint64_t>(state->part_used[static_cast<size_t>(PhyMemPart::Game)]) + size > get_max_user_memory(emuenv)))
+    if (part_of(*info) == PhyMemPart::Game && (static_cast<uint64_t>(state->part_used[static_cast<size_t>(PhyMemPart::Game)]) + size > get_max_user_memory(emuenv)))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     Ptr<void> address;
     if (base_address) {
-        const Address addr = try_alloc_at(mem, base_address, size, name);
-        if (!addr) {
-            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-        }
+        if (base_address % unit)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+        const Address offset = base_address - partition.base;
+        const bool in_partition = offset < partition.size && size <= partition.size - offset;
+        const Address addr = in_partition ? try_alloc_at(mem, base_address, size, name) : 0;
+        if (!addr)
+            return RET_ERROR(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
         address = Ptr<void>(addr);
     } else {
-        address = Ptr<void>(alloc_aligned(mem, size, name, alignment, kind.start));
+        address = Ptr<void>(alloc_first_fit(mem, partition.base, partition.size, size, alignment, name));
         if (!address) {
-            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+            return RET_ERROR(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
         }
     }
 

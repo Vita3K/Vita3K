@@ -19,9 +19,10 @@
 
 #include <kernel/state.h>
 
+#include <array>
 #include <bit>
 
-// The rows of the types an app may name
+// The rows of the types an app may name, and of USER_RX for the blocks for code
 static constexpr MemBlockTypeInfo TYPE_INFOS[] = {
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 0x09C08060, 0x09100081, MiB(128) },
     { SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R, 0x09C08040, 0x09100081, MiB(128) },
@@ -51,8 +52,7 @@ const MemBlockTypeInfo *find_type_info(SceKernelMemBlockType type) {
     return nullptr;
 }
 
-// Returns the size a block of the row's type is a multiple of
-static SceSize unit_of(const MemBlockTypeInfo &info) {
+SceSize unit_of(const MemBlockTypeInfo &info) {
     if (info.attr & MEMBLOCK_TYPE_ATTR_SECTION)
         return MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
     if (info.attr & MEMBLOCK_TYPE_ATTR_CDRAM)
@@ -99,43 +99,61 @@ SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment) {
     return alignment > info.max_alignment ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
 }
 
-MemBlockKind kind_of(SceKernelMemBlockType type) {
-    const bool kernel = type & MEMBLOCK_TYPE_KERNEL_MASK;
-    const SceUInt32 partition = type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK;
-    const bool uncached = (type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) == MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC;
-    MemBlockKind kind{ uncached ? USER_UNCACHED_BASE : USER_MAIN_BASE, PhyMemPart::Game, MEMBLOCK_MIN_ALIGNMENT };
-    // A kernel type goes to main memory, a user type by the partition index of its user region
-    if (kernel)
-        kind.start = USER_MAIN_BASE;
-    else if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM)
-        kind.start = USER_CDRAM_BASE;
-    else if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        kind.start = uncached ? USER_CDIALOG_UNCACHED_BASE : USER_CDIALOG_BASE;
-    // The part comes from the ScePhyMemPart field, and the common dialog region has its own
-    switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
-    case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-        kind.part = PhyMemPart::GameCdram;
-        if (!kernel)
-            kind.unit = MEMBLOCK_CDRAM_MIN_ALIGNMENT;
-        break;
-    case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-        kind.part = PhyMemPart::PhyCont;
-        if (!kernel)
-            kind.unit = MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
-        break;
-    case MEMBLOCK_TYPE_PHYMEMPART_CDIALOG:
-        kind.part = PhyMemPart::GameCDialog;
-        break;
+// The index of a user partition in a code
+enum UserPartitionIndex : SceUInt32 {
+    SCE_KERNEL_USER_CDRAM = 9,
+    SCE_KERNEL_USER_IO = 11,
+    SCE_KERNEL_USER_MAIN = 12,
+    SCE_KERNEL_USER_UNCACHE = 13,
+    SCE_KERNEL_USER_CDIALOG = 14,
+    SCE_KERNEL_USER_CDIALOG_NC = 15,
+};
+
+// The user partitions by their index, empty for those no block goes in
+static constexpr auto USER_PARTITIONS = [] {
+    std::array<MemPartition, 16> partitions{};
+    partitions[SCE_KERNEL_USER_CDRAM] = { USER_CDRAM_BASE, MiB(128) };
+    partitions[SCE_KERNEL_USER_IO] = { USER_IO_BASE, MiB(16) };
+    partitions[SCE_KERNEL_USER_MAIN] = { USER_MAIN_BASE, USER_MAIN_SIZE };
+    partitions[SCE_KERNEL_USER_UNCACHE] = { USER_UNCACHE_BASE, MiB(256) };
+    partitions[SCE_KERNEL_USER_CDIALOG] = { USER_CDIALOG_BASE, MiB(256) };
+    partitions[SCE_KERNEL_USER_CDIALOG_NC] = { USER_CDIALOG_NC_BASE, MiB(128) };
+    return partitions;
+}();
+
+// The slot of a physical part in a code
+enum PhyMemPartSlot : SceUInt32 {
+    // ScePhyMemPartGame, for USER_MAIN_GAME_RW
+    SCE_PHYMEMPART_GAME_RW = 5,
+    SCE_PHYMEMPART_PHYCONT = 8,
+    SCE_PHYMEMPART_GAME_CDIALOG = 10,
+    SCE_PHYMEMPART_GAME = 11,
+    SCE_PHYMEMPART_GAME_CDRAM = 12,
+};
+
+const MemPartition &partition_of(const MemBlockTypeInfo &info) {
+    return USER_PARTITIONS[(info.code >> MEMBLOCK_CODE_PARTITION_INDEX_SHIFT) & 0xF];
+}
+
+PhyMemPart part_of(const MemBlockTypeInfo &info) {
+    switch ((info.code >> MEMBLOCK_CODE_PHYMEMPART_SHIFT) & 0xF) {
+    case SCE_PHYMEMPART_GAME_RW:
+    case SCE_PHYMEMPART_GAME:
+        return PhyMemPart::Game;
+    case SCE_PHYMEMPART_PHYCONT:
+        return PhyMemPart::PhyCont;
+    case SCE_PHYMEMPART_GAME_CDIALOG:
+        return PhyMemPart::GameCDialog;
+    case SCE_PHYMEMPART_GAME_CDRAM:
+        return PhyMemPart::GameCdram;
     default:
-        break;
+        return PhyMemPart::Other;
     }
-    if (partition == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        kind.part = PhyMemPart::GameCDialog;
-    return kind;
 }
 
 void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size) {
-    state.part_used[static_cast<size_t>(kind_of(type).part)] += size;
+    const MemBlockTypeInfo *info = find_type_info(type);
+    state.part_used[static_cast<size_t>(info ? part_of(*info) : PhyMemPart::Other)] += size;
 }
 
 SceKernelMemBlockInfo MemBlock::info() const {

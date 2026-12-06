@@ -425,7 +425,7 @@ memblock_access_by_type         fail     # writes to read only memory block type
 memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
 memblock_alias_edges            fail     # a 0x10 open of a USER_RW_UNCACHE block succeeds where the Vita gives 0x80024B01
-memblock_alias_gaps             pass
+memblock_alias_gaps             fail     # an opened block is the original block, not an alias with an address of its own
 memblock_alias_holes_more       fail     # opened memory blocks don't keep their original's lifetime rules
 memblock_alias_write_through    fail     # a 0x10 alias open succeeds where the Vita refuses it with 0x80024B01
 memblock_alignment              pass
@@ -438,7 +438,7 @@ memblock_cdram_failed_validation fail     # a CDRAM block refused for its option
 memblock_cdram_first_fit        fail     # CDRAM blocks start at the base of the CDRAM range, not 16 MiB into it
 memblock_cdram_fragmented       fail     # a CDRAM block with no free range big enough is still made, never 0x80024309
 memblock_contents               pass
-memblock_device_partition       fail     # USER_MAIN_DEVICE_RW blocks have no 16 MiB range of their own
+memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
 memblock_find_gaps              pass
