@@ -879,7 +879,7 @@ thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
 thread_create_entry_check_order fail     # sceKernelCreateThread checks attr, priority and stack before the entry address, and takes a data address as entry
-thread_create_no_memory         fail     # a thread create that runs out of memory gives 0x80020001 instead of the allocation's 0x80024302
+thread_create_no_memory         pass
 thread_create_option_unreadable pass
 thread_create_prio0_ceiling     pass
 thread_create_relative_priority pass
@@ -962,7 +962,7 @@ thread_stack_free_scan          fail     # the stack free size is the room below
 thread_stack_guard_lookups      pass
 thread_stack_limit              pass
 thread_stack_negative           pass
-thread_stack_no_memory          fail     # a full USER_RW partition gives 0x8002710B where the Vita gives 0x80024302
+thread_stack_no_memory          pass
 thread_stack_zero               pass
 thread_start_arg_limit          pass
 thread_start_arg_registers      pass

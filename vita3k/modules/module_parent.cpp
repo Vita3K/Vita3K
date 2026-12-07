@@ -359,12 +359,11 @@ static ModuleStatus run_module_entry(EmuEnvState &emuenv, const KernelModule &mo
                 return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
         }
     }
-    const ThreadStateRef thread = emuenv.kernel.create_thread(emuenv.mem, name.c_str(), entry, priority, affinity, stack_size,
-        SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS);
+    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name.c_str(), entry, priority, affinity, stack_size, SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS);
     if (!thread)
-        return std::unexpected(SCE_KERNEL_ERROR_ERROR);
-    const ModuleStatus status = thread->start_and_wait(args, argp.cast<void>());
-    thread->remove();
+        return std::unexpected(thread.error());
+    const ModuleStatus status = (*thread)->start_and_wait(args, argp.cast<void>());
+    (*thread)->remove();
     return status;
 }
 
