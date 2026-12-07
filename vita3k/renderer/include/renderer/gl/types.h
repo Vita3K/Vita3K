@@ -32,6 +32,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -173,6 +174,7 @@ struct GLContext : public renderer::Context {
 
     GLObjectArray<SCE_GXM_MAX_VERTEX_STREAMS> stream_vertex_buffers;
     GLuint last_draw_program{ 0 };
+    bool last_depth_replacement = false;
     GLuint current_framebuffer{ 0 };
     GLuint current_color_attachment{ 0 };
     GLuint current_framebuffer_height{ 0 };
@@ -199,6 +201,10 @@ struct GLContext : public renderer::Context {
 struct GLShaderStatics {
     ExcludedUniforms excluded_uniforms;
     UniformTypes uniform_types;
+
+    // Initialized lazily on the render thread, after the base program hash is set.
+    std::optional<Sha256Hash> depth_replacement_hash;
+    const Sha256Hash &get_hash(const Sha256Hash &base_hash, bool depth_replacement);
 };
 
 struct GLFragmentProgram : public renderer::FragmentProgram {

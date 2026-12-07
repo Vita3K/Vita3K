@@ -1094,6 +1094,8 @@ void convert_gxp_usse_to_spirv(spv::Builder &b, const SceGxmProgram &program, co
     // Decode and recompile
     // TODO: Reuse this
     usse::USSERecompiler recomp(b, program, features, parameters, utils, end_hook_func, queries, render_info_id);
+    // Native depth writes reuse this output and override its initialized value.
+    recomp.visitor.frag_depth_id = parameters.default_frag_depth_id;
 
     for (uint32_t phase = 0; phase < static_cast<uint32_t>(ShaderPhase::Max); ++phase) {
         const auto cur_phase_code = shader_code[phase];

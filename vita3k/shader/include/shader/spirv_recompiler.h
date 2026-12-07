@@ -33,7 +33,7 @@ static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
 // texture unit of the mask in OpenGL SPIR-V shaders, after the fragment and vertex textures
 static constexpr int MASK_TEXTURE_SLOT_SAMPLER = 32;
-static constexpr uint32_t CURRENT_VERSION = 19;
+static constexpr uint32_t CURRENT_VERSION = 23;
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
@@ -56,6 +56,7 @@ struct Hints {
     // I'm asking for the format instead of the base format as the swizzle might be used in future updates for surfaces with only 1 or 2 components
     SceGxmColorFormat color_format;
     bool masked_framebuffer_fetch = false;
+    bool gl_depth_replacement = false;
 
     // we need to have the texture formats of the sampled textures in two cases:
     // - when doing dependent texture queries with unknown format we need to know the format

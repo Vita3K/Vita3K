@@ -18,6 +18,7 @@
 #pragma once
 
 #include <util/fs.h>
+#include <util/hash.h>
 
 #include <cstdint>
 #include <string>
@@ -34,6 +35,9 @@ namespace renderer {
 
 struct ShadersHash;
 struct State;
+
+// Keep generated depth-replacement variants distinct in memory and on disk.
+Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement);
 
 // Shaders.
 bool get_shaders_cache_hashs(State &renderer);

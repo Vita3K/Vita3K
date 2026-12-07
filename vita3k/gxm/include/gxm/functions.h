@@ -27,6 +27,12 @@ struct EmuEnvState;
 struct GxmState;
 
 namespace gxm {
+// Depth/stencil.
+inline bool is_float_depth_format(SceGxmDepthStencilFormat format) {
+    return format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32 || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8
+        || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M || format == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8;
+}
+
 // Color.
 SceGxmColorBaseFormat get_base_format(SceGxmColorFormat src);
 size_t bits_per_pixel(SceGxmColorBaseFormat base_format);

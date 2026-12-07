@@ -142,13 +142,10 @@ void sync_viewport_flat(const GLState &state, GLContext &context) {
 
 void sync_viewport_real(const GLState &state, GLContext &context, const float xOffset, const float yOffset, const float zOffset,
     const float xScale, const float yScale, const float zScale) {
-    const GLfloat ymin = yOffset + yScale;
-    const GLfloat ymax = yOffset - yScale - 1;
-
     const GLfloat w = std::abs(2 * xScale);
     const GLfloat h = std::abs(2 * yScale);
     const GLfloat x = xOffset - std::abs(xScale);
-    const GLfloat y = std::min<GLfloat>(ymin, ymax);
+    const GLfloat y = yOffset - std::abs(yScale);
 
     glViewport(x * state.res_multiplier, y * state.res_multiplier, w * state.res_multiplier, h * state.res_multiplier);
     glDepthRangef(0.0f, 1.0f);
@@ -215,13 +212,21 @@ void sync_depth_write_enable(const SceGxmDepthWriteMode mode, const bool is_fron
         glDepthMask(mode == SCE_GXM_DEPTH_WRITE_ENABLED ? GL_TRUE : GL_FALSE);
 }
 
-void sync_depth_data(const renderer::GxmRecordState &state) {
+static void set_clear_depth(const GLState &renderer, const GxmRecordState &state) {
+    if (renderer.surface_cache.support_unclamped_depth && state.depth_stencil_surface.depth_data.address()
+        && gxm::is_float_depth_format(state.depth_stencil_surface.get_format()))
+        renderer.clear_depth_unclamped(state.depth_stencil_surface.background_depth);
+    else
+        glClearDepthf(state.depth_stencil_surface.background_depth);
+}
+
+void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state) {
     // Depth test.
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
 
     if (!state.depth_stencil_surface.force_load) {
-        glClearDepthf(state.depth_stencil_surface.background_depth);
+        set_clear_depth(renderer, state);
         glClear(GL_DEPTH_BUFFER_BIT);
     }
 }
@@ -258,7 +263,7 @@ void sync_stencil_data(const GxmRecordState &state, const MemState &mem) {
     }
 }
 
-void sync_depth_stencil_data(const GxmRecordState &state) {
+void sync_depth_stencil_data(const GLState &renderer, const GxmRecordState &state) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
     glDepthMask(GL_TRUE);
@@ -269,7 +274,7 @@ void sync_depth_stencil_data(const GxmRecordState &state) {
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer
-    glClearDepthf(state.depth_stencil_surface.background_depth);
+    set_clear_depth(renderer, state);
     glClearStencil(state.depth_stencil_surface.stencil);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 }
@@ -304,7 +309,7 @@ void sync_point_line_width(const GLState &state, const std::uint32_t width, cons
     }
 }
 
-void sync_depth_bias(const int factor, const int unit, const bool is_front) {
+void sync_depth_bias(GLState &state, const int factor, const int unit, const bool is_front) {
     // Depth Bias
     if (is_front) {
         // The offset only applies to the polygon modes it is enabled for
@@ -314,6 +319,7 @@ void sync_depth_bias(const int factor, const int unit, const bool is_front) {
         glEnable(GL_POLYGON_OFFSET_POINT);
 #endif
         glPolygonOffset(static_cast<GLfloat>(factor), static_cast<GLfloat>(unit));
+        state.depth_bias_active = factor != 0 || unit != 0;
     }
 }
 

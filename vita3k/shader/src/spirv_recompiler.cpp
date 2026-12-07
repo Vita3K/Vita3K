@@ -107,6 +107,8 @@ struct TranslationState {
     spv::Id mask_id = spv::NoResult;
     bool mask_is_sampled = false;
     spv::Id frag_coord_id = spv::NoResult;
+    spv::Id window_depth_id = spv::NoResult;
+    spv::Id default_frag_depth_id = spv::NoResult;
     spv::Id render_info_id = spv::NoResult;
     std::vector<VarToReg> var_to_regs;
     std::vector<spv::Id> interfaces;
@@ -469,6 +471,15 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             // TODO how about centroid?
             if (input_id == 0xD000) {
                 pa_iter_var = b.createLoad(translation_state.frag_coord_id, spv::NoPrecision);
+                if (translation_state.window_depth_id != spv::NoResult) {
+                    const auto window_depth = b.createLoad(translation_state.window_depth_id, spv::NoPrecision);
+                    const auto depth = b.createCompositeExtract(window_depth, f32, 0);
+                    const auto flag = b.createCompositeExtract(window_depth, f32, 1);
+                    const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
+                    const auto ordinary_depth = b.createCompositeExtract(pa_iter_var, f32, 2);
+                    const auto restored_depth = b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth);
+                    pa_iter_var = b.createOp(spv::OpCompositeInsert, v4, { restored_depth, pa_iter_var, 2 });
+                }
 
                 // divide by the resolution multiplier
                 spv::Id res_multiplier = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_res_multiplier) });
@@ -1035,7 +1046,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1059,6 +1070,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(screen_height);
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
+        ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1740,6 +1752,10 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
         spv::NoPrecision, b.makeVoidType(), "vert_output_finalize", {}, {},
         decorations, &vert_fin_block);
 
+    if (translation_state.window_depth_id != spv::NoResult) {
+        const auto zero = b.makeFloatConstant(0.0f);
+        b.createStore(b.makeCompositeConstant(b.makeVectorType(b.makeFloatType(32), 2), { zero, zero }), translation_state.window_depth_id);
+    }
     gxp::GxmVertexOutputTexCoordInfos coord_infos = {};
     SceGxmVertexProgramOutputs vertex_outputs = gxp::get_vertex_outputs(program, &coord_infos);
 
@@ -1836,7 +1852,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     screen_scale = b.makeCompositeConstant(v4, { two, two, one, one });
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, neg_one, zero, zero });
                 } else {
-                    screen_scale = b.makeCompositeConstant(v4, { two, neg_two, two, two });
+                    screen_scale = b.makeCompositeConstant(v4, { two, neg_two, one, one });
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, one, zero, zero });
                 }
 
@@ -1855,6 +1871,12 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, o_val, scale);
                 o_val2 = b.createBinOp(spv::OpFAdd, v4, o_val2, screen_offset);
 
+                // Window X/Y bypass perspective division on the Vita. Encode them
+                // in host clip space while retaining W for varying interpolation.
+                const spv::Id position_w = b.createCompositeExtract(o_val, f32, 3);
+                const spv::Id homogeneous_scale = b.createCompositeConstruct(v4, { position_w, position_w, one, one });
+                o_val2 = b.createBinOp(spv::OpFMul, v4, o_val2, homogeneous_scale);
+
                 // on vulkan this is done using the viewport directly
                 if (!translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult) {
                     spv::Id flip_vec_id = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flip) });
@@ -1867,14 +1889,26 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 // Viewport-disabled vertices already contain window-space depth.
                 // Forcing them to the far plane hides screen-space UI behind
                 // previously rendered geometry even when the guest supplied Z=0.
-                // Guest depth clipping is disabled, so clamp to the window range
-                // and encode that depth in the host's homogeneous clip space.
+                // Vita DF32 surfaces retain depths above 1. When the renderer
+                // can disable depth clipping, keep that range in host clip space.
+                // Other paths retain the normalized-depth fallback.
                 spv::Id z_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(2) });
                 spv::Id w_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(3) });
                 spv::Id window_depth = b.createCompositeExtract(o_val, f32, 2);
-                window_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FClamp, { window_depth, zero, one });
-                if (!translation_state.is_vulkan)
+                const spv::Id unclamped_ref = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_unclamped_depth) });
+                const spv::Id unclamped = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), b.createLoad(unclamped_ref, spv::NoPrecision), zero);
+                const spv::Id nonnegative_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { window_depth, zero });
+                const spv::Id normalized_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FClamp, { window_depth, zero, one });
+                window_depth = b.createTriOp(spv::OpSelect, f32, unclamped, nonnegative_depth, normalized_depth);
+                if (!translation_state.is_vulkan) {
+                    if (translation_state.window_depth_id != spv::NoResult) {
+                        const auto active = b.createTriOp(spv::OpSelect, f32, unclamped, one, zero);
+                        b.createStore(b.createCompositeConstruct(b.makeVectorType(f32, 2), { window_depth, active }), translation_state.window_depth_id);
+                        // Avoid homogeneous clipping; the fragment shader restores window Z.
+                        window_depth = b.createTriOp(spv::OpSelect, f32, unclamped, zero, normalized_depth);
+                    }
                     window_depth = b.createBinOp(spv::OpFSub, f32, b.createBinOp(spv::OpFMul, f32, window_depth, two), one);
+                }
                 const spv::Id clip_depth = b.createBinOp(spv::OpFMul, f32, window_depth, b.createLoad(w_ref, spv::NoPrecision));
                 b.createStore(clip_depth, z_ref);
 
@@ -1952,6 +1986,16 @@ static spv::Function *make_frag_initialize_function(spv::Builder &b, Translation
     spv::Function *frag_init_func = b.makeFunctionEntry(
         spv::NoPrecision, b.makeVoidType(), "frag_init", {}, {},
         decorations, &frag_init_block);
+
+    if (translate_state.default_frag_depth_id != spv::NoResult) {
+        const auto f32 = b.makeFloatType(32);
+        const auto value = b.createLoad(translate_state.window_depth_id, spv::NoPrecision);
+        const auto depth = b.createCompositeExtract(value, f32, 0);
+        const auto flag = b.createCompositeExtract(value, f32, 1);
+        const auto active = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), flag, b.makeFloatConstant(0.5f));
+        const auto ordinary_depth = b.createCompositeExtract(b.createLoad(translate_state.frag_coord_id, spv::NoPrecision), f32, 2);
+        b.createStore(b.createTriOp(spv::OpSelect, f32, active, depth, ordinary_depth), translate_state.default_frag_depth_id);
+    }
 
     // Note! We use CCW as Front face, however we invert the coordinates so the front face is actually CW, identical to GXM (GXM also has front-face as CW)
     spv::Id booltype = b.makeBoolType();
@@ -2086,8 +2130,25 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
         }
     }
 
+    if (!translation_state.is_maskupdate) {
+        const bool early_depth = program.is_fragment() && program.is_frag_color_used() && features.should_use_shader_interlock();
+        if (!translation_state.is_vulkan && translation_state.hints->gl_depth_replacement && !early_depth) {
+            const auto storage = program.is_fragment() ? spv::StorageClassInput : spv::StorageClassOutput;
+            translation_state.window_depth_id = b.createVariable(spv::NoPrecision, storage, b.makeVectorType(b.makeFloatType(32), 2), "v_WindowDepth");
+            // Game varyings occupy locations 1..13; position and point size are built-ins.
+            b.addDecoration(translation_state.window_depth_id, spv::DecorationLocation, 15);
+            b.addDecoration(translation_state.window_depth_id, spv::DecorationNoPerspective);
+            translation_state.interfaces.push_back(translation_state.window_depth_id);
+            if (program.is_fragment()) {
+                translation_state.default_frag_depth_id = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, b.makeFloatType(32), "gl_FragDepth");
+                b.addDecoration(translation_state.default_frag_depth_id, spv::DecorationBuiltIn, spv::BuiltInFragDepth);
+            }
+        }
+    }
+
     // Generate parameters
     SpirvShaderParameters parameters = create_parameters(b, program, utils, features, translation_state, program_type, texture_queries);
+    parameters.default_frag_depth_id = translation_state.default_frag_depth_id;
 
     if (!translation_state.is_maskupdate) {
         if (program.is_fragment()) {

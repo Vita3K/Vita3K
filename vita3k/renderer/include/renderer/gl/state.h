@@ -78,6 +78,17 @@ struct GLState : public renderer::State {
     OverlayRenderer overlay_renderer;
 
     bool context_is_current = false;
+    // Back-face GXM bias commands do not change the applied OpenGL offset.
+    bool depth_bias_active = false;
+#ifndef __ANDROID__
+    PFNGLCLEARDEPTHPROC clear_depth_unclamped = nullptr;
+#else
+    void (*clear_depth_unclamped)(double) = nullptr;
+#endif
+
+    uint32_t get_features_mask() override {
+        return surface_cache.support_unclamped_depth ? 1u : 0u;
+    }
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?
     bool support_mask_sampler = false;

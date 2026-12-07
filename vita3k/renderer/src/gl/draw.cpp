@@ -89,6 +89,21 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         return;
     }
 
+    // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
+    // Keep that path unchanged until depth replacement can preserve its ordering.
+    const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
+    // Polygon offset does not affect independent points or lines. Triangle
+    // polygon modes still use it, including triangles rasterized as points/lines.
+    const bool polygon_bias = renderer.depth_bias_active
+        && type != SCE_GXM_PRIMITIVE_POINTS && type != SCE_GXM_PRIMITIVE_LINES;
+    const bool unclamped_depth = renderer.surface_cache.support_unclamped_depth && context.record.viewport_flat
+        && context.record.depth_stencil_surface.depth_data.address()
+        && gxm::is_float_depth_format(context.record.depth_stencil_surface.get_format())
+        && !gxm_fragment_program.is_maskupdate && !early_depth
+        // gl_FragDepth replaces the rasterizer's depth, including polygon offset.
+        && !polygon_bias;
+    context.shader_hints.gl_depth_replacement = unclamped_depth;
+
     renderer.apply_async_compilation();
 
     // Links already in flight are still polled after the setting is turned off
@@ -97,7 +112,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.
-    if (context.record.vertex_program.get(mem)->renderer_data->hash != context.last_draw_vertex_program_hash || context.record.fragment_program.get(mem)->renderer_data->hash != context.last_draw_fragment_program_hash) {
+    if (context.record.vertex_program.get(mem)->renderer_data->hash != context.last_draw_vertex_program_hash || context.record.fragment_program.get(mem)->renderer_data->hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth) {
         // Need to recompile!
         bool is_compiling = false;
         SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
@@ -114,6 +129,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         // Use it
         program_id = program->get();
         context.last_draw_program = program_id;
+        context.last_depth_replacement = unclamped_depth;
+        context.last_draw_vertex_program_hash = context.record.vertex_program.get(mem)->renderer_data->hash;
+        context.last_draw_fragment_program_hash = context.record.fragment_program.get(mem)->renderer_data->hash;
     } else {
         program_id = context.last_draw_program;
     }
@@ -182,6 +200,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
     vert_ublock.screen_width = static_cast<float>(context.record.color_surface.width);
     vert_ublock.screen_height = static_cast<float>(context.record.color_surface.height);
 
@@ -263,7 +282,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // Restore context for normal draws
     const auto restore_state = [&]() {
         if (context.record.is_maskupdate) {
-            sync_depth_data(context.record);
+            sync_depth_data(renderer, context.record);
             sync_stencil_data(context.record, mem);
             // sync_stencil_data writes every stencil bit, restore the write masks
             sync_stencil_func(context.record, true);
@@ -357,9 +376,6 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     restore_state();
-
-    context.last_draw_vertex_program_hash = context.record.vertex_program.get(mem)->renderer_data->hash;
-    context.last_draw_fragment_program_hash = context.record.fragment_program.get(mem)->renderer_data->hash;
 
     context.vertex_stream_ring_buffer.draw_call_done();
     context.index_stream_ring_buffer.draw_call_done();

@@ -618,6 +618,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.begin_visibility_query();
     }
 
+    const auto depth_format = context.record.depth_stencil_surface.get_format();
+    const bool float_depth = gxm::is_float_depth_format(depth_format);
+    const bool unclamped_depth = !maskupdate && context.record.viewport_flat && float_depth
+        && context.state.support_unclamped_depth
+        && context.state.deep_stencil_use == vk::Format::eD32SfloatS8Uint;
+    if (context.record.unclamped_depth != unclamped_depth) {
+        context.record.unclamped_depth = unclamped_depth;
+        context.refresh_pipeline = true;
+    }
+
     // do we need to check for a pipeline change?
     if (context.refresh_pipeline || type != context.last_primitive || context.current_pipeline == nullptr) {
         context.refresh_pipeline = false;
@@ -671,6 +681,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 

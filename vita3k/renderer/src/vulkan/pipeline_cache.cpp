@@ -968,7 +968,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
     const bool use_shader_interlock = !maskupdate && !is_fragment_disabled && !hints.masked_framebuffer_fetch && state.features.support_shader_interlock && gxm_fragment_shader->is_frag_color_used();
 
+    const vk::PipelineRasterizationDepthClipStateCreateInfoEXT depth_clip{
+        .depthClipEnable = !record.unclamped_depth
+    };
     const vk::PipelineRasterizationStateCreateInfo rasterizer{
+        .pNext = state.support_unclamped_depth ? &depth_clip : nullptr,
         .polygonMode = translate_polygon_mode(record.front_polygon_mode),
         .cullMode = translate_cull_mode(record.cull_mode),
         // front face is always counter clockwise

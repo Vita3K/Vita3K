@@ -672,6 +672,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_external_memory = false;
         bool support_shader_interlock = false;
         bool support_image_view_usage = false;
+        bool support_depth_clip_enable = false;
+        bool support_depth_range_unrestricted = false;
+        bool support_depth_clamp_zero_one = false;
         const std::map<std::string_view, bool *> optional_extensions = {
             { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
             // can be used by vma to improve performance
@@ -694,6 +697,11 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             { vk::KHRShaderFloat16Int8ExtensionName, &support_fsr },
             // used for accurate programmable blending on desktop GPUs
             { vk::EXTFragmentShaderInterlockExtensionName, &support_shader_interlock },
+            // Preserve unnormalized floating-point depth without clipping or clamping.
+            { vk::EXTDepthClipEnableExtensionName, &support_depth_clip_enable },
+            { vk::EXTDepthRangeUnrestrictedExtensionName, &support_depth_range_unrestricted },
+            { vk::EXTDepthClampZeroOneExtensionName, &support_depth_clamp_zero_one },
+            { vk::KHRDepthClampZeroOneExtensionName, &support_depth_clamp_zero_one },
 #ifdef __APPLE__
             // Needed to create the MoltenVK device
             { vk::KHRPortabilitySubsetExtensionName, &temp_bool },
@@ -718,6 +726,24 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                 *it->second = true;
                 device_extensions.push_back(it->first.data());
             }
+        }
+
+        support_unclamped_depth = support_depth_clip_enable && support_depth_range_unrestricted && support_depth_clamp_zero_one;
+        if (support_unclamped_depth) {
+            auto features = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceDepthClipEnableFeaturesEXT, vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT>();
+            support_unclamped_depth = features.get<vk::PhysicalDeviceDepthClipEnableFeaturesEXT>().depthClipEnable
+                && features.get<vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT>().depthClampZeroOne;
+        }
+        // Without depthClampZeroOne, depth outside the viewport range is undefined,
+        // even with depth clipping disabled and depth_range_unrestricted enabled.
+        if (!support_unclamped_depth) {
+            std::erase_if(device_extensions, [](const char *name) {
+                const std::string_view extension(name);
+                return extension == vk::EXTDepthClipEnableExtensionName
+                    || extension == vk::EXTDepthRangeUnrestrictedExtensionName
+                    || extension == vk::EXTDepthClampZeroOneExtensionName
+                    || extension == vk::KHRDepthClampZeroOneExtensionName;
+            });
         }
 
         bool support_memory_mapping = true;
@@ -815,7 +841,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             vk::PhysicalDeviceUniformBufferStandardLayoutFeatures,
             vk::PhysicalDeviceShaderFloat16Int8Features,
             vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT,
-            vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>
+            vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT,
+            vk::PhysicalDeviceDepthClipEnableFeaturesEXT,
+            vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT>
             device_info{
                 vk::DeviceCreateInfo{
                     .pEnabledFeatures = &enabled_features },
@@ -829,10 +857,19 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                 vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT{
                     .fragmentShaderSampleInterlock = VK_TRUE },
                 vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT{
-                    .rasterizationOrderColorAttachmentAccess = VK_TRUE }
+                    .rasterizationOrderColorAttachmentAccess = VK_TRUE },
+                vk::PhysicalDeviceDepthClipEnableFeaturesEXT{
+                    .depthClipEnable = VK_TRUE },
+                vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT{
+                    .depthClampZeroOne = VK_TRUE }
             };
         device_info.get().setQueueCreateInfos(queue_infos);
         device_info.get().setPEnabledExtensionNames(device_extensions);
+
+        if (!support_unclamped_depth) {
+            device_info.unlink<vk::PhysicalDeviceDepthClipEnableFeaturesEXT>();
+            device_info.unlink<vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT>();
+        }
 
         if (!support_memory_mapping)
             device_info.unlink<vk::PhysicalDeviceBufferDeviceAddressFeatures>();
@@ -1303,6 +1340,7 @@ uint32_t VKState::get_features_mask() {
             bool use_rgb_attributes : 1;
             bool use_scaled_attributes : 1;
             bool use_f16_conversion : 1;
+            bool use_unclamped_depth : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1315,6 +1353,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_rgb_attributes = features.support_rgb_attributes;
     features_mask.use_scaled_attributes = pipeline_cache.support_scaled_vertex_attribute;
     features_mask.use_f16_conversion = features.use_f16_conversion;
+    features_mask.use_unclamped_depth = support_unclamped_depth;
 
     return features_mask.value;
 }

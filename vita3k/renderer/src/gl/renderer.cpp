@@ -214,6 +214,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         { "GL_ARB_get_texture_sub_image", &gl_state.features.support_get_texture_sub_image },
         { "GL_EXT_shader_image_load_formatted", &gl_state.features.support_unknown_format },
         { "GL_EXT_texture_sRGB_decode", &gl_state.surface_cache.support_srgb_decode },
+#ifndef __ANDROID__
+        { "GL_NV_depth_buffer_float", &gl_state.surface_cache.support_unclamped_depth },
+#endif
         // Deliberately not part of FeatureState: this does not change the shaders we generate,
         // so it must not end up in get_features_mask() and invalidate the shader cache.
         { "GL_ARB_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
@@ -229,6 +232,13 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
             check_extensions.erase(find_result);
         }
     }
+
+    if (gl_state.surface_cache.support_unclamped_depth) {
+        gl_state.clear_depth_unclamped = reinterpret_cast<decltype(gl_state.clear_depth_unclamped)>(s_frame->get_proc_address("glClearDepthdNV"));
+        gl_state.surface_cache.support_unclamped_depth = gl_state.clear_depth_unclamped != nullptr;
+    }
+
+    LOG_INFO("OpenGL unnormalized depth: {}", gl_state.surface_cache.support_unclamped_depth ? "NV floating depth enabled" : "normalized fallback");
 
     if (gl_state.features.direct_fragcolor) {
         LOG_INFO("Your GPU supports direct access to last fragment color. Your performance with programmable blending games will be optimized.");
@@ -454,7 +464,7 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
 
     // TODO: Take request to force load from given memory
     // Sync depth/stencil based on depth stencil surface.
-    sync_depth_stencil_data(context.record);
+    sync_depth_stencil_data(state, context.record);
     sync_depth_func(context.record.front_depth_func, true);
     sync_depth_func(context.record.back_depth_func, false);
     sync_depth_write_enable(context.record.front_depth_write_mode, true);
