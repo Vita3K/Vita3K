@@ -130,6 +130,43 @@ set(CMAKE_DISABLE_FIND_PACKAGE_xbyak ON)
 set(DYNARMIC_TESTS OFF CACHE BOOL "")
 set(DYNARMIC_NO_BUNDLED_FMT ON CACHE BOOL "")
 set(DYNARMIC_FRONTENDS "A32" CACHE STRING "")
+# Temporary local patch (wnc1998 fork): dynarmic rejects 64-bit VQADD/VQSUB
+# (size == 0b11) as UNDEFINED, but the ARM ARM allows .S64/.U64 for both.
+# Remove once Vita3K/dynarmic carries the fix.
+set(_v3k_asimd3 "${CMAKE_CURRENT_SOURCE_DIR}/dynarmic/src/dynarmic/frontend/A32/translate/impl/asimd_three_regs.cpp")
+file(READ "${_v3k_asimd3}" _v3k_asimd3_src)
+string(REPLACE "\r\n" "\n" _v3k_asimd3_src "${_v3k_asimd3_src}")
+set(_v3k_q64_old [=[
+    if (sz == 0b11) {
+        return UndefinedInstruction();
+    }
+
+    const size_t esize = 8 << sz;
+    const auto d = ToVector(Q, Vd, D);
+    const auto m = ToVector(Q, Vm, M);
+    const auto n = ToVector(Q, Vn, N);
+
+    const IR::U128 reg_n = ir.GetVector(n);
+    const IR::U128 reg_m = ir.GetVector(m);
+    const IR::U128 result = U ? ir.VectorUnsignedSaturated]=])
+set(_v3k_q64_new [=[
+    const size_t esize = 8 << sz;
+    const auto d = ToVector(Q, Vd, D);
+    const auto m = ToVector(Q, Vm, M);
+    const auto n = ToVector(Q, Vn, N);
+
+    const IR::U128 reg_n = ir.GetVector(n);
+    const IR::U128 reg_m = ir.GetVector(m);
+    const IR::U128 result = U ? ir.VectorUnsignedSaturated]=])
+string(FIND "${_v3k_asimd3_src}" "${_v3k_q64_old}" _v3k_q64_pos)
+if(_v3k_q64_pos GREATER -1)
+    string(REPLACE "${_v3k_q64_old}" "${_v3k_q64_new}" _v3k_asimd3_src "${_v3k_asimd3_src}")
+    file(WRITE "${_v3k_asimd3}" "${_v3k_asimd3_src}")
+    message(STATUS "Patched dynarmic: enabled 64-bit VQADD/VQSUB")
+else()
+    message(STATUS "dynarmic VQADD/VQSUB 64-bit patch not needed")
+endif()
+
 add_subdirectory(dynarmic)
 
 if(MSVC)
