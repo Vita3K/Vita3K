@@ -214,6 +214,9 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
     const DataType store_data_type = inst.opr.dest.type;
 
     bool has_4_comp = std::popcount(load_mask) == 4;
+    // Dot products consume all four source components even for scalar tests.
+    // Keep the result shape determined by the caller's mask for VTSTMSK.
+    const Imm4 alu_load_mask = (inst.opcode == Opcode::VDP || inst.opcode == Opcode::VF16DP) ? 0b1111 : load_mask;
 
     static const spv::Op tb_comp_ops[3][2][4] = {
         { { spv::OpFOrdNotEqual,
@@ -270,7 +273,7 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
                 return spv::NoResult;
             result = m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(source1), source1, source2);
         } else {
-            result = do_alu_op(inst, load_mask, has_4_comp ? 0b1111 : 0b1);
+            result = do_alu_op(inst, alu_load_mask, has_4_comp ? 0b1111 : 0b1);
         }
         if (result == spv::NoResult)
             return spv::NoResult;
@@ -340,7 +343,7 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
                 inst.opr.dest.num, disasm::operand_to_str(inst.opr.src1, load_mask), disasm::operand_to_str(inst.opr.src2, load_mask));
         }
 
-        lhs = do_alu_op(inst, load_mask, has_4_comp ? 0b1111 : 0b1);
+        lhs = do_alu_op(inst, alu_load_mask, has_4_comp ? 0b1111 : 0b1);
 
         const spv::Id c0_type = utils::make_vector_or_scalar_type(m_b, m_b.makeFloatType(32), has_4_comp ? 4 : 1);
         spv::Id c0 = utils::make_uniform_vector_from_type(m_b, c0_type, 0.0f);
