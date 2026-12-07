@@ -255,9 +255,9 @@ static SceInt32 place_block(SysmemState &state, MemState &mem, const char *name,
 SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
     const PhyMemPart part = part_of(info);
     const std::lock_guard<std::mutex> guard(state.mutex);
-    const SceSize game_used = state.part_used[static_cast<size_t>(PhyMemPart::Game)];
-    if (part == PhyMemPart::Game && (game_used > state.game_size || size > state.game_size - game_used))
-        return SCE_KERNEL_ERROR_NO_MEMORY;
+    // A block takes its whole size from its part
+    if (part != PhyMemPart::Other && size > free_size(state, part))
+        return part == PhyMemPart::GameCdram ? SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE;
     Address base;
     if (const SceInt32 error = place_block(state, mem, name, info, size, alignment, fixed_base, base))
         return error;
@@ -307,10 +307,13 @@ SceSize free_size(const SysmemState &state, PhyMemPart part) {
         size = state.game_size;
         break;
     case PhyMemPart::PhyCont:
-        size = MiB(26);
+        size = PHYCONT_PART_SIZE;
         break;
     case PhyMemPart::GameCdram:
         size = GAME_CDRAM_PART_SIZE;
+        break;
+    case PhyMemPart::GameCDialog:
+        size = GAME_CDIALOG_PART_SIZE;
         break;
     default:
         break;
