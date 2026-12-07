@@ -206,7 +206,7 @@ inline static bool is_sub_opcode(Opcode test_op) {
     return (test_op == Opcode::VSUB) || (test_op == Opcode::VF16SUB) || (test_op == Opcode::ISUB8) || (test_op == Opcode::ISUB16) || (test_op == Opcode::ISUB32) || (test_op == Opcode::ISUBU8) || (test_op == Opcode::ISUBU16) || (test_op == Opcode::ISUBU32) || (test_op == Opcode::FPSUB8);
 }
 
-spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, Imm4 load_mask, bool mask) {
+spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, bool test_crcomb_and, Imm4 load_mask, bool mask) {
     // Usually we would expect this to have a compare behavior
     // Comparison is done by subtracting the first src by the second src, and compare the result value.
     // We currently optimize for that case first
@@ -247,6 +247,44 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
     spv::Id rhs = spv::NoResult;
 
     const spv::Id pred_type = utils::make_vector_or_scalar_type(m_b, m_b.makeBoolType(), has_4_comp ? 4 : 1);
+
+    if (zero_test == 0) {
+        // ZERO_TRUE combined with the sign test is a sign-bit test, not a
+        // numeric comparison. In particular, zero has its sign bit clear,
+        // and a uint with bit 31 set must not pass SIGN_POSITIVE.
+        m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
+        if (!test_crcomb_and || sign_test == 0) {
+            const spv::Id value = m_b.makeBoolConstant(true);
+            return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
+        }
+        if (sign_test != 1 && sign_test != 2) {
+            LOG_ERROR("Invalid sign-bit test: {}", sign_test);
+            return spv::NoResult;
+        }
+
+        spv::Id result = spv::NoResult;
+        if (is_sub_opcode(inst.opcode)) {
+            const spv::Id source1 = load(inst.opr.src1, load_mask);
+            const spv::Id source2 = load(inst.opr.src2, load_mask);
+            if (source1 == spv::NoResult || source2 == spv::NoResult)
+                return spv::NoResult;
+            result = m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(source1), source1, source2);
+        } else {
+            result = do_alu_op(inst, load_mask, has_4_comp ? 0b1111 : 0b1);
+        }
+        if (result == spv::NoResult)
+            return spv::NoResult;
+
+        const spv::Id uint_type = utils::make_vector_or_scalar_type(m_b, type_ui32, has_4_comp ? 4 : 1);
+        const spv::Id bits = m_b.getTypeId(result) == uint_type ? result : m_b.createUnaryOp(spv::OpBitcast, uint_type, result);
+        // Floating ALU results are represented as F32, including F16 operations.
+        const std::uint32_t width = is_float_data_type(load_data_type) ? 32 : get_data_type_size(load_data_type) * 8;
+        const spv::Id sign_mask = utils::make_uniform_vector_from_type(m_b, uint_type, std::uint32_t{ 1 } << (width - 1));
+        const spv::Id sign_bit = m_b.createBinOp(spv::OpBitwiseAnd, uint_type, bits, sign_mask);
+        const spv::Id zero = utils::make_uniform_vector_from_type(m_b, uint_type, std::uint32_t{ 0 });
+        LOG_DISASM("{:016x}: {}{}.sign_bit_{}", m_instr, disasm::e_predicate_str(pred), disasm::opcode_str(inst.opcode), sign_test == 2 ? "clear" : "set");
+        return m_b.createBinOp(sign_test == 2 ? spv::OpIEqual : spv::OpINotEqual, pred_type, sign_bit, zero);
+    }
 
     // Zero test number:
     // 0 - alway pass
@@ -400,7 +438,7 @@ bool USSETranslatorVisitor::vtst(
     pred_op.num = pdst_n;
     inst.opr.dest = pred_op;
 
-    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, load_mask, false);
+    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false);
 
     store(inst.opr.dest, pred_result);
     return true;
@@ -474,9 +512,25 @@ bool USSETranslatorVisitor::vtstmsk(
 
     // input is always 4 in case of a dot product instruction
     const bool is_vdp = (inst.opcode == Opcode::VDP || inst.opcode == Opcode::VF16DP);
+    const bool byte_mask = (alu_sel == 0 && tst_mask_type == 0);
     const bool output_4 = (alu_sel == 0 && tst_mask_type == 2);
 
-    spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, (is_vdp || output_4) ? 0b1111 : 0b1, true);
+    spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, (is_vdp || output_4 || byte_mask) ? 0b1111 : 0b1, true);
+
+    if (byte_mask) {
+        // The vector byte-mask mode packs one comparison per byte of a single
+        // register. These are bit masks, not floating-point 0.0/1.0 results.
+        spv::Id packed = m_b.makeUintConstant(0);
+        for (std::uint32_t channel = 0; channel < 4; ++channel) {
+            const spv::Id condition = m_b.createCompositeExtract(pred_result, m_b.makeBoolType(), channel);
+            const spv::Id byte = m_b.createOp(spv::OpSelect, type_ui32,
+                { condition, m_b.makeUintConstant(0xffU << (channel * 8)), m_b.makeUintConstant(0) });
+            packed = m_b.createBinOp(spv::OpBitwiseOr, type_ui32, packed, byte);
+        }
+        inst.opr.dest.type = DataType::UINT32;
+        store(inst.opr.dest, packed);
+        return true;
+    }
 
     spv::Id output_type;
     spv::Id zeros;
