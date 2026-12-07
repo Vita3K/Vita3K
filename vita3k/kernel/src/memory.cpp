@@ -58,10 +58,10 @@ const MemBlockTypeInfo *find_type_info(SceKernelMemBlockType type) {
 // Returns the size a block of the row's type is a multiple of
 static SceSize unit_of(const MemBlockTypeInfo &info) {
     if (info.attr & MEMBLOCK_TYPE_ATTR_SECTION)
-        return MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
+        return MEMBLOCK_PHYCONT_UNIT;
     if (info.attr & MEMBLOCK_TYPE_ATTR_CDRAM)
-        return MEMBLOCK_CDRAM_MIN_ALIGNMENT;
-    return MEMBLOCK_MIN_ALIGNMENT;
+        return MEMBLOCK_CDRAM_UNIT;
+    return MEMBLOCK_UNIT;
 }
 
 bool is_visible_type(SceKernelMemBlockType type) {
@@ -97,8 +97,8 @@ SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     // A section takes only an alignment under a page
     if (info.attr & MEMBLOCK_TYPE_ATTR_SECTION)
-        return alignment >= MEMBLOCK_MIN_ALIGNMENT ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-    if ((info.attr & MEMBLOCK_TYPE_ATTR_CDRAM) && alignment >= MEMBLOCK_MIN_ALIGNMENT && alignment < MEMBLOCK_CDRAM_MIN_ALIGNMENT)
+        return alignment >= MEMBLOCK_UNIT ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
+    if ((info.attr & MEMBLOCK_TYPE_ATTR_CDRAM) && alignment >= MEMBLOCK_UNIT && alignment < MEMBLOCK_CDRAM_UNIT)
         return SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM;
     return alignment > info.max_alignment ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
 }
@@ -231,9 +231,9 @@ SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, c
 
 MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size) {
     const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
-    size = align(size, MEMBLOCK_MIN_ALIGNMENT);
+    size = align(size, MEMBLOCK_UNIT);
     const std::lock_guard<std::mutex> guard(state.mutex);
-    const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_MIN_ALIGNMENT, name);
+    const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
     return add_block(kernel, state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size);
