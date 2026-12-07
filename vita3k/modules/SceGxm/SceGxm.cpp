@@ -3030,14 +3030,14 @@ static int display_queue_init(EmuEnvState &emuenv, SceUID thread_id, uint32_t ma
     queue.ready_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), emuenv.kernel.get_next_uid());
     queue.complete_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), emuenv.kernel.get_next_uid());
     const HostEntry entry = [&emuenv](ThreadState &queue_thread) { return display_queue_thread(emuenv, queue_thread); };
-    const ThreadStateRef thread = emuenv.kernel.create_thread(emuenv.mem, "SceGxmDisplayQueue", entry, SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
+    const auto thread = emuenv.kernel.create_thread(emuenv.mem, "SceGxmDisplayQueue", entry, SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
     if (!thread) {
         emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
         emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
-        return SCE_KERNEL_ERROR_ERROR;
+        return thread.error();
     }
-    queue.thread = thread->id;
-    if (const int err = thread->start(0, Ptr<void>()))
+    queue.thread = (*thread)->id;
+    if (const int err = (*thread)->start(0, Ptr<void>()))
         return err;
     // The thread is running once it signals
     wait_event_flag(emuenv.kernel, *emuenv.kernel.get_thread(thread_id), queue.complete_event, 1);
