@@ -114,6 +114,10 @@ enum class PhyMemPart {
 // The bytes of an app's Game part before its title grows it
 constexpr SceSize GAME_PART_SIZE = MiB(256);
 
+// The PhyCont and GameCDialog parts an app's blocks take from
+constexpr SceSize PHYCONT_PART_SIZE = MiB(26);
+constexpr SceSize GAME_CDIALOG_PART_SIZE = MiB(9);
+
 // The GameCdram part, physical 0x20000000 to 0x27000000, which apps see from 0x61000000
 constexpr SceSize GAME_CDRAM_PART_SIZE = MiB(112);
 constexpr Address GAME_CDRAM_VBASE = 0x61000000;
@@ -183,7 +187,7 @@ struct SysmemState {
 
 // Makes a block of the row's type at fixed_base, or else at the lowest address of its partition that fits
 SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
-// Makes a block like make_block that the Game budget never refuses, for a range the caller commits later
+// Makes a block like make_block that its part never refuses, for a range the caller commits later
 SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
 // Makes a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
 MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size);

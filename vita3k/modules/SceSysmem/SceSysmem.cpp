@@ -210,9 +210,10 @@ EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
         const auto guard = std::lock_guard<std::mutex>(state->mutex);
-        info.size_user = free_size(*state, PhyMemPart::Game);
-        info.size_cdram = free_size(*state, PhyMemPart::GameCdram);
-        info.size_phycont = free_size(*state, PhyMemPart::PhyCont);
+        // Whole MiB, and main keeps 2 MiB back from the report even when less is free
+        info.size_user = (free_size(*state, PhyMemPart::Game) & ~(MiB(1) - 1)) - MiB(2);
+        info.size_cdram = free_size(*state, PhyMemPart::GameCdram) & ~(MiB(1) - 1);
+        info.size_phycont = free_size(*state, PhyMemPart::PhyCont) & ~(MiB(1) - 1);
     }
     // The caller's size word stays as it is
     copy_to_guest(emuenv.mem, out.address() + sizeof(SceSize), reinterpret_cast<const uint8_t *>(&info) + sizeof(SceSize), sizeof(info) - sizeof(SceSize));

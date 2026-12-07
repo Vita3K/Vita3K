@@ -432,7 +432,7 @@ memblock_alignment              pass
 memblock_alignment_free_size    pass
 memblock_alignment_zero         pass
 memblock_base_block             pass
-memblock_cdialog_partition      fail     # USER_CDIALOG_RW holds more than the Vita, and its full error is 0x8002710B
+memblock_cdialog_partition      pass
 memblock_cdram_big_alignment    pass
 memblock_cdram_failed_validation fail     # a CDRAM block refused for its options takes nothing from the CDRAM free size
 memblock_cdram_first_fit        pass
@@ -440,7 +440,7 @@ memblock_cdram_fragmented       pass
 memblock_contents               pass
 memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
-memblock_failed_alloc_free      fail     # a 1 GiB allocation gives NO_MEMORY, not NO_FREE_PHYSICAL_PAGE
+memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
 memblock_find_node_sizes        fail     # the main stack and code aren't blocks
 memblock_find_ranges            pass
@@ -456,9 +456,9 @@ memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
 memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
-memblock_free_size_exhausted    fail     # a block past main memory fails with 0x8002710B, and the main free size stops at 0
+memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
-memblock_free_steps             fail     # free sizes count each block's own size
+memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages of their UIDs aren't charged
 memblock_freed_range_access     fail     # an open gives its original's UID, sceKernelCloseMemBlock does nothing
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
 memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
@@ -484,7 +484,7 @@ memblock_opt_effects            fail     # memory block UIDs aren't process UIDs
 memblock_opt_unused_fields      pass
 memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
 memblock_phycont_open           fail     # an alias opened with 0x10 keeps the type and access of its original
-memblock_placement              fail     # the errors when memory runs out
+memblock_placement              pass
 memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
 memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
 memblock_region_live_reuse      pass
@@ -499,8 +499,8 @@ memblock_types_all              pass
 memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
 memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
 memblock_unaligned_access       pass
-memblock_uncache_budget         fail     # a block past main memory fails with 0x8002710B, not 0x80024302
-memblock_uncache_big            fail     # a 128 MiB USER_RW_UNCACHE block after a 64 MiB one fails with 0x8002710B, not 0x80024302
+memblock_uncache_budget         pass
+memblock_uncache_big            pass
 memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
 misc_edges                      fail     # two openable objects with the same name
