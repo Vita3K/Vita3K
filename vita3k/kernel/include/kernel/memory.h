@@ -25,6 +25,7 @@
 struct MemState;
 
 #include <array>
+#include <bitset>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -113,6 +114,11 @@ enum class PhyMemPart {
 // The bytes of an app's Game part before its title grows it
 constexpr SceSize GAME_PART_SIZE = MiB(256);
 
+// The GameCdram part, physical 0x20000000 to 0x27000000, which apps see from 0x61000000
+constexpr SceSize GAME_CDRAM_PART_SIZE = MiB(112);
+constexpr Address GAME_CDRAM_VBASE = 0x61000000;
+constexpr SceSize GAME_CDRAM_UNITS = GAME_CDRAM_PART_SIZE / MEMBLOCK_CDRAM_UNIT;
+
 // The memory types the info calls report
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL_NC = 0x80;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
@@ -148,6 +154,8 @@ struct SysmemState {
     std::array<SceSize, static_cast<size_t>(PhyMemPart::Count)> part_used{};
     // The bytes of the app's Game part
     SceSize game_size = GAME_PART_SIZE;
+    // The GameCdram units the blocks hold
+    std::bitset<GAME_CDRAM_UNITS> game_cdram_units;
 
     // The address space of each block for code, kept until sceKernelFreeMemBlockForVM
     std::map<SceUID, SceSize> vm_blocks;
