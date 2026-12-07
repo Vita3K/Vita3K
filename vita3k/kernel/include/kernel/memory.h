@@ -45,11 +45,11 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
 
-// The smallest alignment of a block, of a CDRAM one and of a physically contiguous one. The size of
-// an app's block is a multiple of it too.
-constexpr SceSize MEMBLOCK_MIN_ALIGNMENT = KiB(4);
-constexpr SceSize MEMBLOCK_CDRAM_MIN_ALIGNMENT = KiB(256);
-constexpr SceSize MEMBLOCK_PHYCONT_MIN_ALIGNMENT = MiB(1);
+// The unit of a block, of a CDRAM one and of a physically contiguous one. The size and the base of an
+// app's block are multiples of it.
+constexpr SceSize MEMBLOCK_UNIT = KiB(4);
+constexpr SceSize MEMBLOCK_CDRAM_UNIT = KiB(256);
+constexpr SceSize MEMBLOCK_PHYCONT_UNIT = MiB(1);
 
 // The most alignment a block gets from its size
 constexpr SceSize MEMBLOCK_SIZE_MAX_ALIGNMENT = MiB(1);
