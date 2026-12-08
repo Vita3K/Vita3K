@@ -86,6 +86,8 @@ struct GxmState {
 
     DisplayQueue display_queue;
 
+    // The 1 MiB "SceGxmDriver" block libgxm takes at initialize, and the notification region in it
+    SceUID driver_block_uid = 0;
     Ptr<uint32_t> notification_region;
     // Set by sceGxmInitialize and cleared by sceGxmTerminate
     bool initialized = false;
@@ -109,6 +111,7 @@ struct GxmState {
         memory_mapped_regions.clear();
         display_queue.thread = 0;
         params = {};
+        driver_block_uid = 0;
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
         immediate_contexts.clear();

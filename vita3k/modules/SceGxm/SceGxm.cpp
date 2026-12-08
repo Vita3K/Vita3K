@@ -3077,6 +3077,58 @@ static int display_queue_destroy(EmuEnvState &emuenv, SceUID thread_id) {
     return SCE_KERNEL_OK;
 }
 
+// The GPU driver's page table pool for the app, a kernel block in its main memory that no block call
+// shows, sized from its main and CDRAM parts
+// TODO: a game program gets it when its process starts, not at sceGxmInitialize
+static SceSize gpu_page_table_pool_size(const SysmemState &sysmem) {
+    return (align(sysmem.game_size, MiB(64)) >> 10) + (align(GAME_CDRAM_PART_SIZE, MiB(64)) >> 10) + KiB(640);
+}
+
+// Where the notification region is in the driver block. It has 8 words kept for development tools,
+// then the words the app gets.
+static constexpr Address NOTIFICATION_REGION_OFFSET = 0x26400;
+static constexpr SceUInt32 NOTIFICATION_RESERVED_WORDS = 8;
+static constexpr SceSize NOTIFICATION_REGION_SIZE = (NOTIFICATION_RESERVED_WORDS + SCE_GXM_NOTIFICATION_COUNT) * sizeof(SceUInt32);
+static constexpr Address NOTIFICATION_WORDS_OFFSET = NOTIFICATION_RESERVED_WORDS * sizeof(SceUInt32);
+
+// Takes what libgxm takes at initialize: its 1 MiB driver block with the notification region in it,
+// the GPU driver's page table pool, and the parameter buffer, which no lookup finds. Takes nothing when
+// one of them doesn't fit.
+static int take_memory(EmuEnvState &emuenv, SceSize parameter_buffer_size) {
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    const auto driver_block = alloc_block(emuenv.mem, sysmem, "SceGxmDriver", *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE), MiB(1), 0, 0, 0);
+    if (!driver_block)
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    if (charge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem))) {
+        free_block(emuenv.mem, sysmem, *driver_block);
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    }
+    if (charge_part(sysmem, PhyMemPart::GameCdram, parameter_buffer_size)) {
+        uncharge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem));
+        free_block(emuenv.mem, sysmem, *driver_block);
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    }
+    open_block(emuenv.kernel, sysmem, *driver_block);
+    emuenv.gxm.driver_block_uid = (*driver_block)->uid;
+    const Address region = (*driver_block)->vbase + NOTIFICATION_REGION_OFFSET;
+    {
+        // Under the lock the renderer writes notifications with
+        const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
+        memset(Ptr<uint8_t>(region).get(emuenv.mem), 0, NOTIFICATION_REGION_SIZE);
+    }
+    emuenv.gxm.notification_region = Ptr<uint32_t>(region + NOTIFICATION_WORDS_OFFSET);
+    return 0;
+}
+
+// Gives back what take_memory took, for the thread that terminates or failed to initialize
+static void give_back_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_buffer_size) {
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    emuenv.gxm.notification_region = Ptr<uint32_t>(0);
+    free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, std::exchange(emuenv.gxm.driver_block_uid, 0), thread_id);
+    uncharge_part(sysmem, PhyMemPart::GameCdram, parameter_buffer_size);
+    uncharge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem));
+}
+
 EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     TRACY_FUNC(sceGxmInitialize, params);
     if (emuenv.gxm.initialized)
@@ -3101,22 +3153,14 @@ EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     // Set before the display queue thread starts, so a second initialize meanwhile is refused
     emuenv.gxm.initialized = true;
     emuenv.gxm.params = *params;
-    // The region is allocated once and kept after a terminate, so a notification write the renderer
-    // still has queued never lands in freed memory
-    if (!emuenv.gxm.notification_region)
-        emuenv.gxm.notification_region = Ptr<uint32_t>(alloc(emuenv.mem, MiB(1), "SceGxmNotificationRegion"));
-    if (!emuenv.gxm.notification_region) {
+    if (const int error = take_memory(emuenv, params->parameterBufferSize)) {
         emuenv.gxm.initialized = false;
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
-    }
-    {
-        // Under the lock the renderer writes notifications with
-        const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
-        memset(emuenv.gxm.notification_region.get(emuenv.mem), 0, MiB(1));
+        return RET_ERROR(error);
     }
     // Without a callback there is no display queue
     if (params->displayQueueCallback) {
         if (const int error = display_queue_create(emuenv, thread_id, params->displayQueueMaxPendingCount, params->displayQueueCallback.address(), params->displayQueueCallbackDataSize)) {
+            give_back_memory(emuenv, thread_id, params->parameterBufferSize);
             emuenv.gxm.initialized = false;
             return RET_ERROR(error);
         }
@@ -5184,8 +5228,33 @@ EXPORT(int, sceGxmTerminate) {
         if (const int err = display_queue_destroy(emuenv, thread_id))
             return err;
     }
+    {
+        // The renderer runs behind the app: every notification write it still has queued lands
+        // before the region goes with the driver block
+        const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+        renderer::finish(*emuenv.renderer, nullptr);
+    }
     gxm::destroy_all_contexts(emuenv, false);
     gxm::destroy_all_render_targets(emuenv, false);
+    // The app may have mapped the driver block or parts of it, and the mappings go with it. A mapping
+    // can start in memory outside the blocks below the driver block and run into it.
+    if (const auto driver_block = find_block(emuenv.kernel, emuenv.gxm.driver_block_uid)) {
+        const Address begin = (*driver_block)->vbase;
+        const Address end = begin + (*driver_block)->size;
+        auto mapped = emuenv.gxm.memory_mapped_regions.begin();
+        while (mapped != emuenv.gxm.memory_mapped_regions.end() && mapped->first < end) {
+            const Address base = mapped->first;
+            const bool overlaps = base >= begin || static_cast<uint64_t>(base) + mapped->second.size > begin;
+            ++mapped;
+            if (overlaps)
+                CALL_EXPORT(sceGxmUnmapMemory, Ptr<void>(base));
+        }
+    }
+    // On shutdown the renderer stops without finishing the writes and unmaps it was sent, and the
+    // memory stays until it goes with the emulator
+    if (emuenv.renderer->render_abort.load(std::memory_order_relaxed))
+        return 0;
+    give_back_memory(emuenv, thread_id, emuenv.gxm.params.parameterBufferSize);
     emuenv.gxm.initialized = false;
     return 0;
 }
