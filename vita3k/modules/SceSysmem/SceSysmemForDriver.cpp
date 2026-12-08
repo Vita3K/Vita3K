@@ -91,7 +91,7 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     }
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     MemBlockRef block;
-    if (const SceInt32 error = alloc_block(emuenv.mem, *state, name, *info, size, alignment, fixed_base, block))
+    if (const SceInt32 error = alloc_block(emuenv.mem, *state, name, *info, size, alignment, fixed_base, 0, block))
         return RET_ERROR(error);
     open_block(emuenv.kernel, *state, block);
     return block->uid;

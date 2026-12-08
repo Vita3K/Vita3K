@@ -442,7 +442,7 @@ memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the code isn't a block, and a find of the main stack by its whole size gives INVALID_UID, not ERROR
+memblock_find_node_sizes        fail     # the code isn't a block
 memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
@@ -493,7 +493,7 @@ memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
-memblock_thread_stack           fail     # the page below a thread's stack is mapped, the info call 4 bytes below it gives 0 instead of 0x80022007
+memblock_thread_stack           pass
 memblock_threads                fail     # thread stacks don't count in the free sizes, sceKernelCloseMemBlock does nothing
 memblock_types_all              pass
 memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
@@ -953,13 +953,13 @@ thread_self_calls               pass
 thread_signal                   pass
 thread_signal_timeout           pass
 thread_signal_wait_id           pass
-thread_stack_alignment          fail     # a thread's stack is placed like a block of its size, not of its size and the guard page below it
-thread_stack_block_free         fail     # a thread's stack block starts at the stack base, so a find of exactly the stack gives 0x80024501 instead of 0x80020001
+thread_stack_alignment          pass
+thread_stack_block_free         pass
 thread_stack_blocks             pass
 thread_stack_fill               fail     # the stack free size is the room below the stack pointer
 thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
 thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
-thread_stack_guard_lookups      fail     # the page below a thread's stack is no guard page, lookups there give 0x80020001 or the block below instead of 0x80022007
+thread_stack_guard_lookups      pass
 thread_stack_limit              pass
 thread_stack_negative           pass
 thread_stack_no_memory          fail     # a full USER_RW partition gives 0x8002710B where the Vita gives 0x80024302

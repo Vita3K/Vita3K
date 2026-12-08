@@ -1174,7 +1174,7 @@ EXPORT(int, sceKernelChangeCurrentThreadAttr, SceUInt clear_attr, SceUInt set_at
 EXPORT(int, sceKernelCheckThreadStack) {
     TRACY_FUNC(sceKernelCheckThreadStack);
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-    int stack_size = thread->cpu->get_sp() - thread->stack->vbase;
+    int stack_size = thread->cpu->get_sp() - thread->stack->mapped_base();
     if (stack_size < 0 || stack_size > thread->stack_size)
         stack_size = 0;
     return stack_size;
