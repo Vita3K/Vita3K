@@ -27,6 +27,9 @@ concurrency:
 env:
   BUILD_CONFIG: Release
   QT_VERSION: '6.11.0'
+  # By the version of the compiler, not by its modification time, which differs between the runner VMs
+  # of one image, and a cache made on one then never hits on another
+  CCACHE_COMPILERCHECK: '%compiler% --version'
 
 jobs:
   analyze:
@@ -52,6 +55,8 @@ jobs:
 
       - name: Set up build environment
         run: bash ./.ci/setup-linux.sh x86_64 without-appimage
+
+      - uses: hendrikmuhs/ccache-action@v1
 
       - name: Install Qt6
         uses: jurplel/install-qt-action@v4
