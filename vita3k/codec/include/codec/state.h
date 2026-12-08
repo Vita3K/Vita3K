@@ -74,7 +74,55 @@ struct DecoderState {
 
     std::mutex codec_mutex;
 
+    /**
+     * @brief Bytes the caller's output buffer can still take, UINT32_MAX meaning "no limit".
+     *
+     * This is a hard bound on one receive() call, in bytes, and every audio decoder that
+     * decode_audio_frames() can create must honour it: a decoder that writes first and reports
+     * afterwards cannot be made safe by the caller truncating its own counter, because the
+     * overrun has already happened by then.
+     *
+     * What a decoder does when the whole result does not fit is its own choice, and the two
+     * behaviours have to be distinguished by has_drainable_output():
+     *
+     *  - A drainable decoder (AAC) writes only what fits and keeps the rest buffered, so the
+     *    caller can collect it with another receive().
+     *  - A non-drainable decoder delivers its result in one call and cannot hold anything back,
+     *    so its caller must size the buffer for one whole result before calling it. Passing a
+     *    smaller capacity to such a decoder is a caller error; the decoder writes nothing and
+     *    reports zero samples rather than overrunning.
+     *
+     * The caller owns the field and restores UINT32_MAX after its loop, so a limit cannot leak
+     * into whatever drives the decoder next.
+     */
+    uint32_t output_capacity = UINT32_MAX;
+
     virtual uint32_t get(DecoderQuery query);
+
+    /**
+     * @brief Whether receive() can be called again to collect more of the current packet.
+     *
+     * Most decoders produce their whole result from one receive() and keep returning the same
+     * buffer until the next send(); calling them a second time would duplicate that output. A
+     * decoder whose resampler buffers a backlog can hand it out across several calls and reports
+     * true here.
+     *
+     * This answers whether another call is meaningful, not whether it will produce anything: the
+     * caller must still stop when receive() reports zero samples, since a decoder can hold a
+     * pending frame that does not fit the remaining space.
+     */
+    virtual bool has_drainable_output() const { return false; }
+
+    /**
+     * @brief Whether a result of @p bytes may be written under the current capacity.
+     *
+     * Non-drainable decoders cannot hold part of a result back, so the only safe answer when the
+     * result does not fit is to write nothing. This keeps that check in one place instead of
+     * letting each decoder repeat a comparison that is easy to forget.
+     */
+    bool fits_output_capacity(size_t bytes) const {
+        return output_capacity == UINT32_MAX || bytes <= output_capacity;
+    }
 
     virtual void flush();
     virtual bool send(const uint8_t *data, uint32_t size) = 0;
@@ -243,11 +291,61 @@ struct AacDecoderState : public DecoderState {
     SwrContext *swr = nullptr;
     AVFrame *frame;
     uint32_t es_size_used;
+    /// Channel count swr was configured to emit (the guest's declared layout).
+    uint32_t out_channels = 1;
+
+    /// Sample rate swr was configured to emit.
+    int out_sample_rate = 48000;
+
+    /**
+     * @brief Channel count swr is currently configured to *read*.
+     *
+     * The decoded frame's layout is not fixed: an HE-AAC/SBR stream switches the decoder to twice
+     * the declared channels. swr has to be told the layout the frame really has, otherwise it
+     * reads only some of the planes and silently drops the rest. Kept separately from
+     * @ref out_channels because the two serve different sides of the conversion.
+     */
+    uint32_t swr_in_channels = 0;
+
+
+    /**
+     * @brief Whether the current decoded frame still has to be handed to the resampler.
+     *
+     * Each packet's frame is fed exactly once. Feeding it again would duplicate audio; skipping it
+     * would lose the packet. swr buffers whatever its output side cannot take, so the frame is
+     * always supplied in full.
+     */
+    bool frame_feedable = false;
+
     uint32_t get(DecoderQuery query) override;
 
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
     uint32_t get_es_size() override;
+
+    /// The resampler can hold audio back, so one receive() need not empty it.
+    bool has_drainable_output() const override;
+
+    /**
+     * @brief Point swr at the layout the decoded frame really has, and at the guest's output.
+     *
+     * Called whenever the frame's layout differs from what swr currently reads. The output side is
+     * pinned to @ref out_channels so the byte count the caller computes from get(CHANNELS) always
+     * matches what is actually written; the input side follows the frame so no plane is ignored.
+     *
+     * @param in_channels Channel count of the frame about to be fed.
+     */
+    bool configure_resampler(uint32_t in_channels);
+
+    /**
+     * @brief Drop all decoded but not yet delivered audio, and reset the codec.
+     *
+     * Overriding this matters because the resampler keeps a backlog of its own: the base class
+     * only flushes libavcodec, which would leave those samples behind. After ClearContext the
+     * decoder is reused for a different stream, and stale audio from the previous one must not
+     * leak into it.
+     */
+    void flush() override;
 
     explicit AacDecoderState(uint32_t sample_rate, uint32_t channels);
     ~AacDecoderState() override;

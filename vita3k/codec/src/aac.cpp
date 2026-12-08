@@ -30,7 +30,11 @@ extern "C" {
 
 #include <util/log.h>
 
-AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels) {
+#include <atomic>
+
+AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels)
+    : out_channels(channels)
+    , out_sample_rate(static_cast<int>(sample_rate)) {
     codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
     assert(codec);
 
@@ -47,14 +51,53 @@ AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels) {
     assert(err == 0);
 
     swr = nullptr;
-    int ret = swr_alloc_set_opts2(&swr,
-        &context->ch_layout, AV_SAMPLE_FMT_S16, sample_rate,
-        &context->ch_layout, AV_SAMPLE_FMT_FLTP, sample_rate,
-        0, nullptr);
-    assert(ret == 0);
 
-    ret = swr_init(swr);
-    assert(ret == 0);
+    // Configure the resampler for the layout and rate the stream starts with. receive() reconfigures
+    // it if the decoder later reports different ones (HE-AAC/SBR doubles both).
+    if (!configure_resampler(channels))
+        LOG_WARN("AAC resampler initial configuration failed.");
+}
+
+bool AacDecoderState::configure_resampler(uint32_t in_channels) {
+    if (in_channels == 0 || out_channels == 0 || out_sample_rate <= 0)
+        return false;
+
+    AVChannelLayout in_layout{};
+    AVChannelLayout out_layout{};
+    av_channel_layout_default(&in_layout, static_cast<int>(in_channels));
+    av_channel_layout_default(&out_layout, static_cast<int>(out_channels));
+
+    SwrContext *fresh = nullptr;
+    // Both sides use out_sample_rate. The decoder hands over whole frames already at the rate
+    // the guest declared, so no rate conversion is wanted here: telling swr that SBR frames
+    // arrive at a higher rate would make it halve the sample count and play twice as fast.
+    // What SBR does change is the channel count, which the input layout above follows.
+    const int alloc_ret = swr_alloc_set_opts2(&fresh,
+        &out_layout, AV_SAMPLE_FMT_S16, out_sample_rate,
+        &in_layout, AV_SAMPLE_FMT_FLTP, out_sample_rate,
+        0, nullptr);
+
+    av_channel_layout_uninit(&in_layout);
+    av_channel_layout_uninit(&out_layout);
+
+    if (alloc_ret < 0 || !fresh) {
+        LOG_WARN("AAC resampler allocation failed: {}.", log_hex(static_cast<uint32_t>(alloc_ret)));
+        return false;
+    }
+
+    const int init_ret = swr_init(fresh);
+    if (init_ret < 0) {
+        LOG_WARN("AAC resampler init failed: {}.", log_hex(static_cast<uint32_t>(init_ret)));
+        swr_free(&fresh);
+        return false;
+    }
+
+    // Swap in the new context only once it is usable, so a failure leaves the old one working.
+    swr_free(&swr);
+    swr = fresh;
+    swr_in_channels = in_channels;
+
+    return true;
 }
 
 AacDecoderState::~AacDecoderState() {
@@ -64,7 +107,12 @@ AacDecoderState::~AacDecoderState() {
 
 uint32_t AacDecoderState::get(DecoderQuery query) {
     switch (query) {
-    case DecoderQuery::CHANNELS: return context->ch_layout.nb_channels;
+    // Report the layout swr actually emits, not the layout libavcodec decoded to. swr was
+    // configured from the guest's declared layout when the decoder was created, and it keeps
+    // that layout even after a HE-AAC/SBR stream switches the decoder context to twice the
+    // channels. Answering with context->ch_layout made the caller size the PCM it received as
+    // twice the bytes that were really written, so its read pointer ran ahead of the data.
+    case DecoderQuery::CHANNELS: return out_channels;
     case DecoderQuery::BIT_RATE: return context->bit_rate;
     case DecoderQuery::SAMPLE_RATE: return context->sample_rate;
     default:
@@ -78,13 +126,14 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
     packet->size = size;
 
     av_frame_unref(frame);
+    frame_feedable = false;
 
     const FFCodec *ff_codec = ffcodec(codec);
-    int got_frame;
-    int len = ff_codec->cb.decode(context, frame, &got_frame, packet);
-    assert(got_frame);
+    int got_frame = 0;
+    const int len = ff_codec->cb.decode(context, frame, &got_frame, packet);
 
     av_packet_free(&packet);
+
     if (len < 0) {
         LOG_WARN("Error sending Aac packet: {}.", codec_error_name(len));
         return false;
@@ -92,22 +141,157 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
 
     es_size_used = static_cast<uint32_t>(len);
 
+    // The decoder consumed the packet but produced no frame. That is not a valid frame to hand
+    // to receive(): doing so would push whatever the AVFrame still holds. Report success so the
+    // caller advances the ES pointer, but leave frame_feedable false so receive() has nothing
+    // to convert.
+    if (!got_frame || frame->nb_samples <= 0) {
+        LOG_WARN_ONCE("AAC packet produced no frame (len={}, got_frame={}).", len, got_frame);
+        return true;
+    }
+
+    // A complete frame is available for the next receive().
+    frame_feedable = true;
+
+    // HE-AAC/SBR makes the decoder report twice the channels and twice the sample rate it started
+    // with. swr must be told both, otherwise it reads only the first plane and quietly discards the
+    // rest, and it emits one output sample per input sample so the audio comes out twice as long.
+    // The output side stays pinned to the guest's declared layout and rate either way.
+    const uint32_t in_channels = static_cast<uint32_t>(frame->ch_layout.nb_channels);
+    if (in_channels > 0 && in_channels != swr_in_channels) {
+        if (!configure_resampler(in_channels)) {
+            // Keep the frame. Whatever swr already holds is still valid for the old layout, and
+            // dropping the packet would be a bigger loss than converting it with the old setup.
+            LOG_WARN_ONCE("AAC layout changed to {} channel(s); resampler stays at {}.",
+                in_channels, swr_in_channels);
+        }
+    }
+
     return true;
 }
 
+void AacDecoderState::flush() {
+    DecoderState::flush();
+
+    // libavcodec is now reset, but the resampler still holds samples decoded from the previous
+    // stream. Rebuilding it drops that backlog and returns it to the guest's declared layout, so
+    // the next stream starts from a known state instead of inheriting the previous one's channel
+    // count.
+    //
+    // A failed rebuild leaves the old context, and therefore the stale audio, in place. That is
+    // reported rather than silently assumed to have worked: the decoder stays usable, but its
+    // next output may carry audio from the stream that was just cleared. Neither the rate nor the
+    // output layout is changed here -- configure_resampler() derives both from the guest's
+    // declaration, and SBR only widens the input side.
+    if (!configure_resampler(out_channels))
+        LOG_WARN("AAC resampler reset failed; stale audio may carry over.");
+
+    frame_feedable = false;
+    av_frame_unref(frame);
+}
+
+bool AacDecoderState::has_drainable_output() const {
+    if (frame_feedable)
+        return true;
+    if (!swr)
+        return false;
+    // swr_get_delay() expresses the delay in units of the given base, so the base has to be a rate
+    // the resampler actually converts between. configure_resampler() builds every context with
+    // out_sample_rate on both sides, so that is the right base; using context->sample_rate would
+    // be wrong, because an HE-AAC/SBR stream can make libavcodec report a different rate than the
+    // one the guest declared.
+    const int base = out_sample_rate > 0 ? out_sample_rate : 48000;
+    return swr_get_delay(swr, base) > 0;
+}
+
 bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
-    assert(frame->format == AV_SAMPLE_FMT_FLTP);
+    // swr_convert's out_count counts sample *frames* (one sample per channel), not interleaved
+    // bytes, so the bytes a frame occupies are frames * channels * sizeof(int16_t).
+    const uint32_t channels = out_channels ? out_channels : 1;
+    const uint32_t bytes_per_frame = sizeof(int16_t) * channels;
+
+    // A feedable frame is the only case where the AVFrame describes real audio. send() calls
+    // av_frame_unref() before decoding, which resets format to -1, so the assertion below belongs
+    // inside this branch -- check it unconditionally and a perfectly normal drain call (no new
+    // frame, waiting for the resampler's backlog) would trip it in a debug build.
+    const bool has_frame = frame_feedable && frame->nb_samples > 0;
+    if (has_frame) {
+        assert(frame->format == AV_SAMPLE_FMT_FLTP);
+    }
+
+    const uint32_t frame_frames = has_frame ? static_cast<uint32_t>(frame->nb_samples) : 0;
+
+    // How many sample frames the caller's buffer can take. This limits only the output side, and
+    // it must NOT be clamped to this frame's own length: when the resampler still holds audio from
+    // earlier frames it can legitimately produce more than one frame in a single call. Clamping to
+    // frame_frames there left the backlog un-drainable, so a voice played only its opening.
+    uint32_t fits;
+    if (output_capacity == UINT32_MAX) {
+        // Unknown capacity: allow the frame plus whatever is already queued. The base rate must
+        // match what swr was configured with; see has_drainable_output().
+        const int base = out_sample_rate > 0 ? out_sample_rate : 48000;
+        const int64_t pending = swr_get_delay(swr, base);
+        const uint32_t pending_frames = pending > 0
+            ? static_cast<uint32_t>(std::min<int64_t>(pending, INT32_MAX))
+            : 0;
+        fits = frame_frames + pending_frames + 0x100;
+        // Saturate rather than wrap: swr_convert() takes an int out_count.
+        fits = std::min<uint32_t>(fits, INT32_MAX);
+    } else {
+        fits = bytes_per_frame ? (output_capacity / bytes_per_frame) : 0;
+        fits = std::min<uint32_t>(fits, INT32_MAX);
+    }
+
+    uint32_t produced = 0;
+    bool ok = true;
 
     if (data) {
-        int ret = swr_convert(swr, &data, frame->nb_samples, const_cast<const uint8_t **>(frame->extended_data), frame->nb_samples);
-        assert(ret >= 0);
+        // swr_convert's in_count and out_count are independent: supplying more input than the
+        // output can take makes the resampler buffer the remainder and return it later. So the
+        // *whole* frame is handed over every time -- reducing in_count to match out_count would
+        // silently drop the tail, because the next send() replaces the frame.
+        //
+        // A null input with in_count 0 asks the resampler to emit what it still holds. That is how
+        // the tail of a stream is drained once no more packets arrive.
+        const uint8_t **input = nullptr;
+        int input_frames = 0;
+        if (has_frame) {
+            input = const_cast<const uint8_t **>(frame->extended_data);
+            input_frames = static_cast<int>(frame_frames);
+        }
+
+        if (fits > 0) {
+            const int converted = swr_convert(swr, &data, static_cast<int>(fits), input, input_frames);
+            if (converted < 0) {
+                // A real conversion failure. Report it rather than returning "no more audio",
+                // which the caller cannot tell apart from a normal end of data.
+                LOG_WARN("AAC resample failed: {}.", log_hex(static_cast<uint32_t>(converted)));
+                ok = false;
+            } else {
+                // The frame has been handed to the resampler, so it must not be fed again. The
+                // decision is whether the call ran, not how many samples came out: a successful
+                // conversion of zero frames still took the input, and swr keeps it.
+                //
+                // Clearing this before the convert dropped the frame entirely whenever no output
+                // space was available, because the convert never ran and the next send() then
+                // unrefs the frame.
+                if (has_frame)
+                    frame_feedable = false;
+                produced = static_cast<uint32_t>(converted);
+            }
+        }
+    }
+    else if (size) {
+        // Query path: report the frame's own sample count without consuming it.
+        produced = frame_frames;
     }
 
     if (size) {
-        size->samples = frame->nb_samples;
+        size->samples = produced;
     }
 
-    return true;
+
+    return ok;
 }
 
 uint32_t AacDecoderState::get_es_size() {

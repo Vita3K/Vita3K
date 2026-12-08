@@ -113,8 +113,13 @@ bool Atrac9DecoderState::send(const uint8_t *data, uint32_t size) {
 bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
     Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
 
-    if (data) {
-        memcpy(data, result.data(), info->frameSamples * info->channels * sizeof(uint16_t));
+    const size_t produced = static_cast<size_t>(info->frameSamples) * info->channels * sizeof(uint16_t);
+
+    // ATRAC9 always hands out one whole frame and cannot keep part of it back, so a capacity that
+    // is too small has to produce nothing rather than a truncated copy. The caller sizes the
+    // buffer for a frame, so this only fires on a caller error.
+    if (data && fits_output_capacity(produced)) {
+        memcpy(data, result.data(), produced);
     }
 
     if (size) {

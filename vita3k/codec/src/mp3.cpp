@@ -26,6 +26,7 @@ extern "C" {
 #include <util/log.h>
 
 #include <cassert>
+#include <cstring>
 
 // Code from https://hydrogenaud.io/index.php?topic=85125.0, author: SirNickity
 
@@ -167,11 +168,20 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
 
     if (data) {
         int data_size = av_get_bytes_per_sample(context->sample_fmt);
+        const int channels = context->ch_layout.nb_channels;
+        const size_t produced = static_cast<size_t>(frame->nb_samples) * channels * data_size;
 
-        for (int i = 0; i < frame->nb_samples; i++) {
-            for (int ch = 0; ch < context->ch_layout.nb_channels; ch++) {
-                for (int j = 0; j < data_size; j++) {
-                    data[((data_size + context->ch_layout.nb_channels) * i) + (ch * context->ch_layout.nb_channels) + j] = frame->data[ch][data_size * i + j];
+        // MP3 delivers one frame per call and cannot hold it back, so a capacity too small for the
+        // frame writes nothing. The frame has already been taken from the decoder at this point,
+        // which is why the caller sizes its buffer for a whole frame.
+        if (fits_output_capacity(produced)) {
+            for (int i = 0; i < frame->nb_samples; i++) {
+                for (int ch = 0; ch < channels; ch++) {
+                    // Interleaved output layout: sample i of channel ch sits at
+                    // (i * channels + ch) * data_size. The previous stride mixed i and ch into the
+                    // byte offset, which walked past the frame for every row after the first.
+                    std::memcpy(data + (static_cast<size_t>(i) * channels + ch) * data_size,
+                        frame->data[ch] + static_cast<size_t>(data_size) * i, data_size);
                 }
             }
         }

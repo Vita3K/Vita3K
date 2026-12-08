@@ -264,22 +264,90 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
     ctrl->pcm_size_given = 0;
 
     for (uint32_t frame = 0; frame < nb_frames; frame++) {
-        DecoderSize size;
-        if (!decoder->send(es_data, ctrl->es_size_max)
-            || !decoder->receive(pcm_data, &size)) {
-            return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
+        // Guest buffer already full: nothing can be written this round.
+        if (ctrl->pcm_size_given >= ctrl->pcm_size_max)
+            break;
+
+        // Whatever is left cannot hold another PCM sample frame. Sending a packet now would make
+        // the decoder discard the frame it decoded from the previous one, because send() unrefs
+        // the AVFrame before decoding. Stop and let the guest return with room; no ES has been
+        // consumed for this iteration.
+        {
+            const uint32_t channels = decoder->get(DecoderQuery::CHANNELS);
+            const uint32_t bytes_per_frame = channels * sizeof(int16_t);
+            if (bytes_per_frame != 0
+                && (ctrl->pcm_size_max - ctrl->pcm_size_given) < bytes_per_frame)
+                break;
         }
+
+        if (!decoder->send(es_data, ctrl->es_size_max))
+            return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
 
         uint32_t es_size_used = std::min(decoder->get_es_size(), ctrl->es_size_max);
         assert(es_size_used <= ctrl->es_size_max);
         ctrl->es_size_used += es_size_used;
         es_data += es_size_used;
 
-        uint32_t pcm_size_given = size.samples * decoder->get(DecoderQuery::CHANNELS) * sizeof(int16_t);
-        assert(pcm_size_given <= ctrl->pcm_size_max);
-        ctrl->pcm_size_given += pcm_size_given;
-        pcm_data += pcm_size_given;
+        // Take everything this packet produced. A decoder whose resampler holds a backlog hands it
+        // out across several receive() calls, and delivering just one chunk per call is what
+        // truncated a voice after its opening syllables.
+        //
+        // Only decoders that say they can hand out more than one chunk are drained. The others
+        // return their whole result from a single receive() and keep returning the same buffer
+        // until the next send(), so calling them again would duplicate output; MP3 additionally
+        // signals "no frame available" by returning false, which a loop would turn into an API
+        // failure for a perfectly normal end of data.
+        const bool can_drain = decoder->has_drainable_output();
+        for (;;) {
+            const uint32_t remaining = (ctrl->pcm_size_given < ctrl->pcm_size_max)
+                ? ctrl->pcm_size_max - ctrl->pcm_size_given
+                : 0;
+            if (remaining == 0)
+                break;
+
+            // Snapshot what decides "did this call make progress" before it runs. A successful
+            // swr_convert() can consume its input frame and still emit no samples, so zero output
+            // on its own does not mean the decoder is stuck; the flag and the backlog have to be
+            // compared as well.
+            const bool drainable_before = decoder->has_drainable_output();
+
+            decoder->output_capacity = remaining;
+
+            DecoderSize size;
+            if (!decoder->receive(pcm_data, &size))
+                return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
+
+            const bool drainable_after = decoder->has_drainable_output();
+
+            // Nothing written and nothing consumed: repeating the call cannot change anything, so
+            // stop instead of spinning. This is also the exit for a decoder that holds a pending
+            // frame which does not fit the remaining space.
+            if (size.samples == 0 && drainable_after == drainable_before)
+                break;
+
+            if (size.samples > 0) {
+                const uint32_t channels = decoder->get(DecoderQuery::CHANNELS);
+                uint32_t pcm_size_given = size.samples * channels * sizeof(int16_t);
+
+                if (pcm_size_given > remaining)
+                    pcm_size_given = remaining;
+
+                ctrl->pcm_size_given += pcm_size_given;
+                pcm_data += pcm_size_given;
+            }
+
+            // A decoder that cannot drain settles after one call. One that can keeps going while it
+            // reports more to give or made progress above.
+            if (!can_drain)
+                break;
+            if (!drainable_after)
+                break;
+        }
     }
+
+    // The capacity belongs to this call; a reduced value left behind would silently restrict
+    // whatever drives this decoder next.
+    decoder->output_capacity = UINT32_MAX;
 
     return 0;
 }
@@ -418,6 +486,10 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     const uint32_t bytes_per_sample = decoder->get(DecoderQuery::CHANNELS) * sizeof(int16_t);
     ctrl->es_size_used = 0;
     ctrl->pcm_size_given = 0;
+    // This shape decodes into a scratch vector sized from its own query, not into the guest PCM
+    // block, so the guest budget does not apply. Clear any limit left behind by
+    // decode_audio_frames, otherwise the loop below could be handed less than it asked for.
+    decoder->output_capacity = UINT32_MAX;
     std::vector<uint8_t> temp_storage;
     temp_storage.reserve((samples_offset + samples_to_decode) * bytes_per_sample);
 
