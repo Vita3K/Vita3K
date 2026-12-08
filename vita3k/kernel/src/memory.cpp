@@ -307,6 +307,19 @@ void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     unlist_block(mem, state, block);
 }
 
+SceInt32 charge_part(SysmemState &state, PhyMemPart part, SceSize size) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    if (size > free_size(state, part))
+        return SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE;
+    state.part_used[static_cast<size_t>(part)] += size;
+    return 0;
+}
+
+void uncharge_part(SysmemState &state, PhyMemPart part, SceSize size) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    state.part_used[static_cast<size_t>(part)] -= size;
+}
+
 SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id) {
     MemBlockRef block;
     if (const SceInt32 error = find_block(kernel, uid, block))

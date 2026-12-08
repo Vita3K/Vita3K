@@ -109,8 +109,10 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc_block(mem, 4, "halt_instruction");
-    const auto halt_ptr = halt_instruction.get_ptr<uint16_t>().get(mem);
+    halt_instruction = alloc_first_fit(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
+    if (!halt_instruction)
+        return false;
+    const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;
 
@@ -176,12 +178,11 @@ ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Threa
     if (!cpu)
         return nullptr;
     // A guest function the kernel calls returns to the halt instruction, in Thumb mode
-    cpu->return_pc = halt_instruction.get() | arm::THUMB_BIT;
+    cpu->return_pc = halt_instruction | arm::THUMB_BIT;
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
     ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr);
-    // A stack size of 0 or no free memory leaves the thread without a stack or TLS
-    if (!thread->stack.get() || !thread->tls.get()) {
+    if (thread->make_memory()) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);
         return nullptr;
@@ -215,7 +216,7 @@ Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id,
     const ThreadStateRef thread = get_thread(thread_id);
     if (!thread)
         return Ptr<Ptr<void>>();
-    return thread->tls.get_ptr<Ptr<void>>() + key;
+    return thread->tls_key_addr(key);
 }
 
 void KernelState::remove_threads() {
@@ -331,7 +332,8 @@ void KernelState::deinit(MemState &mem) {
 
     codec_blocks.clear();
 
-    halt_instruction = nullptr;
+    if (halt_instruction)
+        free(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
     client_vtable = Ptr<void>(0);

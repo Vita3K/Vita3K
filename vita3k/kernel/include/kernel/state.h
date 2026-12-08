@@ -24,7 +24,6 @@
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
 #include <mem/allocator.h>
-#include <mem/block.h>
 #include <mem/ptr.h>
 #include <mem/util.h>
 #include <rtc/rtc.h>
@@ -219,7 +218,7 @@ struct KernelState {
     CallImportFunc call_import;
 
     // Thumb NOP and WFI that guest functions called by the kernel return to
-    Block halt_instruction;
+    Address halt_instruction = 0;
 
     ObjectStore obj_store;
 

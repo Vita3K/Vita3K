@@ -198,6 +198,10 @@ void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &bloc
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block);
 // Frees the block the app has this UID for and its pages
 SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
+// Takes size bytes from a part for kernel memory that has no block here, or gives NO_FREE_PHYSICAL_PAGE
+SceInt32 charge_part(SysmemState &state, PhyMemPart part, SceSize size);
+// Gives back what charge_part took
+void uncharge_part(SysmemState &state, PhyMemPart part, SceSize size);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held
 SceSize free_size(const SysmemState &state, PhyMemPart part);
 // Finds the block with this UID. Returns 0, INVALID_UID, or INVALID_UID_CLASS for another class or a thread.

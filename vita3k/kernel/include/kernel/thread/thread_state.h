@@ -19,9 +19,9 @@
 
 #include <cpu/common.h>
 #include <kernel/callback.h>
+#include <kernel/memory.h>
 #include <kernel/types.h>
 #include <kernel/waitable.h>
-#include <mem/block.h>
 #include <mem/ptr.h>
 
 #include <algorithm>
@@ -106,7 +106,7 @@ public:
 private:
     friend class Ref<ThreadState>;
 
-    // A dormant thread with its stack and TLS, which runs on cpu
+    // A dormant thread with no stack or TLS yet, which runs on cpu
     ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
 
 public:
@@ -120,8 +120,10 @@ public:
     const SceUInt32 thread_attr;
     // The stack size, a whole number of pages
     const int stack_size;
-    const Block stack;
-    const Block tls;
+    // USER_RW blocks with no UID, from make_memory until the thread is deleted. Another thread reads or
+    // writes them only with the thread_mutex held, and only while they are there.
+    MemBlockRef stack;
+    MemBlockRef tls;
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
@@ -164,8 +166,12 @@ public:
     SceKernelThreadInfo info();
     // The room left on the stack, all of it for a dormant thread
     int stack_free_size() const;
+    // Takes the thread's kernel stack, stack and TLS from main memory and fills them, or takes nothing
+    SceInt32 make_memory();
     // A word of the thread's TLS, by its TLS_* index
-    int &tls_slot(int index) const { return tls.get_ptr<int>().get(mem)[index]; }
+    int &tls_slot(int index) const { return Ptr<int>(tls->vbase).get(mem)[index]; }
+    // The address of a TLS key's word, or null once the thread is deleted
+    Ptr<Ptr<void>> tls_key_addr(int key) const;
 
     // Priority and affinity
     // The priority the thread runs at
@@ -293,7 +299,8 @@ private:
 
     // The private methods are called with thread_mutex held, unless they say otherwise
     void update_status(ThreadStatus status);
-    // Marks the thread deleted and takes its UID out of the object table, so no guest call finds it
+    // Marks the thread deleted, takes its UID out of the object table, so no guest call finds it, and
+    // gives back its memory
     void set_deleted();
     // Shows the thread WAITING on the target, which switches it out in its call, so its VFP state goes
     // to the save area first. The lock must be held.

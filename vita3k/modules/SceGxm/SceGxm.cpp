@@ -3149,11 +3149,12 @@ static bool is_map_range_in_block(EmuEnvState &emuenv, Address base, uint32_t si
     const Address first_page = align_down(base, KiB(4));
     const uint64_t end = align(static_cast<uint64_t>(base) + size, KiB(4));
     const uint64_t length = end - first_page;
+    // The pages and the blocks are checked together, so a block freed meanwhile isn't half seen
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const std::lock_guard<std::mutex> guard(state->mutex);
     // A span of 4 GiB doesn't fit the length
     if (end > (UINT64_C(1) << 32) || length > UINT32_MAX || !is_valid_addr_len(emuenv.mem, first_page, static_cast<uint32_t>(length)))
         return false;
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> guard(state->mutex);
     if (const MemBlockRef block = state->find_containing(base))
         return size <= block->size - (base - block->vbase);
     return true;
