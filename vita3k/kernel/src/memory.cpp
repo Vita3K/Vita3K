@@ -177,12 +177,11 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-// Adds a block over pages the caller took, charged to part, with the state's mutex held
-static MemBlockRef add_block(KernelState &kernel, SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
+// Lists a block over pages the caller took, charged to part, with the state's mutex held
+static MemBlockRef list_block(SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
     const MemBlockRef block = MemBlockRef::make(name, type, part, base, size);
     state.blocks.emplace(base, block);
     state.part_used[static_cast<size_t>(part)] += size;
-    kernel.objects.add(block, kernel.get_next_uid());
     return block;
 }
 
@@ -231,7 +230,8 @@ static SceInt32 place_cdram_block(SysmemState &state, MemState &mem, const char 
 }
 
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
-// partition that fits, with the state's mutex held
+// partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
+// with the state's mutex held
 static SceInt32 place_block(SysmemState &state, MemState &mem, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, Address &base) {
     if (!size)
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
@@ -241,7 +241,6 @@ static SceInt32 place_block(SysmemState &state, MemState &mem, const char *name,
     if (info.attr & MEMBLOCK_TYPE_ATTR_CDRAM)
         return place_cdram_block(state, mem, name, size, std::max(alignment, unit), fixed_base, base);
     const MemPartition &partition = partition_of(info);
-    // A block is aligned to the biggest power of two in its size, up to 1 MiB
     alignment = std::max({ alignment, unit, std::min(std::bit_floor(size), MEMBLOCK_SIZE_MAX_ALIGNMENT) });
     if (fixed_base) {
         const Address offset = fixed_base - partition.base;
@@ -252,7 +251,7 @@ static SceInt32 place_block(SysmemState &state, MemState &mem, const char *name,
     return base ? 0 : SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
 }
 
-SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
+SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
     const PhyMemPart part = part_of(info);
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its whole size from its part
@@ -261,30 +260,54 @@ SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, cons
     Address base;
     if (const SceInt32 error = place_block(state, mem, name, info, size, alignment, fixed_base, base))
         return error;
-    block = add_block(kernel, state, name, info.type, part, base, size);
+    block = list_block(state, name, info.type, part, base, size);
     return 0;
 }
 
-SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block) {
+SceInt32 reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block) {
     const std::lock_guard<std::mutex> guard(state.mutex);
     Address base;
     if (const SceInt32 error = place_block(state, mem, name, info, size, 0, fixed_base, base))
         return error;
-    block = add_block(kernel, state, name, info.type, part_of(info), base, size);
+    block = list_block(state, name, info.type, part_of(info), base, size);
     return 0;
 }
 
-MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size) {
+MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *name, SceSize size) {
     const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
     size = align(size, MEMBLOCK_UNIT);
     const std::lock_guard<std::mutex> guard(state.mutex);
     const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
-    return add_block(kernel, state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size);
+    return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size);
 }
 
-SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id) {
+void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
+    // Under the state's mutex, so a lookup sees the block with its UID or without it
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    kernel.objects.add(block, kernel.get_next_uid());
+}
+
+// Frees a listed block's pages and gives back what it took, with the state's mutex held. A block that
+// is no longer the one at its base was freed already.
+static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
+    const auto it = state.blocks.find(block->vbase);
+    if (it == state.blocks.end() || it->second != block)
+        return;
+    state.blocks.erase(it);
+    free(mem, block->vbase);
+    if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
+        set_cdram_units(state, block->vbase, block->size, false);
+    state.part_used[static_cast<size_t>(block->part)] -= block->size;
+}
+
+void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    unlist_block(mem, state, block);
+}
+
+SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id) {
     MemBlockRef block;
     if (const SceInt32 error = find_block(kernel, uid, block))
         return error;
@@ -292,11 +315,7 @@ SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceU
     // Another thread freed it first
     if (!kernel.objects.remove<MemBlock>(uid, thread_id))
         return SCE_KERNEL_ERROR_INVALID_UID;
-    state.blocks.erase(block->vbase);
-    free(mem, block->vbase);
-    if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
-        set_cdram_units(state, block->vbase, block->size, false);
-    state.part_used[static_cast<size_t>(block->part)] -= block->size;
+    unlist_block(mem, state, block);
     return 0;
 }
 

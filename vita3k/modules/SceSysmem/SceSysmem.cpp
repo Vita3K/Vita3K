@@ -105,8 +105,9 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     MemBlockRef block;
-    if (const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, pName, *info, size, alignment, 0, block))
+    if (const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, block))
         return RET_ERROR(error);
+    open_block(emuenv.kernel, *state, block);
     return block->uid;
 }
 
@@ -125,7 +126,9 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     lock.unlock();
 
     MemBlockRef block;
-    const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, block);
+    const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, block);
+    if (!error)
+        open_block(emuenv.kernel, *state, block);
     lock.lock();
     // Another thread may have freed the block before the lock
     if (error || !emuenv.kernel.objects.find<MemBlock>(block->uid)) {
@@ -331,8 +334,10 @@ void init_app_memory(EmuEnvState &emuenv) {
             LOG_WARN("Missing {} for {}, install the firmware font package", file, name);
             continue;
         }
-        if (const MemBlockRef block = make_shared_block(emuenv.kernel, emuenv.mem, *state, name, static_cast<SceSize>(data.size())))
+        if (const MemBlockRef block = alloc_shared_block(emuenv.mem, *state, name, static_cast<SceSize>(data.size()))) {
+            open_block(emuenv.kernel, *state, block);
             memcpy(Ptr<uint8_t>(block->vbase).get(emuenv.mem), data.data(), data.size());
+        }
     }
 }
 
