@@ -124,8 +124,6 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , entry(std::move(entry))
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
     , stack_size(align(stack_size, KiB(4)))
-    , stack(alloc_block(mem, this->stack_size, fmt::format("Stack for thread {} (#{})", name, id).c_str(), USER_MAIN_BASE, USER_MAIN_SIZE))
-    , tls(alloc_block(mem, SCE_KERNEL_TLS_SIZE + kernel.tls_msize, fmt::format("TLS for thread {} (#{})", name, id).c_str(), USER_MAIN_BASE, USER_MAIN_SIZE))
     , cpu(std::move(cpu))
     , init_priority(created_priority(init_priority))
     , init_affinity_mask(affinity_mask)
@@ -135,15 +133,37 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , priority(this->init_priority)
     , affinity_mask(affinity_mask) {
     uid = id;
-    // create_thread drops a thread whose stack or TLS allocation failed
-    if (!stack.get() || !tls.get())
-        return;
-    memset(stack.get_ptr<void>().get(mem), 0xcc, this->stack_size);
-    memset(tls.get_ptr<void>().get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
+}
+
+// The main memory a thread's kernel stack takes
+static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
+
+SceInt32 ThreadState::make_memory() {
+    SysmemState &sysmem = *kernel.obj_store.get<SysmemState>();
+    // In the order the kernel takes them, each given back if a later one fails
+    if (const SceInt32 error = charge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE))
+        return error;
+    const MemBlockTypeInfo &info = *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
+    MemBlockRef new_stack;
+    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, stack_size, 0, 0, new_stack)) {
+        uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
+        return error;
+    }
+    MemBlockRef new_tls;
+    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, MEMBLOCK_UNIT), 0, 0, new_tls)) {
+        free_block(mem, sysmem, new_stack);
+        uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
+        return error;
+    }
+    stack = std::move(new_stack);
+    tls = std::move(new_tls);
+
+    memset(Ptr<void>(stack->vbase).get(mem), 0xcc, stack_size);
+    memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
-    tls_slot(TLS_SP_TOP) = stack.get() + this->stack_size;
-    tls_slot(TLS_SP_BOTTOM) = stack.get();
+    tls_slot(TLS_SP_TOP) = stack->vbase + stack_size;
+    tls_slot(TLS_SP_BOTTOM) = stack->vbase;
     // The console gives each thread a word from its MT19937. One fixed word keeps runs repeatable.
     tls_slot(TLS_JMPBUF_KEY) = static_cast<int>(0xFEFA7314);
     tls_slot(TLS_STACK_CHECK_GUARD) = static_cast<int>(KernelState::STACK_CHECK_GUARD);
@@ -151,12 +171,13 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     tls_slot(TLS_CPU_AFFINITY_MASK) = affinity_mask;
     vfp_area.init();
 
-    const Ptr<uint8_t> user_tls_ptr = tls.get_ptr<uint8_t>() + SCE_KERNEL_TLS_SIZE;
-    this->cpu->set_tpidruro(user_tls_ptr.address());
+    const Ptr<uint8_t> user_tls_ptr = Ptr<uint8_t>(tls->vbase) + SCE_KERNEL_TLS_SIZE;
+    cpu->set_tpidruro(user_tls_ptr.address());
     if (kernel.tls_address) {
         assert(kernel.tls_psize <= kernel.tls_msize);
         memcpy(user_tls_ptr.get(mem), kernel.tls_address.get(mem), kernel.tls_psize);
     }
+    return 0;
 }
 
 ThreadState::~ThreadState() {
@@ -172,7 +193,7 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     if (arglen > stack_size)
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     // A thread starts with TPIDRURW at 0, also when it starts again
-    CPUContext ctx = initial_context(stack.get() + stack_size);
+    CPUContext ctx = initial_context(stack->vbase + stack_size);
     // The entry gets the size of the argument data and its copy on the stack, or 0 and null for none
     Address data_addr = 0;
     if (argp && arglen > 0) {
@@ -265,6 +286,13 @@ SceInt32 ThreadState::remove_dormant() {
 void ThreadState::set_deleted() {
     update_status(ThreadStatus::deleted);
     kernel.objects.erase(id);
+    // Its memory goes with it, also while something still holds a reference to the thread
+    if (!stack)
+        return;
+    SysmemState &sysmem = *kernel.obj_store.get<SysmemState>();
+    free_block(mem, sysmem, std::exchange(tls, nullptr));
+    free_block(mem, sysmem, std::exchange(stack, nullptr));
+    uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
 }
 
 namespace {
@@ -634,7 +662,9 @@ int ThreadState::stack_free_size() const {
     // A dormant thread's whole stack is free, a started one's is free below its stack pointer
     if (status == ThreadStatus::dormant)
         return stack_size;
-    return static_cast<int>(cpu->get_sp() - stack.get());
+    if (!stack)
+        return 0;
+    return static_cast<int>(cpu->get_sp() - stack->vbase);
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread, std::optional<WaitTarget> shown)
@@ -920,7 +950,7 @@ SceKernelThreadInfo ThreadState::info() {
     info.processId = PROCESS_ID;
     std::ranges::copy(name, info.name);
     info.attr = thread_attr;
-    info.stack = Ptr<void>(stack.get());
+    info.stack = Ptr<void>(stack ? stack->vbase : 0);
     info.stackSize = stack_size;
     info.initPriority = init_priority;
     info.currentPriority = priority;
@@ -967,7 +997,15 @@ int ThreadState::change_base_priority(int new_priority) {
 
 void ThreadState::set_priority(int new_priority) {
     priority = new_priority;
-    tls_slot(TLS_CURRENT_PRIORITY) = new_priority;
+    if (tls)
+        tls_slot(TLS_CURRENT_PRIORITY) = new_priority;
+}
+
+Ptr<Ptr<void>> ThreadState::tls_key_addr(int key) const {
+    const std::lock_guard<std::mutex> lock(thread_mutex);
+    if (!tls)
+        return Ptr<Ptr<void>>();
+    return Ptr<Ptr<void>>(tls->vbase) + key;
 }
 
 void ThreadState::take_priority_place() {
@@ -1008,7 +1046,8 @@ void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
 
 SceInt32 ThreadState::change_affinity_mask(SceInt32 new_affinity_mask) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
-    tls_slot(TLS_CPU_AFFINITY_MASK) = new_affinity_mask;
+    if (tls)
+        tls_slot(TLS_CPU_AFFINITY_MASK) = new_affinity_mask;
     return std::exchange(affinity_mask, new_affinity_mask);
 }
 
@@ -1084,7 +1123,8 @@ int ThreadState::vm_resume() {
 bool ThreadState::wait_vm_stop(std::unique_lock<std::mutex> &lock) {
     // A thread whose wait timed out while suspended stops on its way back to its code
     cv.wait(lock, [&] { return parked || status != ThreadStatus::running || vm_suspend_count == 0; });
-    return vm_suspend_count != 0;
+    // A deleted thread has no context, and its TLS is gone
+    return vm_suspend_count != 0 && status != ThreadStatus::deleted;
 }
 
 SceInt32 ThreadState::get_vm_context(SceKernelThreadCpuRegisterInfo *cpu_info, SceKernelThreadVfpRegisterInfo *vfp_info) {

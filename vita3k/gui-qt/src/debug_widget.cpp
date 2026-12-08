@@ -249,7 +249,7 @@ void DebugWidget::refresh_threads() {
         item->setText(0, QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0')).toUpper());
         item->setText(1, QString::fromUtf8(th->name));
         item->setText(2, thread_status_string(th->get_status()));
-        item->setText(3, QStringLiteral("0x%1").arg(th->stack.get(), 8, 16, QLatin1Char('0')).toUpper());
+        item->setText(3, QStringLiteral("0x%1").arg(th->info().stack.address(), 8, 16, QLatin1Char('0')).toUpper());
     }
 }
 

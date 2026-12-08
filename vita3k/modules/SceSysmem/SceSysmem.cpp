@@ -168,16 +168,20 @@ EXPORT(SceUID, sceKernelFindMemBlockByAddr, Address addr, uint32_t size) {
     TRACY_FUNC(sceKernelFindMemBlockByAddr, addr, size);
     if (wraps(addr, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    if (!is_valid_addr_len(emuenv.mem, addr, std::max(size, 1u)))
-        return RET_ERROR(SCE_KERNEL_ERROR_VA2PA_FAULT);
+    // The pages and the blocks are checked together, so a block freed meanwhile isn't half seen
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
+    if (!is_valid_addr_len(emuenv.mem, addr, std::max(size, 1u)))
+        return RET_ERROR(SCE_KERNEL_ERROR_VA2PA_FAULT);
     // Size 0 finds the block that holds addr, any other size only the block that is exactly the range
     const MemBlockRef block = size ? state->find_exact(addr, size) : state->find_containing(addr);
     if (!block)
         return RET_ERROR(SCE_KERNEL_ERROR_ERROR);
     if (!is_visible_type(block->type))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // A thread's stack and TLS have no UID the app holds
+    if (!block->uid)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
     return block->uid;
 }
 
@@ -349,7 +353,7 @@ EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
     const std::lock_guard<std::mutex> memblock_lock(state->mutex);
 
     const auto it = std::ranges::find_if(state->blocks, [=](const auto &block) {
-        return strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0;
+        return block.second->uid && strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0;
     });
 
     if (it != state->blocks.end())
