@@ -763,8 +763,9 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
             priority = *priority_ptr.get(emuenv.mem);
         }
 
+        // A size of 0 keeps the default
         auto stack_size_ptr = Ptr<int32_t>(process_param->main_thread_stacksize);
-        if (stack_size_ptr) {
+        if (stack_size_ptr && *stack_size_ptr.get(emuenv.mem)) {
             stack_size = *stack_size_ptr.get(emuenv.mem);
         }
 

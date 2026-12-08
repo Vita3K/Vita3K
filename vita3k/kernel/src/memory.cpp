@@ -168,8 +168,8 @@ static PhyMemPart part_of(const MemBlockTypeInfo &info) {
 SceKernelMemBlockInfo MemBlock::info() const {
     SceKernelMemBlockInfo info{};
     info.size = sizeof(info);
-    info.mappedBase = Ptr<void>(vbase);
-    info.mappedSize = size;
+    info.mappedBase = Ptr<void>(mapped_base());
+    info.mappedSize = mapped_size();
     // The normal memory type bits of the memory attributes, and an app's read and write access
     info.memoryType = ((type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) >> MEMBLOCK_TYPE_MEMORY_ATTR_SHIFT) & SCE_KERNEL_MEMORY_TYPE_NORMAL;
     info.access = ((type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT) & (SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_W);
@@ -177,11 +177,12 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-// Lists a block over pages the caller took, charged to part, with the state's mutex held
-static MemBlockRef list_block(SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size) {
-    const MemBlockRef block = MemBlockRef::make(name, type, part, base, size);
+// Lists a block over pages the caller took, charged to part but for its extra low bytes, with the
+// state's mutex held
+static MemBlockRef list_block(SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size, SceSize extra_low) {
+    const MemBlockRef block = MemBlockRef::make(name, type, part, base, size, extra_low);
     state.blocks.emplace(base, block);
-    state.part_used[static_cast<size_t>(part)] += size;
+    state.part_used[static_cast<size_t>(part)] += block->mapped_size();
     return block;
 }
 
@@ -251,16 +252,18 @@ static SceInt32 place_block(SysmemState &state, MemState &mem, const char *name,
     return base ? 0 : SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS;
 }
 
-SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block) {
+SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low, MemBlockRef &block) {
     const PhyMemPart part = part_of(info);
     const std::lock_guard<std::mutex> guard(state.mutex);
-    // A block takes its whole size from its part
-    if (part != PhyMemPart::Other && size > free_size(state, part))
+    // A block takes its size from its part, but for its extra low bytes
+    if (part != PhyMemPart::Other && size - extra_low > free_size(state, part))
         return part == PhyMemPart::GameCdram ? SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE;
     Address base;
     if (const SceInt32 error = place_block(state, mem, name, info, size, alignment, fixed_base, base))
         return error;
-    block = list_block(state, name, info.type, part, base, size);
+    if (extra_low)
+        unmap(mem, base, extra_low);
+    block = list_block(state, name, info.type, part, base, size, extra_low);
     return 0;
 }
 
@@ -269,7 +272,7 @@ SceInt32 reserve_block(MemState &mem, SysmemState &state, const char *name, cons
     Address base;
     if (const SceInt32 error = place_block(state, mem, name, info, size, 0, fixed_base, base))
         return error;
-    block = list_block(state, name, info.type, part_of(info), base, size);
+    block = list_block(state, name, info.type, part_of(info), base, size, 0);
     return 0;
 }
 
@@ -280,7 +283,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *na
     const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
-    return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size);
+    return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
 }
 
 void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
@@ -299,7 +302,7 @@ static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &b
     free(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
-    state.part_used[static_cast<size_t>(block->part)] -= block->size;
+    state.part_used[static_cast<size_t>(block->part)] -= block->mapped_size();
 }
 
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {

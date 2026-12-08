@@ -105,7 +105,7 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     MemBlockRef block;
-    if (const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, block))
+    if (const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, 0, block))
         return RET_ERROR(error);
     open_block(emuenv.kernel, *state, block);
     return block->uid;
@@ -126,7 +126,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     lock.unlock();
 
     MemBlockRef block;
-    const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, block);
+    const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0, block);
     if (!error)
         open_block(emuenv.kernel, *state, block);
     lock.lock();
@@ -246,6 +246,9 @@ EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
 static SceInt32 info_by_range(EmuEnvState &emuenv, Address addr, SceSize size, Ptr<SceKernelMemBlockInfo> out) {
     if (wraps(addr, size))
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+    // The pages and the blocks are checked together, so a guard page made meanwhile isn't seen mapped
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    const auto guard = std::lock_guard<std::mutex>(state->mutex);
     if (!is_valid_addr_len(emuenv.mem, addr, std::max(size, 1u)))
         return SCE_KERNEL_ERROR_VA2PA_FAULT;
     SceKernelMemBlockInfo info;
@@ -253,8 +256,6 @@ static SceInt32 info_by_range(EmuEnvState &emuenv, Address addr, SceSize size, P
         return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
     if (info.size != sizeof(info))
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
     const MemBlockRef block = state->find_containing(addr);
     if (!block)
         return SCE_KERNEL_ERROR_ERROR;

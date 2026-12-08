@@ -112,6 +112,7 @@ bool init(MemState &state, const bool use_page_table) {
     memset(state.alloc_table.get(), 0, sizeof(AllocMemPage) * table_length);
 
     state.allocator.set_maximum(table_length);
+    state.unmapped_pages.set_maximum(table_length);
 
     const auto handler = [&state](uint8_t *addr, bool write) noexcept {
         return handle_access_violation(state, addr, write);
@@ -150,15 +151,20 @@ static void delete_memory(uint8_t *memory) {
     }
 }
 
+// Whether the pages from start_page to end_page are all allocated and none of them unmapped
+static bool pages_mapped(const MemState &state, uint32_t start_page, uint32_t end_page) {
+    return state.allocator.free_slot_count(start_page, end_page) == 0 && state.unmapped_pages.free_slot_count(start_page, end_page) == static_cast<int>(end_page - start_page);
+}
+
 bool is_valid_addr(const MemState &state, Address addr) {
     const uint32_t page_num = addr / STANDARD_PAGE_SIZE;
-    return addr && state.allocator.free_slot_count(page_num, page_num + 1) == 0;
+    return addr && pages_mapped(state, page_num, page_num + 1);
 }
 
 bool is_valid_addr_range(const MemState &state, Address start, Address end) {
     const uint32_t start_page = start / STANDARD_PAGE_SIZE;
     const uint32_t end_page = (end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE;
-    return state.allocator.free_slot_count(start_page, end_page) == 0;
+    return pages_mapped(state, start_page, end_page);
 }
 
 // Whether the len bytes at addr are all mapped
@@ -174,7 +180,7 @@ bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len) {
         return false;
     const uint32_t start_page = addr / STANDARD_PAGE_SIZE;
     const uint32_t end_page = static_cast<uint32_t>((end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE);
-    return state.allocator.free_slot_count(start_page, end_page) == 0;
+    return pages_mapped(state, start_page, end_page);
 }
 
 // The bytes from addr to the end of its page, at most left
@@ -588,6 +594,33 @@ Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint
     return alloc_inner(state, addr / STANDARD_PAGE_SIZE, static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE), name);
 }
 
+// Gives the host memory of size bytes at address back, so an access to it faults
+static void decommit(MemState &state, Address address, uint32_t size) {
+    uint8_t *memory = &state.memory[address];
+#ifdef _WIN32
+    const BOOL ret = VirtualFree(memory, size, MEM_DECOMMIT);
+    LOG_CRITICAL_IF(!ret, "VirtualFree failed: {}", get_error_msg());
+#else
+    int ret = mprotect(memory, size, PROT_NONE);
+    LOG_CRITICAL_IF(ret == -1, "mprotect failed: {}", get_error_msg());
+    ret = madvise(memory, size, MADV_DONTNEED);
+    LOG_CRITICAL_IF(ret == -1, "madvise failed: {}", get_error_msg());
+#endif
+}
+
+void unmap(MemState &state, Address address, uint32_t size) {
+    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const uint32_t page_num = address / STANDARD_PAGE_SIZE;
+    assert(state.allocator.free_slot_count(page_num, page_num + size / STANDARD_PAGE_SIZE) == 0);
+    state.unmapped_pages.allocate_at(page_num, size / STANDARD_PAGE_SIZE);
+    // The host pages wholly in the range lose their memory, so the CPU faults on them too. One that
+    // also holds mapped pages keeps it.
+    const Address start = align(address, state.host_page_size);
+    const Address end = align_down(address + size, state.host_page_size);
+    if (start < end)
+        decommit(state, start, end - start);
+}
+
 void free(MemState &state, Address address) {
     const std::lock_guard<std::mutex> lock(state.generation_mutex);
     const uint32_t page_num = address / STANDARD_PAGE_SIZE;
@@ -600,6 +633,7 @@ void free(MemState &state, Address address) {
     page.allocated = 0;
 
     state.allocator.free(page_num, page.size);
+    state.unmapped_pages.free(page_num, page.size);
     if (PAGE_NAME_TRACKING) {
         state.page_name_map.erase(page_num);
     }
@@ -631,33 +665,14 @@ void free(MemState &state, Address address) {
                 batch_start = host_page;
             batch_size += state.host_page_size;
         } else if (batch_size > 0) {
-            uint8_t *memory = &state.memory[batch_start];
-#ifdef _WIN32
-            const BOOL ret = VirtualFree(memory, batch_size, MEM_DECOMMIT);
-            LOG_CRITICAL_IF(!ret, "VirtualFree failed: {}", get_error_msg());
-#else
-            int ret = mprotect(memory, batch_size, PROT_NONE);
-            LOG_CRITICAL_IF(ret == -1, "mprotect failed: {}", get_error_msg());
-            ret = madvise(memory, batch_size, MADV_DONTNEED);
-            LOG_CRITICAL_IF(ret == -1, "madvise failed: {}", get_error_msg());
-#endif
+            decommit(state, batch_start, batch_size);
             batch_size = 0;
         }
         host_page = host_page_end;
     }
 
-    if (batch_size > 0) {
-        uint8_t *memory = &state.memory[batch_start];
-#ifdef _WIN32
-        const BOOL ret = VirtualFree(memory, batch_size, MEM_DECOMMIT);
-        LOG_CRITICAL_IF(!ret, "VirtualFree failed: {}", get_error_msg());
-#else
-        int ret = mprotect(memory, batch_size, PROT_NONE);
-        LOG_CRITICAL_IF(ret == -1, "mprotect failed: {}", get_error_msg());
-        ret = madvise(memory, batch_size, MADV_DONTNEED);
-        LOG_CRITICAL_IF(ret == -1, "madvise failed: {}", get_error_msg());
-#endif
-    }
+    if (batch_size > 0)
+        decommit(state, batch_start, batch_size);
 }
 
 uint32_t mem_available(MemState &state) {
@@ -682,6 +697,7 @@ void deinit_mem(MemState &state) {
     state.memory.reset();
     state.alloc_table.reset();
     state.allocator.reset();
+    state.unmapped_pages.reset();
     state.page_name_map.clear();
     state.page_table.reset();
     state.external_mapping.clear();

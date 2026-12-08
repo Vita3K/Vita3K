@@ -137,20 +137,26 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
 
 // The main memory a thread's kernel stack takes
 static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
+// The page below a thread's stack, which has no memory
+static constexpr SceSize STACK_GUARD_SIZE = KiB(4);
 
 SceInt32 ThreadState::make_memory() {
+    // A size that rounds to 0 pages, from 0 or one that wrapped, gets no stack
+    if (stack_size == 0)
+        return SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE;
     SysmemState &sysmem = *kernel.obj_store.get<SysmemState>();
     // In the order the kernel takes them, each given back if a later one fails
     if (const SceInt32 error = charge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE))
         return error;
     const MemBlockTypeInfo &info = *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
+    // The stack has a guard page below it, the TLS has the thread's words and the module's TLS
     MemBlockRef new_stack;
-    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, stack_size, 0, 0, new_stack)) {
+    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, STACK_GUARD_SIZE + stack_size, 0, 0, STACK_GUARD_SIZE, new_stack)) {
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
         return error;
     }
     MemBlockRef new_tls;
-    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, MEMBLOCK_UNIT), 0, 0, new_tls)) {
+    if (const SceInt32 error = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, MEMBLOCK_UNIT), 0, 0, 0, new_tls)) {
         free_block(mem, sysmem, new_stack);
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
         return error;
@@ -158,12 +164,12 @@ SceInt32 ThreadState::make_memory() {
     stack = std::move(new_stack);
     tls = std::move(new_tls);
 
-    memset(Ptr<void>(stack->vbase).get(mem), 0xcc, stack_size);
+    memset(Ptr<void>(stack->mapped_base()).get(mem), 0xcc, stack_size);
     memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
-    tls_slot(TLS_SP_TOP) = stack->vbase + stack_size;
-    tls_slot(TLS_SP_BOTTOM) = stack->vbase;
+    tls_slot(TLS_SP_TOP) = stack->mapped_base() + stack_size;
+    tls_slot(TLS_SP_BOTTOM) = stack->mapped_base();
     // The console gives each thread a word from its MT19937. One fixed word keeps runs repeatable.
     tls_slot(TLS_JMPBUF_KEY) = static_cast<int>(0xFEFA7314);
     tls_slot(TLS_STACK_CHECK_GUARD) = static_cast<int>(KernelState::STACK_CHECK_GUARD);
@@ -193,7 +199,7 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     if (arglen > stack_size)
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     // A thread starts with TPIDRURW at 0, also when it starts again
-    CPUContext ctx = initial_context(stack->vbase + stack_size);
+    CPUContext ctx = initial_context(stack->mapped_base() + stack_size);
     // The entry gets the size of the argument data and its copy on the stack, or 0 and null for none
     Address data_addr = 0;
     if (argp && arglen > 0) {
@@ -664,7 +670,7 @@ int ThreadState::stack_free_size() const {
         return stack_size;
     if (!stack)
         return 0;
-    return static_cast<int>(cpu->get_sp() - stack->vbase);
+    return static_cast<int>(cpu->get_sp() - stack->mapped_base());
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread, std::optional<WaitTarget> shown)
@@ -950,7 +956,7 @@ SceKernelThreadInfo ThreadState::info() {
     info.processId = PROCESS_ID;
     std::ranges::copy(name, info.name);
     info.attr = thread_attr;
-    info.stack = Ptr<void>(stack ? stack->vbase : 0);
+    info.stack = Ptr<void>(stack ? stack->mapped_base() : 0);
     info.stackSize = stack_size;
     info.initPriority = init_priority;
     info.currentPriority = priority;

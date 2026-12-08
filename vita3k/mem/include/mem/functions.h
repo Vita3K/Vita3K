@@ -80,6 +80,8 @@ Address try_alloc_at(MemState &state, Address address, uint32_t size, const char
 Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment);
 // Allocates size bytes at the address find_free gives, or returns 0
 Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
+// Makes the size bytes at address, which an allocation holds, read as unmapped until it is freed
+void unmap(MemState &state, Address address, uint32_t size);
 void free(MemState &state, Address address);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);

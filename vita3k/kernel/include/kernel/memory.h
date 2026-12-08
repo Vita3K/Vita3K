@@ -130,21 +130,28 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(const char *name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size)
+    MemBlock(const char *name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low)
         : WithClass(name)
         , type(type)
         , part(part)
         , vbase(vbase)
-        , size(size) {}
+        , size(size)
+        , extra_low(extra_low) {}
 
+    // The range above the extra low bytes, which has pages
+    Address mapped_base() const { return vbase + extra_low; }
+    SceSize mapped_size() const { return size - extra_low; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
 
     const SceKernelMemBlockType type;
     // The part its pages are charged to
     const PhyMemPart part;
+    // The whole range, with the extra low bytes
     const Address vbase;
     const SceSize size;
+    // The bytes at the start that have no pages, like the guard page below a thread's stack
+    const SceSize extra_low;
 };
 
 using MemBlockRef = Ref<MemBlock>;
@@ -185,9 +192,10 @@ struct SysmemState {
     }
 };
 
-// Allocates a block of the row's type at fixed_base, or else at the lowest address of its partition
-// that fits. The app has no UID for it until open_block.
-SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
+// Allocates a block of the row's type of size bytes at fixed_base, or else at the lowest address of
+// its partition that fits, the first extra_low of them with no pages. The app has no UID for it until
+// open_block.
+SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low, MemBlockRef &block);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
 SceInt32 reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
 // Allocates a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app

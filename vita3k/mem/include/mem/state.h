@@ -72,6 +72,8 @@ struct MemState {
     Memory memory;
     AllocPageTable alloc_table;
     BitmapAllocator allocator;
+    // Pages an allocation holds with no memory behind them, taken where they are unmapped
+    BitmapAllocator unmapped_pages;
     ProtectSegmentTrees protect_tree;
     std::mutex protected_pages_mutex;
     std::set<Address> protected_pages;
