@@ -1083,6 +1083,11 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     pipeline_cache.init(support_rasterized_order_access);
 
     texture_cache.init(true, texture_folder(), game_id);
+
+    // The gpu wait thread runs before any command, so a request queued without a context, like a
+    // transfer's sync signal, and a finish both find it
+    if (features.enable_memory_mapping && !gpu_request_wait_thread.joinable())
+        gpu_request_wait_thread = std::thread(&VKState::wait_thread_function, this, std::cref(mem));
 }
 
 void VKState::cleanup() {

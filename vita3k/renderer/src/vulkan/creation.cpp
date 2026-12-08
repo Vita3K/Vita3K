@@ -68,10 +68,6 @@ VKContext::VKContext(VKState &state, MemState &mem)
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
-
-        // also initialize the gpu wait thread
-        if (!state.gpu_request_wait_thread.joinable())
-            state.gpu_request_wait_thread = std::thread(&VKState::wait_thread_function, &state, std::cref(mem));
     } else {
         // these are not needed when using memory mapping
         vertex_stream_ring_buffer.create();
