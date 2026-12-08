@@ -366,8 +366,8 @@ gxm_wait_errors                 fail     # no notification region or display que
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
 head_leaves_more                pass
-ime_open_memory                 fail     # sceImeOpen takes no main memory, the open event has no rect and isn't on the caller's stack, and an open while open and a close while closed work
-ime_open_no_memory              fail     # sceImeOpen takes no main memory, so an open with main memory full works
+ime_open_memory                 pass
+ime_open_no_memory              pass
 info                            pass
 info_fields                     pass
 info_size_before_uid            fail     # the info calls look up the UID before they check the size word

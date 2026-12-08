@@ -82,24 +82,6 @@ enum SceImeErrorCode : uint32_t {
     SCE_IME_ERROR_TOO_MANY_REQUESTS = 0x80100707
 };
 
-struct SceImeParam {
-    SceUInt32 sdkVersion;
-    SceUInt32 inputMethod;
-    SceUInt64 supportedLanguages;
-    SceBool languagesForced;
-    SceUInt32 type;
-    SceUInt32 option;
-    Ptr<void> work;
-    Ptr<void> arg;
-    Ptr<void> handler;
-    Ptr<void> filter;
-    Ptr<SceWChar16> initialText;
-    SceUInt32 maxTextLength;
-    Ptr<SceWChar16> inputTextBuffer;
-    SceUChar8 enterLabel;
-    SceUChar8 reserved[7];
-};
-
 struct SceImeRect {
     SceUInt32 x;
     SceUInt32 y;
@@ -160,3 +142,21 @@ typedef SceInt32 (*SceImeTextFilter)(
     SceUInt32 *outTextLength,
     const SceWChar16 *srcText,
     SceUInt32 srcTextLength);
+
+struct SceImeParam {
+    SceUInt32 sdkVersion;
+    SceUInt32 inputMethod;
+    SceUInt64 supportedLanguages;
+    SceBool languagesForced;
+    SceUInt32 type;
+    SceUInt32 option;
+    Ptr<void> work;
+    Ptr<void> arg;
+    Ptr<SceImeEventHandler> handler;
+    Ptr<SceImeTextFilter> filter;
+    Ptr<SceWChar16> initialText;
+    SceUInt32 maxTextLength;
+    Ptr<SceWChar16> inputTextBuffer;
+    SceUChar8 enterLabel;
+    SceUChar8 reserved[7];
+};
