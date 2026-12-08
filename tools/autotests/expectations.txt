@@ -879,6 +879,7 @@ thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
 thread_create_entry_check_order fail     # sceKernelCreateThread checks attr, priority and stack before the entry address, and takes a data address as entry
+thread_create_no_memory         fail     # a thread create that runs out of memory gives 0x80020001 instead of the allocation's 0x80024302
 thread_create_option_unreadable pass
 thread_create_prio0_ceiling     pass
 thread_create_relative_priority pass
@@ -952,6 +953,7 @@ thread_self_calls               pass
 thread_signal                   pass
 thread_signal_timeout           pass
 thread_signal_wait_id           pass
+thread_stack_alignment          fail     # thread stacks aren't memory blocks placed by their size
 thread_stack_block_free         fail     # thread stacks and TLS aren't memory blocks
 thread_stack_blocks             fail     # thread stacks aren't memory blocks
 thread_stack_fill               fail     # the stack free size is the room below the stack pointer
