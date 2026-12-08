@@ -91,8 +91,9 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     }
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     MemBlockRef block;
-    if (const SceInt32 error = make_block(emuenv.kernel, emuenv.mem, *state, name, *info, size, alignment, fixed_base, block))
+    if (const SceInt32 error = alloc_block(emuenv.mem, *state, name, *info, size, alignment, fixed_base, block))
         return RET_ERROR(error);
+    open_block(emuenv.kernel, *state, block);
     return block->uid;
 }
 
@@ -178,7 +179,7 @@ EXPORT(int, ksceKernelFreeHeapMemoryFromGlobalHeap) {
 
 EXPORT(int, ksceKernelFreeMemBlock, SceUID uid) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    if (const SceInt32 error = free_block(emuenv.kernel, emuenv.mem, *state, uid, thread_id))
+    if (const SceInt32 error = free_block_by_uid(emuenv.kernel, emuenv.mem, *state, uid, thread_id))
         return RET_ERROR(error);
     return SCE_KERNEL_OK;
 }

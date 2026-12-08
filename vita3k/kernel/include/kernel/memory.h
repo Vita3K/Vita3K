@@ -185,14 +185,19 @@ struct SysmemState {
     }
 };
 
-// Makes a block of the row's type at fixed_base, or else at the lowest address of its partition that fits
-SceInt32 make_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
-// Makes a block like make_block that its part never refuses, for a range the caller commits later
-SceInt32 reserve_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
-// Makes a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
-MemBlockRef make_shared_block(KernelState &kernel, MemState &mem, SysmemState &state, const char *name, SceSize size);
-// Frees the block with this UID and its pages
-SceInt32 free_block(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
+// Allocates a block of the row's type at fixed_base, or else at the lowest address of its partition
+// that fits. The app has no UID for it until open_block.
+SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, MemBlockRef &block);
+// Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
+SceInt32 reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
+// Allocates a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
+MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *name, SceSize size);
+// Gives the app a UID for a block
+void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
+// Frees a block the app has no UID for and its pages. Does nothing for a block freed already.
+void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block);
+// Frees the block the app has this UID for and its pages
+SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &state, SceUID uid, SceUID thread_id);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held
 SceSize free_size(const SysmemState &state, PhyMemPart part);
 // Finds the block with this UID. Returns 0, INVALID_UID, or INVALID_UID_CLASS for another class or a thread.
