@@ -18,6 +18,7 @@
 #include <util/log.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 
@@ -145,12 +146,19 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     }
 
     const SceNgsEnvelopeParams *params = data.get_parameters<SceNgsEnvelopeParams>(mem);
+
+    // get_state<T>() and get_logical_state<T>() allocate on first use and return null only if that
+    // allocation throws, so neither can hand back a null pointer here. The two checks that used to
+    // sit in this condition were therefore dead, and can_handle_release() was right not to repeat
+    // them -- a module it accepts cannot fail the same test in here. Asserting the invariant makes
+    // that explicit instead of leaving a reader to guess whether the asymmetry was a bug.
     SceNgsEnvelopeStates *state = data.get_state<SceNgsEnvelopeStates>();
     EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>();
+    assert(state && logical);
 
     // Without valid parameters forward the audio rather than silencing it.
-    if (!params || !state || !logical || params->desc.id != SCE_NGS_ENVELOPE_PARAMS_STRUCT_ID
-        || params->uNumPoints == 0 || params->uNumPoints > SCE_NGS_ENVELOPE_MAX_POINTS) {
+    if (!params || params->desc.id != SCE_NGS_ENVELOPE_PARAMS_STRUCT_ID || params->uNumPoints == 0
+        || params->uNumPoints > SCE_NGS_ENVELOPE_MAX_POINTS) {
         return false;
     }
 

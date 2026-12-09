@@ -46,8 +46,19 @@ void ReverbModuleState::Comb::init(int length, float fb, float dampening) {
     // and damp == 1 makes that `filter_store = filter_store`, i.e. the loop filter stops accepting new
     // input entirely. filter_store starts at 0, so it then stays 0 for the lifetime of the line and
     // `buffer[index] = input + 0` writes the dry signal straight back with no recirculation -- the
-    // comb degenerates into a fixed delay and the tail never decays or builds. Keeping the ceiling
-    // here means no caller can reintroduce that by computing a damp of 1.
+    // comb degenerates into a fixed delay and the tail never decays or builds.
+    //
+    // The ceiling is 0.95 and that is a deliberate change, not a way of dodging only the exact 1.0.
+    // "Just below 1" was measured and does not work: this is a one-pole low-pass, so a coefficient
+    // of nextafter(1.0f, 0.0f) puts its corner at 0 Hz (a coefficient of 0.9999 is still 0.8 Hz).
+    // The filter then passes only DC -- it is no longer pinned at exactly zero, but it emits no
+    // usable tail, which is not a fix. 0.95 puts the corner at ~392 Hz, which keeps the comb
+    // inaudibly dark at the low-diffusion end while still recirculating.
+    //
+    // Consequence, which the call site documents: the mapping is 1.0 - diffusion*0.6, so this
+    // ceiling applies to every diffusion below 1/12, not only to diffusion 0. That range is
+    // deliberately re-tuned. probe_tail_energy.c and probe_pole_corner.c in tests/ carry the
+    // measurements behind both numbers.
     damp = std::clamp(dampening, 0.0f, 0.95f);
     filter_store = 0.0f;
 }
@@ -209,11 +220,15 @@ bool ReverbModule::process(KernelState &kern, const MemState &mem, const SceUID 
         const float decay = desired_decay;
         const float scale = sample_rate / 48000.0f;
         const float feedback = std::clamp(std::pow(10.0f, -3.0f * 1.0f / (decay * 10.0f)), 0.0f, 0.98f);
-        // Note the endpoints: this is 1.0 exactly at diffusion 0, and Comb::init() is what keeps that
-        // from becoming a dead loop filter. The mapping is left as it is deliberately -- it produces
-        // the reverb character that has been listened to and signed off, and only the degenerate
-        // endpoint changes -- so the ceiling belongs in init() where it also protects every other
-        // caller, rather than being folded into this expression.
+        // The mapping reaches 1.0 exactly at diffusion 0, and Comb::init() is what keeps that from
+        // becoming a dead loop filter. The mapping itself is left alone because its shape produces
+        // the reverb character that has been listened to and signed off.
+        //
+        // Be precise about the scope of the fix: a 0.95 ceiling in init() clamps every damping above
+        // 0.95, and this expression only reaches 0.95 at diffusion 1/12. So the low-diffusion range
+        // [0, 1/12) is re-tuned, not just the single endpoint -- about an 8% slice of the parameter
+        // range. That is intended and measured: the alternative of clamping just below 1 leaves the
+        // one-pole corner at 0 Hz, i.e. a comb that passes only DC. See Comb::init().
         const float damping = clamp01(1.0f - desired_diffusion * 0.6f);
 
         for (int c = 0; c < kCombCount; ++c) {
