@@ -637,6 +637,20 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     }
 
     const std::shared_ptr<DecoderState> &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
+    if (!decoder)
+        return RET_ERROR(SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE);
+
+    // This entry point reaches the same decoder instance as decode_audio_frames() and
+    // ClearContext, so it has to take the same lock. It was the one path that did not, and it
+    // does more than read: it overwrites output_capacity outright, drives send()/receive(), and
+    // replaces the scratch buffer the resampler writes into. Racing it against either of the
+    // other two corrupts the decoder rather than merely reading a stale field.
+    //
+    // Taken before the first access to the decoder and held to the end of the function, which is
+    // also what bounds output_capacity: the write below sets a per-instance limit that must not
+    // outlive this call, and holding the lock across the restore is the only way to guarantee no
+    // other path observes it. Recursive for the same reason as in decode_audio_frames().
+    std::lock_guard<std::recursive_mutex> decoder_lock(decoder->codec_mutex);
 
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);
@@ -648,7 +662,26 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     // This shape decodes into a scratch vector sized from its own query, not into the guest PCM
     // block, so the guest budget does not apply. Clear any limit left behind by
     // decode_audio_frames, otherwise the loop below could be handed less than it asked for.
-    decoder->output_capacity = UINT32_MAX;
+    //
+    // Restored on the way out, not left at UINT32_MAX: decode_audio_frames() sets this per call and
+    // expects to own it for the duration of its own borrow. A sibling guard keeps that honest even
+    // if this function returns early.
+    class CapacityRestore {
+    public:
+        explicit CapacityRestore(DecoderState &decoder)
+            : decoder(decoder)
+            , saved(decoder.output_capacity) {
+            decoder.output_capacity = UINT32_MAX;
+        }
+        ~CapacityRestore() { decoder.output_capacity = saved; }
+        CapacityRestore(const CapacityRestore &) = delete;
+        CapacityRestore &operator=(const CapacityRestore &) = delete;
+
+    private:
+        DecoderState &decoder;
+        uint32_t saved;
+    } capacity_restore(*decoder);
+
     std::vector<uint8_t> temp_storage;
     temp_storage.reserve((samples_offset + samples_to_decode) * bytes_per_sample);
 
