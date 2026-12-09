@@ -157,6 +157,25 @@ bool Mp3DecoderState::send(const uint8_t *data, uint32_t size) {
 }
 
 bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
+    // MP3 delivers one frame per call and cannot hold it back, and avcodec_receive_frame() hands the
+    // frame over irrevocably -- once returned it is no longer the decoder's to give again. So the
+    // capacity has to be judged before the frame is taken, not after. Every MPEG audio frame holds
+    // at most 1152 samples per channel (MPEG-1 Layer III; Layer II and MPEG-2 use fewer), so this
+    // upper bound tells whether a whole frame can be delivered without guessing.
+    if (data) {
+        const int data_size = av_get_bytes_per_sample(context->sample_fmt);
+        const int channels = context->ch_layout.nb_channels;
+        const size_t worst_case = static_cast<size_t>(1152) * channels * data_size;
+        if (!fits_output_capacity(worst_case)) {
+            // Not enough room for any frame this decoder could produce. Report nothing rather than
+            // take a frame that could not be delivered: no samples, no progress, so the caller's
+            // drain loop stops with the frame still inside the decoder for the next call.
+            if (size)
+                size->samples = 0;
+            return true;
+        }
+    }
+
     AVFrame *frame = av_frame_alloc();
 
     int err = avcodec_receive_frame(context, frame);
@@ -171,9 +190,8 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
         const int channels = context->ch_layout.nb_channels;
         const size_t produced = static_cast<size_t>(frame->nb_samples) * channels * data_size;
 
-        // MP3 delivers one frame per call and cannot hold it back, so a capacity too small for the
-        // frame writes nothing. The frame has already been taken from the decoder at this point,
-        // which is why the caller sizes its buffer for a whole frame.
+        // The bound above guarantees this fits; the check stays as a hard guard so a future change to
+        // the bound cannot turn into an overrun.
         if (fits_output_capacity(produced)) {
             progress_count++;
             for (int i = 0; i < frame->nb_samples; i++) {

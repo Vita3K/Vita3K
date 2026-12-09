@@ -126,6 +126,14 @@ uint32_t AacDecoderState::get(DecoderQuery query) {
 }
 
 bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
+    // The resampler failed to rebuild for a layout change, so its input side no longer matches what
+    // the stream produces. Taking another packet would either convert the wrong layout or leave the
+    // frame unconvertible; reporting failure lets the caller stop instead of emitting wrong audio.
+    if (resampler_broken) {
+        LOG_WARN_ONCE("AAC send refused: the resampler is broken for this stream's layout.");
+        return false;
+    }
+
     AVPacket *packet = av_packet_alloc();
     packet->data = const_cast<uint8_t *>(data);
     packet->size = size;
@@ -165,10 +173,20 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
     const uint32_t in_channels = static_cast<uint32_t>(frame->ch_layout.nb_channels);
     if (in_channels > 0 && in_channels != swr_in_channels) {
         if (!configure_resampler(in_channels)) {
-            // Keep the frame. Whatever swr already holds is still valid for the old layout, and
-            // dropping the packet would be a bigger loss than converting it with the old setup.
-            LOG_WARN_ONCE("AAC layout changed to {} channel(s); resampler stays at {}.",
-                in_channels, swr_in_channels);
+            // The frame's layout differs from what swr reads, and the rebuild that would have made
+            // them agree failed. Keeping the old context and converting anyway is not a safe
+            // fallback: it would read the wrong number of planes, so the audio would be wrong in a
+            // way nobody notices, or swr would read planes the frame does not have.
+            //
+            // Declare the decoder broken instead. The frame is kept so receive() can drain whatever
+            // the old context still holds (that audio is valid -- it belongs to the previous layout),
+            // but no further packet is taken, so the mismatch cannot be converted.
+            LOG_WARN("AAC layout changed to {} channel(s) and the resampler could not be rebuilt; "
+                     "decoder disabled.",
+                in_channels);
+            frame_feedable = false;
+            resampler_broken = true;
+            return false;
         }
     }
 
@@ -188,8 +206,15 @@ void AacDecoderState::flush() {
     // next output may carry audio from the stream that was just cleared. Neither the rate nor the
     // output layout is changed here -- configure_resampler() derives both from the guest's
     // declaration, and SBR only widens the input side.
-    if (!configure_resampler(out_channels))
+    //
+    // A successful rebuild also clears resampler_broken: the context now matches the guest's
+    // declared layout again, which is what a new stream starts from, so the decoder can take packets
+    // once more. On failure the flag is left as it was, because nothing about the mismatch changed.
+    const bool rebuilt = configure_resampler(out_channels);
+    if (!rebuilt)
         LOG_WARN("AAC resampler reset failed; stale audio may carry over.");
+    else
+        resampler_broken = false;
 
     frame_feedable = false;
     av_frame_unref(frame);
@@ -210,12 +235,14 @@ bool AacDecoderState::has_drainable_output() const {
 }
 
 bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
-    // No resampler: the initial configuration failed and no replacement has been built since.
-    // Every path below would dereference swr, so refuse the call instead. Reporting zero samples
-    // and success keeps the caller's drain loop from spinning -- the counter is not bumped, so it
-    // stops after this call -- while still distinguishing "no audio can be produced" from the
-    // conversion failure below, which the caller must treat as an API error.
-    if (!swr) {
+    // Two ways the resampler can be unusable. Neither can produce audio, and both report zero
+    // samples with success: the counter is not bumped, so the caller's drain loop stops after this
+    // call, and the failure is not confused with the conversion error below, which the caller has to
+    // treat as an API failure.
+    //
+    //  - broken: a layout change could not be rebuilt into a matching context.
+    //  - no swr at all: the initial configuration failed and nothing has replaced it since.
+    if (resampler_broken || !swr) {
         LOG_WARN_ONCE("AAC receive called without a usable resampler; no audio produced.");
         if (size)
             size->samples = 0;
@@ -285,23 +312,20 @@ bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
                 LOG_WARN("AAC resample failed: {}.", log_hex(static_cast<uint32_t>(converted)));
                 ok = false;
             } else {
-                // The frame has been handed to the resampler, so it must not be fed again. The
-                // decision is whether the call ran, not how many samples came out: a successful
-                // conversion of zero frames still took the input, and swr keeps it.
+                // Count progress only for something that actually changed: an input frame taken
+                // over by the resampler, or samples handed to the caller.
                 //
-                // Clearing this before the convert dropped the frame entirely whenever no output
-                // space was available, because the convert never ran and the next send() then
-                // unrefs the frame.
+                // Not merely "swr_convert succeeded". With no frame pending and no backlog, the
+                // call still succeeds and returns 0 having done nothing at all; counting that made
+                // the caller's drain loop see progress that did not exist, and since no output
+                // advanced the caller's cursor either, it would loop on that empty call forever.
+                const bool consumed_input = has_frame;
                 if (has_frame)
                     frame_feedable = false;
                 produced = static_cast<uint32_t>(converted);
 
-                // The call ran, so it did something even when it produced no samples: it either
-                // took the input frame or asked swr to emit from its backlog. Report that through
-                // the counter, because has_drainable_output() cannot distinguish it -- both before
-                // and after this call the resampler may hold a backlog, so its value is unchanged
-                // even though a frame was consumed here.
-                progress_count++;
+                if (consumed_input || produced > 0)
+                    progress_count++;
             }
         }
     }

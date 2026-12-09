@@ -115,16 +115,23 @@ bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
 
     const size_t produced = static_cast<size_t>(info->frameSamples) * info->channels * sizeof(uint16_t);
 
-    // ATRAC9 always hands out one whole frame and cannot keep part of it back, so a capacity that
-    // is too small has to produce nothing rather than a truncated copy. The caller sizes the
-    // buffer for a frame, so this only fires on a caller error.
-    if (data && fits_output_capacity(produced)) {
-        memcpy(data, result.data(), produced);
+    // ATRAC9 hands out one whole frame and cannot keep part of it back, so a capacity too small for
+    // that frame has to deliver nothing at all.
+    //
+    // Reporting the frame's length while writing nothing was wrong: the caller advances its output
+    // cursor by the sample count it is given, so it would step over bytes that were never written and
+    // hand the guest uninitialised audio. Zero samples is the honest answer, and it also stops the
+    // caller's drain loop, because progress_count is left alone.
+    uint32_t samples = 0;
+    if (!data || fits_output_capacity(produced)) {
+        if (data)
+            memcpy(data, result.data(), produced);
+        samples = static_cast<uint32_t>(info->frameSamples);
         progress_count++;
     }
 
     if (size) {
-        size->samples = static_cast<uint32_t>(info->frameSamples);
+        size->samples = samples;
     }
 
     return true;

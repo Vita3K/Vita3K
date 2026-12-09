@@ -310,24 +310,31 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         // out across several receive() calls, and delivering just one chunk per call is what
         // truncated a voice after its opening syllables.
         //
-        // Only decoders that say they can hand out more than one chunk are drained. The others
-        // return their whole result from a single receive() and keep returning the same buffer
-        // until the next send(), so calling them again would duplicate output; MP3 additionally
-        // signals "no frame available" by returning false, which a loop would turn into an API
-        // failure for a perfectly normal end of data.
-        const bool can_drain = decoder->has_drainable_output();
-        for (;;) {
+        // The first call always happens: it is the one that turns the packet just sent into PCM.
+        // Only decoders that say they can hand out more than one chunk continue past it. The others
+        // return their whole result from a single receive() and keep returning the same buffer until
+        // the next send(), so calling them again would duplicate output; MP3 additionally signals
+        // "no frame available" by returning false, which a loop would turn into an API failure for a
+        // perfectly normal end of data.
+        for (bool first = true;; first = false) {
             const uint32_t remaining = (ctrl->pcm_size_given < ctrl->pcm_size_max)
                 ? ctrl->pcm_size_max - ctrl->pcm_size_given
                 : 0;
             if (remaining == 0)
                 break;
 
+            // Asked at the top of each round rather than sampled once before the loop: the first call
+            // consumes the packet's frame and only afterwards does the resampler start reporting a
+            // backlog, so a value read before any work happened describes the state too early.
+            if (!first && !decoder->has_drainable_output())
+                break;
+
             // Progress is measured with a counter, not with has_drainable_output(). That query is an
             // OR over "a frame is waiting to be fed" and "the resampler holds a backlog", so it reads
             // the same before and after a call that consumed a frame while a backlog was already
-            // present -- a real step that the boolean cannot show. The counter is bumped by the
-            // decoder only when it consumed input or delivered output.
+            // present -- a real step that the boolean cannot show. The decoder bumps the counter only
+            // when it consumed input or delivered output, so a call that did neither cannot keep this
+            // loop alive.
             const uint32_t progress_before = decoder->progress_count;
 
             decoder->output_capacity = remaining;
@@ -353,9 +360,8 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
                 pcm_data += pcm_size_given;
             }
 
-            // A decoder that cannot drain settles after one call. One that can keeps going: the
-            // progress check above already exited if the last call changed nothing.
-            if (!can_drain)
+            // A decoder that cannot drain settles after its one call.
+            if (!decoder->has_drainable_output())
                 break;
         }
     }

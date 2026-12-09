@@ -334,6 +334,17 @@ struct AacDecoderState : public DecoderState {
      */
     bool frame_feedable = false;
 
+    /**
+     * @brief Set when the resampler could not be rebuilt for the layout of a new frame.
+     *
+     * The old context is kept, but it reads a different number of planes than the frame carries, so
+     * using it would convert the wrong layout and emit wrong audio -- or read past the planes that
+     * exist. Once this is set, send() refuses further packets and receive() produces nothing, so the
+     * failure is an observable dead decoder rather than quietly wrong audio. flush() clears it,
+     * because flushing rebuilds the resampler from the guest's declared layout.
+     */
+    bool resampler_broken = false;
+
     uint32_t get(DecoderQuery query) override;
 
     bool send(const uint8_t *data, uint32_t size) override;
