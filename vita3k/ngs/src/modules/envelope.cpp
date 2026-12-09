@@ -75,6 +75,19 @@ void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, cons
     if (state) {
         state->nReleasing = 0;
         state->fReleaseScale = 1.0f;
+
+        // Rewind the point walk as well, but only for a playback that is actually starting.
+        //
+        // Resetting the release flags alone is not enough: a non-looping envelope whose final point is
+        // at zero leaves nCurrentPoint on that point, fPosition on its endpoint and fCurrentHeight at
+        // zero. The player restarts the source, the envelope then interpolates zero-to-zero, and the
+        // replay is silent for as long as it lasts. Pause and Resume do not change VoiceState, so they
+        // never reach this branch and a ramp in progress is left alone.
+        if (data.parent->state == VOICE_STATE_ACTIVE && previous != VOICE_STATE_ACTIVE) {
+            state->nCurrentPoint = 0;
+            state->fPosition = 0.0f;
+            state->fCurrentHeight = 0.0f;
+        }
     }
 
     if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>()) {
@@ -228,8 +241,18 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
 
         // Hit the bound: the point list is a cycle of instant points and there is nothing further to
         // derive this sample from, so hold the amplitude reached so far.
-        if (!state->nReleasing && instant_steps >= num_points)
+        //
+        // The walk is also rewound to the loop start. Without that, each sample begins wherever the
+        // previous one stopped, so a loop region made only of zero-duration points is entered at a
+        // different point every sample and the gain alternates between their amplitudes (0.25, 0.75,
+        // 0.25, ...) instead of holding still. Starting from the same point every time makes the walk
+        // deterministic, which is what "instant" should sound like. Loops with any positive-duration
+        // point never reach this branch: the walk breaks out on `uMsecsToNextPoint > 0` first.
+        if (!state->nReleasing && instant_steps >= num_points) {
             at_rest = true;
+            if (params->nLoopEnd > 0 && params->uLoopStart < params->uNumPoints)
+                state->nCurrentPoint = static_cast<int32_t>(params->uLoopStart);
+        }
 
         const SceNgsEnvelopePoint &point = params->envelopePoints[state->nCurrentPoint];
         const float segment_len = static_cast<float>(point.uMsecsToNextPoint);

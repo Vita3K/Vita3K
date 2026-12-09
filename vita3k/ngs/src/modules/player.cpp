@@ -48,7 +48,17 @@ void PlayerModule::on_state_change(const MemState &mem, ModuleData &data, const 
         logical->adpcm_buffer.clear();
 
         std::memset(&logical->adpcm_history, 0, sizeof(logical->adpcm_history));
-    } else if (data.parent->is_keyed_off) {
+    } else if (data.parent->is_keyed_off && !data.parent->is_releasing) {
+        // Rewind to the configured start -- but not while a release is being ramped.
+        //
+        // The scheduler now keeps a keyed-off voice running while its envelope fades it out, and the
+        // fade is only meaningful if it fades the audio that is currently playing. Rewinding here
+        // first made a SAS voice restart its sample and then fade, so the release played from the
+        // beginning instead of from the current position. With is_releasing set, the position is left
+        // exactly where it was and the ramp runs over the audio the voice was already producing.
+        //
+        // The plain keyed-off path (no envelope in the chain, so no release) still rewinds, which is
+        // the behaviour the voice had before the ramp existed.
         state->current_buffer = params->start_buffer;
         state->current_byte_position_in_buffer = params->start_bytes;
         logical->current_loop_count = 0;
