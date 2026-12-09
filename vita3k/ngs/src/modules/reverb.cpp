@@ -171,16 +171,27 @@ bool ReverbModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     auto *state = static_cast<ReverbModuleState *>(data.runtime_state.get());
 
-    if (!state->initialised || state->sample_rate != sample_rate) {
+    // The delay lines are rebuilt when the settings that shape them change, not only on first use.
+    // Previously this only fired when nothing had been initialised or the sample rate moved, so a
+    // title that called sceNgsVoiceSetParamsBlock mid-playback to change the decay time heard
+    // nothing different: the combs kept the feedback they were built with. Comparing the values the
+    // lines are tuned from closes that.
+    const float desired_decay = std::clamp(params->fDecayTime, 0.1f, 20.0f);
+    const float desired_diffusion = std::clamp(params->fDiffusion, 0.0f, 1.0f);
+
+    if (!state->initialised || state->sample_rate != sample_rate
+        || state->decay != desired_decay || state->diffusion != desired_diffusion) {
         // Re-tuning reallocates every delay line. The vectors are constructed members here, so
         // assign() is well defined -- unlike memset-ing the whole object as before.
         state->sample_rate = sample_rate;
+        state->decay = desired_decay;
+        state->diffusion = desired_diffusion;
 
         // Decay time drives comb feedback; keep it inside a stable range.
-        const float decay = std::clamp(params->fDecayTime, 0.1f, 20.0f);
+        const float decay = desired_decay;
         const float scale = sample_rate / 48000.0f;
         const float feedback = std::clamp(std::pow(10.0f, -3.0f * 1.0f / (decay * 10.0f)), 0.0f, 0.98f);
-        const float damping = clamp01(1.0f - std::clamp(params->fDiffusion, 0.0f, 1.0f) * 0.6f);
+        const float damping = clamp01(1.0f - desired_diffusion * 0.6f);
 
         for (int c = 0; c < kCombCount; ++c) {
             for (int ch = 0; ch < 2; ++ch) {

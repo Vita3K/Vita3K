@@ -85,6 +85,12 @@ struct ReverbModuleState : public ModuleRuntimeState {
     bool initialised = false;
     float sample_rate = 48000.0f;
 
+    /// The tuning the delay lines were last built from, so a parameter change can be detected.
+    /// Without these, changing decay time or diffusion mid-playback had no audible effect: the
+    /// combs kept the feedback they were constructed with.
+    float decay = -1.0f;
+    float diffusion = -1.0f;
+
     ReverbModuleState() = default;
     ~ReverbModuleState() override = default;
 };

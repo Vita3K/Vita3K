@@ -101,9 +101,29 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
             state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
             height = state->fCurrentHeight * state->fReleaseScale;
         } else if (segment_len <= 0.0f) {
+            // A zero-length segment is an instant jump, so this sample takes the target amplitude
+            // and the point list advances straight away.
+            //
+            // The advance has to happen here rather than in the shared block below, which is guarded
+            // by `segment_len > 0.0f`. Without it a title that marks a point with uMsecsToNextPoint
+            // == 0 would latch onto that point forever: nCurrentPoint never moved, so the envelope
+            // stayed frozen at that amplitude for the rest of the voice instead of continuing to the
+            // next point. Advancing here makes a run of zero-length points complete in the same
+            // sample, which is what "instant" means.
             state->fCurrentHeight = target;
             state->fPosition = 0.0f;
             height = state->fCurrentHeight;
+
+            if (!state->nReleasing) {
+                const int32_t next = state->nCurrentPoint + 1;
+                if (next < num_points) {
+                    state->nCurrentPoint = next;
+                } else if (params->nLoopEnd > 0 && params->uLoopStart < params->uNumPoints) {
+                    state->nCurrentPoint = static_cast<int32_t>(params->uLoopStart);
+                }
+                // With no loop and the last point reached, nCurrentPoint stays on that point and the
+                // amplitude holds -- the same resting state the positive-length path ends in.
+            }
         } else {
             const float t = state->fPosition / segment_len;
             height = interpolate(state->fCurrentHeight, target, t, point.eCurveType);

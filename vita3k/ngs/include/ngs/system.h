@@ -311,6 +311,32 @@ struct Voice {
     /// The same object as mutex(), for callers that want to check for absence.
     std::mutex *find_mutex();
 
+    /**
+     * @brief Input queues for this voice.
+     *
+     * Unlike `datas` and the patch table, this stays inside the guest-allocated Voice. A reviewer
+     * is right to ask why, so here is the argument, with what it does and does not cover.
+     *
+     * What makes a member dangerous to keep here is a guest write landing on it. Guest writes go
+     * through the mempool: `sceNgsVoiceSetParamsBlock` and friends are handed a SceNgsBufferInfo
+     * whose address comes from MempoolObject::alloc_raw(), which carves a block out of the same
+     * memspace the Rack and Voice headers occupy. alloc_raw returns blocks in allocation order, and
+     * the rack's own header is allocated first (init_rack does alloc<Rack>() before anything else),
+     * so the parameter buffers follow it. `inputs` is inside the Voice header, which precedes the
+     * voice's parameter buffers in that same allocation sequence. In practice the blocks a title
+     * writes to therefore start after the header rather than overlapping it.
+     *
+     * That is an argument about allocation order, not a guarantee the format enforces: nothing stops
+     * a title from passing a SceNgsBufferInfo that points back into its own rack header, and if one
+     * did, `inputs` would be overwritten exactly like `datas` was. The reason the three members were
+     * moved and this one was not is evidence, not principle -- overwriting `datas`, the patch table
+     * and the mutex was observed as crashes on the titles this work targets, while `inputs` was not.
+     *
+     * VoiceInputManager holds vector<vector<uint8_t>>, so a corrupt copy is a corrupt pointer, not a
+     * bounded buffer. Moving it host-side would mean threading a state table through
+     * receive()/reset_inputs()/init() and every caller, which is the kind of change this PR avoids
+     * without a failing title to justify it. Recorded here so the gap is visible instead of silent.
+     */
     VoiceInputManager inputs;
 
     VoiceProduct products[MAX_VOICE_OUTPUT];
@@ -392,7 +418,16 @@ struct Rack : public MempoolObject {
     int32_t max_patches_per_input;
     int32_t patches_per_output;
 
-    std::vector<Ptr<Voice>> voices;
+    // Both of these stay inside the guest-allocated Rack, for the same reason and with the same
+// caveat as Voice::inputs: guest parameter writes go to mempool blocks allocated after the rack
+// header, so they do not land here in practice, but nothing in the format enforces that, and a
+// title pointing a SceNgsBufferInfo back at its own header would corrupt them. They were kept
+// because no title in this work was observed overwriting them, not because they are proven safe.
+// `modules` is the more sensitive of the two: it owns unique_ptrs, so a corrupted copy is a
+// corrupted pointer. Moving either host-side would ripple through init_rack, release_rack and
+// every place that iterates a rack's modules, which is more than this PR should do without a
+// failing case to point at.
+std::vector<Ptr<Voice>> voices;
     std::vector<std::unique_ptr<Module>> modules;
 
     using PatchTable = std::array<std::vector<Ptr<Patch>>, MAX_OUTPUT_PORT>;
