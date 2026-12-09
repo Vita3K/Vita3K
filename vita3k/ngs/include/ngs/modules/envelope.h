@@ -84,6 +84,9 @@ public:
         return std::make_unique<EnvelopeLogicalState>();
     }
 
+    /// The envelope is the module that ramps a keyed-off voice down.
+    bool owns_release() const override { return true; }
+
     /**
      * @brief Drop per-playback release state when a voice starts playing again.
      *

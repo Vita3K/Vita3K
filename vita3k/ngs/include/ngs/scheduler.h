@@ -22,7 +22,7 @@
 #include <mem/ptr.h>
 
 #include <condition_variable>
-#include <queue>
+#include <deque>
 #include <vector>
 
 struct MemState;
@@ -50,6 +50,13 @@ struct OperationPending {
         struct {
             State *state;
             Rack *rack;
+            /// Registration stamp captured when the release was queued.
+            ///
+            /// Two callback-based releases for the same rack can both be queued during one update;
+            /// without this the scheduler destroys the rack for the first entry and then hands the
+            /// same dead rack to release_rack for the second. The stamp is re-checked before the
+            /// queued operation touches the rack, and duplicates for one stamp are dropped.
+            uint32_t rack_generation;
             // can't use a ptr, otherwise the default constructor is deleted
             Address callback;
         } release_data;
@@ -58,7 +65,8 @@ struct OperationPending {
 
 struct VoiceScheduler {
     std::vector<Voice *> queue;
-    std::queue<OperationPending> operations_pending;
+    /// Deque rather than queue so a caller can look for an entry it is about to duplicate.
+    std::deque<OperationPending> operations_pending;
 
     std::recursive_mutex mutex;
     std::condition_variable_any condvar;
@@ -102,12 +110,22 @@ public:
      */
     bool requeue_active(const MemState &mem, Voice *voice);
 
+    /// Outcome of one scheduler pass.
+    enum class UpdateResult {
+        Ok, ///< the pass ran
+        Closing, ///< teardown has begun; nothing was processed
+        Busy, ///< another pass is in progress (a guest callback is running); nothing was processed
+    };
+
     /**
      * @brief Run one scheduler pass.
      *
-     * @return false when the system is already closing, in which case nothing was processed.
+     * Busy is possible because a pass drops the mutex to run a voice's finished callback, and that
+     * callback can call back into this export. Accepting the nested pass would let it finish and clear
+     * is_updating while the outer pass still holds its voice snapshot, after which a release could
+     * destroy those voices underneath it.
      */
-    bool update(KernelState &kern, const MemState &mem, const SceUID thread_id);
+    UpdateResult update(KernelState &kern, const MemState &mem, const SceUID thread_id);
 
     Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
 };

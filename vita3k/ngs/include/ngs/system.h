@@ -234,6 +234,20 @@ public:
     virtual std::unique_ptr<ModuleLogicalState> create_logical_state() const { return nullptr; }
     virtual std::unique_ptr<ModuleRuntimeState> create_runtime_state() const { return nullptr; }
     virtual void on_state_change(const MemState &mem, ModuleData &v, const VoiceState previous) {}
+
+    /**
+     * @brief Whether this module performs the voice's release ramp when the voice is keyed off.
+     *
+     * The scheduler keeps a FINALIZING voice queued while Voice::is_releasing is set, and stops it as
+     * soon as a module reports completion. If no module in the chain takes responsibility for the
+     * release, nothing would ever clear the flag, so the scheduler stops the voice itself on its first
+     * pass -- the behaviour before the release ramp existed.
+     *
+     * Told to the scheduler explicitly rather than inferred from "no module returned true": an
+     * envelope still ramping also returns false, and treating that as "nobody handles this" is what
+     * cut every release off after a single audio block.
+     */
+    virtual bool owns_release() const { return false; }
     virtual void on_param_change(const MemState &mem, ModuleData &data) {}
     virtual void cleanup_voice_state(ModuleData &data) {}
 
@@ -373,7 +387,7 @@ struct Voice {
      * key matches the one the accessors use -- see the definition for why the guest Ptr would
      * not.
      */
-    static void release_host_state(const Voice *self);
+    static void release_host_state(const Voice *self, const MemState &mem);
 
     /**
      * @brief Reads this voice's liveness stamp and its owning system state, or false if not live.
