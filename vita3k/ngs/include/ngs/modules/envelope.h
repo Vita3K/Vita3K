@@ -84,6 +84,20 @@ public:
         return std::make_unique<EnvelopeLogicalState>();
     }
 
+    /**
+     * @brief Drop per-playback release state when a voice starts playing again.
+     *
+     * release_silent is set when a release finishes, and nothing in the normal path clears it: Stop
+     * only returns the voice to AVAILABLE, and Play then moves it back to ACTIVE without touching the
+     * envelope. A voice that was keyed off and then replayed therefore kept forcing its gain to zero,
+     * which is silent forever from the title's point of view.
+     *
+     * Resetting on the transition into ACTIVE is the one point every replay path goes through. Pause
+     * and Resume do not change VoiceState, so an in-progress release survives them, which is what the
+     * pause path needs.
+     */
+    void on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) override;
+
     static constexpr uint32_t get_max_parameter_size() {
         return sizeof(SceNgsEnvelopeParams);
     }

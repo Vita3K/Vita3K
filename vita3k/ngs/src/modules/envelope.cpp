@@ -49,6 +49,20 @@ float interpolate(float from, float to, float t, SceNgsEnvelopeCurveType curve) 
 }
 } // namespace
 
+void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) {
+    // Only on the transition into a fresh playback. Comparing against `previous` rather than just
+    // testing the current state matters: transition() is called for every state change, and clearing
+    // on, say, FINALIZING->ACTIVE is the case that must be handled, while a Resume does not go through
+    // here at all because it does not change the state.
+    if (data.parent->state != VOICE_STATE_ACTIVE || previous == VOICE_STATE_ACTIVE)
+        return;
+
+    if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>()) {
+        logical->release_silent = false;
+        logical->release_start = 0.0f;
+    }
+}
+
 bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
     if (data.is_bypassed) {
         return false;
@@ -82,8 +96,31 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     }
 
     const int32_t num_points = static_cast<int32_t>(params->uNumPoints);
+    // Normalise the point index BEFORE anything indexes envelopePoints with it.
+    //
+    // nCurrentPoint lives in the guest-visible state block, so it survives a parameter update: if the
+    // title shortens uNumPoints while a voice is playing, the stored index can still point past the new
+    // end. Clamping it here covers every reader below -- including the release-start capture, which
+    // used to run between the lower clamp and the upper one and could therefore index the array with
+    // a stale value.
     if (state->nCurrentPoint < 0) {
         state->nCurrentPoint = 0;
+    }
+    if (state->nCurrentPoint >= num_points) {
+        state->nCurrentPoint = num_points - 1;
+    }
+
+    // The position within the current segment is relative to that segment's length, and the segment
+    // may have been replaced by a shorter one. Keeping the old position would make the interpolation
+    // parameter exceed 1 for this sample; interpolate() clamps, but the envelope would then jump to the
+    // segment end instead of resuming near its start.
+    {
+        const float current_segment_len = static_cast<float>(params->envelopePoints[state->nCurrentPoint].uMsecsToNextPoint);
+        if (current_segment_len > 0.0f) {
+            state->fPosition = std::clamp(state->fPosition, 0.0f, current_segment_len);
+        } else {
+            state->fPosition = 0.0f;
+        }
     }
 
     // Translate the voice's release request into the envelope's own state.
@@ -118,10 +155,6 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         // A fresh release must not inherit the previous one's finished state.
         logical->release_silent = false;
     }
-    if (state->nCurrentPoint >= num_points) {
-        state->nCurrentPoint = num_points - 1;
-    }
-
     const float ms_per_sample = 1000.0f / static_cast<float>(sample_rate);
 
     bool release_done = false;
