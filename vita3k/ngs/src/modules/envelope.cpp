@@ -57,6 +57,26 @@ void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, cons
     if (data.parent->state != VOICE_STATE_ACTIVE || previous == VOICE_STATE_ACTIVE)
         return;
 
+    // Reset the whole release state, not just the host-side part.
+    //
+    // All of it has to go, because the three pieces are set and cleared at different times and a
+    // leftover in any one of them silences the next playback:
+    //
+    //   * nReleasing lives in the guest-visible block and is set by process(), but cleared only by the
+    //     ramp reaching zero. A voice stopped or killed mid-release leaves it at 1 for ever, and the
+    //     next process() would then take the release branch immediately and emit silence for the whole
+    //     voice -- which is exactly the "some sound effects stop working" report this fixes.
+    //   * fReleaseScale is the remaining fraction; stale at 0 it makes that same first sample silent.
+    //   * release_silent suppresses the rest of a block after a ramp finished.
+    //
+    // The scheduler clears the host-side Voice::is_releasing in stop(), but it cannot clear these two
+    // guest-side values, so the reset has to happen here.
+    SceNgsEnvelopeStates *state = data.get_state<SceNgsEnvelopeStates>();
+    if (state) {
+        state->nReleasing = 0;
+        state->fReleaseScale = 1.0f;
+    }
+
     if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>()) {
         logical->release_silent = false;
         logical->release_start = 0.0f;
