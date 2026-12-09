@@ -193,7 +193,7 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
     return true;
 }
 
-void AacDecoderState::flush() {
+bool AacDecoderState::flush() {
     DecoderState::flush();
 
     // libavcodec is now reset, but the resampler still holds samples decoded from the previous
@@ -220,6 +220,12 @@ void AacDecoderState::flush() {
 
     frame_feedable = false;
     av_frame_unref(frame);
+
+    // Propagate the rebuild result. Both branches above have already dropped the backlog (the
+    // resampler was rebuilt, or the decoder was marked broken so it can never emit again), so a
+    // false return never means "stale audio may still come out". It means the decoder needs to be
+    // recreated before it can decode again, which the guest can only find out if the clear says so.
+    return !resampler_broken;
 }
 
 bool AacDecoderState::has_drainable_output() const {

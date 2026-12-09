@@ -57,7 +57,7 @@ uint32_t Atrac9DecoderState::get_es_size() {
     return es_size_used;
 }
 
-void Atrac9DecoderState::flush() {
+bool Atrac9DecoderState::flush() {
     Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
     superframe_frame_idx = 0;
     superframe_data_left = info->superframeSize;
@@ -68,6 +68,10 @@ void Atrac9DecoderState::flush() {
         std::fill_n(frame.Channels[0]->Mdct.ImdctPrevious, 256, 0.0);
     if (frame.Channels[1])
         std::fill_n(frame.Channels[1]->Mdct.ImdctPrevious, 256, 0.0);
+
+    // ATRAC9 keeps everything it needs in the handle above, with nothing to rebuild, so the reset
+    // cannot fail and the decoder stays usable.
+    return true;
 }
 
 void Atrac9DecoderState::export_state(Atrac9DecoderSavedState *dest) {

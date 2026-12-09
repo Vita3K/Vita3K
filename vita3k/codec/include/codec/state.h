@@ -72,7 +72,24 @@ enum class DecoderQuery {
 struct DecoderState {
     AVCodecContext *context{};
 
-    std::mutex codec_mutex;
+    /**
+     * @brief Serialises every operation that touches this decoder's mutable state.
+     *
+     * A guest can drive one handle from several threads, and almost nothing a decoder owns is safe
+     * to share: AVCodecContext, the reorder/backlog frame, the resampler and every one of the state
+     * fields below. output_capacity is the sharpest example -- it belongs to one call, so a second
+     * call entering the same decoder would overwrite the first one's limit and then restore a value
+     * that was never its own, letting a decoder write past the buffer it was pointed at.
+     *
+     * Recursive because the public entry points nest: AacDecoderState::flush() calls the base
+     * DecoderState::flush(), which takes this same lock. Callers hold it for a whole operation --
+     * an entire decode loop or a whole clear -- not just around individual field accesses, because
+     * the invariant being protected spans the operation.
+     *
+     * Lock order is always state->mutex (the handle map) first, released, then this one. Never take
+     * the map mutex while holding a decoder mutex.
+     */
+    std::recursive_mutex codec_mutex;
 
     /**
      * @brief Bytes the caller's output buffer can still take, UINT32_MAX meaning "no limit".
@@ -161,7 +178,16 @@ struct DecoderState {
         return output_capacity == UINT32_MAX || bytes <= output_capacity;
     }
 
-    virtual void flush();
+    /**
+     * @brief Drop decoded-but-undelivered audio and reset the codec for a new stream.
+     *
+     * Returns whether the reset succeeded. A decoder that cannot rebuild itself has to report that
+     * instead of swallowing it: sceAudiodecClearContext answers success to the guest on a plain
+     * void return, and the guest then has no way to learn that the clear did not take effect and
+     * that its next decode will fail. The stale audio is still discarded on the failure path, so a
+     * reported failure never means "the old stream is still playable".
+     */
+    virtual bool flush();
     virtual bool send(const uint8_t *data, uint32_t size) = 0;
     virtual bool receive(uint8_t *data, DecoderSize *size = nullptr) = 0;
     virtual uint32_t get_es_size();
@@ -267,7 +293,7 @@ struct Atrac9DecoderState : public DecoderState {
 
     /// ATRAC9 hands out one whole superframe per receive().
     uint32_t get_max_frame_samples() const override;
-    void flush() override;
+    bool flush() override;
 
     void export_state(Atrac9DecoderSavedState *dest);
     void load_state(const Atrac9DecoderSavedState *src);
@@ -411,8 +437,13 @@ struct AacDecoderState : public DecoderState {
      * only flushes libavcodec, which would leave those samples behind. After ClearContext the
      * decoder is reused for a different stream, and stale audio from the previous one must not
      * leak into it.
+     *
+     * Returns false when the resampler could not be rebuilt. The backlog is gone either way, but
+     * the caller has to be told: the decoder is left marked broken, so every later send() refuses
+     * and every receive() emits nothing. Reporting success would hide a decoder that is now
+     * unusable behind a call the guest believes worked.
      */
-    void flush() override;
+    bool flush() override;
 
     explicit AacDecoderState(uint32_t sample_rate, uint32_t channels);
     ~AacDecoderState() override;

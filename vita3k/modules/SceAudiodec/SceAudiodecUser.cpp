@@ -143,7 +143,18 @@ EXPORT(int, sceAudiodecClearContext, SceAudiodecCtrl *ctrl) {
     const DecoderPtr &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
 
     if (decoder) {
-        decoder->flush();
+        // The same lock decode holds, so a clear cannot rebuild the resampler underneath a decode
+        // that is mid-loop: flush() drops the backlog and replaces the resampler, and a receive()
+        // running at that moment would write into a context that no longer exists.
+        std::lock_guard<std::recursive_mutex> decoder_lock(decoder->codec_mutex);
+
+        // A clear that could not rebuild the decoder has to say so. The stale PCM is dropped either
+        // way, but the decoder is then unusable: reporting success here would leave the guest
+        // believing it can keep decoding on a handle that will fail every subsequent call, with no
+        // way to tell that the clear is what broke it. The guest's recovery is to recreate the
+        // decoder, which it can only choose to do if it hears about the failure.
+        if (!decoder->flush())
+            return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
     } else {
         return SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE;
     }
@@ -265,6 +276,27 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
     const DecoderPtr &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
 
+    // Checked before anything dereferences it. lock_and_find returns an empty shared_ptr for a handle
+    // that was released or never created, and CapacityGuard below binds a reference to *decoder on
+    // construction -- so an unchecked handle was a null dereference even for the zero-frame call
+    // that is supposed to be a no-op.
+    if (!decoder)
+        return RET_ERROR(SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE);
+
+    // Held for the whole call, not just while touching fields.
+    //
+    // Everything below shares this decoder: the CapacityGuard saves and restores output_capacity,
+    // the loop drives send()/receive(), and the decoders themselves mutate AVCodecContext, a
+    // backlog frame, frame_feedable and progress_count. A second guest thread using the same handle
+    // would otherwise interleave with all of that -- the capacity saved by one call could be the
+    // value another call was mid-way through using, and the restore would hand the decoder a limit
+    // that belongs to nobody. A resampling decoder would then write past the buffer it was given.
+    //
+    // The lock is recursive because flush() takes it again on the clear path; taking it here first
+    // and never reordering against state->mutex (already released by lock_and_find above) keeps the
+    // order fixed.
+    std::lock_guard<std::recursive_mutex> decoder_lock(decoder->codec_mutex);
+
     // The capacity limit belongs to this call. Restoring it on the way out of the function rather
     // than at the end of the loop body matters: the receive() failure below returns directly, and a
     // manual restore further down would be skipped, leaving a reduced capacity behind for whatever
@@ -308,6 +340,105 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         // it would be dead, since frame_used just became zero.
         frame_start = ctrl->pcm_size_given;
         uint32_t frame_used = 0;
+
+        // Collect whatever the decoder still holds into this frame's remaining budget.
+        //
+        // Shared by the two places that read output out of a decoder: after a packet is sent, and --
+        // for a decoder that buffers -- before the next one is. Returns 0 on success, or the API
+        // error receive() reported.
+        //
+        // `frame_used` is recomputed on every round rather than tracked, because the only thing that
+        // moves it is ctrl->pcm_size_given, which the size accounting below also updates.
+        auto drain_pending = [&]() -> int {
+            // The first call always happens: it is the one that turns the packet just sent into PCM,
+            // or hands out the backlog already described by has_drainable_output(). Only decoders
+            // that say they can hand out more than one chunk continue past it. The others return
+            // their whole result from a single receive() and keep returning the same buffer until
+            // the next send(), so calling them again would duplicate output; MP3 additionally
+            // signals "no frame available" by returning false, which a loop would turn into an API
+            // failure for a perfectly normal end of data.
+            for (bool first = true;; first = false) {
+                // Also per frame: the backlog the resampler hands out here belongs to the frame just
+                // sent, and measuring against the call's total would truncate it after the first frame.
+                frame_used = ctrl->pcm_size_given - frame_start;
+                const uint32_t remaining = (frame_used < ctrl->pcm_size_max)
+                    ? ctrl->pcm_size_max - frame_used
+                    : 0;
+                if (remaining == 0)
+                    break;
+
+                // Asked at the top of each round rather than sampled once before the loop: the first call
+                // consumes the packet's frame and only afterwards does the resampler start reporting a
+                // backlog, so a value read before any work happened describes the state too early.
+                if (!first && !decoder->has_drainable_output())
+                    break;
+
+                // Progress is measured with a counter, not with has_drainable_output(). That query is an
+                // OR over "a frame is waiting to be fed" and "the resampler holds a backlog", so it reads
+                // the same before and after a call that consumed a frame while a backlog was already
+                // present -- a real step that the boolean cannot show. The decoder bumps the counter only
+                // when it consumed input or delivered output, so a call that did neither cannot keep this
+                // loop alive.
+                const uint32_t progress_before = decoder->progress_count;
+
+                decoder->output_capacity = remaining;
+
+                DecoderSize size;
+                if (!decoder->receive(pcm_data, &size))
+                    return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
+
+                // Nothing consumed and nothing delivered: another call cannot change anything. This is
+                // the exit for a decoder that holds a frame which does not fit the remaining space, and
+                // the guard against spinning.
+                if (decoder->progress_count == progress_before)
+                    break;
+
+                if (size.samples > 0) {
+                    const uint32_t channels = decoder->get(DecoderQuery::CHANNELS);
+                    uint32_t pcm_size_given = size.samples * channels * sizeof(int16_t);
+
+                    if (pcm_size_given > remaining)
+                        pcm_size_given = remaining;
+
+                    ctrl->pcm_size_given += pcm_size_given;
+                    pcm_data += pcm_size_given;
+                }
+
+                // A decoder that cannot drain settles after its one call.
+                if (!decoder->has_drainable_output())
+                    break;
+            }
+            return 0;
+        };
+
+        // Empty the backlog before consuming another packet.
+        //
+        // The inner drain below stops as soon as this frame's budget is full, so a budget that is
+        // smaller than one packet's worth of PCM used to leave audio sitting in the resampler while
+        // the outer loop went straight on to send the next packet. Nothing bounds that backlog: the
+        // resampler keeps accepting input, so with a persistently small budget the pending audio grew
+        // call after call and drifted further behind what had already been handed to the guest.
+        //
+        // Draining first means a packet is only consumed when the output side is clear. Two cases end
+        // the frame without sending:
+        //   - the budget could not take all of it, so the decoder still reports drainable output;
+        //   - the budget was filled exactly, leaving no room for a new packet's output.
+        // Either way the guest is told what was delivered and can come back with more room. The ES
+        // buffer is left untouched, so no packet is lost by deferring it.
+        if (decoder->has_drainable_output()) {
+            if (const int drain_error = drain_pending())
+                return drain_error;
+
+            if (decoder->has_drainable_output())
+                break;
+
+            // The backlog emptied but used up the budget doing it. Sending now would consume a packet
+            // whose output has nowhere to go, which is precisely how the backlog was created; for a
+            // decoder that reports frame_samples == 0 the whole-frame guard below cannot catch this on
+            // its own.
+            if (ctrl->pcm_size_given - frame_start >= ctrl->pcm_size_max)
+                break;
+        }
 
         // Stop unless the room left can hold one whole frame of this decoder.
         //
@@ -370,67 +501,10 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         ctrl->es_size_used += es_size_used;
         es_data += es_size_used;
 
-        // Take everything this packet produced. A decoder whose resampler holds a backlog hands it
-        // out across several receive() calls, and delivering just one chunk per call is what
-        // truncated a voice after its opening syllables.
-        //
-        // The first call always happens: it is the one that turns the packet just sent into PCM.
-        // Only decoders that say they can hand out more than one chunk continue past it. The others
-        // return their whole result from a single receive() and keep returning the same buffer until
-        // the next send(), so calling them again would duplicate output; MP3 additionally signals
-        // "no frame available" by returning false, which a loop would turn into an API failure for a
-        // perfectly normal end of data.
-        for (bool first = true;; first = false) {
-            // Also per frame: the backlog the resampler hands out here belongs to the frame just
-            // sent, and measuring against the call's total would truncate it after the first frame.
-            frame_used = ctrl->pcm_size_given - frame_start;
-            const uint32_t remaining = (frame_used < ctrl->pcm_size_max)
-                ? ctrl->pcm_size_max - frame_used
-                : 0;
-            if (remaining == 0)
-                break;
-
-            // Asked at the top of each round rather than sampled once before the loop: the first call
-            // consumes the packet's frame and only afterwards does the resampler start reporting a
-            // backlog, so a value read before any work happened describes the state too early.
-            if (!first && !decoder->has_drainable_output())
-                break;
-
-            // Progress is measured with a counter, not with has_drainable_output(). That query is an
-            // OR over "a frame is waiting to be fed" and "the resampler holds a backlog", so it reads
-            // the same before and after a call that consumed a frame while a backlog was already
-            // present -- a real step that the boolean cannot show. The decoder bumps the counter only
-            // when it consumed input or delivered output, so a call that did neither cannot keep this
-            // loop alive.
-            const uint32_t progress_before = decoder->progress_count;
-
-            decoder->output_capacity = remaining;
-
-            DecoderSize size;
-            if (!decoder->receive(pcm_data, &size))
-                return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
-
-            // Nothing consumed and nothing delivered: another call cannot change anything. This is
-            // the exit for a decoder that holds a frame which does not fit the remaining space, and
-            // the guard against spinning.
-            if (decoder->progress_count == progress_before)
-                break;
-
-            if (size.samples > 0) {
-                const uint32_t channels = decoder->get(DecoderQuery::CHANNELS);
-                uint32_t pcm_size_given = size.samples * channels * sizeof(int16_t);
-
-                if (pcm_size_given > remaining)
-                    pcm_size_given = remaining;
-
-                ctrl->pcm_size_given += pcm_size_given;
-                pcm_data += pcm_size_given;
-            }
-
-            // A decoder that cannot drain settles after its one call.
-            if (!decoder->has_drainable_output())
-                break;
-        }
+        // Take everything this packet produced. See drain_pending() above for why the loop stops where
+        // it does; the collection itself is shared with the pre-send drain.
+        if (const int drain_error = drain_pending())
+            return drain_error;
     }
 
     // output_capacity is restored by capacity_guard, including on the early return above.
