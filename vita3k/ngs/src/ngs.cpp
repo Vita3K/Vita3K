@@ -145,7 +145,6 @@ struct RackLiveness {
 };
 std::unordered_map<HostKey, RackLiveness> live_racks;
 uint32_t next_rack_generation = 1;
-uint32_t next_system_generation = 1;
 
 
 
@@ -172,7 +171,7 @@ void register_patch_owner(const void *patch, const Voice *source, uint32_t sourc
 }
 
 /// Looks up a patch's owner without touching the patch. False if the patch is unknown.
-bool acquire_patch_owner(const void *patch, uint32_t &source_generation,
+bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &source_generation,
     std::shared_ptr<SystemHostState> &owner) {
     if (!patch)
         return false;
@@ -180,9 +179,10 @@ bool acquire_patch_owner(const void *patch, uint32_t &source_generation,
     const auto it = patch_owners.find(key_of(patch));
     if (it == patch_owners.end())
         return false;
+    source = it->second.source;
     source_generation = it->second.source_generation;
     owner = it->second.owner;
-    return owner != nullptr;
+    return owner != nullptr && source != nullptr;
 }
 
 /// Drops a patch's owner record. Called from teardown alongside the patch table.
@@ -366,13 +366,8 @@ std::shared_ptr<SystemHostState> System::ensure_host_state() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &slot = system_states[k];
-    if (!slot) {
+    if (!slot)
         slot = std::make_shared<SystemHostState>();
-
-        // Stamp the registration. A caller that captured the previous state at this same address holds
-        // the previous stamp and is refused after the address is reused.
-        slot->generation = next_system_generation++;
-    }
     return slot;
 }
 

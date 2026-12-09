@@ -124,15 +124,16 @@ struct SystemHostState {
      */
     bool closing = false;
 
-    /**
-     * @brief Identifies this registration of the host state.
-     *
-     * system_states is keyed by the system's host address. Without a stamp, a system destroyed and
-     * another created at the same address would be indistinguishable to a caller holding the old
-     * handle, and it would silently operate on the new system. A ticket carrying this value is
-     * rejected once the address has been reused.
-     */
-    uint32_t generation = 0;
+    // Deliberately no generation stamp here.
+    //
+    // A stamp can only reject a stale handle if the holder carries the value it was issued for. The
+    // guest holds a bare System* returned by sceNgsSystemInit and passes it back unchanged, so there is
+    // nowhere for a ticket to live: after the address is reused, the old pointer and the new one are
+    // the same number and no comparison can tell them apart. The voice and rack registries do stamp
+    // their entries, but they are keyed by handles the host resolves itself, which is the difference.
+    //
+    // What actually protects a released system is `closing` plus host_state() being acquire-only: a
+    // released system's entry is gone from system_states, so a later call finds nothing and refuses.
 };
 
 } // namespace ngs

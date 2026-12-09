@@ -549,8 +549,14 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
 void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
     std::shared_ptr<SystemHostState> owner);
 
-/// Looks up a patch's recorded source generation and owner, touching no guest memory.
-bool acquire_patch_owner(const void *patch, uint32_t &source_generation,
+/**
+ * @brief Looks up a patch's recorded source voice, its stamp, and its owner; touches no guest memory.
+ *
+ * The source pointer is returned so callers never have to walk ngs::systems to find it. That walk had
+ * no global lock of its own: release_system() erases from the vector under the released system's own
+ * scheduler mutex, which a caller holding a different system's mutex does not exclude.
+ */
+bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &source_generation,
     std::shared_ptr<SystemHostState> &owner);
 
 /// Drops a patch's owner record. Called from teardown alongside the patch table.
