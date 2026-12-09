@@ -249,4 +249,17 @@ bool FilterModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     return false;
 }
+
+void FilterModule::on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) {
+    // Only a transition into a fresh playback. Everything else -- a pause, a resume, an ordinary
+    // audio block -- must keep the history, because the filter's whole point is continuity across
+    // blocks; clearing there would put a click at every block boundary.
+    if (data.parent->state != VOICE_STATE_ACTIVE || previous == VOICE_STATE_ACTIVE)
+        return;
+
+    // The history is POD with zero-equivalent defaults, so zeroing the scratch block is exactly the
+    // state the filter starts from. Cleared in full rather than per-channel because the block is
+    // sized for both channels and a leftover in either one leaks the previous playback.
+    std::fill(data.scratch_data.begin(), data.scratch_data.end(), uint8_t{ 0 });
+}
 } // namespace ngs

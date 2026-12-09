@@ -159,4 +159,15 @@ bool EqualizerModule::process(KernelState &kern, const MemState &mem, const SceU
 
     return false;
 }
+
+void EqualizerModule::on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) {
+    // Only a transition into a fresh playback; see FilterModule::on_state_change. The equalizer has
+    // one history per stage per channel, so a leftover in any single one of them carries the previous
+    // playback into the new one -- and because the stages are chained in series, a stale tail in the
+    // first stage is then filtered by every stage after it.
+    if (data.parent->state != VOICE_STATE_ACTIVE || previous == VOICE_STATE_ACTIVE)
+        return;
+
+    std::fill(data.scratch_data.begin(), data.scratch_data.end(), uint8_t{ 0 });
+}
 } // namespace ngs
