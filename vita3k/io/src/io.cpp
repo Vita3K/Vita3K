@@ -1176,7 +1176,7 @@ int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name) {
             return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
     }
     // Commands with these bits are internal or for system programs only
-    if (cmd & 0xE00)
+    if ((cmd & 0xE00) && cmd != SCE_IO_IOCTL_CLEAR_INTERNAL)
         return IO_ERROR(SCE_ERROR_ERRNO_EUNSUP);
     if (cmd >= 0x8000)
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
@@ -1192,6 +1192,9 @@ int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSi
         is_dir = io.dir_entries.contains(fd);
     }
     switch (cmd) {
+    case SCE_IO_IOCTL_CLEAR_INTERNAL:
+        // The host-backed VFS does not track Vita's internal-file attribute.
+        return 0;
     case SCE_IO_IOCTL_SET_BUFFER_CACHE: {
         // The settings have word 6 clear
         const SceUInt32 *const words = static_cast<const SceUInt32 *>(in);
@@ -1226,6 +1229,8 @@ int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSi
 int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
     if (const int error = ioctl_check(io, fd, cmd, export_name); error < 0)
         return error;
+    if (cmd == SCE_IO_IOCTL_CLEAR_INTERNAL)
+        return ioctl_file(io, fd, cmd, nullptr, nullptr, outlen, export_name);
     if ((indata && !is_valid_addr_len(mem, indata, inlen)) || (outdata && !is_valid_addr_len(mem, outdata, outlen)))
         return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
     // The buffer cache settings take 0x1C bytes, an input or output shorter than that and not mapped counts as none.

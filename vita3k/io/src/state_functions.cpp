@@ -27,6 +27,7 @@
 #endif
 
 #include <io/state.h>
+#include <mem/functions.h>
 
 static const uint32_t page_size = []() -> uint32_t {
 #ifdef _WIN32
@@ -38,6 +39,12 @@ static const uint32_t page_size = []() -> uint32_t {
 #endif
 }();
 
+static void touch_input_byte(volatile uint8_t *input_addr, size_t index) {
+    notify_write_access(const_cast<uint8_t *>(input_addr + index));
+    const uint8_t value = input_addr[index];
+    input_addr[index] = value;
+}
+
 SceOff FileStats::read(void *input_data, const int element_size, const SceSize element_count) const {
     if (!wrapped_file)
         return -1;
@@ -45,14 +52,12 @@ SceOff FileStats::read(void *input_data, const int element_size, const SceSize e
     if (element_size == 0 || element_count == 0)
         return 0;
 
-    // we are filling this buffer this data, why would we have to set some parts to 0 before ?
-    // that's because host io does not work well with memory trapping and read-only buffer
-    // so set 1 byte to 0 in all pages to trigger all possible pagefaults in this range
-    // todo: call a mem function to check this instead
+    // Notify protected-memory callbacks before preserving each byte, then touch each page for host I/O.
     volatile uint8_t *input_addr = reinterpret_cast<volatile uint8_t *>(input_data);
-    for (int i = 0; i < element_size * element_count; i += page_size)
-        input_addr[i] = 0;
-    input_addr[element_size * element_count - 1] = 0;
+    const size_t size = static_cast<size_t>(element_size) * element_count;
+    for (size_t i = 0; i < size; i += page_size)
+        touch_input_byte(input_addr, i);
+    touch_input_byte(input_addr, size - 1);
 
     return fread(input_data, element_size, element_count, wrapped_file.get());
 }
