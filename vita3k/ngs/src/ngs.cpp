@@ -299,13 +299,21 @@ void Rack::unregister_live(const Rack *self) {
 }
 
 Rack::PatchTable &Rack::patch_table_for(const Ptr<Voice> voice, const MemState &mem) {
-    const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    return patch_tables[key_of(voice.get(mem))];
+    return patch_table_for(voice.get(mem));
 }
 
 Rack::PatchTable *Rack::find_patch_table(const Ptr<Voice> voice, const MemState &mem) {
+    return find_patch_table(voice.get(mem));
+}
+
+Rack::PatchTable &Rack::patch_table_for(const Voice *voice) {
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    auto it = patch_tables.find(key_of(voice.get(mem)));
+    return patch_tables[key_of(voice)];
+}
+
+Rack::PatchTable *Rack::find_patch_table(const Voice *voice) {
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto it = patch_tables.find(key_of(voice));
     return it == patch_tables.end() ? nullptr : &it->second;
 }
 
@@ -602,7 +610,7 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     }
 
     // [vita3k-ngs] routing table lives host-side, keyed by this voice's guest address
-    auto &ports = rack->patch_table_for(Ptr<Voice>(this, mem), mem);
+    auto &ports = rack->patch_table_for(this);
 
     // output_count can be smaller than MAX_OUTPUT_PORT, so the table is the tighter bound.
     if (index >= static_cast<int32_t>(ports.size())) {
@@ -706,7 +714,7 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
         return false;
     }
     VoiceLock guard(*this);
-    auto *table = rack->find_patch_table(Ptr<Voice>(this, mem), mem);
+    auto *table = rack->find_patch_table(this);
     if (!table) {
         return false;
     }
@@ -1017,7 +1025,24 @@ void log_pool_state(const char *stage, ngs::Rack *rack, const SceNgsRackDescript
 } // namespace
 
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
+    // Check the caller's buffer before constructing anything in it.
+    //
+    // get_required_memspace_size() rounds its result up to alignof(Voice) so that the Voices laid out
+    // inside this buffer land on suitably aligned addresses, but that only makes the *size* it reports
+    // a multiple of the alignment. It says nothing about the base address the title hands back in
+    // init_info->data, and nothing forces a guest to align it. Constructing the Rack at a misaligned
+    // base is undefined behaviour, and no later check can undo it.
+    //
+    // This has to happen here, ahead of the placement-new: the per-Voice check further down runs after
+    // the Rack has already been constructed, so it can only ever catch the Voices that inherit a bad
+    // base, not the Rack itself.
     Rack *rack = init_info->data.cast<Rack>().get(mem);
+    if (reinterpret_cast<uintptr_t>(rack) % alignof(Rack) != 0) {
+        LOG_ERROR("[ngs-rack] rack buffer base {:x} is not {}-byte aligned; refusing to construct.",
+            reinterpret_cast<uintptr_t>(rack), alignof(Rack));
+        return false;
+    }
+
     rack = new (rack) Rack(system, init_info->data, init_info->size);
 
     // Undo everything init_rack has registered, in reverse order of construction.
@@ -1116,7 +1141,10 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         // [vita3k-ngs] register this voice's routing table host-side (it used to be a Voice member,
         // and Voice lives in guest memory whose size games are billed for). Only the ports the
         // definition actually declares are provisioned, matching get_required_memspace_size.
-        auto &table = rack->patch_table_for(voice, mem);
+        // Registered by host pointer, the same form every lookup uses, so the key cannot depend on
+        // how the address maps back. `v` is the Voice in this buffer, exactly what the game-side
+        // entry points pass when they later look their table up.
+        auto &table = rack->patch_table_for(v);
         // A recycled guest address can still hold the previous voice's routing here, and resize()
         // keeps existing elements when the size is unchanged -- stale Patch handles would then
         // survive and this voice would mix into the old destinations. Clear before provisioning.
