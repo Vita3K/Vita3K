@@ -45,6 +45,7 @@ Rack::Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size)
 // heap (fastfail) or the next access dereferences garbage. Everything below is keyed by the
 // guest address of the owning object.
 namespace {
+
 std::mutex host_tables_mutex;
 
 /**
@@ -56,6 +57,11 @@ std::mutex host_tables_mutex;
  * as long as the object exists, which is exactly the lifetime the table entry needs.
  */
 using HostKey = uintptr_t;
+
+/// Host address of a guest object, used as the registry key.
+HostKey key_of(const void *host_ptr) {
+    return reinterpret_cast<HostKey>(host_ptr);
+}
 
 // The side tables below stand in for members that cannot live inside guest memory.
 //
@@ -111,7 +117,18 @@ std::unordered_map<HostKey, std::shared_ptr<SystemHostState>> system_states;
  * different object that happened to land at the same address.
  */
 struct VoiceLiveness {
-    uint32_t generation; ///< Distinguishes re-registrations at the same host address.
+    uint32_t generation = 0; ///< Distinguishes re-registrations at the same host address.
+
+    /**
+     * @brief The system that owns this voice, recorded at registration time.
+     *
+     * Resolving the owner must not read the guest Voice. voice->rack -> rack->system is an unguarded
+     * access to guest-owned memory, and the object can be destroyed between the liveness lookup and
+     * that read -- which leaves the registry protecting nothing. The owner is captured here instead,
+     * while the guest objects are certainly valid, so a caller holding only the voice's host address
+     * can obtain both the liveness stamp and the owning scheduler without touching guest memory.
+     */
+    std::shared_ptr<SystemHostState> owner;
 };
 std::unordered_map<HostKey, VoiceLiveness> live_voices;
 uint32_t next_voice_generation = 1;
@@ -122,14 +139,62 @@ uint32_t next_voice_generation = 1;
  * Same purpose as live_voices: a rack may be released on its own, without the system going away, so
  * a system-level flag cannot cover it.
  */
-std::unordered_map<HostKey, uint32_t> live_racks;
+struct RackLiveness {
+    uint32_t generation = 0;
+    std::shared_ptr<SystemHostState> owner; ///< Recorded at registration; see VoiceLiveness::owner.
+};
+std::unordered_map<HostKey, RackLiveness> live_racks;
+uint32_t next_rack_generation = 1;
+uint32_t next_system_generation = 1;
 
-HostKey key_of(const void *host_ptr) {
-    return reinterpret_cast<HostKey>(host_ptr);
-}
+
+
+
 } // namespace
 
-bool Voice::acquire_generation(const Voice *self, uint32_t &generation) {
+struct PatchOwner {
+    const Voice *source = nullptr; ///< Host address of the voice this patch routes from.
+    uint32_t source_generation = 0;
+    std::shared_ptr<SystemHostState> owner;
+};
+std::unordered_map<HostKey, PatchOwner> patch_owners;
+
+/// Records where a patch came from. Called from Voice::patch() while both objects are valid.
+void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
+    std::shared_ptr<SystemHostState> owner) {
+    if (!patch)
+        return;
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto &entry = patch_owners[key_of(patch)];
+    entry.source = source;
+    entry.source_generation = source_generation;
+    entry.owner = std::move(owner);
+}
+
+/// Looks up a patch's owner without touching the patch. False if the patch is unknown.
+bool acquire_patch_owner(const void *patch, uint32_t &source_generation,
+    std::shared_ptr<SystemHostState> &owner) {
+    if (!patch)
+        return false;
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    const auto it = patch_owners.find(key_of(patch));
+    if (it == patch_owners.end())
+        return false;
+    source_generation = it->second.source_generation;
+    owner = it->second.owner;
+    return owner != nullptr;
+}
+
+/// Drops a patch's owner record. Called from teardown alongside the patch table.
+void forget_patch_owner(const void *patch) {
+    if (!patch)
+        return;
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    patch_owners.erase(key_of(patch));
+}
+
+bool Voice::acquire_owner(const Voice *self, uint32_t &generation,
+    std::shared_ptr<SystemHostState> &owner) {
     if (!self)
         return false;
     const auto k = key_of(self);
@@ -138,7 +203,8 @@ bool Voice::acquire_generation(const Voice *self, uint32_t &generation) {
     if (it == live_voices.end())
         return false;
     generation = it->second.generation;
-    return true;
+    owner = it->second.owner;
+    return owner != nullptr;
 }
 
 bool Voice::still_live(const Voice *self, uint32_t generation) {
@@ -154,8 +220,17 @@ void Voice::register_live(const Voice *self) {
     if (!self)
         return;
     const auto k = key_of(self);
+
+    // The owner is read from the guest object here, which is safe: this runs while the voice is
+    // being constructed, before it can be any thread's stale pointer.
+    std::shared_ptr<SystemHostState> owner;
+    if (self->rack && self->rack->system)
+        owner = self->rack->system->host_state();
+
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    live_voices[k].generation = next_voice_generation++;
+    auto &entry = live_voices[k];
+    entry.generation = next_voice_generation++;
+    entry.owner = std::move(owner);
 }
 
 void Voice::unregister_live(const Voice *self) {
@@ -166,20 +241,43 @@ void Voice::unregister_live(const Voice *self) {
     live_voices.erase(k);
 }
 
-bool Rack::is_live(const Rack *self) {
+bool Rack::acquire_owner(const Rack *self, uint32_t &generation,
+    std::shared_ptr<SystemHostState> &owner) {
     if (!self)
         return false;
     const auto k = key_of(self);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    return live_racks.find(k) != live_racks.end();
+    const auto it = live_racks.find(k);
+    if (it == live_racks.end())
+        return false;
+    generation = it->second.generation;
+    owner = it->second.owner;
+    return owner != nullptr;
+}
+
+bool Rack::still_live(const Rack *self, uint32_t generation) {
+    if (!self)
+        return false;
+    const auto k = key_of(self);
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    const auto it = live_racks.find(k);
+    return it != live_racks.end() && it->second.generation == generation;
 }
 
 void Rack::register_live(const Rack *self) {
     if (!self)
         return;
     const auto k = key_of(self);
+
+    // Safe here: called while the rack is being constructed, before it can be a stale pointer.
+    std::shared_ptr<SystemHostState> owner;
+    if (self->system)
+        owner = self->system->host_state();
+
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    live_racks[k] = 1;
+    auto &entry = live_racks[k];
+    entry.generation = next_rack_generation++;
+    entry.owner = std::move(owner);
 }
 
 void Rack::unregister_live(const Rack *self) {
@@ -222,6 +320,16 @@ void Voice::release_host_state(const Voice *self) {
     voice_datas.erase(k);
     voice_mutexes.erase(k);
     patch_tables.erase(k);
+
+    // Drop the owner tickets of every patch this voice's routing table held. Without this a patch
+    // address reused later would resolve to the previous voice's owner and the generation check would
+    // be made against a ticket that no longer describes it.
+    for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
+        if (owners_it->second.source == self)
+            owners_it = patch_owners.erase(owners_it);
+        else
+            ++owners_it;
+    }
 }
 
 void System::release_host_state() {
@@ -258,8 +366,13 @@ std::shared_ptr<SystemHostState> System::ensure_host_state() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &slot = system_states[k];
-    if (!slot)
+    if (!slot) {
         slot = std::make_shared<SystemHostState>();
+
+        // Stamp the registration. A caller that captured the previous state at this same address holds
+        // the previous stamp and is refused after the address is reused.
+        slot->generation = next_system_generation++;
+    }
     return slot;
 }
 
@@ -488,6 +601,16 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     patch->dest_index = dest_index;
     patch->dest = dest;
     patch->source = source;
+
+    // Record where this patch came from while both the patch and the source voice are certainly valid.
+    // sceNgsPatchRemoveRouting later receives only the patch handle and must not read patch->source to
+    // recover the source voice -- that guest field can already be freed.
+    {
+        uint32_t source_generation = 0;
+        std::shared_ptr<SystemHostState> source_owner;
+        if (ngs::Voice::acquire_owner(source.get(mem), source_generation, source_owner))
+            register_patch_owner(patch, source.get(mem), source_generation, std::move(source_owner));
+    }
 
     // Initialize the matrix
     memset(patch->volume_matrix, 0, sizeof(patch->volume_matrix));

@@ -123,6 +123,16 @@ struct SystemHostState {
      * the guest objects, because they are being (or already are) destroyed.
      */
     bool closing = false;
+
+    /**
+     * @brief Identifies this registration of the host state.
+     *
+     * system_states is keyed by the system's host address. Without a stamp, a system destroyed and
+     * another created at the same address would be indistinguishable to a caller holding the old
+     * handle, and it would silently operate on the new system. A ticket carrying this value is
+     * rejected once the address has been reused.
+     */
+    uint32_t generation = 0;
 };
 
 } // namespace ngs

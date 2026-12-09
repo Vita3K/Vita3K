@@ -370,18 +370,25 @@ struct Voice {
     static void release_host_state(const Voice *self);
 
     /**
-     * @brief Reads the live-generation stamp for this voice, or false if it is not live.
+     * @brief Reads this voice's liveness stamp and its owning system state, or false if not live.
      *
-     * Taken before blocking on the scheduler mutex. The stamp is re-checked with still_live() after
-     * the lock is acquired: if teardown ran in between, the voice is gone and the call must be
-     * abandoned rather than dereferencing a destroyed object.
+     * Both are taken before blocking on the scheduler mutex, and the owner comes out of the registry
+     * rather than from voice->rack. That distinction is the point: resolving the owner by reading the
+     * guest Voice would be an unguarded access to memory that teardown can free between the liveness
+     * lookup and the read, which would leave the registry protecting nothing.
+     *
+     * The returned @p owner keeps the scheduler -- and the mutex about to be locked -- alive even if
+     * teardown erases the map entry meanwhile. The stamp is re-checked with still_live() once the lock
+     * is held; if teardown ran in between, the call must be abandoned.
      */
-    static bool acquire_generation(const Voice *self, uint32_t &generation);
+    static bool acquire_owner(const Voice *self, uint32_t &generation,
+        std::shared_ptr<SystemHostState> &owner);
 
     /// True when @p self is still live and carries @p generation.
     static bool still_live(const Voice *self, uint32_t generation);
 
-    /// Records this voice as live. Called from init(), before any export can reach it.
+    /// Records this voice as live, together with the system that owns it.
+    /// Called from init(), before any export can reach it.
     static void register_live(const Voice *self);
 
     /// Clears the record. Called from teardown before the guest object's destructor runs.
@@ -465,9 +472,24 @@ std::vector<Ptr<Voice>> voices;
      * this before running the destructor; a waiter that acquires the scheduler mutex afterwards sees
      * false and abandons the call.
      */
-    static bool is_live(const Rack *self);
+    /**
+     * @brief Reads this rack's liveness stamp and its owning system state, or false if not live.
+     *
+     * Same reasoning as Voice::acquire_owner: the owner comes out of the registry instead of from
+     * rack->system, because reading that field is an unguarded access to guest-owned memory that
+     * teardown can free between the liveness lookup and the read.
+     *
+     * A rack can be released on its own, so a system-level gate does not cover it. Teardown clears the
+     * record before running the destructor; a waiter that acquires the scheduler mutex afterwards sees
+     * the stamp gone or changed and abandons the call.
+     */
+    static bool acquire_owner(const Rack *self, uint32_t &generation,
+        std::shared_ptr<SystemHostState> &owner);
 
-    /// Records this rack as live. Called from its constructor.
+    /// True when @p self is still live and carries @p generation.
+    static bool still_live(const Rack *self, uint32_t generation);
+
+    /// Records this rack as live, together with the system that owns it. Called from its constructor.
     static void register_live(const Rack *self);
 
     /// Clears the record. Called from teardown before the destructor runs.
@@ -516,6 +538,23 @@ struct System : public MempoolObject {
 
 bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, Voice *source, const uint8_t output_port,
     const VoiceProduct &data_to_deliver);
+
+/**
+ * @brief Remembers which voice a patch was routed from, and that voice's owning system.
+ *
+ * Called from Voice::patch() while the patch and the source voice are both certainly valid. It exists
+ * so sceNgsPatchRemoveRouting -- which receives nothing but a patch handle -- can find the owner
+ * without reading patch->source, a guest field that may already have been freed with its rack.
+ */
+void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
+    std::shared_ptr<SystemHostState> owner);
+
+/// Looks up a patch's recorded source generation and owner, touching no guest memory.
+bool acquire_patch_owner(const void *patch, uint32_t &source_generation,
+    std::shared_ptr<SystemHostState> &owner);
+
+/// Drops a patch's owner record. Called from teardown alongside the patch table.
+void forget_patch_owner(const void *patch);
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
 void release_system(State &ngs, const MemState &mem, System *system);
