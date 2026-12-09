@@ -107,14 +107,19 @@ AacDecoderState::~AacDecoderState() {
 
 uint32_t AacDecoderState::get(DecoderQuery query) {
     switch (query) {
-    // Report the layout swr actually emits, not the layout libavcodec decoded to. swr was
-    // configured from the guest's declared layout when the decoder was created, and it keeps
-    // that layout even after a HE-AAC/SBR stream switches the decoder context to twice the
-    // channels. Answering with context->ch_layout made the caller size the PCM it received as
-    // twice the bytes that were really written, so its read pointer ran ahead of the data.
+    // These answer "what does this decoder hand the caller", which is the resampler's output
+    // configuration, not the decoder context's input configuration.
+    //
+    // SBR makes those two differ: the context can switch to twice the channels and twice the rate
+    // the guest declared, while the resampler keeps emitting the declared layout. Reporting the
+    // context's values made the caller size the PCM as twice the bytes that were really written, so
+    // its read pointer ran ahead of the data -- the half-speed voice.
+    //
+    // Both queries report the output side so they stay consistent with each other; answering one
+    // side's channels and the other side's rate would describe a configuration that does not exist.
     case DecoderQuery::CHANNELS: return out_channels;
     case DecoderQuery::BIT_RATE: return context->bit_rate;
-    case DecoderQuery::SAMPLE_RATE: return context->sample_rate;
+    case DecoderQuery::SAMPLE_RATE: return static_cast<uint32_t>(out_sample_rate > 0 ? out_sample_rate : 0);
     default:
         return 0;
     }
@@ -205,6 +210,18 @@ bool AacDecoderState::has_drainable_output() const {
 }
 
 bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
+    // No resampler: the initial configuration failed and no replacement has been built since.
+    // Every path below would dereference swr, so refuse the call instead. Reporting zero samples
+    // and success keeps the caller's drain loop from spinning -- the counter is not bumped, so it
+    // stops after this call -- while still distinguishing "no audio can be produced" from the
+    // conversion failure below, which the caller must treat as an API error.
+    if (!swr) {
+        LOG_WARN_ONCE("AAC receive called without a usable resampler; no audio produced.");
+        if (size)
+            size->samples = 0;
+        return true;
+    }
+
     // swr_convert's out_count counts sample *frames* (one sample per channel), not interleaved
     // bytes, so the bytes a frame occupies are frames * channels * sizeof(int16_t).
     const uint32_t channels = out_channels ? out_channels : 1;
@@ -278,6 +295,13 @@ bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
                 if (has_frame)
                     frame_feedable = false;
                 produced = static_cast<uint32_t>(converted);
+
+                // The call ran, so it did something even when it produced no samples: it either
+                // took the input frame or asked swr to emit from its backlog. Report that through
+                // the counter, because has_drainable_output() cannot distinguish it -- both before
+                // and after this call the resampler may hold a backlog, so its value is unchanged
+                // even though a frame was consumed here.
+                progress_count++;
             }
         }
     }

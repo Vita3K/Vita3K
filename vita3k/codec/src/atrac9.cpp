@@ -120,6 +120,7 @@ bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
     // buffer for a frame, so this only fires on a caller error.
     if (data && fits_output_capacity(produced)) {
         memcpy(data, result.data(), produced);
+        progress_count++;
     }
 
     if (size) {

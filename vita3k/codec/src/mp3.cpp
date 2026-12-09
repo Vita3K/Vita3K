@@ -175,6 +175,7 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
         // frame writes nothing. The frame has already been taken from the decoder at this point,
         // which is why the caller sizes its buffer for a whole frame.
         if (fits_output_capacity(produced)) {
+            progress_count++;
             for (int i = 0; i < frame->nb_samples; i++) {
                 for (int ch = 0; ch < channels; ch++) {
                     // Interleaved output layout: sample i of channel ch sits at

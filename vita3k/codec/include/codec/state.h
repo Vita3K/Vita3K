@@ -114,6 +114,23 @@ struct DecoderState {
     virtual bool has_drainable_output() const { return false; }
 
     /**
+     * @brief Monotonic count of receive() calls that changed anything.
+     *
+     * Answers "did the last receive() make progress" without having to infer it from
+     * has_drainable_output(), which is an OR of several conditions and can therefore read the same
+     * before and after a call that did real work. The case that forces this: an input frame is
+     * consumed (frame_feedable true -> false) while the resampler already holds a backlog, so the
+     * query is true both times even though the call took the frame.
+     *
+     * A decoder increments it when a receive() either consumed input or delivered output. A call
+     * that could not run because the caller had no room, or that produced nothing and consumed
+     * nothing, leaves it unchanged -- which is exactly the condition for stopping a drain loop.
+     *
+     * Not written to by the caller. Decoders that do not drain never need to touch it.
+     */
+    uint32_t progress_count = 0;
+
+    /**
      * @brief Whether a result of @p bytes may be written under the current capacity.
      *
      * Non-drainable decoders cannot hold part of a result back, so the only safe answer when the

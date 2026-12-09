@@ -257,6 +257,24 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
     const DecoderPtr &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
 
+    // The capacity limit belongs to this call. Restoring it on the way out of the function rather
+    // than at the end of the loop body matters: the receive() failure below returns directly, and a
+    // manual restore further down would be skipped, leaving a reduced capacity behind for whatever
+    // drives this decoder next.
+    class CapacityGuard {
+    public:
+        explicit CapacityGuard(DecoderState &decoder)
+            : decoder(decoder)
+            , saved(decoder.output_capacity) {}
+        ~CapacityGuard() { decoder.output_capacity = saved; }
+        CapacityGuard(const CapacityGuard &) = delete;
+        CapacityGuard &operator=(const CapacityGuard &) = delete;
+
+    private:
+        DecoderState &decoder;
+        uint32_t saved;
+    } capacity_guard(*decoder);
+
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);
 
@@ -305,11 +323,12 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             if (remaining == 0)
                 break;
 
-            // Snapshot what decides "did this call make progress" before it runs. A successful
-            // swr_convert() can consume its input frame and still emit no samples, so zero output
-            // on its own does not mean the decoder is stuck; the flag and the backlog have to be
-            // compared as well.
-            const bool drainable_before = decoder->has_drainable_output();
+            // Progress is measured with a counter, not with has_drainable_output(). That query is an
+            // OR over "a frame is waiting to be fed" and "the resampler holds a backlog", so it reads
+            // the same before and after a call that consumed a frame while a backlog was already
+            // present -- a real step that the boolean cannot show. The counter is bumped by the
+            // decoder only when it consumed input or delivered output.
+            const uint32_t progress_before = decoder->progress_count;
 
             decoder->output_capacity = remaining;
 
@@ -317,12 +336,10 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             if (!decoder->receive(pcm_data, &size))
                 return RET_ERROR(SCE_AUDIODEC_ERROR_API_FAIL);
 
-            const bool drainable_after = decoder->has_drainable_output();
-
-            // Nothing written and nothing consumed: repeating the call cannot change anything, so
-            // stop instead of spinning. This is also the exit for a decoder that holds a pending
-            // frame which does not fit the remaining space.
-            if (size.samples == 0 && drainable_after == drainable_before)
+            // Nothing consumed and nothing delivered: another call cannot change anything. This is
+            // the exit for a decoder that holds a frame which does not fit the remaining space, and
+            // the guard against spinning.
+            if (decoder->progress_count == progress_before)
                 break;
 
             if (size.samples > 0) {
@@ -336,19 +353,14 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
                 pcm_data += pcm_size_given;
             }
 
-            // A decoder that cannot drain settles after one call. One that can keeps going while it
-            // reports more to give or made progress above.
+            // A decoder that cannot drain settles after one call. One that can keeps going: the
+            // progress check above already exited if the last call changed nothing.
             if (!can_drain)
-                break;
-            if (!drainable_after)
                 break;
         }
     }
 
-    // The capacity belongs to this call; a reduced value left behind would silently restrict
-    // whatever drives this decoder next.
-    decoder->output_capacity = UINT32_MAX;
-
+    // output_capacity is restored by capacity_guard, including on the early return above.
     return 0;
 }
 
