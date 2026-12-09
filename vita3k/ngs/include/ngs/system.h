@@ -248,6 +248,26 @@ public:
      * cut every release off after a single audio block.
      */
     virtual bool owns_release() const { return false; }
+
+    /**
+     * @brief Whether *this pass* is in a position to advance that release.
+     *
+     * owns_release() answers a question about the module type: does it implement a release ramp. That
+     * is a static property, so it stays true even on a pass where the module cannot do anything --
+     * bypassed, no input product to read, unusable parameters, zero granularity. EnvelopeModule::
+     * process() returns early on all of those paths, which means it neither advances the ramp nor
+     * touches is_releasing.
+     *
+     * The scheduler used to treat the static answer as sufficient. A voice whose envelope was bypassed
+     * or whose input had gone away was then kept in FINALIZING indefinitely: the module never reported
+     * completion, and because a release owner existed the fallback that stops a chain with no owner
+     * never fired either. The voice stayed alive, holding its slot and its products, until the rack was
+     * torn down.
+     *
+     * So the module is asked a second, per-pass question, and only an affirmative answer keeps the
+     * voice queued.
+     */
+    virtual bool can_handle_release(const MemState &mem, ModuleData &data) const { return true; }
     virtual void on_param_change(const MemState &mem, ModuleData &data) {}
     virtual void cleanup_voice_state(ModuleData &data) {}
 
@@ -480,6 +500,17 @@ struct Rack : public MempoolObject {
     // released by Voice::release_host_state(), so no separate drop function is needed.
     PatchTable &patch_table_for(const Ptr<Voice> voice, const MemState &mem);
     PatchTable *find_patch_table(const Ptr<Voice> voice, const MemState &mem);
+
+    /// Host-pointer forms, for callers that already hold the Voice and must not round-trip it.
+    ///
+    /// The tables are keyed by the host address of the Voice, recorded once when the rack is
+    /// constructed. Recovering that address from a Ptr<Voice> means asking the memory system to map it
+    /// back, which only agrees with the original when the address maps linearly -- with an external
+    /// mapping that produced the pointer, the reverse lookup need not land on the value the entry was
+    /// filed under, and the lookup then misses the voice's own routing table. A caller holding the
+    /// Voice passes it directly instead, so registration and lookup use one key by construction.
+    PatchTable &patch_table_for(const Voice *voice);
+    PatchTable *find_patch_table(const Voice *voice);
 
     explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
 

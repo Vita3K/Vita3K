@@ -40,7 +40,7 @@ void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
 
     // Check its dependencies position
     // [vita3k-ngs] the routing table is host-side now, keyed by the guest voice address
-    auto *table = voice->rack ? voice->rack->find_patch_table(Ptr<Voice>(voice, mem), mem) : nullptr;
+    auto *table = voice->rack ? voice->rack->find_patch_table(voice) : nullptr;
     if (table) {
         for (auto &patches : *table) {
             for (const auto patch : patches) {
@@ -236,8 +236,15 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
             if (!voice->rack->modules[i])
                 continue;
 
-            if (voice->rack->modules[i]->owns_release() && !voice->datas()[i].is_bypassed)
+            // Two separate questions, both required. owns_release() says the module type implements a
+            // release ramp; can_handle_release() says this pass can actually advance it. Only the
+            // first used to be asked, so a bypassed envelope -- or one with no input product to work
+            // on -- counted as the owner while returning early on every block, and the voice stayed in
+            // FINALIZING for ever with nothing able to clear is_releasing.
+            if (voice->rack->modules[i]->owns_release() && !voice->datas()[i].is_bypassed
+                && voice->rack->modules[i]->can_handle_release(mem, voice->datas()[i])) {
                 release_owned = true;
+            }
 
             if (voice->rack->modules[i]->process(kern, mem, thread_id, voice->datas()[i], scheduler_lock, voice_lock)) {
                 finished = true;
@@ -245,8 +252,16 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
             }
         }
 
-        // A chain with no release owner would sit in FINALIZING for ever, so the voice is stopped here.
-        // One pass through the chain has been spent by then, which is the pre-release behaviour.
+        // A chain with no *usable* release owner would sit in FINALIZING for ever, so the voice is
+        // stopped here. One pass through the chain has been spent by then, which is the pre-release
+        // behaviour. "Usable" is the point: an owner that cannot run this pass is no better than no
+        // owner at all, and waiting for it leaks the voice.
+        //
+        // The loop above is skipped entirely once the voice has entered FINALIZING, so the question has
+        // to be asked again here. It is not asked on the entered_finalizing path for a reason: there the
+        // chain is deliberately not run at all, so no module could have advanced the ramp even if it
+        // wanted to, and stopping immediately is the pre-existing behaviour. Leaving release_owned
+        // false on that path is what selects it.
         if (voice->state == VOICE_STATE_FINALIZING && voice->is_releasing && !finished && !release_owned) {
             voice->is_releasing = false;
             finished = true;
@@ -318,7 +333,7 @@ bool VoiceScheduler::resort_to_respect_dependencies(const MemState &mem, Voice *
     }
 
     // Check all dependencies, could be optimized- @sunho suggested dfs topological sort
-    auto *dep_table = source->rack ? source->rack->find_patch_table(Ptr<Voice>(source, mem), mem) : nullptr;
+    auto *dep_table = source->rack ? source->rack->find_patch_table(source) : nullptr;
     if (dep_table) {
         for (size_t i = 0; i < dep_table->size(); i++) {
             for (const auto &patch : (*dep_table)[i]) {

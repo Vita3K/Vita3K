@@ -32,7 +32,7 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
     // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
     if (!source->rack || output_port >= MAX_OUTPUT_PORT)
         return false;
-    auto *table = source->rack->find_patch_table(Ptr<Voice>(source, mem), mem);
+    auto *table = source->rack->find_patch_table(source);
     if (!table)
         return false;
 
