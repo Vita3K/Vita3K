@@ -64,6 +64,18 @@ struct VoiceScheduler {
     std::condition_variable_any condvar;
     bool is_updating = false;
 
+    /**
+     * @brief Set under `mutex` once teardown has begun for this system.
+     *
+     * A caller that acquires `mutex` after this is set must abandon its call instead of touching the
+     * guest objects, because they are being (or already are) destroyed.
+     *
+     * Lives here rather than on SystemHostState so that every read and write of it is demonstrably
+     * under `mutex`: an export that checked it before locking was racing with the teardown write, and
+     * a check-then-use across a lock acquisition is a window no atomic would close either.
+     */
+    bool closing = false;
+
 protected:
     void deque_insert(const MemState &mem, Voice *voice);
 
@@ -90,7 +102,12 @@ public:
      */
     bool requeue_active(const MemState &mem, Voice *voice);
 
-    void update(KernelState &kern, const MemState &mem, const SceUID thread_id);
+    /**
+     * @brief Run one scheduler pass.
+     *
+     * @return false when the system is already closing, in which case nothing was processed.
+     */
+    bool update(KernelState &kern, const MemState &mem, const SceUID thread_id);
 
     Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
 };
@@ -116,14 +133,6 @@ struct SystemHostState {
     std::vector<Rack *> racks;
     VoiceScheduler scheduler;
 
-    /**
-     * @brief Set under the scheduler mutex once teardown has begun for this system.
-     *
-     * A waiter that acquires the mutex after this is set must abandon its call instead of touching
-     * the guest objects, because they are being (or already are) destroyed.
-     */
-    bool closing = false;
-
     // Deliberately no generation stamp here.
     //
     // A stamp can only reject a stale handle if the holder carries the value it was issued for. The
@@ -132,8 +141,9 @@ struct SystemHostState {
     // the same number and no comparison can tell them apart. The voice and rack registries do stamp
     // their entries, but they are keyed by handles the host resolves itself, which is the difference.
     //
-    // What actually protects a released system is `closing` plus host_state() being acquire-only: a
-    // released system's entry is gone from system_states, so a later call finds nothing and refuses.
+    // What actually protects a released system is VoiceScheduler::closing plus host_state() being
+    // acquire-only: a released system's entry is gone from system_states, so a later call finds
+    // nothing and refuses.
 };
 
 } // namespace ngs

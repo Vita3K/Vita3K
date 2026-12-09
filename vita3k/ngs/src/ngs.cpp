@@ -983,9 +983,37 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     Rack *rack = init_info->data.cast<Rack>().get(mem);
     rack = new (rack) Rack(system, init_info->data, init_info->size);
 
+    // Undo everything init_rack has registered, in reverse order of construction.
+    //
+    // Defined before the header allocation so every failure path can use it. The Rack was already
+    // placement-constructed above (its constructor calls register_live), so a plain return would leave
+    // a registry entry, the shared_ptr<SystemHostState> it holds, and its host-side containers behind.
+    // The failed rack never reaches system->racks(), so system teardown cannot reclaim it either.
+    //
+    // Voices go first: the Rack's destructor releases the host-side containers they borrow.
+    size_t constructed_voices = 0;
+    auto rollback = [&]() {
+        for (size_t i = 0; i < constructed_voices; i++) {
+            Voice *v = rack->voices[i].get(mem);
+            if (!v)
+                continue;
+            for (size_t m = 0; m < rack->modules.size() && m < v->datas().size(); m++) {
+                if (rack->modules[m] && v->datas()[m].info.data)
+                    rack->modules[m]->cleanup_voice_state(v->datas()[m]);
+            }
+            Voice::release_host_state(v);
+            Voice::unregister_live(v);
+            v->~Voice();
+        }
+
+        Rack::unregister_live(rack);
+        rack->~Rack();
+    };
+
     // Alloc first block for Rack
     if (!rack->alloc<Rack>()) {
         log_pool_state("rack header", rack, description, 0, init_info);
+        rollback();
         return false;
     }
 
@@ -1002,31 +1030,6 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     // Alloc spaces for voice
     rack->voices.resize(description->voice_count);
     rack->vdef = description->definition.get(mem);
-
-    // Index of the voice being initialised, and the number that made it into the host tables.
-    //
-    // A partial failure has to undo what was already registered: patch_table_for() inserts an entry,
-    // Voice::release_host_state() is only reachable through teardown, and the rack never joins
-    // system->racks(), so nothing would ever reclaim them. The stale entries would then be found by a
-    // later voice that reuses the same guest address.
-    // Number of Voice objects constructed so far. They are constructed before their parameter
-    // buffers now, so a failure can leave a Voice whose datas() entries are only partly filled;
-    // cleanup_voice_state() is therefore only called for modules that actually got a buffer.
-    size_t constructed_voices = 0;
-    auto rollback = [&]() {
-        for (size_t i = 0; i < constructed_voices; i++) {
-            Voice *v = rack->voices[i].get(mem);
-            if (!v)
-                continue;
-            for (size_t m = 0; m < rack->modules.size() && m < v->datas().size(); m++) {
-                if (rack->modules[m] && v->datas()[m].info.data)
-                    rack->modules[m]->cleanup_voice_state(v->datas()[m]);
-            }
-            Voice::release_host_state(v);
-            Voice::unregister_live(v);
-            v->~Voice();
-        }
-    };
 
     // Allocate every Voice before any parameter buffer.
     //
@@ -1050,6 +1053,21 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         }
 
         Voice *v = voice.get(mem);
+
+        // Confirm the absolute address, not just the relative offset.
+        //
+        // The allocation order above makes consecutive Voices differ by multiples of alignof(Voice),
+        // but that reasoning starts from the Rack's own placement, which is the guest's memspace. The
+        // mempool only promises align(size, 4), so an 8-byte Voice is only guaranteed aligned here if
+        // the memspace base already is. Assert it per Voice rather than trusting the derivation.
+        if (reinterpret_cast<uintptr_t>(v) % alignof(Voice) != 0) {
+            LOG_ERROR("[ngs] Voice at {} is not {}-byte aligned (rack offset {})", static_cast<const void *>(v),
+                alignof(Voice),
+                reinterpret_cast<uintptr_t>(v) - reinterpret_cast<uintptr_t>(init_info->data.get(mem)));
+            rollback();
+            return false;
+        }
+
         new (v) Voice();
         v->init(rack);
         constructed_voices++;

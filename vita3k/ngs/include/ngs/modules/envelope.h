@@ -53,10 +53,36 @@ struct SceNgsEnvelopeStates {
 
 namespace ngs {
 
+/**
+ * @brief Host-side envelope state that has no place in the guest-visible block.
+ *
+ * SceNgsEnvelopeStates is read back by the title through sceNgsVoiceGetStateData, so adding a member
+ * to it would change the layout the game sees. This carries what only the emulator needs.
+ */
+struct EnvelopeLogicalState : public ModuleLogicalState {
+    /// Gain actually being applied when the release began.
+    ///
+    /// Captured from the segment interpolation rather than from SceNgsEnvelopeStates::fCurrentHeight,
+    /// which holds the segment's start value until the segment completes -- using that made release
+    /// jump to the segment start whenever KeyOff landed mid-Attack or mid-Decay.
+    float release_start = 0.0f;
+
+    /// Set once the release ramp has reached silence.
+    ///
+    /// Kept for the rest of the audio block so the samples after the ramp finished stay silent: they
+    /// belong to a voice that is already ending, and without this they fell back into the ordinary
+    /// interpolation branch and made the tail of the block audible again.
+    bool release_silent = false;
+};
+
 struct EnvelopeModule : public Module {
 public:
     bool process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) override;
     uint32_t module_id() const override { return 0x5CE3; }
+
+    std::unique_ptr<ModuleLogicalState> create_logical_state() const override {
+        return std::make_unique<EnvelopeLogicalState>();
+    }
 
     static constexpr uint32_t get_max_parameter_size() {
         return sizeof(SceNgsEnvelopeParams);

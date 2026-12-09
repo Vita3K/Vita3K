@@ -96,7 +96,7 @@ public:
 
         // The gate. Teardown may have run while this waited; this is what decides whether the guest
         // objects may be touched at all. Only after this point does anything dereference `voice`.
-        if (host->closing || !ngs::Voice::still_live(voice, generation)) {
+        if (host->scheduler.closing || !ngs::Voice::still_live(voice, generation)) {
             alive = false;
             return;
         }
@@ -152,7 +152,7 @@ public:
         held = std::unique_lock<std::recursive_mutex>(host->scheduler.mutex);
 
         // The gate. Only past this point may the patch or either voice be touched.
-        if (host->closing)
+        if (host->scheduler.closing)
             return;
 
         // Re-read the record now that the lock is held. The snapshot above was taken before waiting,
@@ -513,7 +513,7 @@ EXPORT(SceUInt32, sceNgsRackGetVoiceHandle, ngs::Rack *rack, const uint32_t inde
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     std::unique_lock<std::recursive_mutex> scheduler_lock(host->scheduler.mutex);
-    if (host->closing || !ngs::Rack::still_live(rack, rack_generation))
+    if (host->scheduler.closing || !ngs::Rack::still_live(rack, rack_generation))
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     if (index >= rack->voices.size()) {
@@ -564,7 +564,7 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
     std::unique_lock<std::recursive_mutex> lock(host->scheduler.mutex);
 
     // The gate. Only past this point may `rack` or `rack->system` be touched.
-    if (host->closing || !ngs::Rack::still_live(rack, rack_generation))
+    if (host->scheduler.closing || !ngs::Rack::still_live(rack, rack_generation))
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     if (!host->scheduler.is_updating) {
@@ -661,7 +661,7 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
         // guest reinitialised a system at the same address, `host` describes an object that is already
         // gone. `closing` is set under this mutex by whoever tears down, so seeing it set here means
         // exactly that, and the release must not run again against the new occupant.
-        if (host->closing) {
+        if (host->scheduler.closing) {
             LOG_WARN_ONCE("sceNgsSystemRelease called twice for the same system.");
             return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
         }
@@ -672,12 +672,12 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
             host->scheduler.condvar.wait(lock);
 
             // The wait released the mutex. Whoever held it may have finished a release in the meantime.
-            if (host->closing)
+            if (host->scheduler.closing)
                 return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
         }
 
         // From here on the system is going away. Anyone queued on the mutex will see this and refuse.
-        host->closing = true;
+        host->scheduler.closing = true;
 
         // Still holding the lock: nothing new can be running or start running against this state.
         //
@@ -716,24 +716,24 @@ EXPORT(SceUInt32, sceNgsSystemUpdate, ngs::System *system) {
     // No voice to key the guard on here, so the system itself is checked. host_state() is
     // acquire-only, which means a released system reports no state rather than being resurrected.
     //
-    // This function deliberately does NOT take the scheduler mutex itself. VoiceScheduler::update
-    // acquires it, and that lock is recursive: holding it out here as well means `update` owns an
-    // *inner* acquisition which it drops to run the guest's finished callback (scheduler.cpp, the
-    // voice_lock.unlock()/scheduler_lock.unlock() pair), while the outer acquisition is still held by
-    // this frame. A callback that then needs another thread which calls any of these exports on the
-    // same system waits forever for a mutex only the blocked callback thread can release.
+    // This function deliberately does NOT take the scheduler mutex itself, and does NOT read `closing`
+    // either. VoiceScheduler::update acquires the mutex, and that lock is recursive: holding it out
+    // here as well means `update` owns an *inner* acquisition which it drops to run the guest's
+    // finished callback (scheduler.cpp, the voice_lock.unlock()/scheduler_lock.unlock() pair), while
+    // the outer acquisition is still held by this frame. A callback that then needs another thread
+    // which calls any of these exports on the same system waits forever for a mutex only the blocked
+    // callback thread can release.
     //
-    // The shared_ptr is kept only to keep the state alive across the call. The `closing` check happens
-    // in the acquisition `update` can release -- see VoiceScheduler::update -- and here only decides
-    // whether the update is worth starting at all.
+    // `closing` is written by sceNgsSystemRelease under that same mutex, so reading it here without
+    // the lock would be a data race, and checking it before locking and then locking anyway would
+    // leave the window it appeared to close. The check therefore lives inside update(), under the
+    // acquisition it can release; the shared_ptr here only keeps the state alive across the call.
     const std::shared_ptr<ngs::SystemHostState> host = system->host_state();
     if (!host)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
-    if (host->closing)
+    if (!host->scheduler.update(emuenv.kernel, emuenv.mem, thread_id))
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-
-    host->scheduler.update(emuenv.kernel, emuenv.mem, thread_id);
 
     return SCE_NGS_OK;
 }

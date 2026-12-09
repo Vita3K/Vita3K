@@ -73,9 +73,10 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
 
     const SceNgsEnvelopeParams *params = data.get_parameters<SceNgsEnvelopeParams>(mem);
     SceNgsEnvelopeStates *state = data.get_state<SceNgsEnvelopeStates>();
+    EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>();
 
     // Without valid parameters forward the audio rather than silencing it.
-    if (!params || !state || params->desc.id != SCE_NGS_ENVELOPE_PARAMS_STRUCT_ID
+    if (!params || !state || !logical || params->desc.id != SCE_NGS_ENVELOPE_PARAMS_STRUCT_ID
         || params->uNumPoints == 0 || params->uNumPoints > SCE_NGS_ENVELOPE_MAX_POINTS) {
         return false;
     }
@@ -96,10 +97,26 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     // would from hardware, which is why the flag is mirrored there rather than kept host-side only.
     if (data.parent->is_releasing && !state->nReleasing) {
         state->nReleasing = 1;
-        // Start the ramp from the gain currently being applied. fReleaseScale is the fraction of the
-        // pre-release height still to come, and fCurrentHeight is captured by the ramp below rather
-        // than re-read each sample, keeping the ramp linear while the point walk is frozen.
         state->fReleaseScale = 1.0f;
+
+        // Capture the gain actually being applied right now, rather than fCurrentHeight.
+        //
+        // During a segment the applied gain is interpolate(fCurrentHeight, target, t, curve), while
+        // fCurrentHeight holds that segment's *start* value until the segment completes. Using it
+        // directly made the release jump to the segment start whenever KeyOff landed mid-Attack or
+        // mid-Decay, so the first release sample was discontinuous with the one before it. Evaluating
+        // the same expression here keeps the ramp starting from the true current gain.
+        const SceNgsEnvelopePoint &point = params->envelopePoints[state->nCurrentPoint];
+        const float segment_len = static_cast<float>(point.uMsecsToNextPoint);
+        if (segment_len > 0.0f) {
+            const float t = std::clamp(state->fPosition / segment_len, 0.0f, 1.0f);
+            logical->release_start = interpolate(state->fCurrentHeight, point.fAmplitude, t, point.eCurveType);
+        } else {
+            logical->release_start = state->fCurrentHeight;
+        }
+
+        // A fresh release must not inherit the previous one's finished state.
+        logical->release_silent = false;
     }
     if (state->nCurrentPoint >= num_points) {
         state->nCurrentPoint = num_points - 1;
@@ -172,7 +189,7 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 // fraction.
                 const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
                 state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
-                height = state->fCurrentHeight * state->fReleaseScale;
+                height = logical->release_start * state->fReleaseScale;
 
                 // The ramp has reached silence. Clear the flag so the scheduler stops the voice on its
                 // next pass, and report completion for this one when there is nothing left to play.
@@ -180,6 +197,7 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                     state->nReleasing = 0;
                     state->fReleaseScale = 0.0f;
                     data.parent->is_releasing = false;
+                    logical->release_silent = true;
                     release_done = true;
                 }
             } else {
@@ -191,8 +209,14 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 height = 0.0f;
                 state->nReleasing = 0;
                 data.parent->is_releasing = false;
+                logical->release_silent = true;
                 release_done = true;
             }
+        } else if (logical->release_silent) {
+            // The ramp finished earlier in this same audio block. Everything left in it belongs to a
+            // voice that is already ending, so it stays silent -- falling through to the ordinary
+            // branches below would re-read a non-zero fCurrentHeight and make the tail audible again.
+            height = 0.0f;
         } else if (at_rest) {
             height = state->fCurrentHeight;
         } else if (segment_len > 0.0f) {

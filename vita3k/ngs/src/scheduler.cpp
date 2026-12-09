@@ -162,8 +162,19 @@ bool VoiceScheduler::off(const MemState &mem, Voice *voice) {
     return true;
 }
 
-void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID thread_id) {
+bool VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID thread_id) {
     std::unique_lock<std::recursive_mutex> scheduler_lock(mutex);
+
+    // Refuse once teardown has begun.
+    //
+    // This is the only place the check can be honest: `closing` is written under this same mutex by
+    // sceNgsSystemRelease, so reading it before acquiring the lock would be a data race, and checking
+    // before locking and then locking anyway leaves the window the caller thought it had closed. The
+    // acquisition here is also the one the callback path releases, so keeping the check inside it does
+    // not bring back the deadlock that holding an outer lock caused.
+    if (closing)
+        return false;
+
     is_updating = true;
 
     // make a copy of the queue, this way we have no issue if it is modified in a callback
@@ -252,6 +263,7 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
 
     is_updating = false;
     condvar.notify_all();
+    return true;
 }
 
 int32_t VoiceScheduler::get_position(Voice *v) {
