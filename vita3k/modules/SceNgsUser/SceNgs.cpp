@@ -578,8 +578,31 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         // but I don't think this is allowed (and if it is I don't know how to prevent this)
         LOG_WARN_ONCE("sceNgsRackRelease called in a synchronous way during a ngs update, contact devs if your game softlocks now.");
 
-        host->scheduler.condvar.wait(lock);
+        // Wait for the scheduler to be idle, not merely for one notification.
+        //
+        // The bare wait below was wrong in two ways. It reacquires the mutex on any notification, and
+        // it returns at once on a spurious wakeup, without either of them meaning the update has
+        // finished. Worse, "an update finished" is not the same as "no update is running": between
+        // the notifying update clearing is_updating and this thread reacquiring the mutex, another
+        // scheduler pass can take the mutex and start a new update. That pass holds the rack's voices
+        // through its queue copy and can release the mutex again around a guest callback, which is
+        // exactly when this thread would wake. Checking only `closing` and the generation let the
+        // rack be destroyed underneath a running update.
+        //
+        // Predicating on the scheduler being idle closes that gap, and covers spurious wakeups for
+        // free. It is the same condition sceNgsSystemRelease waits on.
+        host->scheduler.condvar.wait(lock, [&host] {
+            return !host->scheduler.is_updating || host->scheduler.closing;
+        });
 
+        // The predicate can also be satisfied by a teardown, which returns here having freed the
+        // system rather than idled it. Re-check both gates before touching anything.
+        //
+        // What remains after this line is a scheduler that is provably idle: the predicate excludes
+        // is_updating, `closing` returns above, and the mutex has not been released since, so no
+        // update can have started in between. That is what makes release_rack below safe -- there is
+        // no pass left holding these voices.
+        //
         // The wait released the mutex, and the update that held it can process a *deferred* release of
         // this very rack before notifying waiters. Re-read the registration stamp captured before the
         // wait, and touch no rack field until it checks out: rack->system in particular is inside the
@@ -1100,7 +1123,7 @@ EXPORT(SceInt32, sceNgsVoiceGetOutputPatch, ngs::Voice *voice, const SceInt32 ou
     }
 
     // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
-    auto *patch_table = voice->rack->find_patch_table(Ptr<ngs::Voice>(voice, emuenv.mem), emuenv.mem);
+    auto *patch_table = voice->rack->find_patch_table(voice);
     if (!patch_table || output_index >= static_cast<SceInt32>(patch_table->size()))
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
     if (output_subindex >= static_cast<SceInt32>((*patch_table)[output_index].size()))
@@ -1185,7 +1208,7 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
     if (init_flags & SCE_NGS_VOICE_INIT_ROUTING) {
         // reset all patches
         // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
-        if (auto *table = voice->rack->find_patch_table(Ptr<ngs::Voice>(voice, emuenv.mem), emuenv.mem)) {
+        if (auto *table = voice->rack->find_patch_table(voice)) {
             for (auto &patches : *table) {
                 for (auto &patch : patches) {
                     if (patch) {
