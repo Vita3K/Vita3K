@@ -655,17 +655,35 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
 
     {
         std::unique_lock<std::recursive_mutex> lock(host->scheduler.mutex);
+
+        // The host state was resolved before the lock was taken, and the address-keyed lookup does not
+        // tie it to this system's identity: if another thread released the system in between and the
+        // guest reinitialised a system at the same address, `host` describes an object that is already
+        // gone. `closing` is set under this mutex by whoever tears down, so seeing it set here means
+        // exactly that, and the release must not run again against the new occupant.
+        if (host->closing) {
+            LOG_WARN_ONCE("sceNgsSystemRelease called twice for the same system.");
+            return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+        }
+
         if (host->scheduler.is_updating) {
             LOG_WARN_ONCE("sceNgsSystemRelease called during a ngs update, contact devs if your game softlocks now.");
 
             host->scheduler.condvar.wait(lock);
+
+            // The wait released the mutex. Whoever held it may have finished a release in the meantime.
+            if (host->closing)
+                return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
         }
 
         // From here on the system is going away. Anyone queued on the mutex will see this and refuse.
         host->closing = true;
 
         // Still holding the lock: nothing new can be running or start running against this state.
-        ngs::release_system(emuenv.ngs, emuenv.mem, system);
+        //
+        // The already-resolved state is passed in, so release_system cannot pick up a different
+        // occupant of the same address by looking the system up again.
+        ngs::release_system(emuenv.ngs, emuenv.mem, system, host);
     }
 
     return SCE_NGS_OK;
@@ -696,20 +714,26 @@ EXPORT(SceUInt32, sceNgsSystemUpdate, ngs::System *system) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     // No voice to key the guard on here, so the system itself is checked. host_state() is
-    // acquire-only, which means a released system reports no state rather than being resurrected,
-    // and `closing` set under the mutex stops an update that raced a teardown from running against
-    // objects that are being destroyed.
+    // acquire-only, which means a released system reports no state rather than being resurrected.
+    //
+    // This function deliberately does NOT take the scheduler mutex itself. VoiceScheduler::update
+    // acquires it, and that lock is recursive: holding it out here as well means `update` owns an
+    // *inner* acquisition which it drops to run the guest's finished callback (scheduler.cpp, the
+    // voice_lock.unlock()/scheduler_lock.unlock() pair), while the outer acquisition is still held by
+    // this frame. A callback that then needs another thread which calls any of these exports on the
+    // same system waits forever for a mutex only the blocked callback thread can release.
+    //
+    // The shared_ptr is kept only to keep the state alive across the call. The `closing` check happens
+    // in the acquisition `update` can release -- see VoiceScheduler::update -- and here only decides
+    // whether the update is worth starting at all.
     const std::shared_ptr<ngs::SystemHostState> host = system->host_state();
     if (!host)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
-    {
-        std::unique_lock<std::recursive_mutex> lock(host->scheduler.mutex);
-        if (host->closing)
-            return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    if (host->closing)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
-        host->scheduler.update(emuenv.kernel, emuenv.mem, thread_id);
-    }
+    host->scheduler.update(emuenv.kernel, emuenv.mem, thread_id);
 
     return SCE_NGS_OK;
 }

@@ -288,6 +288,13 @@ struct Voice {
     bool is_pending;
     bool is_paused;
     bool is_keyed_off;
+    /// Set while the voice is keyed off and its envelope is still ramping down. The scheduler
+    /// keeps running the module chain for a FINALIZING voice while this is set, and stops it only
+    /// once the envelope reports the release has finished.
+    ///
+    /// Host-side state on the Voice object this module constructs itself, so it does not consume
+    /// any of the guest audio carve-out the title is billed for.
+    bool is_releasing;
     uint32_t frame_count;
 
     using Patches = std::vector<Ptr<Patch>>;
@@ -551,7 +558,8 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
  * destination that is gone.
  */
 void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
-    const Voice *dest, uint32_t dest_generation, std::shared_ptr<SystemHostState> owner);
+    const Voice *dest, uint32_t dest_generation, int32_t output_index, int32_t output_sub_index,
+    std::shared_ptr<SystemHostState> owner);
 
 /**
  * @brief Looks up everything recorded for a patch; touches no guest memory.
@@ -571,7 +579,8 @@ bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &sour
 void forget_patch_owner(const void *patch);
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
-void release_system(State &ngs, const MemState &mem, System *system);
+void release_system(State &ngs, const MemState &mem, System *system,
+    const std::shared_ptr<SystemHostState> &host_state);
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
 void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack);
 

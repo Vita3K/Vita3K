@@ -131,6 +131,7 @@ bool VoiceScheduler::stop(const MemState &mem, Voice *voice) {
         return false;
 
     voice->is_keyed_off = false;
+    voice->is_releasing = false;
     voice->transition(mem, VOICE_STATE_AVAILABLE);
     deque_voice(voice);
 
@@ -145,6 +146,15 @@ bool VoiceScheduler::off(const MemState &mem, Voice *voice) {
         return false;
 
     voice->is_keyed_off = true;
+
+    // Start the envelope release instead of cutting the voice off at the next update.
+    //
+    // FINALIZING stays because that is what the API reports as SCE_NGS_VOICE_STATE_FINALIZE; what
+    // changes is that update() keeps running the module chain while is_releasing is set, so an envelope
+    // with a nonzero uReleaseMsecs gets to ramp down. A chain with no envelope -- or a bypassed one --
+    // never clears the flag, and update() falls back to stopping the voice on its first pass, which is
+    // the behaviour before this change.
+    voice->is_releasing = true;
     voice->transition(mem, VOICE_STATE_FINALIZING);
     if (voice->is_paused)
         deque_insert(mem, voice);
@@ -178,17 +188,29 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         std::unique_lock<std::mutex> voice_lock(*voice_mutex_owner);
         memset(voice->products, 0, sizeof(voice->products));
 
-        const bool keyed_off = voice->state == VOICE_STATE_FINALIZING;
-        bool finished = keyed_off;
+        // A voice that is finishing normally stops running modules immediately. One that is releasing
+        // keeps going: the envelope needs to keep scaling the audio down, and reports completion by
+        // returning true.
+        bool finished = voice->state == VOICE_STATE_FINALIZING && !voice->is_releasing;
         uint32_t finished_module = 0;
 
-        for (size_t i = 0; !keyed_off && i < voice->rack->modules.size(); i++) {
+        for (size_t i = 0; !finished && i < voice->rack->modules.size(); i++) {
             if (voice->rack->modules[i]) {
                 if (voice->rack->modules[i]->process(kern, mem, thread_id, voice->datas()[i], scheduler_lock, voice_lock)) {
                     finished = true;
                     finished_module = voice->rack->modules[i]->module_id();
                 }
             }
+        }
+
+        // The envelope clears is_releasing when its ramp reaches zero; the loop above then sees it
+        // return true and the voice stops below. If nothing cleared it -- no envelope module in the
+        // chain, or the module is bypassed -- the voice would otherwise sit in FINALIZING for ever, so
+        // it is stopped here instead. One pass through the chain has been spent by then, which is the
+        // pre-release behaviour.
+        if (voice->state == VOICE_STATE_FINALIZING && voice->is_releasing && !finished) {
+            voice->is_releasing = false;
+            finished = true;
         }
         if (finished) {
             voice->is_keyed_off = true;

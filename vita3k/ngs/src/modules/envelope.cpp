@@ -84,11 +84,30 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     if (state->nCurrentPoint < 0) {
         state->nCurrentPoint = 0;
     }
+
+    // Translate the voice's release request into the envelope's own state.
+    //
+    // VoiceScheduler::off() sets Voice::is_releasing; this is the only place that turns it into a gain.
+    // Before this, nothing assigned nReleasing at all, so the release branch in the sample loop below
+    // was unreachable: keyOff moved the voice to FINALIZING and the scheduler stopped it without ever
+    // running the ramp.
+    //
+    // nReleasing lives in the guest-visible state block so the title reads back the same value it
+    // would from hardware, which is why the flag is mirrored there rather than kept host-side only.
+    if (data.parent->is_releasing && !state->nReleasing) {
+        state->nReleasing = 1;
+        // Start the ramp from the gain currently being applied. fReleaseScale is the fraction of the
+        // pre-release height still to come, and fCurrentHeight is captured by the ramp below rather
+        // than re-read each sample, keeping the ramp linear while the point walk is frozen.
+        state->fReleaseScale = 1.0f;
+    }
     if (state->nCurrentPoint >= num_points) {
         state->nCurrentPoint = num_points - 1;
     }
 
     const float ms_per_sample = 1000.0f / static_cast<float>(sample_rate);
+
+    bool release_done = false;
 
     for (int32_t i = 0; i < granularity; ++i) {
         // Consume any zero-length points before producing this sample's amplitude.
@@ -154,6 +173,15 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
                 state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
                 height = state->fCurrentHeight * state->fReleaseScale;
+
+                // The ramp has reached silence. Clear the flag so the scheduler stops the voice on its
+                // next pass, and report completion for this one when there is nothing left to play.
+                if (state->fReleaseScale <= 0.0f) {
+                    state->nReleasing = 0;
+                    state->fReleaseScale = 0.0f;
+                    data.parent->is_releasing = false;
+                    release_done = true;
+                }
             } else {
                 // uReleaseMsecs == 0 means "release immediately", so the envelope is silent from the
                 // first keyed-off sample onward. There is no time to ramp over, and re-evaluating the
@@ -161,6 +189,9 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 // voice audible indefinitely instead of releasing it.
                 state->fReleaseScale = 0.0f;
                 height = 0.0f;
+                state->nReleasing = 0;
+                data.parent->is_releasing = false;
+                release_done = true;
             }
         } else if (at_rest) {
             height = state->fCurrentHeight;
@@ -210,6 +241,8 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
 
     state->fCurrentHeight = std::clamp(state->fCurrentHeight, 0.0f, 1.0f);
 
-    return false;
+    // Returning true tells the scheduler this module has finished, which is how the voice leaves
+    // FINALIZING once the release ramp is complete.
+    return release_done;
 }
 } // namespace ngs

@@ -153,13 +153,18 @@ struct PatchOwner {
     uint32_t source_generation = 0;
     const Voice *dest = nullptr; ///< Host address of the voice it routes to.
     uint32_t dest_generation = 0;
+    /// Slot the patch occupies in the source's routing table. Recorded so teardown can release it
+    /// without reading the patch, which may already be gone: see Voice::release_host_state().
+    int32_t output_index = -1;
+    int32_t output_sub_index = -1;
     std::shared_ptr<SystemHostState> owner;
 };
 std::unordered_map<HostKey, PatchOwner> patch_owners;
 
 /// Records where a patch came from. Called from Voice::patch() while both objects are valid.
 void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
-    const Voice *dest, uint32_t dest_generation, std::shared_ptr<SystemHostState> owner) {
+    const Voice *dest, uint32_t dest_generation, int32_t output_index, int32_t output_sub_index,
+    std::shared_ptr<SystemHostState> owner) {
     if (!patch)
         return;
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
@@ -168,6 +173,8 @@ void register_patch_owner(const void *patch, const Voice *source, uint32_t sourc
     entry.source_generation = source_generation;
     entry.dest = dest;
     entry.dest_generation = dest_generation;
+    entry.output_index = output_index;
+    entry.output_sub_index = output_sub_index;
     entry.owner = std::move(owner);
 }
 
@@ -328,13 +335,35 @@ void Voice::release_host_state(const Voice *self) {
     // address reused later would resolve to the previous voice's owner and the generation check would
     // be made against a ticket that no longer describes it.
     for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
+        const PatchOwner &owner = owners_it->second;
+
         // A patch dies with either end: its rack owns the pool it was allocated from. Dropping the
         // record here is what turns "registry miss" into a reliable signal that the patch is gone,
         // which the callers now rely on -- see acquire_patch_owner's note on unrouted patches.
-        if (owners_it->second.source == self || owners_it->second.dest == self)
-            owners_it = patch_owners.erase(owners_it);
-        else
+        if (owner.source != self && owner.dest != self) {
             ++owners_it;
+            continue;
+        }
+
+        // Retire the surviving end's slot before the record goes away.
+        //
+        // The record is the only thing that knows which voice and which sub-index this patch lives at.
+        // Once it is erased, sceNgsPatchRemoveRouting cannot find the patch any more (PatchAccess
+        // refuses a miss) and Voice::patch keeps seeing an occupied sub-index, so the slot is leaked
+        // for the rest of the system's life. It is also how a patch address reused by a later voice
+        // ended up still delivering the old source's audio into the new destination.
+        if (owner.source && owner.source != self && owner.source->rack && owner.output_index >= 0
+            && owner.output_sub_index >= 0) {
+            const uint32_t out = static_cast<uint32_t>(owner.output_index);
+            const uint32_t sub = static_cast<uint32_t>(owner.output_sub_index);
+            auto table_it = patch_tables.find(key_of(owner.source));
+            if (table_it != patch_tables.end() && out < table_it->second.size()
+                && sub < table_it->second[out].size()) {
+                table_it->second[out][sub] = Ptr<Patch>();
+            }
+        }
+
+        owners_it = patch_owners.erase(owners_it);
     }
 }
 
@@ -583,13 +612,22 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
         return {};
     }
 
+    bool newly_allocated = false;
     if (!ports[index][subindex]) {
-        // Create the patch incase it's not yet existed
-        ports[index][subindex] = rack->alloc_and_init<Patch>(mem);
-        if (!ports[index][subindex]) {
-            // [vita3k-ngs] pool could not satisfy the allocation; bail instead of dereferencing null
+        // Create the patch incase it's not yet existed.
+        //
+        // Split into alloc + placement new on purpose. MempoolObject::alloc_and_init() constructs
+        // unconditionally, so when the pool is exhausted it placement-news onto a null pointer before
+        // the caller ever sees the empty result. Checking the allocation first is the only way to bail
+        // out safely without touching that helper.
+        Ptr<Patch> allocated = rack->alloc<Patch>();
+        if (!allocated) {
+            // [vita3k-ngs] pool could not satisfy the allocation
             return {};
         }
+        new (allocated.get(mem)) Patch();
+        ports[index][subindex] = allocated;
+        newly_allocated = true;
     }
 
     Patch *patch = ports[index][subindex].get(mem);
@@ -621,7 +659,7 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
             && ngs::Voice::acquire_owner(dest.get(mem), dest_generation, dest_owner)
             && dest_owner == source_owner) {
             register_patch_owner(patch, source.get(mem), source_generation,
-                dest.get(mem), dest_generation, std::move(source_owner));
+                dest.get(mem), dest_generation, index, subindex, std::move(source_owner));
         } else {
             // No record means PatchAccess refuses every later call on this patch, which is the right
             // outcome for a routing whose ends do not share one scheduler lock.
@@ -629,8 +667,14 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
         }
     }
 
-    // Initialize the matrix
-    memset(patch->volume_matrix, 0, sizeof(patch->volume_matrix));
+    // Initialize the matrix only for a patch that was just created.
+    //
+    // A reused slot may already carry volumes staged through the volume setters while the routing was
+    // removed: those calls are legal on an unrouted patch, and zeroing here would discard them, so the
+    // mixer would read a zero gain for the new route. A fresh Patch() has an empty matrix already, but
+    // the memset stays for the reused-but-never-configured path only.
+    if (newly_allocated)
+        memset(patch->volume_matrix, 0, sizeof(patch->volume_matrix));
 
     return ports[index][subindex];
 }
@@ -769,6 +813,13 @@ uint32_t System::get_required_memspace_size(SceNgsSystemInitParams *parameters) 
     return sizeof(System);
 }
 
+namespace {
+/// Rounds `value` up to a multiple of `alignment`, which must be a power of two.
+uint32_t align3(const uint32_t value, const uint32_t alignment) {
+    return (value + alignment - 1) & ~(alignment - 1);
+}
+} // namespace
+
 uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *description) {
     // [vita3k-ngs] mirror exactly what init_rack allocates in the guest memspace: one Rack header,
     // one Voice per voice_count, each module's parameter buffer (single copy -- the VoiceLock
@@ -797,7 +848,19 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     const uint32_t patch_bytes = description->patches_per_output
         * output_count * static_cast<uint32_t>(sizeof(ngs::Patch));
 
-    return sizeof(ngs::Rack) + description->voice_count * (sizeof(ngs::Voice) + per_voice_data + patch_bytes);
+    // Each Voice must start on an 8-byte boundary (64-bit build), so the per-voice record is padded
+    // to one.
+    //
+    // The mempool allocates with `align(size, 4)`, and the per-voice parameter data is 156 bytes for a
+    // Player + Envelope rack -- 84 + 72, both from the NGS parameter layout. 156 is a multiple of 4
+    // but not of 8, so without this padding the second voice of a two-voice rack lands four bytes off
+    // its required alignment. The layout used to carry a second copy of the parameter data (312
+    // bytes, a multiple of 8) which happened to preserve it; dropping that copy saved the guest's
+    // audio carve-out but removed the alignment as a side effect.
+    const uint32_t per_voice_record = align3(
+        sizeof(ngs::Voice) + per_voice_data + patch_bytes, 8);
+
+    return align3(sizeof(ngs::Rack), 8) + description->voice_count * per_voice_record;
 }
 
 bool init(State &ngs, MemState &mem) {
@@ -808,7 +871,8 @@ bool init(State &ngs, MemState &mem) {
 
 void deinit(State &ngs, MemState &mem) {
     while (!ngs.systems.empty()) {
-        release_system(ngs, mem, ngs.systems.back());
+        System *system = ngs.systems.back();
+        release_system(ngs, mem, system, system->host_state());
     }
 
     Atrac9Module::free_swr_contexts();
@@ -836,13 +900,18 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     return true;
 }
 
-void release_system(State &ngs, const MemState &mem, System *system) {
+void release_system(State &ngs, const MemState &mem, System *system,
+    const std::shared_ptr<SystemHostState> &host_state) {
     // Requires the system's scheduler mutex to be held by the caller.
     //
     // sceNgsSystemRelease() holds it across this call and sets `closing` before entering, so any
     // thread blocked on that mutex will find the flag set once it acquires the lock and abandon its
     // call. Releasing the mutex before the destroy work below would reopen the window this guards.
-    const auto host = system->host_state();
+    //
+    // The host state is passed in rather than looked up again by address. system_states is keyed by
+    // the guest System pointer, and the guest can free a system and initialise a new one at the same
+    // address; a fresh lookup here would silently retarget the teardown at the new occupant.
+    const std::shared_ptr<SystemHostState> &host = host_state;
     if (!host)
         return;
 
@@ -900,10 +969,33 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     rack->voices.resize(description->voice_count);
     rack->vdef = description->definition.get(mem);
 
+    // Index of the voice being initialised, and the number that made it into the host tables.
+    //
+    // A partial failure has to undo what was already registered: patch_table_for() inserts an entry,
+    // Voice::release_host_state() is only reachable through teardown, and the rack never joins
+    // system->racks(), so nothing would ever reclaim them. The stale entries would then be found by a
+    // later voice that reuses the same guest address.
+    size_t initialised_voices = 0;
+    auto rollback = [&]() {
+        for (size_t i = 0; i < initialised_voices; i++) {
+            Voice *v = rack->voices[i].get(mem);
+            if (!v)
+                continue;
+            for (size_t m = 0; m < rack->modules.size() && m < v->datas().size(); m++) {
+                if (rack->modules[m])
+                    rack->modules[m]->cleanup_voice_state(v->datas()[m]);
+            }
+            Voice::release_host_state(v);
+            Voice::unregister_live(v);
+            v->~Voice();
+        }
+    };
+
     for (auto &voice : rack->voices) {
         voice = rack->alloc<Voice>();
 
         if (!voice) {
+            rollback();
             return false;
         }
 
@@ -928,6 +1020,11 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         for (size_t i = 0; i < rack->modules.size(); i++) {
             v->datas()[i].info.size = rack->modules[i]->get_buffer_parameter_size();
             v->datas()[i].info.data = rack->alloc_raw(v->datas()[i].info.size);
+            if (!v->datas()[i].info.data) {
+                // Same rule as the voice allocation: do not leave half-registered host state behind.
+                rollback();
+                return false;
+            }
             // [vita3k-ngs] the duplicate VoiceLock copy is no longer allocated in guest memory:
             // it doubled per-voice cost and overflowed the game's audio carve-out.
 
@@ -935,6 +1032,8 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
             v->datas()[i].index = static_cast<uint32_t>(i);
             rack->modules[i]->initialize_voice_data(v->datas()[i]);
         }
+
+        initialised_voices++;
     }
 
     system->racks().push_back(rack);
