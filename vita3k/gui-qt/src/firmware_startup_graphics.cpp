@@ -21,6 +21,8 @@ constexpr quint32 absent = 0xffffffffu;
 constexpr quint32 max_resource = 32u * 1024u * 1024u;
 constexpr quint32 max_image = 8u * 1024u * 1024u;
 constexpr quint32 max_dimension = 4096;
+constexpr size_t max_string_length = 1024;
+constexpr size_t max_string_scan_bytes = 4 * 1024 * 1024;
 
 struct Bytes {
     const QByteArray &data;
@@ -59,14 +61,23 @@ Table table(const Bytes &bytes, quint32 position) {
     return result;
 }
 
-QByteArray string_at(const Bytes &bytes, Table strings, quint32 offset) {
+QByteArray string_at(const Bytes &bytes, Table strings, quint32 offset, size_t &scan_budget) {
     if (offset >= strings.size)
         throw std::runtime_error("Invalid firmware string reference.");
+    if (!scan_budget)
+        throw std::runtime_error("Firmware string scan budget exceeded.");
+    const size_t scan_size = std::min({ size_t(strings.size - offset), max_string_length + 1, scan_budget });
     const char *start = bytes.data.constData() + strings.offset + offset;
-    const void *end = std::memchr(start, 0, strings.size - offset);
-    if (!end)
-        throw std::runtime_error("Unterminated firmware resource string.");
-    return QByteArray(start, qsizetype(static_cast<const char *>(end) - start));
+    const auto *end = static_cast<const char *>(std::memchr(start, 0, scan_size));
+    if (!end) {
+        if (scan_size == scan_budget)
+            throw std::runtime_error("Firmware string scan budget exceeded.");
+        throw std::runtime_error("Unterminated or oversized firmware resource string.");
+    }
+    const auto length = static_cast<size_t>(end - start);
+    // Charge the entire permitted scan: optimized memchr may inspect a full vector.
+    scan_budget -= scan_size;
+    return QByteArray(start, qsizetype(length));
 }
 
 struct GimBlock {
@@ -183,7 +194,7 @@ private:
             if (offset > tree.size || tree.size - offset < 28)
                 throw std::runtime_error("Invalid firmware resource node.");
             const quint64 node = quint64(tree.offset) + offset;
-            const QByteArray name = string_at(bytes, strings, bytes.u32(node));
+            const QByteArray name = string_at(bytes, strings, bytes.u32(node), string_scan_budget);
             const quint32 count = bytes.u32(node + 4);
             if (count > 64 || quint64(count) * 16 > tree.size - offset - 28)
                 throw std::runtime_error("Invalid firmware resource attributes.");
@@ -192,7 +203,7 @@ private:
             quint32 original_size = 0, file_offset = 0, file_size = 0;
             for (quint32 i = 0; i < count; ++i) {
                 const quint64 attribute = node + 28 + quint64(i) * 16;
-                const QByteArray key = string_at(bytes, strings, bytes.u32(attribute));
+                const QByteArray key = string_at(bytes, strings, bytes.u32(attribute), string_scan_budget);
                 const quint32 kind = bytes.u32(attribute + 4);
                 const quint32 value = bytes.u32(attribute + 8);
                 if (key == "src" && kind == 8) {
@@ -204,7 +215,7 @@ private:
                 } else if (key == "origsize" && kind == 1) {
                     original_size = value;
                 } else if (key == "compress" && kind == 3) {
-                    compressed = string_at(bytes, strings, value) == "on";
+                    compressed = string_at(bytes, strings, value, string_scan_budget) == "on";
                 }
             }
             if (name == "texture" && has_file) {
@@ -231,6 +242,7 @@ private:
 
     Bytes bytes;
     Table tree{}, strings{}, files{};
+    size_t string_scan_budget = max_string_scan_bytes;
     QSet<quint32> visited;
     QVector<QImage> images;
 };
@@ -251,7 +263,10 @@ Graphics load(const QString &firmware_root) {
         return { {}, QStringLiteral("The installed firmware coldboot resource is missing or unreadable.") };
     if (file.size() > max_resource)
         return { {}, QStringLiteral("The installed firmware coldboot resource is too large.") };
-    return decode_coldboot_resource(file.readAll());
+    const QByteArray data = file.read(qint64(max_resource) + 1);
+    if (data.size() > max_resource || !file.atEnd())
+        return { {}, QStringLiteral("The installed firmware coldboot resource is too large.") };
+    return decode_coldboot_resource(data);
 }
 
 } // namespace firmware_startup

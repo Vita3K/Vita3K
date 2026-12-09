@@ -220,6 +220,12 @@ bool MainWindow::close_auxiliary_windows() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    if (m_firmware_startup_active) {
+        // Defer teardown until the synchronous startup presentation unwinds.
+        m_firmware_startup_cancelled = true;
+        event->ignore();
+        return;
+    }
     if (m_is_app_closing) {
         QMainWindow::closeEvent(event);
         return;
@@ -1058,8 +1064,9 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
 #ifdef _WIN32
     if (launch_request.reason != AppLaunchReason::LoadExec && config::firmware_startup_enabled(emuenv.cfg.show_firmware_startup)) {
         disconnect(m_game_window, &GameWindow::closed, this, &MainWindow::on_game_closed);
-        bool cancelled = false;
-        const auto close_connection = connect(m_game_window, &GameWindow::closed, this, [&] { cancelled = true; });
+        m_firmware_startup_cancelled = false;
+        m_firmware_startup_active = true;
+        const auto close_connection = connect(m_game_window, &GameWindow::closed, this, [this] { m_firmware_startup_cancelled = true; });
         const bool was_enabled = isEnabled();
         setEnabled(false);
         const auto result = firmware_startup::present_native(
@@ -1067,12 +1074,17 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
             QString::fromStdWString(emuenv.vita_fs_path.wstring()),
             QString::fromStdWString((emuenv.static_assets_path / "data" / "startup-logos").wstring()),
             [&] {
-                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-                return !cancelled;
+                // The main window remains disabled, but the game window and
+                // its confirmation dialog must receive keyboard/close events.
+                QCoreApplication::processEvents(QEventLoop::AllEvents);
+                return !m_firmware_startup_cancelled;
             });
-        setEnabled(was_enabled);
         disconnect(close_connection);
-        if (result == firmware_startup::Result::Cancelled) {
+        const bool cancelled = m_firmware_startup_cancelled;
+        m_firmware_startup_active = false;
+        m_firmware_startup_cancelled = false;
+        setEnabled(was_enabled);
+        if (cancelled || result == firmware_startup::Result::Cancelled) {
             abort_boot({});
             return {};
         }

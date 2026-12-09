@@ -276,15 +276,41 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         ~ClearThreadId() { state.render_thread_id = std::thread::id(); }
     } clear_thread_id{ state };
 
+    std::shared_ptr<overlay::shader_precompile_progress> startup_overlay;
+    // All exits, including render abort and a lost context, retire the overlay.
+    struct CleanupStartupOverlay {
+        State &state;
+        std::shared_ptr<overlay::shader_precompile_progress> &overlay;
+        ~CleanupStartupOverlay() {
+            if (overlay && state.overlay_manager)
+                state.overlay_manager->remove(overlay->uid);
+        }
+    } cleanup_startup_overlay{ state, startup_overlay };
+
+    // Hide the black overlay only for a drawable guest frame, and retire it
+    // only after that frame was successfully submitted for presentation.
+    const auto present_startup_or_guest = [&] {
+        const bool guest_drawn = state.render_frame(display, gxm, mem, startup_overlay.get());
+        const bool presented = state.swap_window();
+        if (startup_overlay) {
+            if (guest_drawn && presented) {
+                state.overlay_manager->remove(startup_overlay->uid);
+                startup_overlay.reset();
+            } else {
+                startup_overlay->visible = true;
+            }
+        }
+    };
+
     if (state.precompile_requested && !state.precompile_queue.empty()) {
-        auto progress_overlay = state.overlay_manager
+        startup_overlay = state.overlay_manager
             ? state.overlay_manager->create<overlay::shader_precompile_progress>()
             : std::shared_ptr<overlay::shader_precompile_progress>();
 
-        if (progress_overlay && !state.precompile_bg_path.empty()) {
+        if (startup_overlay && !state.precompile_bg_path.empty()) {
             auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_path);
             if (bg->get_data())
-                progress_overlay->set_background_image(std::move(bg));
+                startup_overlay->set_background_image(std::move(bg));
         }
 
         const int total = static_cast<int>(state.precompile_queue.size());
@@ -299,8 +325,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             state.precompile_progress = i + 1;
             run_render_tasks(state);
 
-            if (progress_overlay) {
-                progress_overlay->set_progress(i + 1, total);
+            if (startup_overlay) {
+                startup_overlay->set_progress(i + 1, total);
                 state.render_frame(display, gxm, mem);
                 state.swap_window();
             }
@@ -309,20 +335,16 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         state.precompile_queue.clear();
         LOG_INFO("Shader precompilation finished: {} of {}", state.precompile_progress, total);
 
-        if (progress_overlay) {
+        if (startup_overlay) {
             if (!state.set_current()) {
                 state.done_current();
                 return;
             }
-            // Present an opaque black frame before removing the overlay. Both
-            // renderers skip presentation when no guest frame or overlay exists,
-            // which would otherwise leave the last compilation image on screen.
-            progress_overlay->set_background_image(nullptr);
-            progress_overlay->set_background_only();
-            state.render_frame(display, gxm, mem);
-            state.swap_window();
-            state.overlay_manager->remove<overlay::shader_precompile_progress>();
-            progress_overlay.reset();
+            // Continue presenting opaque black across buffer swaps/resizes
+            // until a guest frame has actually replaced it.
+            startup_overlay->set_background_image(nullptr);
+            startup_overlay->set_background_only();
+            present_startup_or_guest();
         }
     }
     state.precompile_requested = false;
@@ -349,8 +371,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
         run_render_tasks(state);
 
-        state.render_frame(display, gxm, mem);
-        state.swap_window();
+        present_startup_or_guest();
         state.async_flip_requested.store(false, std::memory_order_relaxed);
 
 #ifdef TRACY_ENABLE

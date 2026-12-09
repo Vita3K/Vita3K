@@ -150,8 +150,8 @@ struct VKState : public renderer::State {
         return &texture_cache;
     }
 
-    void render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) override;
-    void swap_window() override;
+    bool render_frame(DisplayState &display, const GxmState &gxm, MemState &mem, overlay::shader_precompile_progress *startup_overlay) override;
+    bool swap_window() override;
     std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) override;
 
     uint32_t get_features_mask() override;

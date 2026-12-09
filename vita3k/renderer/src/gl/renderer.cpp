@@ -31,6 +31,7 @@
 #include <gxm/state.h>
 
 #include <overlay/display_manager.h>
+#include <overlay/shader_precompile_progress.h>
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
@@ -871,7 +872,7 @@ void GLState::complete_readbacks_overlapping(MemState &mem, Address begin, Addre
     }
 }
 
-void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) {
+bool GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState &mem, overlay::shader_precompile_progress *startup_overlay) {
     should_display = false;
 
     // the screen is presented as stored, without encoding to sRGB
@@ -890,14 +891,20 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         display_frame = display.next_rendered_frame;
     }
 
-    const bool has_overlays = overlay_manager && overlay_manager->has_visible();
+    bool has_overlays = false;
+    if (overlay_manager) {
+        std::shared_lock lock(*overlay_manager);
+        has_overlays = overlay_manager->has_visible();
+    }
     if (!display_frame.base && !has_overlays)
-        return;
+        return false;
 
     auto *frame_host = this->frame;
     const GLuint default_fbo = frame_host->default_fbo();
     const int fb_w = frame_host->drawable_width();
     const int fb_h = frame_host->drawable_height();
+    if (fb_w <= 0 || fb_h <= 0)
+        return false;
     const DisplayRect rect = display_rect(display_aspect_ratio(display_frame.image_size.x, display_frame.image_size.y), fb_w, fb_h);
     SceFVector2 vp_pos = { rect.x, rect.y };
     SceFVector2 vp_size = { rect.w, rect.h };
@@ -912,6 +919,25 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         display.viewport_w = vp_size.x;
         display.viewport_h = vp_size.y;
         display.viewport_frame_size = display_frame.image_size;
+    }
+
+    if (!display_frame.base && startup_overlay) {
+        // The overlay covers the guest viewport, not necessarily the entire
+        // drawable. Clear the surrounding letterbox area on every backbuffer.
+        GLint previous_fbo = 0;
+        GLboolean previous_mask[4];
+        const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_fbo);
+        glGetBooleanv(GL_COLOR_WRITEMASK, previous_mask);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, default_fbo);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        constexpr GLfloat black[4] = { 0.f, 0.f, 0.f, 1.f };
+        glClearBufferfv(GL_COLOR, 0, black);
+        glColorMask(previous_mask[0], previous_mask[1], previous_mask[2], previous_mask[3]);
+        if (scissor_enabled)
+            glEnable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_fbo);
     }
 
     if (display_frame.base) {
@@ -973,6 +999,8 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         glBindTexture(GL_TEXTURE_2D, last_texture);
 
         screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        if (startup_overlay)
+            startup_overlay->visible = false;
     }
 
     update_overlays();
@@ -981,14 +1009,15 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             vp_pos.x, vp_pos.y, vp_size.x, vp_size.y,
             fb_w, fb_h, default_fbo);
     }
+    return static_cast<bool>(display_frame.base);
 }
 
-void GLState::swap_window() {
+bool GLState::swap_window() {
     const int pending_vsync = this->pending_vsync.exchange(-1, std::memory_order_relaxed);
     if (pending_vsync >= 0 && !frame->set_vsync(pending_vsync != 0))
         LOG_WARN("Failed to update OpenGL swap interval");
 
-    frame->swap_buffers();
+    return frame->swap_buffers();
 }
 
 bool GLState::set_current() {

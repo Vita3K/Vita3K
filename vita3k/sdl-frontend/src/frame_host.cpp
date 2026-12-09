@@ -124,8 +124,8 @@ void FrameHost::done_current() {
     SDL_GL_MakeCurrent(window, nullptr);
 }
 
-void FrameHost::swap_buffers() {
-    SDL_GL_SwapWindow(window);
+bool FrameHost::swap_buffers() {
+    return SDL_GL_SwapWindow(window);
 }
 
 bool FrameHost::set_vsync(bool enabled) {

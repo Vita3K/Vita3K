@@ -41,7 +41,7 @@ public:
     void *get_proc_address(const char *name) const override;
     bool make_current() override;
     void done_current() override;
-    void swap_buffers() override;
+    bool swap_buffers() override;
     bool set_vsync(bool enabled) override;
     void prepare_for_render_thread() override;
     void destroy_render_context() override;

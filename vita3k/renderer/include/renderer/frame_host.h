@@ -96,7 +96,8 @@ public:
     virtual void done_current() {
     }
 
-    virtual void swap_buffers() {
+    virtual bool swap_buffers() {
+        return false;
     }
 
     virtual bool set_vsync(bool enabled) {

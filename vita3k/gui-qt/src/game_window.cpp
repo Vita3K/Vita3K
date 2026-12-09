@@ -311,10 +311,11 @@ unsigned int GameWindow::default_fbo() const {
     return m_gl_context ? m_gl_context->defaultFramebufferObject() : 0;
 }
 
-void GameWindow::swap_buffers() {
-    if (m_gl_context && isExposed()) {
-        m_gl_context->swapBuffers(this);
-    }
+bool GameWindow::swap_buffers() {
+    if (!m_gl_context || !isExposed())
+        return false;
+    m_gl_context->swapBuffers(this);
+    return true;
 }
 
 void GameWindow::done_current() {

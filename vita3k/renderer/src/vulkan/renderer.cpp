@@ -36,6 +36,7 @@
 #include <vkutil/vkutil.h>
 
 #include <overlay/display_manager.h>
+#include <overlay/shader_precompile_progress.h>
 
 #include <algorithm>
 #include <mutex>
@@ -1195,7 +1196,7 @@ void VKState::cleanup() {
     render_abort = false;
 }
 
-void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) {
+bool VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState &mem, overlay::shader_precompile_progress *startup_overlay) {
     // we are displaying this frame, wait for a new one
     should_display = false;
 
@@ -1214,10 +1215,15 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     }
 
     if (!frame.base && !has_overlays)
-        return;
+        return false;
 
     if (!screen_renderer.acquire_swapchain_image())
-        return;
+        return false;
+
+    // Do not hide the black overlay on a failed swapchain acquisition.
+    // The acquired guest frame will replace it in this submission.
+    if (frame.base && startup_overlay)
+        startup_overlay->visible = false;
 
     // store viewport for touch
     {
@@ -1305,10 +1311,11 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             display.viewport_x, display.viewport_y,
             display.viewport_w, display.viewport_h);
     }
+    return static_cast<bool>(frame.base);
 }
 
-void VKState::swap_window() {
-    screen_renderer.swap_window();
+bool VKState::swap_window() {
+    const bool presented = screen_renderer.swap_window();
 
     // look once a frame if we need to save the pipeline cache
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1317,6 +1324,7 @@ void VKState::swap_window() {
 
         pipeline_cache.next_pipeline_cache_save = std::numeric_limits<uint64_t>::max();
     }
+    return presented;
 }
 
 std::vector<uint32_t> VKState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {

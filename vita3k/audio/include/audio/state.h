@@ -46,6 +46,11 @@ struct AudioOutPort {
     // last time sceAudioOutOutput was called with this port (timestamp in microseconds)
     uint64_t last_output = 0;
 
+    // Serialize producers, including first-buffer handling and pacing. Backend
+    // callbacks use their own locks and never acquire this mutex.
+    std::mutex output_mutex;
+    bool first_pcm_buffer = true;
+
     // current config
     int type = 0;
     int len = 0;

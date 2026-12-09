@@ -217,6 +217,8 @@ private:
     int m_theme_background_next_index = -1;
     qreal m_theme_background_fade_progress = 0.0;
     bool m_is_app_closing = false;
+    bool m_firmware_startup_active = false;
+    bool m_firmware_startup_cancelled = false;
     bool m_fullscreen = false;
     bool m_app_selected = false;
     bool m_admin_privileged = false;

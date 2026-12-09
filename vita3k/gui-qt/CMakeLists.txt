@@ -144,3 +144,12 @@ endif()
 if(WIN32)
     target_link_libraries(gui-qt PRIVATE gdi32 user32)
 endif()
+
+
+add_executable(firmware-startup-tests
+    tests/firmware_startup_tests.cpp
+    src/firmware_startup_graphics.cpp
+)
+target_include_directories(firmware-startup-tests PRIVATE include)
+target_link_libraries(firmware-startup-tests PRIVATE vita3k::qt6 miniz)
+add_test(NAME firmware-startup COMMAND firmware-startup-tests)

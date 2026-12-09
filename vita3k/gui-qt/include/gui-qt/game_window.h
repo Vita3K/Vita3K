@@ -49,7 +49,7 @@ public:
     const QSurfaceFormat &surface_format() const { return m_format; }
     bool create_gl_context();
     bool make_current() override;
-    void swap_buffers() override;
+    bool swap_buffers() override;
     void done_current() override;
     void prepare_for_render_thread() override;
     void finalize_render_thread_start() override;

@@ -42,7 +42,8 @@ struct Config;
 
 namespace overlay {
 class display_manager;
-}
+class shader_precompile_progress;
+} // namespace overlay
 
 namespace app {
 class AppSessionController;
@@ -184,8 +185,10 @@ struct State {
 
     virtual TextureCache *get_texture_cache() = 0;
 
-    virtual void render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) = 0;
-    virtual void swap_window() = 0;
+    // Returns whether a guest frame was drawn. The optional startup overlay
+    // is hidden only after a drawable guest frame can be submitted.
+    virtual bool render_frame(DisplayState &display, const GxmState &gxm, MemState &mem, overlay::shader_precompile_progress *startup_overlay = nullptr) = 0;
+    virtual bool swap_window() = 0;
     virtual bool set_current() { return true; }
     virtual void done_current() {}
     // perform a screenshot of the (upscaled) frame to be rendered and return it in a vector in its rgba8 format

@@ -101,13 +101,14 @@ AudioOutPortPtr AudioState::open_port(int nb_channels, int freq, int nb_sample) 
 }
 
 void AudioState::audio_output(AudioOutPort &out_port, const void *buffer) {
+    const std::lock_guard<std::mutex> output_lock(out_port.output_mutex);
     if (out_port.stopping)
         return;
 
     // A new stream must not jump from silence to a nonzero waveform sample.
     // Ramp its first PCM buffer over at most 5 ms, without dropping samples
     // or changing the guest's buffer, volume setting, or playback timing.
-    if (buffer && out_port.last_output == 0 && out_port.len > 0 && out_port.freq > 0 && out_port.len_bytes > 0 && out_port.len_bytes % (sizeof(int16_t) * out_port.len) == 0) {
+    if (buffer && out_port.first_pcm_buffer && out_port.len > 0 && out_port.freq > 0 && out_port.len_bytes > 0 && out_port.len_bytes % (sizeof(int16_t) * out_port.len) == 0) {
         const int channels = out_port.len_bytes / (sizeof(int16_t) * out_port.len);
         const int frames = std::min(out_port.len, std::max(1, out_port.freq / 200));
         std::vector<int16_t> pcm(out_port.len_bytes / sizeof(int16_t));
@@ -118,9 +119,12 @@ void AudioState::audio_output(AudioOutPort &out_port, const void *buffer) {
                 sample = static_cast<int16_t>(static_cast<int32_t>(sample) * frame / frames);
             }
         }
+        out_port.first_pcm_buffer = false;
         adapter->audio_output(out_port, pcm.data());
     } else {
         adapter->audio_output(out_port, buffer);
+        if (buffer)
+            out_port.first_pcm_buffer = false;
     }
 
     if (out_port.stopping)
