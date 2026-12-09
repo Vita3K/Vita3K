@@ -827,13 +827,15 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // maximum module parameter total and multiplied it by two, which disagreed with the real
     // per-voice cost and left small racks without room for their parameter buffer or patches
     // (observed: 280 B budget vs rack 128 + voice 152, then alloc(76) -> pool exhausted).
-    uint32_t per_voice_data = 0;
+    // Per-module parameter buffer sizes, in the order init_rack allocates them. Kept as a list rather
+    // than a sum because each buffer is its own mempool allocation and therefore rounded separately.
+    std::vector<uint32_t> parameter_sizes;
     if (description->definition) {
         std::vector<std::unique_ptr<Module>> mods;
         apply_voice_definition(description->definition.get(mem), mods);
         for (const auto &mod : mods) {
             if (mod)
-                per_voice_data += mod->get_buffer_parameter_size();
+                parameter_sizes.push_back(mod->get_buffer_parameter_size());
         }
     }
 
@@ -848,19 +850,32 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     const uint32_t patch_bytes = description->patches_per_output
         * output_count * static_cast<uint32_t>(sizeof(ngs::Patch));
 
-    // Each Voice must start on an 8-byte boundary (64-bit build), so the per-voice record is padded
-    // to one.
+    // Budget exactly what init_rack consumes.
     //
-    // The mempool allocates with `align(size, 4)`, and the per-voice parameter data is 156 bytes for a
-    // Player + Envelope rack -- 84 + 72, both from the NGS parameter layout. 156 is a multiple of 4
-    // but not of 8, so without this padding the second voice of a two-voice rack lands four bytes off
-    // its required alignment. The layout used to carry a second copy of the parameter data (312
-    // bytes, a multiple of 8) which happened to preserve it; dropping that copy saved the guest's
-    // audio carve-out but removed the alignment as a side effect.
-    const uint32_t per_voice_record = align3(
-        sizeof(ngs::Voice) + per_voice_data + patch_bytes, 8);
+    // The mempool rounds every individual allocation up with align(size, 4), and init_rack makes one
+    // allocation per item: the Rack header, one Voice per voice, one parameter buffer per module per
+    // voice, and one Patch per slot. Summing the raw sizes and rounding the total once loses that
+    // per-item slack, so the reported budget comes out smaller than the rack actually eats; with more
+    // than one rack the following block then lands inside this one, which is what made
+    // sceNgsRackInit fail with SCE_NGS_ERROR once the rack layout started being budgeted this way.
+    //
+    // Each term is rounded separately, in the same order init_rack allocates them.
+    uint32_t total = align3(static_cast<uint32_t>(sizeof(ngs::Rack)), 4);
 
-    return align3(sizeof(ngs::Rack), 8) + description->voice_count * per_voice_record;
+    // Same order as init_rack: all Voices first, then the parameter buffers. The sum does not depend
+    // on the order -- each term is rounded on its own either way -- but keeping the two in step
+    // makes the correspondence auditable.
+    for (uint32_t voice = 0; voice < description->voice_count; voice++)
+        total += align3(static_cast<uint32_t>(sizeof(ngs::Voice)), 4);
+
+    for (uint32_t voice = 0; voice < description->voice_count; voice++) {
+        for (const uint32_t parameter_size : parameter_sizes)
+            if (parameter_size != 0)
+                total += align3(parameter_size, 4);
+        total += align3(patch_bytes, 4);
+    }
+
+    return total;
 }
 
 bool init(State &ngs, MemState &mem) {
@@ -946,12 +961,31 @@ void release_system(State &ngs, const MemState &mem, System *system,
     system->~System();
 }
 
+namespace {
+/// Temporary diagnostics for the rack layout: reports what the pool thinks it has and what each
+/// allocation consumed. Kept as LOG_ERROR because a failure here is fatal for the title's audio.
+void log_pool_state(const char *stage, ngs::Rack *rack, const SceNgsRackDescription *description,
+    uint32_t requested, const SceNgsBufferInfo *info) {
+    uint32_t free_bytes = 0;
+    uint32_t free_blocks = 0;
+    for (const auto &block : rack->allocator.blocks) {
+        if (block.free) {
+            free_bytes += block.size;
+            free_blocks++;
+        }
+    }
+    LOG_ERROR("[ngs-rack] {} voices={} requested={} memspace_size={} free_blocks={} free_bytes={}",
+        stage, description->voice_count, requested, info->size, free_blocks, free_bytes);
+}
+} // namespace
+
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
     Rack *rack = init_info->data.cast<Rack>().get(mem);
     rack = new (rack) Rack(system, init_info->data, init_info->size);
 
     // Alloc first block for Rack
     if (!rack->alloc<Rack>()) {
+        log_pool_state("rack header", rack, description, 0, init_info);
         return false;
     }
 
@@ -975,14 +1009,17 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     // Voice::release_host_state() is only reachable through teardown, and the rack never joins
     // system->racks(), so nothing would ever reclaim them. The stale entries would then be found by a
     // later voice that reuses the same guest address.
-    size_t initialised_voices = 0;
+    // Number of Voice objects constructed so far. They are constructed before their parameter
+    // buffers now, so a failure can leave a Voice whose datas() entries are only partly filled;
+    // cleanup_voice_state() is therefore only called for modules that actually got a buffer.
+    size_t constructed_voices = 0;
     auto rollback = [&]() {
-        for (size_t i = 0; i < initialised_voices; i++) {
+        for (size_t i = 0; i < constructed_voices; i++) {
             Voice *v = rack->voices[i].get(mem);
             if (!v)
                 continue;
             for (size_t m = 0; m < rack->modules.size() && m < v->datas().size(); m++) {
-                if (rack->modules[m])
+                if (rack->modules[m] && v->datas()[m].info.data)
                     rack->modules[m]->cleanup_voice_state(v->datas()[m]);
             }
             Voice::release_host_state(v);
@@ -991,10 +1028,23 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         }
     };
 
+    // Allocate every Voice before any parameter buffer.
+    //
+    // The mempool rounds each allocation with align(size, 4) and there is no way to ask it for a
+    // stronger alignment, so where a Voice lands depends on what was allocated before it. With the
+    // original interleaved order -- Voice, its parameter buffers, next Voice -- a Player+Envelope pair
+    // is 84+72 = 156 bytes, and 156 is a multiple of 4 but not of 8, so the second Voice of a
+    // two-voice rack started 4 bytes off the 8-byte boundary alignof(Voice) requires. Measured:
+    // Voice #1 at offset 388 (388 % 8 == 4).
+    //
+    // Grouping the Voices together fixes it without touching the allocator: sizeof(T) is always a
+    // multiple of alignof(T), and both Rack and Voice have alignof == 8, so consecutive Voice offsets
+    // differ by multiples of 8 and every one of them stays aligned. Same total size, same budget.
     for (auto &voice : rack->voices) {
         voice = rack->alloc<Voice>();
 
         if (!voice) {
+            log_pool_state("voice", rack, description, static_cast<uint32_t>(sizeof(Voice)), init_info);
             rollback();
             return false;
         }
@@ -1002,6 +1052,11 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         Voice *v = voice.get(mem);
         new (v) Voice();
         v->init(rack);
+        constructed_voices++;
+    }
+
+    for (auto &voice : rack->voices) {
+        Voice *v = voice.get(mem);
 
         // [vita3k-ngs] register this voice's routing table host-side (it used to be a Voice member,
         // and Voice lives in guest memory whose size games are billed for). Only the ports the
@@ -1019,11 +1074,29 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         // Allocate parameter buffer info for each voice
         for (size_t i = 0; i < rack->modules.size(); i++) {
             v->datas()[i].info.size = rack->modules[i]->get_buffer_parameter_size();
-            v->datas()[i].info.data = rack->alloc_raw(v->datas()[i].info.size);
-            if (!v->datas()[i].info.data) {
-                // Same rule as the voice allocation: do not leave half-registered host state behind.
-                rollback();
-                return false;
+
+            // A module whose parameter block is empty gets no allocation.
+            //
+            // alloc_raw(0) does not mean "nothing to do". MemspaceBlockAllocator::alloc() rounds the
+            // request with align(0, 4) == 0, then matches the first free block (size >= 0 always
+            // matches), splits it into a zero-sized allocation plus an unchanged remainder, and marks
+            // the original block used. The allocator state is corrupted and the offset never advances,
+            // so every later allocation in this rack overlaps or fails.
+            //
+            // The exhaustion check below still applies to a real request, but it must not be reached
+            // for a zero-sized one: treating the null result of alloc_raw(0) as failure is what made
+            // sceNgsRackInit return SCE_NGS_ERROR once that check was added.
+            if (v->datas()[i].info.size == 0) {
+                v->datas()[i].info.data = Ptr<void>();
+            } else {
+                v->datas()[i].info.data = rack->alloc_raw(v->datas()[i].info.size);
+                if (!v->datas()[i].info.data) {
+                    // Same rule as the voice allocation: do not leave half-registered host state
+                    // behind when the pool really is exhausted.
+                    log_pool_state("voice param buffer", rack, description, v->datas()[i].info.size, init_info);
+                    rollback();
+                    return false;
+                }
             }
             // [vita3k-ngs] the duplicate VoiceLock copy is no longer allocated in guest memory:
             // it doubled per-voice cost and overflowed the game's audio carve-out.
@@ -1032,8 +1105,6 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
             v->datas()[i].index = static_cast<uint32_t>(i);
             rack->modules[i]->initialize_voice_data(v->datas()[i]);
         }
-
-        initialised_voices++;
     }
 
     system->racks().push_back(rack);
