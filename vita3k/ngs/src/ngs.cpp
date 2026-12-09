@@ -322,7 +322,7 @@ Rack::PatchTable *Rack::find_patch_table(const Ptr<Voice> voice, const MemState 
 // The two are only equal when the memspace happens to be mapped with a zero low word, so using
 // the Ptr here would clear different slots than the ones that were filled. Both teardown paths
 // (release_rack and release_system) come through here.
-void Voice::release_host_state(const Voice *self) {
+void Voice::release_host_state(const Voice *self, const MemState &mem) {
     if (!self)
         return;
     const auto k = key_of(self);
@@ -345,13 +345,19 @@ void Voice::release_host_state(const Voice *self) {
             continue;
         }
 
-        // Retire the surviving end's slot before the record goes away.
+        // Retire the surviving end's slot before the record goes away -- as a reusable slot, not by
+        // discarding the allocation.
         //
-        // The record is the only thing that knows which voice and which sub-index this patch lives at.
-        // Once it is erased, sceNgsPatchRemoveRouting cannot find the patch any more (PatchAccess
-        // refuses a miss) and Voice::patch keeps seeing an occupied sub-index, so the slot is leaked
-        // for the rest of the system's life. It is also how a patch address reused by a later voice
-        // ended up still delivering the old source's audio into the new destination.
+        // The record is the only thing that knows which voice and which sub-index this patch lives at,
+        // so the slot has to be dealt with here. Dropping the Ptr was wrong: the Patch was allocated
+        // from the *source* rack's pool and survives the destination's release, so clearing the slot
+        // left that allocation in use with nothing pointing at it -- an exact-sized rack then failed
+        // the next sceNgsPatchCreateRouting because the only patch block was still consumed.
+        //
+        // Marking it inactive instead keeps the slot reusable through the path Voice::patch already
+        // has (output_sub_index == -1 means "free") and keeps the staged volume matrix, while clearing
+        // dest/source so a recycled patch address can never deliver the old source's audio into a new
+        // destination.
         if (owner.source && owner.source != self && owner.source->rack && owner.output_index >= 0
             && owner.output_sub_index >= 0) {
             const uint32_t out = static_cast<uint32_t>(owner.output_index);
@@ -359,7 +365,11 @@ void Voice::release_host_state(const Voice *self) {
             auto table_it = patch_tables.find(key_of(owner.source));
             if (table_it != patch_tables.end() && out < table_it->second.size()
                 && sub < table_it->second[out].size()) {
-                table_it->second[out][sub] = Ptr<Patch>();
+                if (Patch *retired = table_it->second[out][sub].get(mem)) {
+                    retired->output_sub_index = -1;
+                    retired->dest = Ptr<Voice>();
+                    retired->source = Ptr<Voice>();
+                }
             }
         }
 
@@ -519,7 +529,19 @@ SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
         return nullptr;
     }
 
+    // A module with no parameters stores a null data pointer and a zero size, so there is nothing to
+    // snapshot and nothing to hand out.
+    //
+    // The caller writes the interface id through the returned pointer, so handing back &info for a
+    // block smaller than the descriptor wrote through null -- the master buss has exactly such an
+    // OutputModule at index 1.
+    if (info.size < sizeof(SceNgsParamsDescriptor))
+        return nullptr;
+
     const uint8_t *current_data = info.data.cast<const uint8_t>().get(mem);
+    if (!current_data)
+        return nullptr;
+
     last_info.resize(info.size);
     memcpy(last_info.data(), current_data, info.size);
 
@@ -875,7 +897,16 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
         total += align3(patch_bytes, 4);
     }
 
-    return total;
+    // Round the reported size up so a title that places the next rack immediately after this one keeps
+    // that rack's header aligned.
+    //
+    // The per-item rounding above reproduces exactly what init_rack consumes, but the *sum* does not
+    // have to be a multiple of alignof(Rack): a one-voice SAS rack with no patch slots adds 156
+    // parameter bytes to the 8-aligned header and Voice, giving 388, which is 4 mod 8. A title placing
+    // the next rack back to back then constructs its Rack header at a misaligned address -- before any
+    // per-Voice assertion could notice. The old two-copy layout added 312 parameter bytes and
+    // preserved alignment by luck.
+    return align3(total, 8);
 }
 
 bool init(State &ngs, MemState &mem) {
@@ -900,16 +931,22 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     System *sys = memspace.cast<System>().get(mem);
     sys = new (sys) System(memspace, memspace_size);
 
+    // Reserve the header before any call that publishes host state.
+    //
+    // racks() creates the system_states entry on first use. Doing that first meant a pool too small for
+    // sizeof(System) left a live entry behind: the init export returned an error, the system never
+    // reached ngs.systems so teardown could not reclaim it, and host_state() would keep finding it --
+    // so sceNgsSystemUpdate accepted an address that was never initialised.
+    if (!sys->alloc_raw(sizeof(System))) {
+        sys->~System();
+        return false;
+    }
+
     sys->racks().resize(parameters->max_racks);
 
     sys->max_voices = parameters->max_voices;
     sys->granularity = parameters->granularity;
     sys->sample_rate = parameters->sample_rate;
-
-    // Alloc first block for System struct
-    if (!sys->alloc_raw(sizeof(System))) {
-        return false;
-    }
 
     ngs.systems.push_back(sys);
     return true;
@@ -943,7 +980,7 @@ void release_system(State &ngs, const MemState &mem, System *system,
                 if (rack->modules[i])
                     rack->modules[i]->cleanup_voice_state(v->datas()[i]);
             }
-            Voice::release_host_state(v);
+            Voice::release_host_state(v, mem);
             Voice::unregister_live(v);
             v->~Voice();
         }
@@ -1001,7 +1038,7 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
                 if (rack->modules[m] && v->datas()[m].info.data)
                     rack->modules[m]->cleanup_voice_state(v->datas()[m]);
             }
-            Voice::release_host_state(v);
+            Voice::release_host_state(v, mem);
             Voice::unregister_live(v);
             v->~Voice();
         }
@@ -1149,7 +1186,7 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
         // Drop the host-side tables keyed by this voice's guest address. Doing it here rather
         // than leaving it to the guest object's destructor is deliberate: the side tables are
         // host memory and the Voice itself lives in guest memory.
-        Voice::release_host_state(v);
+        Voice::release_host_state(v, mem);
         // Mark it dead before running the destructor. Both happen under the scheduler mutex, so a
         // waiter that acquires it afterwards sees no live entry and abandons its call instead of
         // touching the object this is about to destroy.
