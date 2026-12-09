@@ -46,7 +46,7 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
         if (!dest || !std::ranges::contains(voice_queue, dest))
             continue;
 
-        const std::lock_guard<std::mutex> guard(dest->mutex());
+        VoiceLock guard(dest);
         dest->inputs.receive(mem, patch, data_to_deliver);
     }
 

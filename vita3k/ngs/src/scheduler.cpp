@@ -166,7 +166,16 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
 
     for (ngs::Voice *voice : queue_copy) {
         // Modify the state, in peace....
-        std::unique_lock<std::mutex> voice_lock(voice->mutex());
+        //
+        // The shared_ptr keeps the mutex alive across the unlock/lock pair further down, where the
+        // guest's finished callback runs with this voice unlocked. Holding only a reference would
+        // leave no owner once Voice::mutex() returned.
+        //
+        // Kept as a plain unique_lock rather than VoiceLock because Module::process takes a
+        // std::unique_lock<std::mutex>& by reference; wrapping it would mean changing every module's
+        // process() signature for no behavioural gain.
+        const std::shared_ptr<std::mutex> voice_mutex_owner = voice->mutex();
+        std::unique_lock<std::mutex> voice_lock(*voice_mutex_owner);
         memset(voice->products, 0, sizeof(voice->products));
 
         const bool keyed_off = voice->state == VOICE_STATE_FINALIZING;

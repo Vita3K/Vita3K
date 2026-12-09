@@ -296,7 +296,19 @@ struct Voice {
     ModuleDatas &datas();
     const ModuleDatas &datas() const;
 
-    std::mutex &mutex();
+    /**
+     * @brief Host-side mutex guarding this voice.
+     *
+     * Returned by shared ownership rather than by reference. The mutex lives in a host-side map
+     * keyed by the voice's address, and that entry is erased by Voice::release_host_state() when
+     * the voice is torn down. A bare reference would stop being backed by an owner the moment the
+     * accessor returned -- the local shared_ptr it was taken from is destroyed -- so a caller that
+     * then locked it would be locking freed memory. Holding the shared_ptr for as long as the lock
+     * is needed keeps the mutex alive even if teardown erases the map entry concurrently.
+     */
+    std::shared_ptr<std::mutex> mutex();
+
+    /// The same object as mutex(), for callers that want to check for absence.
     std::mutex *find_mutex();
 
     VoiceInputManager inputs;
@@ -332,6 +344,42 @@ struct Voice {
      * not.
      */
     static void release_host_state(const Voice *self);
+};
+
+/**
+ * @brief Locks a voice and keeps the mutex alive for the duration of the lock.
+ *
+ * Voice::mutex() hands back shared ownership precisely so a lock cannot outlive it, but spelling
+ * out "take the shared_ptr, then lock what it points at" at every call site is easy to get wrong
+ * -- capture the pointer and let the shared_ptr die, and the lock is on freed memory. This holds
+ * both and only exposes the lock, so a plain lock_guard-style scope is enough.
+ *
+ * Deliberately not a drop-in for std::unique_lock: callers that need to unlock and relock around a
+ * guest callback (VoiceScheduler::update) hold the shared_ptr and a unique_lock themselves, because
+ * Module::process takes a std::unique_lock<std::mutex>& by reference.
+ */
+class VoiceLock {
+public:
+    explicit VoiceLock(Voice &voice) { open(&voice); }
+    explicit VoiceLock(Voice *voice) { open(voice); }
+
+    VoiceLock(const VoiceLock &) = delete;
+    VoiceLock &operator=(const VoiceLock &) = delete;
+
+    /// Always true: Voice::mutex() creates the mutex on demand. Kept so a caller can assert that.
+    bool owns_lock() const { return held.owns_lock(); }
+
+private:
+    void open(Voice *voice) {
+        if (!voice)
+            return;
+        owner = voice->mutex();
+        if (owner)
+            held = std::unique_lock<std::mutex>(*owner);
+    }
+
+    std::shared_ptr<std::mutex> owner; ///< Declared first: must outlive `held`.
+    std::unique_lock<std::mutex> held;
 };
 
 struct System;
