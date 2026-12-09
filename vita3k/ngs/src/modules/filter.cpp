@@ -208,7 +208,7 @@ bool FilterModule::process(KernelState &kern, const MemState &mem, const SceUID 
         return false;
     }
 
-    SceNgsParamCoEff coeff {};
+    SceNgsParamCoEff coeff{};
     if (desc->id == SCE_NGS_FILTER_PARAMS_COEFF_STRUCT_ID) {
         const SceNgsFilterParamsCoEff *p = data.get_parameters<SceNgsFilterParamsCoEff>(mem);
         coeff = p->params;

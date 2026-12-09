@@ -146,9 +146,6 @@ struct RackLiveness {
 std::unordered_map<HostKey, RackLiveness> live_racks;
 uint32_t next_rack_generation = 1;
 
-
-
-
 } // namespace
 
 struct PatchOwner {
@@ -609,15 +606,26 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     // Record both ends of the routing while the patch and both voices are certainly valid. The patch
     // exports later receive only the patch handle, and must not read patch->source / patch->dest to
     // recover the voices -- those guest fields can already be freed with their racks.
+    //
+    // Both ends must belong to the same system. PatchAccess locks one scheduler and assumes that lock
+    // covers both voices; if the ends came from different systems, the destination would be outside
+    // the lock's protection. sceNgsPatchCreateRouting already refuses cross-system routing, but the
+    // invariant belongs at the point the data is written, not only at the one caller that happens to
+    // check it today.
     {
         uint32_t source_generation = 0;
         uint32_t dest_generation = 0;
         std::shared_ptr<SystemHostState> source_owner;
         std::shared_ptr<SystemHostState> dest_owner;
         if (ngs::Voice::acquire_owner(source.get(mem), source_generation, source_owner)
-            && ngs::Voice::acquire_owner(dest.get(mem), dest_generation, dest_owner)) {
+            && ngs::Voice::acquire_owner(dest.get(mem), dest_generation, dest_owner)
+            && dest_owner == source_owner) {
             register_patch_owner(patch, source.get(mem), source_generation,
                 dest.get(mem), dest_generation, std::move(source_owner));
+        } else {
+            // No record means PatchAccess refuses every later call on this patch, which is the right
+            // outcome for a routing whose ends do not share one scheduler lock.
+            LOG_WARN("NGS patch routing left unregistered: ends do not share a system.");
         }
     }
 
@@ -812,7 +820,6 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     // Reserve first memory allocation for our System struct
     System *sys = memspace.cast<System>().get(mem);
     sys = new (sys) System(memspace, memspace_size);
-
 
     sys->racks().resize(parameters->max_racks);
 

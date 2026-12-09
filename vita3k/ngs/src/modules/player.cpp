@@ -123,7 +123,6 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     logical->decoded_pcm.compact();
 
-
     while (static_cast<int>(logical->decoded_pcm.available_frames()) < granularity) {
         if ((state->current_buffer == -1)
             || !params->buffer_params[state->current_buffer].buffer
@@ -229,7 +228,6 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
         bool decoded_new_audio = true;
         uint32_t consumed_bytes = bytes_to_send;
 
-
         if (runtime->decoder->he_adpcm) {
             const uint32_t carried_bytes = static_cast<uint32_t>(logical->adpcm_buffer.size());
             const auto init_bytes_to_send = bytes_to_send;
@@ -292,7 +290,6 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
         runtime->decoder->receive(nullptr, &samples_count);
 
-
         // Playback rate scaling
         float src_sample_rate = params->playback_frequency;
         if ((src_sample_rate >= 1.f) && ((params->playback_scalar != 1.f) || (static_cast<int>(src_sample_rate) != sample_rate))) {
@@ -316,7 +313,6 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     const uint32_t available_samples = logical->decoded_pcm.available_frames();
     const uint32_t samples_to_be_passed = std::min<uint32_t>(available_samples, granularity);
-
 
     if (available_samples >= static_cast<uint32_t>(granularity)) {
         data.parent->products[0].data = logical->decoded_pcm.read_bytes();

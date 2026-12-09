@@ -112,7 +112,7 @@ bool EqualizerModule::process(KernelState &kern, const MemState &mem, const SceU
         return false;
     }
 
-    SceNgsParamCoEff coeffs[SCE_NGS_MAX_EQ_FILTERS] {};
+    SceNgsParamCoEff coeffs[SCE_NGS_MAX_EQ_FILTERS]{};
 
     if (desc->id == SCE_NGS_PARAM_EQ_COEFF_STRUCT_ID) {
         const SceNgsParamEqParamsCoEff *p = data.get_parameters<SceNgsParamEqParamsCoEff>(mem);

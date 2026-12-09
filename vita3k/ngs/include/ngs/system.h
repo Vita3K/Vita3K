@@ -308,7 +308,6 @@ struct Voice {
      */
     std::shared_ptr<std::mutex> mutex();
 
-
     /**
      * @brief Input queues for this voice.
      *
@@ -442,15 +441,15 @@ struct Rack : public MempoolObject {
     int32_t patches_per_output;
 
     // Both of these stay inside the guest-allocated Rack, for the same reason and with the same
-// caveat as Voice::inputs: guest parameter writes go to mempool blocks allocated after the rack
-// header, so they do not land here in practice, but nothing in the format enforces that, and a
-// title pointing a SceNgsBufferInfo back at its own header would corrupt them. They were kept
-// because no title in this work was observed overwriting them, not because they are proven safe.
-// `modules` is the more sensitive of the two: it owns unique_ptrs, so a corrupted copy is a
-// corrupted pointer. Moving either host-side would ripple through init_rack, release_rack and
-// every place that iterates a rack's modules, which is more than this PR should do without a
-// failing case to point at.
-std::vector<Ptr<Voice>> voices;
+    // caveat as Voice::inputs: guest parameter writes go to mempool blocks allocated after the rack
+    // header, so they do not land here in practice, but nothing in the format enforces that, and a
+    // title pointing a SceNgsBufferInfo back at its own header would corrupt them. They were kept
+    // because no title in this work was observed overwriting them, not because they are proven safe.
+    // `modules` is the more sensitive of the two: it owns unique_ptrs, so a corrupted copy is a
+    // corrupted pointer. Moving either host-side would ripple through init_rack, release_rack and
+    // every place that iterates a rack's modules, which is more than this PR should do without a
+    // failing case to point at.
+    std::vector<Ptr<Voice>> voices;
     std::vector<std::unique_ptr<Module>> modules;
 
     using PatchTable = std::array<std::vector<Ptr<Patch>>, MAX_OUTPUT_PORT>;

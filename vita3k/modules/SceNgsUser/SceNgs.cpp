@@ -121,8 +121,6 @@ private:
     std::unique_lock<std::recursive_mutex> held;
 };
 
-
-
 /**
  * @brief Locks the system that owns a patch and keeps it, and the patch's recorded ends, valid.
  *
@@ -144,7 +142,8 @@ private:
  */
 class PatchAccess {
 public:
-    explicit PatchAccess(const void *patch) {
+    explicit PatchAccess(const void *patch)
+        : patch(patch) {
         if (!ngs::acquire_patch_owner(patch, source, source_generation, dest, dest_generation, host))
             return;
         if (!host)
@@ -155,6 +154,30 @@ public:
         // The gate. Only past this point may the patch or either voice be touched.
         if (host->closing)
             return;
+
+        // Re-read the record now that the lock is held. The snapshot above was taken before waiting,
+        // and a patch can be re-routed in the meantime: Voice::patch() rewrites both the guest fields
+        // and this record under the same scheduler mutex. If that happened, the old ends may still be
+        // alive while describing a routing that no longer exists, so the caller would read patch
+        // contents belonging to one routing and channel information from another.
+        //
+        // Reading host_tables_mutex while holding the scheduler mutex follows the teardown order
+        // (scheduler, then host tables); doing it the other way round would deadlock.
+        {
+            const ngs::Voice *live_source = nullptr;
+            const ngs::Voice *live_dest = nullptr;
+            uint32_t live_source_generation = 0;
+            uint32_t live_dest_generation = 0;
+            std::shared_ptr<ngs::SystemHostState> live_owner;
+
+            if (!ngs::acquire_patch_owner(patch, live_source, live_source_generation,
+                    live_dest, live_dest_generation, live_owner))
+                return;
+            if (live_source != source || live_source_generation != source_generation
+                || live_dest != dest || live_dest_generation != dest_generation)
+                return;
+        }
+
         if (!ngs::Voice::still_live(source, source_generation))
             return;
         if (!ngs::Voice::still_live(dest, dest_generation))
@@ -176,6 +199,7 @@ public:
     ngs::Voice *dest_voice() const { return const_cast<ngs::Voice *>(dest); }
 
 private:
+    const void *patch = nullptr;
     const ngs::Voice *source = nullptr;
     uint32_t source_generation = 0;
     const ngs::Voice *dest = nullptr;
@@ -1158,7 +1182,6 @@ EXPORT(int, sceNgsVoiceKill, ngs::Voice *voice) {
     if (!voice) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
-
 
     // Reaches the scheduler through the voice, so the voice has to be proven live under the
     // system lock. The guard also keeps the scheduler alive for the duration of the call.
