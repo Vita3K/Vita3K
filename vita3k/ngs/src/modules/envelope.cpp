@@ -49,6 +49,32 @@ float interpolate(float from, float to, float t, SceNgsEnvelopeCurveType curve) 
 }
 } // namespace
 
+bool EnvelopeModule::can_handle_release(const MemState &mem, ModuleData &data) const {
+    // Mirrors the preconditions at the top of process(). A module that passes this check may still
+    // return false from process() -- it does that on every non-final block too -- but one that fails
+    // it is guaranteed not to reach the release code at all, and that is what the scheduler needs to
+    // know to stop waiting for it.
+    if (data.is_bypassed)
+        return false;
+    if (!data.parent->products[0].data)
+        return false;
+
+    const int32_t granularity = data.parent->rack->system->granularity;
+    if (granularity <= 0)
+        return false;
+
+    // The parameters decide whether the ramp can be evaluated at all. Fetched exactly the way
+    // process() fetches them, so both see the same buffer -- including the locked-parameter copy that
+    // get_parameters() substitutes while a params block is being written.
+    const SceNgsEnvelopeParams *params = data.get_parameters<SceNgsEnvelopeParams>(mem);
+    if (!params || params->desc.id != SCE_NGS_ENVELOPE_PARAMS_STRUCT_ID
+        || params->uNumPoints == 0 || params->uNumPoints > SCE_NGS_ENVELOPE_MAX_POINTS) {
+        return false;
+    }
+
+    return true;
+}
+
 void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) {
     // Only on the transition into a fresh playback. Comparing against `previous` rather than just
     // testing the current state matters: transition() is called for every state change, and clearing

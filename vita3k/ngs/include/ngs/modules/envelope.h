@@ -101,6 +101,13 @@ public:
      */
     void on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) override;
 
+    /// False on every early-out that leaves the ramp where it was.
+    ///
+    /// These are exactly the paths where process() returns before reaching the release code, so
+    /// claiming release ownership on them is what stranded a voice in FINALIZING. Kept in sync with
+    /// process() by construction: the check lives here and process() consults the same conditions.
+    bool can_handle_release(const MemState &mem, ModuleData &data) const override;
+
     static constexpr uint32_t get_max_parameter_size() {
         return sizeof(SceNgsEnvelopeParams);
     }
