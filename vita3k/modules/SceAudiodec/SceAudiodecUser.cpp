@@ -283,6 +283,10 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         uint32_t saved;
     } capacity_guard(*decoder);
 
+    // Output count at the start of the current frame. pcm_size_max is a per-frame limit, so every
+    // capacity check below is made relative to this rather than to ctrl->pcm_size_given.
+    uint32_t frame_start = 0;
+
     uint8_t *es_data = ctrl->es_data.get(emuenv.mem);
     uint8_t *pcm_data = ctrl->pcm_data.get(emuenv.mem);
 
@@ -290,9 +294,20 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
     ctrl->pcm_size_given = 0;
 
     for (uint32_t frame = 0; frame < nb_frames; frame++) {
-        // Guest buffer already full: nothing can be written this round.
-        if (ctrl->pcm_size_given >= ctrl->pcm_size_max)
-            break;
+        // pcm_size_max bounds ONE frame's output; the guest buffer holds nb_frames of them.
+        //
+        // Measuring against the running total instead -- which an earlier version of this loop did --
+        // makes the second frame of sceAudiodecDecodeNFrames(ctrl, 4) look like an overflow and breaks
+        // out, so the call reports success after decoding a quarter of what was asked for. This is the
+        // same per-frame reading upstream used, where each frame was asserted against pcm_size_max
+        // before being added to the total.
+        //
+        // `frame_used` starts at zero for every frame and grows as this frame's output is written;
+        // `frame_bytes` below is what one whole frame of this decoder needs, so the check is "does the
+        // rest of this frame still fit". There is deliberately no up-front "frame already full" test:
+        // it would be dead, since frame_used just became zero.
+        frame_start = ctrl->pcm_size_given;
+        uint32_t frame_used = 0;
 
         // Stop unless the room left can hold one whole frame of this decoder.
         //
@@ -321,6 +336,19 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             if (bytes_per_sample == 0)
                 break;
 
+            // A budget that cannot hold one interleaved sample cannot receive anything either, and
+            // send() would consume the packet regardless, losing its audio while still reporting
+            // success.
+            //
+            // This is a guard, not a fix for a live path: pcm_size_max is sized per frame in
+            // create_decoder() (channels * 2 KiB for AAC, channels * 1152/2304 for MP3, one ATRAC9
+            // frame), so it is thousands of times bytes_per_sample for any stream that decoder was
+            // built from, and the only way to make it smaller -- channels == 0 -- is already caught
+            // above. Stated anyway because it is the one condition under which a packet is thrown away
+            // rather than deferred, and it costs a comparison to rule out.
+            if (ctrl->pcm_size_max < bytes_per_sample)
+                break;
+
             if (frame_samples != 0) {
                 const uint64_t frame_bytes = static_cast<uint64_t>(bytes_per_sample) * frame_samples;
 
@@ -329,7 +357,7 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
                 if (frame_bytes > ctrl->pcm_size_max)
                     break;
 
-                if ((ctrl->pcm_size_max - ctrl->pcm_size_given) < frame_bytes)
+                if ((ctrl->pcm_size_max - frame_used) < frame_bytes)
                     break;
             }
         }
@@ -353,8 +381,11 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         // "no frame available" by returning false, which a loop would turn into an API failure for a
         // perfectly normal end of data.
         for (bool first = true;; first = false) {
-            const uint32_t remaining = (ctrl->pcm_size_given < ctrl->pcm_size_max)
-                ? ctrl->pcm_size_max - ctrl->pcm_size_given
+            // Also per frame: the backlog the resampler hands out here belongs to the frame just
+            // sent, and measuring against the call's total would truncate it after the first frame.
+            frame_used = ctrl->pcm_size_given - frame_start;
+            const uint32_t remaining = (frame_used < ctrl->pcm_size_max)
+                ? ctrl->pcm_size_max - frame_used
                 : 0;
             if (remaining == 0)
                 break;
