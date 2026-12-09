@@ -1,3 +1,4 @@
+#include <config/firmware_startup.h>
 // Vita3K emulator project
 // Copyright (C) 2026 Vita3K team
 //
@@ -36,6 +37,9 @@
 #include <util/string_utils.h>
 
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#include <gui-qt/firmware_startup_native.h>
+#endif
 
 #include <cstring>
 #include <mutex>
@@ -308,6 +312,32 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
         if (hooks.on_window)
             hooks.on_window(window);
         frame_host = FrameHost(window, &gl_context);
+#ifdef _WIN32
+        if (launch_request.reason != AppLaunchReason::LoadExec && config::firmware_startup_enabled(emuenv.cfg.show_firmware_startup)) {
+            const auto result = firmware_startup::present_native(
+                SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr),
+                QString::fromStdWString(emuenv.vita_fs_path.wstring()),
+                QString::fromStdWString((emuenv.static_assets_path / "data" / "startup-logos").wstring()),
+                [&] {
+                    SDL_Event event;
+                    while (SDL_PollEvent(&event)) {
+                        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                            return false;
+                        if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED)
+                            refresh_controllers(emuenv.ctrl, emuenv);
+                    }
+                    return true;
+                });
+            if (result == firmware_startup::Result::Cancelled) {
+                cleanup_launch(app::AppSessionStopReason::LaunchFailure);
+                break;
+            }
+            if (result == firmware_startup::Result::Unavailable)
+                LOG_WARN("Firmware startup graphics unavailable; continuing without animation");
+            else
+                LOG_INFO("Integrated firmware startup completed in the game window");
+        }
+#endif
 
         if (emuenv.backend_renderer == renderer::Backend::OpenGL) {
             gl_context = SDL_GL_CreateContext(window);

@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <config/firmware_startup.h>
 #include <config/functions.h>
 #include <config/state.h>
 #include <config/version.h>
@@ -40,6 +41,13 @@
 #include <vector>
 
 namespace config {
+namespace {
+std::optional<bool> firmware_startup_override;
+}
+bool firmware_startup_enabled(bool saved_preference) {
+    return firmware_startup_override.value_or(saved_preference);
+}
+
 static bool is_numeric_scalar(const YAML::Node &node) {
     if (!node.IsDefined() || !node.IsScalar())
         return false;
@@ -354,6 +362,9 @@ ExitCode serialize_config(Config &cfg, const fs::path &output_path) {
 ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths, bool portable) {
     // Always generate the default configuration file
     Config command_line{};
+    firmware_startup_override.reset();
+    bool skip_startup = false;
+    bool show_startup = false;
     // Load config path configuration by default; otherwise, move the default to the config path
     if (fs::exists(check_path(root_paths.get_config_path()))) {
         parse(cfg, root_paths.get_config_path(), root_paths.get_vita_fs_path());
@@ -389,6 +400,9 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
         ->default_str("")->group("Input");
     input->add_option("--load-app-list,-a", command_line.load_app_list, "Starts the emulator with load app list.")
        ->default_val(false)->group("Input");
+    auto skip_startup_option = input->add_flag("--skip-startup", skip_startup, "Skip the firmware boot animation for this process; does not change config.yml.")->group("Input");
+    auto show_startup_option = input->add_flag("--show-firmware-startup", show_startup, "Show the firmware boot animation for this process; does not change config.yml.")->group("Input");
+    skip_startup_option->excludes(show_startup_option);
     const std::map<std::string, Frontend> frontends{ { "qt", Frontend::qt }, { "sdl", Frontend::sdl } };
     input->add_option("--frontend", command_line.frontend, "Frontend to use: qt for the full interface, sdl for a plain window that runs the app given by -r and quits with it")
         ->transform(CLI::CheckedTransformer(frontends, CLI::ignore_case))->default_str("qt")->group("Input");
@@ -482,12 +496,14 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
         cfg.pkg_zrif = std::move(command_line.pkg_zrif);
         return QuitRequested;
     }
+    bool startup_preference = cfg.show_firmware_startup;
     if (command_line.load_config || command_line.config_path != root_paths.get_config_path()) {
         if (command_line.config_path.empty()) {
             command_line.config_path = root_paths.get_config_path();
         } else {
             if (parse(command_line, command_line.config_path, root_paths.get_vita_fs_path()) != Success)
                 return InitConfigFailed;
+            startup_preference = command_line.show_firmware_startup;
         }
     }
 
@@ -507,6 +523,11 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
 
     // Merge configurations
     merge(cfg, command_line);
+    cfg.show_firmware_startup = startup_preference;
+    if (skip_startup)
+        firmware_startup_override = false;
+    else if (show_startup)
+        firmware_startup_override = true;
     if (cli_backend_renderer)
         cfg.backend_renderer = *cli_backend_renderer;
     // In portable mode, override the VitaFS path to be within the portable directory

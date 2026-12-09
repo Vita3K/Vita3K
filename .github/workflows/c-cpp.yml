@@ -1,6 +1,7 @@
 name: Build CI
 
 on:
+  workflow_dispatch:
   push:
     paths-ignore:
       - '**.md'
@@ -231,6 +232,7 @@ jobs:
     steps: *desktop-build-steps
 
   autotests:
+    if: github.repository == 'Vita3K/Vita3K'
     name: VitaAutotests (linux-x64, ${{ matrix.shard }})
     # Its own job, so a runner lost during the tests doesn't fail the build, and a rerun of the tests
     # doesn't build again. Two jobs, each with half of the tests, since the tests are the longest part.
@@ -287,6 +289,7 @@ jobs:
           bash ./.ci/run-autotests.sh vita3k/bin/Vita3K autotests
 
   android-build:
+    if: github.repository == 'Vita3K/Vita3K'
     name: Android
     runs-on: ubuntu-latest
     env:

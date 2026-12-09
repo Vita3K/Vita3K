@@ -25,7 +25,7 @@ class SDLAudioAdapter : public AudioAdapter {
 private:
     SDL_AudioDeviceID device_id = 0;
     int device_buffer_samples = 0;
-    SDL_AudioSpec dst_spec;
+    SDL_AudioSpec dst_spec{};
 
     static void SDLCALL thread_wakeup_callback(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount);
 
@@ -53,4 +53,10 @@ struct SDLAudioOutPort : public AudioOutPort {
     SDLAudioOutPort(AudioStreamPtr stream, AudioAdapter &adapter)
         : stream(std::move(stream))
         , adapter(dynamic_cast<SDLAudioAdapter &>(adapter)) {}
+    ~SDLAudioOutPort() override {
+        if (stream) {
+            SDL_SetAudioStreamGetCallback(stream.get(), nullptr, nullptr);
+            stream.reset();
+        }
+    }
 };

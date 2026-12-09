@@ -17,6 +17,7 @@
 
 #include "ui_main_window.h"
 
+#include <config/firmware_startup.h>
 #include <gui-qt/about_dialog.h>
 #include <gui-qt/apps_list.h>
 #include <gui-qt/apps_list_context_menu.h>
@@ -26,6 +27,13 @@
 #include <gui-qt/ctrl_keyboard_filter.h>
 #include <gui-qt/debug_widget.h>
 #include <gui-qt/firmware_install_dialog.h>
+#include <gui-qt/firmware_startup.h>
+#include <gui-qt/presentation_logos.h>
+#ifdef _WIN32
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <gui-qt/firmware_startup_native.h>
+#endif
 #include <gui-qt/game_compatibility.h>
 #include <gui-qt/game_window.h>
 #include <gui-qt/gui_language.h>
@@ -964,6 +972,25 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     if (launch_request.reason != AppLaunchReason::LoadExec && !confirm_missing_firmware_warning())
         return std::nullopt;
 
+#ifndef _WIN32
+    if (launch_request.reason != AppLaunchReason::LoadExec && config::firmware_startup_enabled(emuenv.cfg.show_firmware_startup)) {
+        if (m_theme_manager)
+            m_theme_manager->set_vita_theme_bgm_blocked(true);
+        LOG_INFO("Presenting installed firmware startup graphics (frontend display, not firmware boot execution)");
+        const auto result = firmware_startup::show(load_presentation(
+                                                       QString::fromStdString(fs_utils::path_to_utf8(emuenv.vita_fs_path)),
+                                                       QString::fromStdString(fs_utils::path_to_utf8(emuenv.static_assets_path / "data" / "startup-logos"))),
+            this);
+        if (m_theme_manager)
+            m_theme_manager->set_vita_theme_bgm_blocked(false);
+        if (result == firmware_startup::Result::Cancelled)
+            return std::nullopt;
+        if (result == firmware_startup::Result::Unavailable) {
+            LOG_WARN("Firmware startup graphics are missing or unsupported; continuing without animation");
+        }
+    }
+
+#endif
     refresh_controllers(emuenv.ctrl, emuenv);
     if (m_controls_dialog)
         m_controls_dialog->sync_controller_state();
@@ -1014,7 +1041,8 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
         this, &MainWindow::on_game_closed);
 
     const auto abort_boot = [&](const QString &msg) {
-        QMessageBox::critical(this, tr("Error"), msg);
+        if (!msg.isEmpty())
+            QMessageBox::critical(this, tr("Error"), msg);
         m_app_session.stop(app::AppSessionStopReason::LaunchFailure);
         refresh_cheats_dialog();
         if (m_theme_manager)
@@ -1027,6 +1055,34 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
         m_game_container = nullptr;
     };
 
+#ifdef _WIN32
+    if (launch_request.reason != AppLaunchReason::LoadExec && config::firmware_startup_enabled(emuenv.cfg.show_firmware_startup)) {
+        disconnect(m_game_window, &GameWindow::closed, this, &MainWindow::on_game_closed);
+        bool cancelled = false;
+        const auto close_connection = connect(m_game_window, &GameWindow::closed, this, [&] { cancelled = true; });
+        const bool was_enabled = isEnabled();
+        setEnabled(false);
+        const auto result = firmware_startup::present_native(
+            reinterpret_cast<void *>(m_game_window->winId()),
+            QString::fromStdWString(emuenv.vita_fs_path.wstring()),
+            QString::fromStdWString((emuenv.static_assets_path / "data" / "startup-logos").wstring()),
+            [&] {
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+                return !cancelled;
+            });
+        setEnabled(was_enabled);
+        disconnect(close_connection);
+        if (result == firmware_startup::Result::Cancelled) {
+            abort_boot({});
+            return {};
+        }
+        if (result == firmware_startup::Result::Unavailable)
+            LOG_WARN("Firmware startup graphics unavailable; continuing without animation");
+        connect(m_game_window, &GameWindow::closed, this, &MainWindow::on_game_closed);
+        if (result == firmware_startup::Result::Completed)
+            LOG_INFO("Integrated firmware startup completed in the game window");
+    }
+#endif
     if (emuenv.backend_renderer == renderer::Backend::OpenGL) {
         if (!m_game_window->create_gl_context()) {
             abort_boot(tr("Could not create OpenGL context.\nDoes your GPU support at least OpenGL 4.4?"));

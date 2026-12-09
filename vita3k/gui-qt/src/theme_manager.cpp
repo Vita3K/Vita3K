@@ -920,6 +920,7 @@ void ThemeManager::refresh_vita_theme_bgm() {
             : default_theme_bgm_volume,
         0, 100);
     m_vita_theme_bgm_audio_output->setVolume(static_cast<float>(volume) / 100.0f);
+    m_vita_theme_bgm_audio_output->setMuted(false);
 
     if (m_current_vita_theme_bgm_source_path != source_path) {
         m_current_vita_theme_bgm_source_path = source_path;
@@ -938,6 +939,8 @@ void ThemeManager::set_vita_theme_bgm_blocked(const bool blocked) {
         return;
 
     m_vita_theme_bgm_blocked = blocked;
+    if (blocked && m_vita_theme_bgm_audio_output)
+        m_vita_theme_bgm_audio_output->setMuted(true);
     refresh_vita_theme_bgm();
 }
 

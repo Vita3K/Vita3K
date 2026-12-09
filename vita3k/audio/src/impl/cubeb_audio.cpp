@@ -40,6 +40,7 @@ static long impl_cubeb_audio_callback(cubeb_stream *stream, void *user_data, con
     CubebAudioOutPort *port = static_cast<CubebAudioOutPort *>(user_data);
     uint8_t *output_buffer = static_cast<uint8_t *>(output);
 
+    std::unique_lock<std::mutex> lock(port->mutex);
     int bytes_given = 0;
     const int bytes_to_give = nframes * port->spec.channels * sizeof(uint16_t);
     while (bytes_given < bytes_to_give) {
@@ -57,10 +58,8 @@ static long impl_cubeb_audio_callback(cubeb_stream *stream, void *user_data, con
 
         if (audio_buffer.buffer_position == port->len_bytes) {
             // if we are done with this buffer, tell it
-            std::unique_lock<std::mutex> lock(port->mutex);
             port->next_audio_buffer = (port->next_audio_buffer + 1) % port->audio_buffers.size();
             port->nb_buffers_ready--;
-            lock.unlock();
             port->cond_var.notify_one();
         }
 
@@ -74,6 +73,7 @@ static long impl_cubeb_audio_callback(cubeb_stream *stream, void *user_data, con
         memset(&output_buffer[bytes_given], 0, bytes_to_give - bytes_given);
     }
 
+    lock.unlock();
     apply_extra_gain(output_buffer, bytes_given, port->extra_gain.load(std::memory_order_relaxed));
 
     return nframes;
@@ -153,7 +153,7 @@ void CubebAudioAdapter::audio_output(AudioOutPort &out_port, const void *buffer)
         return;
 
     if (port.nb_buffers_ready == port.audio_buffers.size()) {
-        port.cond_var.wait(lock);
+        port.cond_var.wait(lock, [&] { return port.stopping || port.nb_buffers_ready < port.audio_buffers.size(); });
         if (out_port.stopping)
             return;
     }

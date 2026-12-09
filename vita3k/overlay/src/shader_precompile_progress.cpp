@@ -153,8 +153,11 @@ compiled_resource shader_precompile_progress::get_compiled() {
         result.add(m_bg_image.get_compiled());
     }
 
-    if (m_background_only || m_total <= 0)
+    if (m_background_only || m_total <= 0) {
+        if (!m_bg_data)
+            result.add(m_bg_dimmer.get_compiled());
         return result;
+    }
 
     if (!m_bg_data) {
         result.add(m_bg_dimmer.get_compiled());

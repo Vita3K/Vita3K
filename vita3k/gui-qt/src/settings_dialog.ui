@@ -1764,6 +1764,16 @@ QGroupBox[flat=&quot;true&quot;]::title {
                     </widget>
                    </item>
                    <item>
+                    <widget class="QCheckBox" name="disable_firmware_startup">
+                     <property name="text">
+                      <string>Disable Firmware Boot Animation</string>
+                     </property>
+                     <property name="toolTip">
+                      <string>Skip the PS Vita startup logos when launching games. Does not affect firmware installation or shader compilation.</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item>
                     <widget class="QCheckBox" name="show_live_area_screen">
                      <property name="text">
                       <string>Show Live Area Before Booting</string>

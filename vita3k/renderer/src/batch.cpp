@@ -276,7 +276,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         ~ClearThreadId() { state.render_thread_id = std::thread::id(); }
     } clear_thread_id{ state };
 
-    if (state.precompile_requested) {
+    if (state.precompile_requested && !state.precompile_queue.empty()) {
         auto progress_overlay = state.overlay_manager
             ? state.overlay_manager->create<overlay::shader_precompile_progress>()
             : std::shared_ptr<overlay::shader_precompile_progress>();
@@ -289,6 +289,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
         const int total = static_cast<int>(state.precompile_queue.size());
         state.precompile_total = total;
+        LOG_INFO("Precompiling {} cached shaders", total);
 
         for (int i = 0; i < total && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())
@@ -306,35 +307,25 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         }
 
         state.precompile_queue.clear();
+        LOG_INFO("Shader precompilation finished: {} of {}", state.precompile_progress, total);
 
         if (progress_overlay) {
             if (!state.set_current()) {
                 state.done_current();
                 return;
             }
+            // Present an opaque black frame before removing the overlay. Both
+            // renderers skip presentation when no guest frame or overlay exists,
+            // which would otherwise leave the last compilation image on screen.
+            progress_overlay->set_background_image(nullptr);
             progress_overlay->set_background_only();
             state.render_frame(display, gxm, mem);
             state.swap_window();
+            state.overlay_manager->remove<overlay::shader_precompile_progress>();
+            progress_overlay.reset();
         }
     }
-
-    if (!state.precompile_requested
-        && state.overlay_manager
-        && !state.precompile_bg_path.empty()) {
-        auto loading = state.overlay_manager->create<overlay::shader_precompile_progress>();
-        if (loading) {
-            if (!state.set_current()) {
-                state.done_current();
-                return;
-            }
-            auto bg = std::make_unique<overlay::image_info>(state.precompile_bg_path);
-            if (bg->get_data())
-                loading->set_background_image(std::move(bg));
-            loading->set_background_only();
-            state.render_frame(display, gxm, mem);
-            state.swap_window();
-        }
-    }
+    state.precompile_requested = false;
 
 #ifdef TRACY_ENABLE
     uint64_t last_vblank_count = display.vblank_count.load(std::memory_order_relaxed);
@@ -357,20 +348,6 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             break;
 
         run_render_tasks(state);
-
-        if (state.overlay_manager) {
-            auto precompile = state.overlay_manager->get<overlay::shader_precompile_progress>();
-            if (precompile) {
-                DisplayFrameInfo peek;
-                {
-                    std::lock_guard<std::mutex> guard(display.display_info_mutex);
-                    peek = display.next_rendered_frame;
-                }
-                if (peek.base) {
-                    state.overlay_manager->remove<overlay::shader_precompile_progress>();
-                }
-            }
-        }
 
         state.render_frame(display, gxm, mem);
         state.swap_window();

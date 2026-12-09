@@ -62,6 +62,7 @@ bool SDLAudioAdapter::init() {
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
     device_id = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
     SDL_CHECK_EXT(device_id > 0, false);
+    SDL_CHECK_EXT(SDL_GetAudioDeviceFormat(device_id, &dst_spec, &device_buffer_samples), false);
     return true;
 }
 
@@ -78,7 +79,7 @@ AudioOutPortPtr SDLAudioAdapter::open_port(int nb_channels, int freq, int nb_sam
         .channels = nb_channels,
         .freq = freq
     };
-    SDL_CHECK(SDL_GetAudioDeviceFormat(device_id, &dst_spec, &device_buffer_samples));
+
     const AudioStreamPtr stream(SDL_CreateAudioStream(&src_spec, &dst_spec), SDL_DestroyAudioStream);
     SDL_CHECK(stream);
     SDL_CHECK(SDL_BindAudioStream(device_id, stream.get()));
@@ -115,10 +116,12 @@ void SDLAudioAdapter::set_volume(AudioOutPort &out_port, float volume) {
 
 int SDLAudioAdapter::get_rest_sample(AudioOutPort &out_port) {
     auto &port = static_cast<SDLAudioOutPort &>(out_port);
+    SDL_AudioSpec output_spec{};
+    SDL_CHECK(SDL_GetAudioStreamFormat(port.stream.get(), nullptr, &output_spec));
     const int bytes_available = SDL_GetAudioStreamAvailable(port.stream.get());
     SDL_CHECK_NEG(bytes_available);
     // we have the number of bytes left, we can convert it back to the number of samples left
-    return bytes_available / SDL_AUDIO_FRAMESIZE(dst_spec);
+    return bytes_available / SDL_AUDIO_FRAMESIZE(output_spec);
 }
 
 void SDLAudioAdapter::wake_all_ports() {

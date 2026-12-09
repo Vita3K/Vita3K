@@ -22,6 +22,7 @@
 
 #include <util/log.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 
@@ -90,6 +91,11 @@ AudioOutPortPtr AudioState::open_port(int nb_channels, int freq, int nb_sample) 
     if (!adapter)
         return nullptr;
     AudioOutPortPtr port = adapter->open_port(nb_channels, freq, nb_sample);
+    if (!port)
+        return nullptr;
+    port->len = nb_sample;
+    port->freq = freq;
+    port->len_microseconds = (nb_sample * 1'000'000ULL) / freq;
     set_volume(*port, port->volume);
     return port;
 }
@@ -98,7 +104,24 @@ void AudioState::audio_output(AudioOutPort &out_port, const void *buffer) {
     if (out_port.stopping)
         return;
 
-    adapter->audio_output(out_port, buffer);
+    // A new stream must not jump from silence to a nonzero waveform sample.
+    // Ramp its first PCM buffer over at most 5 ms, without dropping samples
+    // or changing the guest's buffer, volume setting, or playback timing.
+    if (buffer && out_port.last_output == 0 && out_port.len > 0 && out_port.freq > 0 && out_port.len_bytes > 0 && out_port.len_bytes % (sizeof(int16_t) * out_port.len) == 0) {
+        const int channels = out_port.len_bytes / (sizeof(int16_t) * out_port.len);
+        const int frames = std::min(out_port.len, std::max(1, out_port.freq / 200));
+        std::vector<int16_t> pcm(out_port.len_bytes / sizeof(int16_t));
+        std::memcpy(pcm.data(), buffer, out_port.len_bytes);
+        for (int frame = 0; frame < frames; ++frame) {
+            for (int channel = 0; channel < channels; ++channel) {
+                auto &sample = pcm[frame * channels + channel];
+                sample = static_cast<int16_t>(static_cast<int32_t>(sample) * frame / frames);
+            }
+        }
+        adapter->audio_output(out_port, pcm.data());
+    } else {
+        adapter->audio_output(out_port, buffer);
+    }
 
     if (out_port.stopping)
         return;

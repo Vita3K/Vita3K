@@ -7,6 +7,10 @@ add_library(gui-qt STATIC
     src/ctrl_keyboard_filter.cpp
     src/debug_widget.cpp
     src/firmware_install_dialog.cpp
+    src/firmware_startup.cpp
+    src/firmware_startup_graphics.cpp
+    src/firmware_startup_native.cpp
+    src/presentation_logos.cpp
     src/game_compatibility.cpp
     src/apps_list.cpp
     src/apps_list_context_menu.cpp
@@ -52,6 +56,8 @@ add_library(gui-qt STATIC
     include/gui-qt/custom_dock_widget.h
     include/gui-qt/debug_widget.h
     include/gui-qt/firmware_install_dialog.h
+    include/gui-qt/firmware_startup.h
+    include/gui-qt/firmware_startup_display.h
     include/gui-qt/game_compatibility.h
     include/gui-qt/app_icon_item.h
     include/gui-qt/apps_list.h
@@ -133,4 +139,8 @@ target_link_libraries(gui-qt PUBLIC
 target_include_directories(gui-qt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 if (TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(gui-qt PRIVATE tracy)
+endif()
+
+if(WIN32)
+    target_link_libraries(gui-qt PRIVATE gdi32 user32)
 endif()

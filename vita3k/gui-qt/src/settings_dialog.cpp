@@ -177,6 +177,7 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
         m_ui->gb_theme_music_section->setVisible(false);
         m_ui->boot_apps_fullscreen->setVisible(false);
         m_ui->show_live_area_screen->setVisible(false);
+        m_ui->disable_firmware_startup->setVisible(false);
         m_ui->show_compile_shaders->setVisible(false);
         m_ui->label_check_for_updates_mode->setVisible(false);
         m_ui->check_for_updates_mode->setVisible(false);
@@ -421,6 +422,7 @@ void SettingsDialog::load_config() {
 
     m_ui->boot_apps_fullscreen->setChecked(emuenv.cfg.boot_apps_full_screen);
     m_ui->show_live_area_screen->setChecked(emuenv.cfg.show_live_area_screen);
+    m_ui->disable_firmware_startup->setChecked(!emuenv.cfg.show_firmware_startup);
     m_ui->show_compile_shaders->setChecked(emuenv.cfg.show_compile_shaders);
     m_ui->check_for_updates_mode->clear();
     m_ui->check_for_updates_mode->addItem(tr("Check"), static_cast<int>(UPDATE_STARTUP_PROMPT));
@@ -665,6 +667,8 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     desired.demo_mode = m_ui->demo_mode->isChecked();
     desired.boot_apps_full_screen = m_ui->boot_apps_fullscreen->isChecked();
     desired.show_live_area_screen = m_ui->show_live_area_screen->isChecked();
+    if (m_app_path.empty())
+        desired.show_firmware_startup = !m_ui->disable_firmware_startup->isChecked();
     desired.show_compile_shaders = m_ui->show_compile_shaders->isChecked();
     desired.check_for_updates_mode = m_ui->check_for_updates_mode->currentData().toInt();
     desired.check_for_updates = desired.check_for_updates_mode != static_cast<int>(UPDATE_STARTUP_OFF);
