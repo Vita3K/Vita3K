@@ -308,8 +308,6 @@ struct Voice {
      */
     std::shared_ptr<std::mutex> mutex();
 
-    /// The same object as mutex(), for callers that want to check for absence.
-    std::mutex *find_mutex();
 
     /**
      * @brief Input queues for this voice.

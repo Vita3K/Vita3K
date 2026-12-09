@@ -694,6 +694,19 @@ static SceUInt32 ngsVoiceStateFromHLEState(const ngs::Voice *voice) {
     return state;
 }
 
+// NGS objects and their host-side tables are only guaranteed to exist while the system is not being
+// torn down. Rack/system release runs with this mutex held, so taking it here keeps the voice's
+// datas() and patch table alive for as long as they are used below -- the per-voice lock alone only
+// serialises access to the voice, it does not stop release_host_state() from erasing the tables out
+// from under the accessor's reference.
+//
+// Lock order matches VoiceScheduler::update: scheduler first, then the voice. Taking them the other
+// way round here would deadlock against it.
+static std::unique_lock<std::recursive_mutex> lock_ngs_for_voice(ngs::Voice *voice) {
+    std::unique_lock<std::recursive_mutex> scheduler_lock(voice->rack->system->voice_scheduler().mutex);
+    return scheduler_lock;
+}
+
 EXPORT(SceInt32, sceNgsVoiceGetInfo, ngs::Voice *voice, SceNgsVoiceInfo *info) {
     TRACY_FUNC(sceNgsVoiceGetInfo, voice, info);
     if (!emuenv.cfg.current_config.ngs_enable)
@@ -703,6 +716,7 @@ EXPORT(SceInt32, sceNgsVoiceGetInfo, ngs::Voice *voice, SceNgsVoiceInfo *info) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
+    auto scheduler_lock = lock_ngs_for_voice(voice);
     ngs::VoiceLock guard(voice);
 
     info->voice_state = ngsVoiceStateFromHLEState(voice);
@@ -832,6 +846,7 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
     if (voice->state == ngs::VoiceState::VOICE_STATE_ACTIVE)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_STATE);
 
+    auto scheduler_lock = lock_ngs_for_voice(voice);
     ngs::VoiceLock guard(voice);
 
     if (init_flags == SCE_NGS_VOICE_INIT_BASE || init_flags == SCE_NGS_VOICE_INIT_ALL) {
@@ -1121,6 +1136,7 @@ EXPORT(SceInt32, sceNgsVoiceSetParamsBlock, ngs::Voice *voice, const SceNgsModul
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
+    auto scheduler_lock = lock_ngs_for_voice(voice);
     ngs::VoiceLock guard(voice);
 
     const SceInt32 num_errors = voice->parse_params_block(emuenv.mem, header, size);
@@ -1142,6 +1158,7 @@ EXPORT(SceInt32, sceNgsVoiceSetPreset, ngs::Voice *voice, const SceNgsVoicePrese
     if (!voice || !preset)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
+    auto scheduler_lock = lock_ngs_for_voice(voice);
     ngs::VoiceLock guard(voice);
     if (!voice->set_preset(emuenv.mem, preset))
         return RET_ERROR(SCE_NGS_ERROR);

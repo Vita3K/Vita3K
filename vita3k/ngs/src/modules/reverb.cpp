@@ -183,6 +183,12 @@ bool ReverbModule::process(KernelState &kern, const MemState &mem, const SceUID 
         || state->decay != desired_decay || state->diffusion != desired_diffusion) {
         // Re-tuning reallocates every delay line. The vectors are constructed members here, so
         // assign() is well defined -- unlike memset-ing the whole object as before.
+        //
+        // This also clears the reverb tail in flight: the buffers are reallocated and zero-filled, so
+        // whatever was still ringing from the old tuning is dropped rather than carried into the new
+        // one. That is a deliberate approximation, not how the hardware would behave -- it accepts a
+        // small discontinuity when a title retunes mid-note in exchange for never mixing two tunings
+        // in one tail.
         state->sample_rate = sample_rate;
         state->decay = desired_decay;
         state->diffusion = desired_diffusion;

@@ -75,14 +75,18 @@ using HostKey = uintptr_t;
 //
 // What remains for the functions below (Voice::datas(), Rack::patch_table_for(), System::racks(),
 // System::voice_scheduler()) is rule 1: they return a reference to a map element that
-// Voice::release_host_state() / System::release_host_state() can erase. The audit in
-// PR_AC_DELIVERY_FINAL.md walks every entry point that reaches them. The short version: most NGS
-// exports take only the per-voice mutex (sceNgsVoiceGetInfo, sceNgsVoiceInit,
-// sceNgsVoiceSetParamsBlock, sceNgsVoiceSetPreset), so they do NOT hold voice_scheduler().mutex and
-// could in principle overlap a teardown. Teardown only runs when the guest releases the rack or
-// system, and the guest cannot be inside those exports at the same moment on the same object, so
-// the erasure cannot interleave with the use today. That is an argument about guest behaviour, not
-// about a lock, and it is the part a reviewer should check hardest.
+// Voice::release_host_state() / System::release_host_state() can erase.
+//
+// That is handled by lock order, not by ownership. Teardown runs with voice_scheduler().mutex held
+// (see sceNgsRackRelease and sceNgsSystemRelease), and every export that reaches these accessors now
+// takes that same mutex first -- see lock_ngs_for_voice() in SceNgs.cpp. So an accessor's reference
+// stays valid for the whole call: the erase cannot run while it is held.
+//
+// The per-voice lock is not enough on its own; that was the earlier gap. It serialises access *to
+// the voice*, but Voice::release_host_state() does not take it and would not wait for it anyway.
+//
+// Lock order is scheduler mutex, then voice mutex, matching VoiceScheduler::update(). Reversing it
+// anywhere would deadlock against the update loop.
 std::unordered_map<HostKey, Rack::PatchTable> patch_tables;
 std::unordered_map<HostKey, std::shared_ptr<std::mutex>> voice_mutexes;
 std::unordered_map<HostKey, std::vector<ModuleData>> voice_datas;
@@ -163,13 +167,6 @@ std::shared_ptr<std::mutex> Voice::mutex() {
     if (!slot)
         slot = std::make_shared<std::mutex>();
     return slot;
-}
-
-std::mutex *Voice::find_mutex() {
-    const auto k = key_of(this);
-    const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    auto it = voice_mutexes.find(k);
-    return it == voice_mutexes.end() ? nullptr : it->second.get();
 }
 
 Voice::ModuleDatas &Voice::datas() {

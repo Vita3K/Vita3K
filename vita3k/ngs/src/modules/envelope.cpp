@@ -91,6 +91,44 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     const float ms_per_sample = 1000.0f / static_cast<float>(sample_rate);
 
     for (int32_t i = 0; i < granularity; ++i) {
+        // Consume any zero-length points before producing this sample's amplitude.
+        //
+        // A point with uMsecsToNextPoint == 0 is an instant jump: it contributes no time, so it
+        // completes before the sample it precedes, and a run of them all complete in the same sample.
+        // Doing this in a loop (rather than once per sample) is what makes a run of instant points
+        // collapse instead of taking one sample each.
+        //
+        // Handled before the shared time accumulator below, and it does not touch fPosition. The
+        // earlier version set fPosition = 0 and then let the accumulator add one sample to it, so the
+        // next positive-length segment started partway into itself and interpolated from the wrong
+        // time.
+        bool at_rest = false;
+        while (!state->nReleasing) {
+            const SceNgsEnvelopePoint &instant = params->envelopePoints[state->nCurrentPoint];
+            if (instant.uMsecsToNextPoint > 0)
+                break;
+
+            state->fCurrentHeight = instant.fAmplitude;
+
+            const int32_t next = state->nCurrentPoint + 1;
+            if (next < num_points) {
+                state->nCurrentPoint = next;
+                continue; // maybe another instant point follows
+            }
+
+            if (params->nLoopEnd > 0 && params->uLoopStart < params->uNumPoints
+                && static_cast<int32_t>(params->uLoopStart) != state->nCurrentPoint) {
+                state->nCurrentPoint = static_cast<int32_t>(params->uLoopStart);
+                continue;
+            }
+
+            // Last point with no loop: hold this amplitude. fPosition stays at 0 so the resting state
+            // is the same one a positive-length final segment ends in.
+            state->fPosition = 0.0f;
+            at_rest = true;
+            break;
+        }
+
         const SceNgsEnvelopePoint &point = params->envelopePoints[state->nCurrentPoint];
         const float segment_len = static_cast<float>(point.uMsecsToNextPoint);
         const float target = point.fAmplitude;
@@ -100,30 +138,8 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
             const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
             state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
             height = state->fCurrentHeight * state->fReleaseScale;
-        } else if (segment_len <= 0.0f) {
-            // A zero-length segment is an instant jump, so this sample takes the target amplitude
-            // and the point list advances straight away.
-            //
-            // The advance has to happen here rather than in the shared block below, which is guarded
-            // by `segment_len > 0.0f`. Without it a title that marks a point with uMsecsToNextPoint
-            // == 0 would latch onto that point forever: nCurrentPoint never moved, so the envelope
-            // stayed frozen at that amplitude for the rest of the voice instead of continuing to the
-            // next point. Advancing here makes a run of zero-length points complete in the same
-            // sample, which is what "instant" means.
-            state->fCurrentHeight = target;
-            state->fPosition = 0.0f;
+        } else if (at_rest) {
             height = state->fCurrentHeight;
-
-            if (!state->nReleasing) {
-                const int32_t next = state->nCurrentPoint + 1;
-                if (next < num_points) {
-                    state->nCurrentPoint = next;
-                } else if (params->nLoopEnd > 0 && params->uLoopStart < params->uNumPoints) {
-                    state->nCurrentPoint = static_cast<int32_t>(params->uLoopStart);
-                }
-                // With no loop and the last point reached, nCurrentPoint stays on that point and the
-                // amplitude holds -- the same resting state the positive-length path ends in.
-            }
         } else {
             const float t = state->fPosition / segment_len;
             height = interpolate(state->fCurrentHeight, target, t, point.eCurveType);
@@ -132,9 +148,9 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         samples[i * 2] *= height;
         samples[i * 2 + 1] *= height;
 
-        if (!state->nReleasing) {
+        if (!state->nReleasing && !at_rest) {
             state->fPosition += ms_per_sample;
-            if (segment_len > 0.0f && state->fPosition >= segment_len) {
+            if (state->fPosition >= segment_len) {
                 state->fCurrentHeight = target;
                 state->fPosition -= segment_len;
 
