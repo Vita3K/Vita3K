@@ -42,7 +42,7 @@ struct Config;
 
 namespace overlay {
 class display_manager;
-class shader_precompile_progress;
+struct shader_precompile_progress;
 } // namespace overlay
 
 namespace app {
