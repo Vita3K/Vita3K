@@ -540,24 +540,33 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
     const VoiceProduct &data_to_deliver);
 
 /**
- * @brief Remembers which voice a patch was routed from, and that voice's owning system.
+ * @brief Remembers both ends of a patch's routing, and the system that owns them.
  *
- * Called from Voice::patch() while the patch and the source voice are both certainly valid. It exists
- * so sceNgsPatchRemoveRouting -- which receives nothing but a patch handle -- can find the owner
- * without reading patch->source, a guest field that may already have been freed with its rack.
+ * Called from Voice::patch() while the patch and both voices are certainly valid. It exists so the
+ * patch exports -- which receive nothing but a patch handle -- can resolve owners and re-validate
+ * liveness without reading patch->source / patch->dest, guest fields that may already have been freed
+ * with their racks.
+ *
+ * Both ends are recorded because a patch dies with either rack: the destination can be released on its
+ * own while the source lives on, and a check that only covered the source would happily read a
+ * destination that is gone.
  */
 void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
-    std::shared_ptr<SystemHostState> owner);
+    const Voice *dest, uint32_t dest_generation, std::shared_ptr<SystemHostState> owner);
 
 /**
- * @brief Looks up a patch's recorded source voice, its stamp, and its owner; touches no guest memory.
+ * @brief Looks up everything recorded for a patch; touches no guest memory.
  *
- * The source pointer is returned so callers never have to walk ngs::systems to find it. That walk had
+ * The voice pointers come back so callers never have to walk ngs::systems to find them. That walk had
  * no global lock of its own: release_system() erases from the vector under the released system's own
  * scheduler mutex, which a caller holding a different system's mutex does not exclude.
+ *
+ * @return false when the patch has no record. Teardown erases the record from
+ *         Voice::release_host_state() as part of destroying the patch, so a miss means the patch is
+ *         gone -- not merely unrouted.
  */
 bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &source_generation,
-    std::shared_ptr<SystemHostState> &owner);
+    const Voice *&dest, uint32_t &dest_generation, std::shared_ptr<SystemHostState> &owner);
 
 /// Drops a patch's owner record. Called from teardown alongside the patch table.
 void forget_patch_owner(const void *patch);

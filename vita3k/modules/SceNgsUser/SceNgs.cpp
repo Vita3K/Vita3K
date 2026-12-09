@@ -121,6 +121,69 @@ private:
     std::unique_lock<std::recursive_mutex> held;
 };
 
+
+
+/**
+ * @brief Locks the system that owns a patch and keeps it, and the patch's recorded ends, valid.
+ *
+ * Serves the same purpose for patches that NgsVoiceAccess serves for voices, and exists because the
+ * patch exports had been getting it wrong in two distinct ways:
+ *
+ *  - Checking the source and then reading patch->source anyway. Order matters: the read has to be gated
+ *    first, or the check protects an access that already happened.
+ *  - Locking with a shared_ptr that died at the end of the inner scope, leaving the mutex owned by a
+ *    lock whose backing SystemHostState could already be gone.
+ *
+ * Both are structural here rather than something each caller has to remember: `host` is a member
+ * declared before `held`, so the owner always outlives the lock, and ok() is only true once the two
+ * recorded voices have been re-validated under that lock.
+ *
+ * A patch with no registry record is refused. Teardown erases the record while destroying the patch,
+ * so a miss is not "unrouted" -- removing a routing keeps its record and only clears
+ * output_sub_index, precisely so the two cases stay distinguishable.
+ */
+class PatchAccess {
+public:
+    explicit PatchAccess(const void *patch) {
+        if (!ngs::acquire_patch_owner(patch, source, source_generation, dest, dest_generation, host))
+            return;
+        if (!host)
+            return;
+
+        held = std::unique_lock<std::recursive_mutex>(host->scheduler.mutex);
+
+        // The gate. Only past this point may the patch or either voice be touched.
+        if (host->closing)
+            return;
+        if (!ngs::Voice::still_live(source, source_generation))
+            return;
+        if (!ngs::Voice::still_live(dest, dest_generation))
+            return;
+
+        alive = true;
+    }
+
+    PatchAccess(const PatchAccess &) = delete;
+    PatchAccess &operator=(const PatchAccess &) = delete;
+
+    /// True only when the lock is held AND both recorded voices were still alive under it.
+    bool ok() const { return alive && held.owns_lock(); }
+
+    /// The recorded source voice. Only meaningful once ok() is true.
+    ngs::Voice *source_voice() const { return const_cast<ngs::Voice *>(source); }
+
+    /// The recorded destination voice. Only meaningful once ok() is true.
+    ngs::Voice *dest_voice() const { return const_cast<ngs::Voice *>(dest); }
+
+private:
+    const ngs::Voice *source = nullptr;
+    uint32_t source_generation = 0;
+    const ngs::Voice *dest = nullptr;
+    uint32_t dest_generation = 0;
+    bool alive = false;
+    std::shared_ptr<ngs::SystemHostState> host; ///< Declared before `held`: must outlive it.
+    std::unique_lock<std::recursive_mutex> held;
+};
 enum SceNgsErrorCode : uint32_t {
     SCE_NGS_OK = 0,
     SCE_NGS_ERROR = 0x804A0001,
@@ -321,27 +384,16 @@ EXPORT(SceInt32, sceNgsPatchGetInfo, ngs::Patch *patch, SceNgsPatchAudioPropInfo
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    // Resolve the owner from the registry before reading anything out of the patch: patch->source is
-    // a guest field that teardown can free along with its rack.
-    const ngs::Voice *recorded_source = nullptr;
-    uint32_t source_generation = 0;
-    std::shared_ptr<ngs::SystemHostState> host;
-    if (!ngs::acquire_patch_owner(patch, recorded_source, source_generation, host))
+    // The guard re-validates BOTH recorded ends under the lock before anything is read. That order is
+    // the whole point: an earlier version checked the source and then read patch->source / patch->dest
+    // anyway, so a release_rack() that slipped in between was read through. Reading the patch is safe
+    // only after this.
+    PatchAccess access(patch);
+    if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
-    std::unique_lock<std::recursive_mutex> scheduler_lock(host->scheduler.mutex);
-    if (host->closing)
-        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-
-    ngs::Voice *source = patch->source.get(emuenv.mem);
-    ngs::Voice *dest = patch->dest.get(emuenv.mem);
-    if (!source || !dest) {
-        return RET_ERROR(SCE_NGS_ERROR);
-    }
-
-    // The voice the registry recorded must still be the one this patch routes from.
-    if (!ngs::Voice::still_live(source, source_generation))
-        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    ngs::Voice *source = access.source_voice();
+    ngs::Voice *dest = access.dest_voice();
 
     if (prop_info) {
         memcpy(prop_info->volume_matrix.matrix, patch->volume_matrix, sizeof(patch->volume_matrix));
@@ -378,34 +430,17 @@ EXPORT(int, sceNgsPatchRemoveRouting, Ptr<ngs::Patch> patch) {
     // unguarded access to guest memory that teardown may have freed along with the rack; validating the
     // voice afterwards cannot undo that. The registry entry was written in Voice::patch() while both
     // objects were certainly valid.
-    // The source comes straight out of the registry rather than from a walk over ngs::systems.
+    // The source comes from the registry rather than from a walk over ngs::systems.
     //
     // That walk was unsound: ngs::State::systems is a plain vector with no global mutex, and
     // release_system() erases from it while holding only the released system's own scheduler mutex.
     // A caller holding system A's mutex therefore did not exclude system B from mutating the vector or
     // freeing B's racks while it was being traversed.
-    const ngs::Voice *recorded_source = nullptr;
-    uint32_t source_generation = 0;
-    std::shared_ptr<ngs::SystemHostState> host;
-    if (!ngs::acquire_patch_owner(patch.get(emuenv.mem), recorded_source, source_generation, host))
-        return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
-
-    std::unique_lock<std::recursive_mutex> scheduler_lock(host->scheduler.mutex);
-
-    // The gate. Only past this point may guest objects be touched.
-    if (host->closing)
+    PatchAccess access(patch.get(emuenv.mem));
+    if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
-    // The recorded voice must still be the one at that address, otherwise the patch has been re-routed
-    // and the ticket no longer describes it.
-    if (!ngs::Voice::still_live(recorded_source, source_generation))
-        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-
-    // const_cast: still_live() took a const pointer because it only reads the registry. The voice is
-    // alive and owned by the system whose scheduler mutex is held, so mutating it here is safe.
-    ngs::Voice *source = const_cast<ngs::Voice *>(recorded_source);
-
-    if (!source->remove_patch(emuenv.mem, patch)) {
+    if (!access.source_voice()->remove_patch(emuenv.mem, patch)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
@@ -1185,21 +1220,16 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolume, ngs::Patch *patch, const SceInt32 ou
     if (!patch)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    // A routed patch is recorded in the registry, so its owning system can be locked and checked
-    // before the patch is written. An unrouted patch has no record -- the title is explicitly allowed
-    // to configure one before routing it (see the note below) -- so there is no owner to protect and
-    // the write proceeds as before.
-    std::unique_ptr<std::unique_lock<std::recursive_mutex>> scheduler_lock;
-    uint32_t source_generation = 0;
-    {
-        std::shared_ptr<ngs::SystemHostState> host;
-        const ngs::Voice *recorded_source = nullptr;
-        if (ngs::acquire_patch_owner(patch, recorded_source, source_generation, host)) {
-            scheduler_lock = std::make_unique<std::unique_lock<std::recursive_mutex>>(host->scheduler.mutex);
-            if (host->closing)
-                return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-        }
-    }
+    // Every patch this is called on must have a registry record.
+    //
+    // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
+    // so a patch the title configured before routing it, or after un-routing it, still resolves here.
+    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
+    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
+    // instead of being treated as a licence to write through a possibly freed pointer.
+    PatchAccess access(patch);
+    if (!access.ok())
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     if (output_channel < 0 || output_channel > 1 || input_channel < 0 || input_channel > 1)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
@@ -1218,21 +1248,16 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumes, ngs::Patch *patch, const SceInt32 o
     if (!patch || !volumes)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    // A routed patch is recorded in the registry, so its owning system can be locked and checked
-    // before the patch is written. An unrouted patch has no record -- the title is explicitly allowed
-    // to configure one before routing it (see the note below) -- so there is no owner to protect and
-    // the write proceeds as before.
-    std::unique_ptr<std::unique_lock<std::recursive_mutex>> scheduler_lock;
-    uint32_t source_generation = 0;
-    {
-        std::shared_ptr<ngs::SystemHostState> host;
-        const ngs::Voice *recorded_source = nullptr;
-        if (ngs::acquire_patch_owner(patch, recorded_source, source_generation, host)) {
-            scheduler_lock = std::make_unique<std::unique_lock<std::recursive_mutex>>(host->scheduler.mutex);
-            if (host->closing)
-                return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-        }
-    }
+    // Every patch this is called on must have a registry record.
+    //
+    // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
+    // so a patch the title configured before routing it, or after un-routing it, still resolves here.
+    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
+    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
+    // instead of being treated as a licence to write through a possibly freed pointer.
+    PatchAccess access(patch);
+    if (!access.ok())
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     if (output_channel < 0 || output_channel > 1)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
@@ -1254,21 +1279,16 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumesMatrix, ngs::Patch *patch, const SceN
     if (!patch || !matrix)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    // A routed patch is recorded in the registry, so its owning system can be locked and checked
-    // before the patch is written. An unrouted patch has no record -- the title is explicitly allowed
-    // to configure one before routing it (see the note below) -- so there is no owner to protect and
-    // the write proceeds as before.
-    std::unique_ptr<std::unique_lock<std::recursive_mutex>> scheduler_lock;
-    uint32_t source_generation = 0;
-    {
-        std::shared_ptr<ngs::SystemHostState> host;
-        const ngs::Voice *recorded_source = nullptr;
-        if (ngs::acquire_patch_owner(patch, recorded_source, source_generation, host)) {
-            scheduler_lock = std::make_unique<std::unique_lock<std::recursive_mutex>>(host->scheduler.mutex);
-            if (host->closing)
-                return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
-        }
-    }
+    // Every patch this is called on must have a registry record.
+    //
+    // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
+    // so a patch the title configured before routing it, or after un-routing it, still resolves here.
+    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
+    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
+    // instead of being treated as a licence to write through a possibly freed pointer.
+    PatchAccess access(patch);
+    if (!access.ok())
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
     memcpy(patch->volume_matrix, matrix->matrix, sizeof(matrix->matrix));
 

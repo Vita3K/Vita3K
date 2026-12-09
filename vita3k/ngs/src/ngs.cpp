@@ -154,25 +154,29 @@ uint32_t next_rack_generation = 1;
 struct PatchOwner {
     const Voice *source = nullptr; ///< Host address of the voice this patch routes from.
     uint32_t source_generation = 0;
+    const Voice *dest = nullptr; ///< Host address of the voice it routes to.
+    uint32_t dest_generation = 0;
     std::shared_ptr<SystemHostState> owner;
 };
 std::unordered_map<HostKey, PatchOwner> patch_owners;
 
 /// Records where a patch came from. Called from Voice::patch() while both objects are valid.
 void register_patch_owner(const void *patch, const Voice *source, uint32_t source_generation,
-    std::shared_ptr<SystemHostState> owner) {
+    const Voice *dest, uint32_t dest_generation, std::shared_ptr<SystemHostState> owner) {
     if (!patch)
         return;
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &entry = patch_owners[key_of(patch)];
     entry.source = source;
     entry.source_generation = source_generation;
+    entry.dest = dest;
+    entry.dest_generation = dest_generation;
     entry.owner = std::move(owner);
 }
 
 /// Looks up a patch's owner without touching the patch. False if the patch is unknown.
 bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &source_generation,
-    std::shared_ptr<SystemHostState> &owner) {
+    const Voice *&dest, uint32_t &dest_generation, std::shared_ptr<SystemHostState> &owner) {
     if (!patch)
         return false;
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
@@ -181,8 +185,10 @@ bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &sour
         return false;
     source = it->second.source;
     source_generation = it->second.source_generation;
+    dest = it->second.dest;
+    dest_generation = it->second.dest_generation;
     owner = it->second.owner;
-    return owner != nullptr && source != nullptr;
+    return owner != nullptr && source != nullptr && dest != nullptr;
 }
 
 /// Drops a patch's owner record. Called from teardown alongside the patch table.
@@ -325,7 +331,10 @@ void Voice::release_host_state(const Voice *self) {
     // address reused later would resolve to the previous voice's owner and the generation check would
     // be made against a ticket that no longer describes it.
     for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
-        if (owners_it->second.source == self)
+        // A patch dies with either end: its rack owns the pool it was allocated from. Dropping the
+        // record here is what turns "registry miss" into a reliable signal that the patch is gone,
+        // which the callers now rely on -- see acquire_patch_owner's note on unrouted patches.
+        if (owners_it->second.source == self || owners_it->second.dest == self)
             owners_it = patch_owners.erase(owners_it);
         else
             ++owners_it;
@@ -597,14 +606,19 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     patch->dest = dest;
     patch->source = source;
 
-    // Record where this patch came from while both the patch and the source voice are certainly valid.
-    // sceNgsPatchRemoveRouting later receives only the patch handle and must not read patch->source to
-    // recover the source voice -- that guest field can already be freed.
+    // Record both ends of the routing while the patch and both voices are certainly valid. The patch
+    // exports later receive only the patch handle, and must not read patch->source / patch->dest to
+    // recover the voices -- those guest fields can already be freed with their racks.
     {
         uint32_t source_generation = 0;
+        uint32_t dest_generation = 0;
         std::shared_ptr<SystemHostState> source_owner;
-        if (ngs::Voice::acquire_owner(source.get(mem), source_generation, source_owner))
-            register_patch_owner(patch, source.get(mem), source_generation, std::move(source_owner));
+        std::shared_ptr<SystemHostState> dest_owner;
+        if (ngs::Voice::acquire_owner(source.get(mem), source_generation, source_owner)
+            && ngs::Voice::acquire_owner(dest.get(mem), dest_generation, dest_owner)) {
+            register_patch_owner(patch, source.get(mem), source_generation,
+                dest.get(mem), dest_generation, std::move(source_owner));
+        }
     }
 
     // Initialize the matrix
