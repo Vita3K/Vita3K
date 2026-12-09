@@ -204,19 +204,27 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
     }
     case SCE_AUDIODEC_TYPE_MP3: {
         SceAudiodecInfoMp3 &info = ctrl->info.get(emuenv.mem)->mp3;
-        DecoderPtr decoder = std::make_shared<Mp3DecoderState>(info.channels);
-        state->decoders[handle] = decoder;
-
         ctrl->es_size_max = SCE_AUDIODEC_MP3_MAX_ES_SIZE;
 
+        // The frame size the decoder has to fit into is fixed by the stream's MPEG version, and the
+        // caller's buffer is sized from the same number below. MPEG-1 Layer III frames hold 1152
+        // samples per channel; MPEG-2 and MPEG-2.5 hold 576, which is why their PCM budget is half.
+        // Passing it in keeps the decoder's capacity check and pcm_size_max describing one frame
+        // size instead of two different ones.
         switch (info.version) {
-        case SCE_AUDIODEC_MP3_MPEG_VERSION_1:
+        case SCE_AUDIODEC_MP3_MPEG_VERSION_1: {
+            DecoderPtr decoder = std::make_shared<Mp3DecoderState>(info.channels, 1152);
+            state->decoders[handle] = decoder;
             ctrl->pcm_size_max = info.channels * SCE_AUDIODEC_MP3_V1_MAX_PCM_SIZE;
             return 0;
+        }
         case SCE_AUDIODEC_MP3_MPEG_VERSION_2:
-        case SCE_AUDIODEC_MP3_MPEG_VERSION_2_5:
+        case SCE_AUDIODEC_MP3_MPEG_VERSION_2_5: {
+            DecoderPtr decoder = std::make_shared<Mp3DecoderState>(info.channels, 576);
+            state->decoders[handle] = decoder;
             ctrl->pcm_size_max = info.channels * SCE_AUDIODEC_MP3_V2_MAX_PCM_SIZE;
             return 0;
+        }
         default:
             LOG_ERROR("Invalid MPEG version {}.", info.version);
             return SCE_AUDIODEC_MP3_ERROR_INVALID_MPEG_VERSION;
@@ -286,16 +294,44 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         if (ctrl->pcm_size_given >= ctrl->pcm_size_max)
             break;
 
-        // Whatever is left cannot hold another PCM sample frame. Sending a packet now would make
-        // the decoder discard the frame it decoded from the previous one, because send() unrefs
-        // the AVFrame before decoding. Stop and let the guest return with room; no ES has been
-        // consumed for this iteration.
+        // Stop unless the room left can hold one whole frame of this decoder.
+        //
+        // This used to check for a single interleaved PCM sample frame -- channels * 2 bytes -- which
+        // is far less than a decoded frame. A decoder that cannot hold a result back (ATRAC9, MP3)
+        // would then be sent a packet, consume it, and have nowhere to put the output: the frame is
+        // gone and the guest is a whole frame short. Checking the real frame size before sending
+        // means no ES is consumed for a round that could not deliver it, and the guest simply comes
+        // back with room.
+        //
+        // The frame size comes from the decoder itself rather than a constant here, because it
+        // depends on the stream: an ATRAC9 superframe and an MPEG-1 versus MPEG-2 MP3 frame are all
+        // different sizes.
+        //
+        // A decoder that reports 0 opts out of this check. That is what the AAC decoder does, and it
+        // must stay that way: after SBR its frame size is not fixed, and it holds output in the
+        // resampler rather than losing it, so the whole-frame rule does not apply to it. Treating 0
+        // as "cannot deliver" instead stopped every AAC packet before send() -- the voice decoder --
+        // while leaving ATRAC9 (music) working, so a title's speech disappeared and its BGM kept
+        // playing.
         {
             const uint32_t channels = decoder->get(DecoderQuery::CHANNELS);
-            const uint32_t bytes_per_frame = channels * sizeof(int16_t);
-            if (bytes_per_frame != 0
-                && (ctrl->pcm_size_max - ctrl->pcm_size_given) < bytes_per_frame)
+            const uint32_t bytes_per_sample = channels * sizeof(int16_t);
+            const uint32_t frame_samples = decoder->get_max_frame_samples();
+
+            if (bytes_per_sample == 0)
                 break;
+
+            if (frame_samples != 0) {
+                const uint64_t frame_bytes = static_cast<uint64_t>(bytes_per_sample) * frame_samples;
+
+                // A frame larger than the whole budget can never be delivered; stop rather than spin
+                // over every remaining iteration of this loop.
+                if (frame_bytes > ctrl->pcm_size_max)
+                    break;
+
+                if ((ctrl->pcm_size_max - ctrl->pcm_size_given) < frame_bytes)
+                    break;
+            }
         }
 
         if (!decoder->send(es_data, ctrl->es_size_max))

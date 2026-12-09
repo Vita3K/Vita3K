@@ -157,19 +157,33 @@ bool Mp3DecoderState::send(const uint8_t *data, uint32_t size) {
 }
 
 bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
+    const int channels = context->ch_layout.nb_channels;
+    const int data_size = av_get_bytes_per_sample(context->sample_fmt);
+
+    // No usable sample format: either the build could not give s16p (see the constructor) or the
+    // context is not open. Producing audio here would mean guessing the sample size, so refuse and
+    // report nothing. progress_count stays untouched, so the caller's drain loop stops after this.
+    if (data_size <= 0) {
+        LOG_WARN_ONCE("MP3 receive called without a 16-bit sample format; no audio produced.");
+        if (size)
+            size->samples = 0;
+        return true;
+    }
+
     // MP3 delivers one frame per call and cannot hold it back, and avcodec_receive_frame() hands the
     // frame over irrevocably -- once returned it is no longer the decoder's to give again. So the
-    // capacity has to be judged before the frame is taken, not after. Every MPEG audio frame holds
-    // at most 1152 samples per channel (MPEG-1 Layer III; Layer II and MPEG-2 use fewer), so this
-    // upper bound tells whether a whole frame can be delivered without guessing.
-    if (data) {
-        const int data_size = av_get_bytes_per_sample(context->sample_fmt);
-        const int channels = context->ch_layout.nb_channels;
-        const size_t worst_case = static_cast<size_t>(1152) * channels * data_size;
+    // capacity has to be judged before the frame is taken, not after.
+    //
+    // The bound is this stream's own frame size, not a global worst case: the caller sizes its PCM
+    // buffer from the MPEG version the guest declared (2304 bytes per channel for MPEG-1, 1152 for
+    // MPEG-2/2.5), so an MPEG-2 stream rejected against an MPEG-1 bound would be refused frames that
+    // actually fit.
+    if (data && data_size > 0) {
+        const size_t worst_case = static_cast<size_t>(max_frame_samples) * channels * data_size;
         if (!fits_output_capacity(worst_case)) {
-            // Not enough room for any frame this decoder could produce. Report nothing rather than
-            // take a frame that could not be delivered: no samples, no progress, so the caller's
-            // drain loop stops with the frame still inside the decoder for the next call.
+            // Not enough room for a frame of this stream. Report nothing rather than take a frame
+            // that could not be delivered: no samples, no progress, so the caller's drain loop stops
+            // with the frame still inside the decoder for the next call.
             if (size)
                 size->samples = 0;
             return true;
@@ -186,7 +200,6 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
     }
 
     if (data) {
-        int data_size = av_get_bytes_per_sample(context->sample_fmt);
         const int channels = context->ch_layout.nb_channels;
         const size_t produced = static_cast<size_t>(frame->nb_samples) * channels * data_size;
 
@@ -214,7 +227,8 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
     return true;
 }
 
-Mp3DecoderState::Mp3DecoderState(uint32_t channels) {
+Mp3DecoderState::Mp3DecoderState(uint32_t channels, uint32_t max_samples_per_frame)
+    : max_frame_samples(max_samples_per_frame ? max_samples_per_frame : 1152) {
     codec = avcodec_find_decoder(AV_CODEC_ID_MP3);
     assert(codec);
 
@@ -226,6 +240,29 @@ Mp3DecoderState::Mp3DecoderState(uint32_t channels) {
     else
         context->ch_layout = AV_CHANNEL_LAYOUT_MONO;
 
-    int err = avcodec_open2(context, codec, nullptr);
+    // Pin the output format instead of inheriting FFmpeg's default.
+    //
+    // The caller accounts for every delivered frame as samples * channels * sizeof(int16_t) -- two
+    // bytes per sample -- because that is what SceAudiodec hands the guest. The mp3 decoder offers
+    // s16p first, so the default happens to be two bytes today (verified against the bundled
+    // avcodec-61: supported formats are s16p and s16, and opening with no preference yields s16p).
+    // Relying on that default would turn into silent data corruption the day an FFmpeg build lists a
+    // float format first: the decoder would write four bytes per sample while the caller counted two.
+    //
+    // Asking for s16p makes the contract explicit and, more importantly, makes the check below
+    // meaningful -- if the build cannot honour it, refusing at construction is better than
+    // mis-accounting every frame.
+    context->request_sample_fmt = AV_SAMPLE_FMT_S16P;
+
+    const int err = avcodec_open2(context, codec, nullptr);
     assert(err == 0);
+
+    if (context->sample_fmt != AV_SAMPLE_FMT_S16P) {
+        // Not fatal to the process, but fatal to the two-byte contract this decoder is built on.
+        // Leave sample_fmt as it is; receive() computes data_size from it, and the capacity check
+        // there will then refuse frames rather than write more bytes than the caller counted.
+        LOG_WARN("MP3 decoded to {} instead of s16p; the 16-bit output contract cannot be met.",
+            av_get_sample_fmt_name(context->sample_fmt));
+        context->sample_fmt = AV_SAMPLE_FMT_NONE;
+    }
 }

@@ -201,20 +201,22 @@ void AacDecoderState::flush() {
     // the next stream starts from a known state instead of inheriting the previous one's channel
     // count.
     //
-    // A failed rebuild leaves the old context, and therefore the stale audio, in place. That is
-    // reported rather than silently assumed to have worked: the decoder stays usable, but its
-    // next output may carry audio from the stream that was just cleared. Neither the rate nor the
-    // output layout is changed here -- configure_resampler() derives both from the guest's
-    // declaration, and SBR only widens the input side.
+    // A failed rebuild leaves the old context, and therefore the stale audio, in place. That is not
+    // acceptable for a clear: the whole point is that the next stream must not inherit this one.
     //
-    // A successful rebuild also clears resampler_broken: the context now matches the guest's
-    // declared layout again, which is what a new stream starts from, so the decoder can take packets
-    // once more. On failure the flag is left as it was, because nothing about the mismatch changed.
-    const bool rebuilt = configure_resampler(out_channels);
-    if (!rebuilt)
-        LOG_WARN("AAC resampler reset failed; stale audio may carry over.");
-    else
+    // The decoder is therefore marked broken on failure rather than merely warned about. Broken means
+    // send() refuses packets and receive() emits nothing, so whatever the old context still holds is
+    // never handed out as if it belonged to the new stream. Only a successful rebuild clears it --
+    // and a successful rebuild is exactly the state a new stream should start from, because
+    // configure_resampler() derives both layout and rate from the guest's declaration.
+    //
+    // Neither the rate nor the output layout is changed here; SBR only widens the input side.
+    if (configure_resampler(out_channels)) {
         resampler_broken = false;
+    } else {
+        LOG_WARN("AAC resampler reset failed; decoder disabled until it can be rebuilt.");
+        resampler_broken = true;
+    }
 
     frame_feedable = false;
     av_frame_unref(frame);
@@ -328,8 +330,7 @@ bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
                     progress_count++;
             }
         }
-    }
-    else if (size) {
+    } else if (size) {
         // Query path: report the frame's own sample count without consuming it.
         produced = frame_frames;
     }
@@ -337,7 +338,6 @@ bool AacDecoderState::receive(uint8_t *data, DecoderSize *size) {
     if (size) {
         size->samples = produced;
     }
-
 
     return ok;
 }

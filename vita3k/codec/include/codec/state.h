@@ -114,6 +114,26 @@ struct DecoderState {
     virtual bool has_drainable_output() const { return false; }
 
     /**
+     * @brief Largest number of samples per channel one decoded frame can hold, or 0 for "not bounded".
+     *
+     * A decoder that cannot hold a result back must not be sent a packet unless the caller's buffer
+     * can take the whole frame -- once the packet is consumed the frame is either delivered or lost.
+     * The caller uses this to check that before sending.
+     *
+     * It is per stream, not a global constant: an ATRAC9 superframe, an MPEG-1 MP3 frame and an
+     * MPEG-2 MP3 frame hold 1024, 1152 and 576 samples per channel respectively.
+     *
+     * Returning 0 means the decoder opts out: the whole-frame rule does not apply to it. That is the
+     * default, and it is what the AAC decoder leaves in place, because after SBR its frame size is
+     * not fixed and because it keeps unconsumed output in its resampler instead of losing it.
+     *
+     * Callers MUST read 0 as "skip the check", not as "cannot deliver anything". The two readings
+     * look similar and are not: taking 0 as "cannot deliver" stops every packet of every opt-out
+     * decoder before it is ever sent.
+     */
+    virtual uint32_t get_max_frame_samples() const { return 0; }
+
+    /**
      * @brief Monotonic count of receive() calls that changed anything.
      *
      * Answers "did the last receive() make progress" without having to infer it from
@@ -244,6 +264,9 @@ struct Atrac9DecoderState : public DecoderState {
 
     bool send(const uint8_t *data, uint32_t size = 0) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
+
+    /// ATRAC9 hands out one whole superframe per receive().
+    uint32_t get_max_frame_samples() const override;
     void flush() override;
 
     void export_state(Atrac9DecoderSavedState *dest);
@@ -257,13 +280,30 @@ struct Mp3DecoderState : public DecoderState {
     const AVCodec *codec;
     uint32_t es_size_used;
 
+    /**
+     * @brief Largest number of samples per channel one frame of this stream can hold.
+     *
+     * MPEG-1 Layer III frames hold 1152 samples per channel; MPEG-2 and MPEG-2.5 hold 576. The
+     * caller sizes its PCM buffer from the version the guest declared (2304 vs 1152 bytes per
+     * channel), so the capacity check in receive() has to use the same number. Assuming 1152 for
+     * every stream would demand twice the buffer an MPEG-2 stream is given and reject valid frames.
+     */
+    uint32_t max_frame_samples = 1152;
+
     uint32_t get(DecoderQuery query) override;
     uint32_t get_es_size() override;
 
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
 
-    explicit Mp3DecoderState(uint32_t channels);
+    /// Fixed by the MPEG version, see max_frame_samples.
+    uint32_t get_max_frame_samples() const override { return max_frame_samples; }
+
+    /**
+     * @param channels Declared output channel count.
+     * @param max_samples_per_frame Samples per channel in one frame for this stream's MPEG version.
+     */
+    explicit Mp3DecoderState(uint32_t channels, uint32_t max_samples_per_frame);
 };
 
 struct ADPCMHistory {
@@ -323,7 +363,6 @@ struct AacDecoderState : public DecoderState {
      * @ref out_channels because the two serve different sides of the conversion.
      */
     uint32_t swr_in_channels = 0;
-
 
     /**
      * @brief Whether the current decoded frame still has to be handed to the resampler.

@@ -110,6 +110,13 @@ bool Atrac9DecoderState::send(const uint8_t *data, uint32_t size) {
     return true;
 }
 
+uint32_t Atrac9DecoderState::get_max_frame_samples() const {
+    // One ATRAC9 frame per receive(); the caller needs this to avoid sending a packet whose output
+    // would not fit, because the decoder cannot keep a frame back.
+    Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
+    return info ? static_cast<uint32_t>(info->frameSamples) : 0;
+}
+
 bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
     Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
 
