@@ -430,6 +430,11 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
     return true;
 }
 
+void notify_write_access(uint8_t *address) noexcept {
+    if (access_violation_handler)
+        static_cast<void>(access_violation_handler(address, true));
+}
+
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback) {
     const std::lock_guard<std::mutex> lock(state.protect_mutex);
     ProtectSegmentInfo protect(size, perm);

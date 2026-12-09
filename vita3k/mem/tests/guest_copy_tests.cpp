@@ -99,6 +99,28 @@ TEST_F(GuestCopyTest, copy_to_guest_writes_up_to_the_unmapped_page) {
     EXPECT_EQ(host(block + PAGE_SIZE + 3)[0], 0x66);
 }
 
+TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preserving_byte) {
+    auto *const byte = reinterpret_cast<uint8_t *>(host(block));
+    *byte = 0x89;
+    bool callback_called = false;
+    bool callback_was_write = false;
+    ASSERT_TRUE(add_protect(mem, block, PAGE_SIZE, MemPerm::None,
+        [&](Address, bool write) {
+            callback_called = true;
+            callback_was_write = write;
+            return true;
+        }));
+
+    notify_write_access(byte);
+    EXPECT_TRUE(callback_called);
+    EXPECT_TRUE(callback_was_write);
+    EXPECT_FALSE(is_protecting(mem, block));
+
+    const uint8_t value = *byte;
+    *byte = value;
+    EXPECT_EQ(*byte, 0x89);
+}
+
 // The same block in page table mode, with its second page backed by other host memory
 struct SplitBackingTest : testing::Test {
     MemState mem;
