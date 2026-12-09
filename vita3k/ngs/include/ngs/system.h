@@ -454,6 +454,19 @@ struct System : public MempoolObject {
     std::vector<Rack *> &racks();
     VoiceScheduler &voice_scheduler();
 
+    /**
+     * @brief Shared ownership of this system's host-side state.
+     *
+     * racks() and voice_scheduler() return references into an entry that System::release_host_state()
+     * erases. A caller that holds only such a reference can have the whole SystemHostState -- and with
+     * it the scheduler and its mutex -- destroyed underneath it.
+     *
+     * Holding this shared_ptr for the duration of a call keeps that state alive even if teardown runs
+     * concurrently: erase() only drops the map's reference, and the object survives until the last
+     * holder is done. Callers that take the scheduler mutex should take this first.
+     */
+    std::shared_ptr<SystemHostState> host_state();
+
     /// Drop the host-side state owned by this system (its rack list and scheduler).
     void release_host_state();
 };

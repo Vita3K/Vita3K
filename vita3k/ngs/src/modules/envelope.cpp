@@ -102,13 +102,21 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         // earlier version set fPosition = 0 and then let the accumulator add one sample to it, so the
         // next positive-length segment started partway into itself and interpolated from the wrong
         // time.
+        //
+        // The loop is bounded by num_points. An envelope whose loop region consists entirely of
+        // zero-length points would otherwise cycle for ever inside this sample: every point takes no
+        // time, so the loop region is re-entered immediately and no time-based exit ever comes. The
+        // bound guarantees this sample finishes; the next sample resumes from wherever the walk
+        // stopped, so such an envelope still produces a constant amplitude rather than silence.
         bool at_rest = false;
-        while (!state->nReleasing) {
+        int32_t instant_steps = 0;
+        while (!state->nReleasing && instant_steps < num_points) {
             const SceNgsEnvelopePoint &instant = params->envelopePoints[state->nCurrentPoint];
             if (instant.uMsecsToNextPoint > 0)
                 break;
 
             state->fCurrentHeight = instant.fAmplitude;
+            instant_steps++;
 
             const int32_t next = state->nCurrentPoint + 1;
             if (next < num_points) {
@@ -129,6 +137,11 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
             break;
         }
 
+        // Hit the bound: the point list is a cycle of instant points and there is nothing further to
+        // derive this sample from, so hold the amplitude reached so far.
+        if (!state->nReleasing && instant_steps >= num_points)
+            at_rest = true;
+
         const SceNgsEnvelopePoint &point = params->envelopePoints[state->nCurrentPoint];
         const float segment_len = static_cast<float>(point.uMsecsToNextPoint);
         const float target = point.fAmplitude;
@@ -140,15 +153,24 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
             height = state->fCurrentHeight * state->fReleaseScale;
         } else if (at_rest) {
             height = state->fCurrentHeight;
-        } else {
+        } else if (segment_len > 0.0f) {
             const float t = state->fPosition / segment_len;
             height = interpolate(state->fCurrentHeight, target, t, point.eCurveType);
+        } else {
+            // Releasing with uReleaseMsecs == 0, sitting on a zero-length point. There is no release
+            // ramp to advance and no segment to divide by, so hold the current amplitude. The
+            // segment_len > 0 guard is what keeps the division above from dividing by zero.
+            height = state->fCurrentHeight;
         }
 
         samples[i * 2] *= height;
         samples[i * 2 + 1] *= height;
 
-        if (!state->nReleasing && !at_rest) {
+        // Advance time only when this sample is inside a segment with a length. at_rest covers the
+        // resting case; segment_len > 0 covers a zero-length point reached while releasing, where
+        // there is no segment to advance through and subtracting it from fPosition would push the
+        // position negative.
+        if (!state->nReleasing && !at_rest && segment_len > 0.0f) {
             state->fPosition += ms_per_sample;
             if (state->fPosition >= segment_len) {
                 state->fCurrentHeight = target;

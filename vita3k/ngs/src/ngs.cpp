@@ -91,11 +91,7 @@ std::unordered_map<HostKey, Rack::PatchTable> patch_tables;
 std::unordered_map<HostKey, std::shared_ptr<std::mutex>> voice_mutexes;
 std::unordered_map<HostKey, std::vector<ModuleData>> voice_datas;
 
-struct SystemHostState {
-    std::vector<Rack *> racks;
-    VoiceScheduler scheduler;
-};
-std::unordered_map<HostKey, std::unique_ptr<SystemHostState>> system_states;
+std::unordered_map<HostKey, std::shared_ptr<SystemHostState>> system_states;
 
 HostKey key_of(const void *host_ptr) {
     return reinterpret_cast<HostKey>(host_ptr);
@@ -147,7 +143,7 @@ std::vector<Rack *> &System::racks() {
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &slot = system_states[k];
     if (!slot)
-        slot = std::make_unique<SystemHostState>();
+        slot = std::make_shared<SystemHostState>();
     return slot->racks;
 }
 
@@ -156,8 +152,17 @@ VoiceScheduler &System::voice_scheduler() {
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &slot = system_states[k];
     if (!slot)
-        slot = std::make_unique<SystemHostState>();
+        slot = std::make_shared<SystemHostState>();
     return slot->scheduler;
+}
+
+std::shared_ptr<SystemHostState> System::host_state() {
+    const auto k = key_of(this);
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto &slot = system_states[k];
+    if (!slot)
+        slot = std::make_shared<SystemHostState>();
+    return slot;
 }
 
 std::shared_ptr<std::mutex> Voice::mutex() {

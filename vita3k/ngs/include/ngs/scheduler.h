@@ -94,4 +94,21 @@ public:
 
     Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
 };
+
+/**
+ * @brief Host-side state for one System: its rack list and its scheduler.
+ *
+ * Lives here rather than in ngs.cpp because two things need it: the tables in ngs.cpp that own it,
+ * and the NGS exports that have to keep it alive across a call (System::host_state()). Defining it
+ * in the header keeps a single type rather than one visible to the implementation and a different
+ * one in the forward declaration.
+ *
+ * It cannot be a member of System itself: System is constructed with placement new inside guest
+ * memory, where a std::vector member would be overwritten by the guest.
+ */
+struct SystemHostState {
+    std::vector<Rack *> racks;
+    VoiceScheduler scheduler;
+};
+
 } // namespace ngs
