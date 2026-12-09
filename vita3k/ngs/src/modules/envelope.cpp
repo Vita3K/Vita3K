@@ -147,18 +147,29 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         const float target = point.fAmplitude;
 
         float height;
-        if (state->nReleasing && params->uReleaseMsecs > 0) {
-            const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
-            state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
-            height = state->fCurrentHeight * state->fReleaseScale;
+        if (state->nReleasing) {
+            if (params->uReleaseMsecs > 0) {
+                // Ramp down over the requested time: done in this sample, then scaled by the remaining
+                // fraction.
+                const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
+                state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
+                height = state->fCurrentHeight * state->fReleaseScale;
+            } else {
+                // uReleaseMsecs == 0 means "release immediately", so the envelope is silent from the
+                // first keyed-off sample onward. There is no time to ramp over, and re-evaluating the
+                // ordinary segment at a frozen fPosition -- which is what happened before -- kept the
+                // voice audible indefinitely instead of releasing it.
+                state->fReleaseScale = 0.0f;
+                height = 0.0f;
+            }
         } else if (at_rest) {
             height = state->fCurrentHeight;
         } else if (segment_len > 0.0f) {
             const float t = state->fPosition / segment_len;
             height = interpolate(state->fCurrentHeight, target, t, point.eCurveType);
         } else {
-            // Releasing with uReleaseMsecs == 0, sitting on a zero-length point. There is no release
-            // ramp to advance and no segment to divide by, so hold the current amplitude. The
+            // Zero-length point reached while not releasing. The instant-point walk above normally
+            // consumes these, so this is the resting case: hold the current amplitude. The
             // segment_len > 0 guard is what keeps the division above from dividing by zero.
             height = state->fCurrentHeight;
         }

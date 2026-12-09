@@ -105,10 +105,24 @@ public:
  *
  * It cannot be a member of System itself: System is constructed with placement new inside guest
  * memory, where a std::vector member would be overwritten by the guest.
+ *
+ * LIFETIME GATE. Keeping this object alive does not keep the guest System/Rack/Voice alive: teardown
+ * runs their destructors, and a thread that was blocked on `scheduler.mutex` would otherwise wake up
+ * holding a valid mutex for objects that no longer exist. `closing` is the gate that closes that
+ * window -- teardown sets it under the same mutex before destroying anything, and every waiter
+ * re-checks it after acquiring the lock (see NgsVoiceAccess).
  */
 struct SystemHostState {
     std::vector<Rack *> racks;
     VoiceScheduler scheduler;
+
+    /**
+     * @brief Set under the scheduler mutex once teardown has begun for this system.
+     *
+     * A waiter that acquires the mutex after this is set must abandon its call instead of touching
+     * the guest objects, because they are being (or already are) destroyed.
+     */
+    bool closing = false;
 };
 
 } // namespace ngs

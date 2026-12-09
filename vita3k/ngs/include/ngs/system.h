@@ -368,6 +368,24 @@ struct Voice {
      * not.
      */
     static void release_host_state(const Voice *self);
+
+    /**
+     * @brief Reads the live-generation stamp for this voice, or false if it is not live.
+     *
+     * Taken before blocking on the scheduler mutex. The stamp is re-checked with still_live() after
+     * the lock is acquired: if teardown ran in between, the voice is gone and the call must be
+     * abandoned rather than dereferencing a destroyed object.
+     */
+    static bool acquire_generation(const Voice *self, uint32_t &generation);
+
+    /// True when @p self is still live and carries @p generation.
+    static bool still_live(const Voice *self, uint32_t generation);
+
+    /// Records this voice as live. Called from init(), before any export can reach it.
+    static void register_live(const Voice *self);
+
+    /// Clears the record. Called from teardown before the guest object's destructor runs.
+    static void unregister_live(const Voice *self);
 };
 
 /**
@@ -439,6 +457,21 @@ std::vector<Ptr<Voice>> voices;
     explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
 
     static uint32_t get_required_memspace_size(MemState &mem, SceNgsRackDescription *description);
+
+    /**
+     * @brief Whether this rack's guest object is still live.
+     *
+     * A rack can be released on its own, so a system-level gate does not cover it. Teardown clears
+     * this before running the destructor; a waiter that acquires the scheduler mutex afterwards sees
+     * false and abandons the call.
+     */
+    static bool is_live(const Rack *self);
+
+    /// Records this rack as live. Called from its constructor.
+    static void register_live(const Rack *self);
+
+    /// Clears the record. Called from teardown before the destructor runs.
+    static void unregister_live(const Rack *self);
 };
 
 struct System : public MempoolObject {
@@ -466,6 +499,16 @@ struct System : public MempoolObject {
      * holder is done. Callers that take the scheduler mutex should take this first.
      */
     std::shared_ptr<SystemHostState> host_state();
+
+    /**
+     * @brief Creates this system's host state if it does not exist yet, and returns it.
+     *
+     * Separate from host_state() on purpose: initialisation legitimately has to create the state,
+     * while a caller that is merely using an existing system must never resurrect the state of one
+     * that has already been released. That distinction is what makes host_state() safe to use as a
+     * liveness check.
+     */
+    std::shared_ptr<SystemHostState> ensure_host_state();
 
     /// Drop the host-side state owned by this system (its rack list and scheduler).
     void release_host_state();
