@@ -104,8 +104,12 @@ void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, cons
         state->fReleaseScale = 1.0f;
         // The fresh-playback reset has to cover the host-side counter too: a leftover count would
         // start the next release part-way down, or immediately past its end.
-        if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>())
+        if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>()) {
             logical->release_samples_done = 0.0;
+            // Drop the recorded duration with the count, so the next release is measured
+            // against whatever the guest has written by then rather than the old value.
+            logical->release_last_total_ms = -1;
+        }
 
         // Rewind the point walk as well, but only for a playback that is actually starting.
         //
@@ -206,8 +210,11 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     if (data.parent->is_releasing && !state->nReleasing) {
         state->nReleasing = 1;
         state->fReleaseScale = 1.0f;
-        // Every release starts from the beginning, so the sample count does.
+        // Every release starts from the beginning, so the sample count does. The recorded
+        // duration is dropped with it and re-established from the first released sample below,
+        // so a uReleaseMsecs written between two releases is picked up rather than reused.
         logical->release_samples_done = 0.0;
+        logical->release_last_total_ms = -1;
 
         // Capture the gain actually being applied right now, rather than fCurrentHeight.
         //
@@ -315,7 +322,38 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 // count is a double, and the remaining fraction is exact to float precision for every
                 // duration the parameter-copy path accepts. The guest-visible field still receives the
                 // value it always did.
-                const double total_samples = static_cast<double>(params->uReleaseMsecs) * sample_rate / 1000.0;
+
+                // Rebase the elapsed count when the guest rewrites the duration mid-release.
+                //
+                // uReleaseMsecs is reachable through sceNgsVoiceLockParams while the voice is in
+                // FINALIZING, so a denominator read fresh every sample can shrink under a ramp that
+                // is already part-way through it. At 48 kHz, 2400 samples into a 100 ms release the
+                // gain is 0.5; rewriting the duration to 200 ms would make the very next sample
+                // 0.7499, so the voice gets louder as it is being released.
+                //
+                // Converting the elapsed count into the fraction already covered, and then restating
+                // that same fraction in samples of the new duration, leaves the gain exactly where it
+                // was on the changeover sample and lets it keep falling at the new rate. Fraction
+                // covered is the thing to preserve rather than elapsed samples, because the duration
+                // is what defines how many samples the ramp is long.
+                const int32_t total_ms = params->uReleaseMsecs;
+                if (logical->release_last_total_ms != total_ms) {
+                    const int32_t previous_ms = logical->release_last_total_ms;
+                    if (previous_ms > 0 && total_ms > 0) {
+                        const double previous_total = static_cast<double>(previous_ms) * sample_rate / 1000.0;
+                        const double covered = (previous_total > 0.0)
+                            ? logical->release_samples_done / previous_total
+                            : 1.0;
+                        logical->release_samples_done = std::clamp(covered, 0.0, 1.0)
+                            * (static_cast<double>(total_ms) * sample_rate / 1000.0);
+                    } else if (total_ms > 0) {
+                        // First released sample of this ramp: nothing has elapsed to carry over.
+                        logical->release_samples_done = 0.0;
+                    }
+                    logical->release_last_total_ms = total_ms;
+                }
+
+                const double total_samples = static_cast<double>(total_ms) * sample_rate / 1000.0;
                 logical->release_samples_done += 1.0;
                 const double remaining = (total_samples > 0.0)
                     ? std::max(0.0, 1.0 - logical->release_samples_done / total_samples)

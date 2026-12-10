@@ -83,7 +83,23 @@ struct EnvelopeLogicalState : public ModuleLogicalState {
     /// starts and the voice stays in FINALIZING for ever instead of ever finishing. Counting here
     /// and computing the remaining fraction from it keeps the guest layout untouched and makes
     /// every accepted duration progress.
+    /// Measured against release_last_total_ms below, not against the duration in force right now, so
+    /// a guest that changes uReleaseMsecs mid-release does not move the ramp underneath itself.
     double release_samples_done = 0.0;
+
+    /// The uReleaseMsecs value release_samples_done is currently measured against, in milliseconds.
+    ///
+    /// sceNgsVoiceLockParams and sceNgsVoiceUnlockParams accept a parameter update while the voice is
+    /// in FINALIZING, and uReleaseMsecs is one of the fields that update carries, so the duration can
+    /// change after the ramp has started. Deriving the fraction as
+    /// `release_samples_done / current_total` makes the gain a function of a denominator the guest can
+    /// move: at 48 kHz, 2400 samples into a 100 ms release the gain is 0.5, and rewriting the duration
+    /// to 200 ms makes the very next sample 0.7499 -- the voice gets louder while it is being released.
+    ///
+    /// Holding the denominator fixed for the stretch the ramp is already crossing keeps the gain
+    /// monotonic. A negative sentinel means "no duration recorded yet"; the first released sample
+    /// always stores whatever the guest last wrote, so a ramp begins against the right total.
+    int32_t release_last_total_ms = -1;
 };
 
 struct EnvelopeModule : public Module {
