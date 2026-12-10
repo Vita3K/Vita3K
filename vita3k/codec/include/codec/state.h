@@ -313,7 +313,11 @@ struct Atrac9DecoderState : public DecoderState {
     bool send(const uint8_t *data, uint32_t size = 0) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
 
-    /// ATRAC9 hands out one whole superframe per receive().
+    /// ATRAC9 hands out one frame per receive(), not a whole superframe.
+    ///
+    /// frameSamples and framesInSuperframe differ (a superframe is several frames), and
+    /// AT9_SAMPLE_PER_SUPERFRAME exists because of that. A caller that sizes its PCM buffer from
+    /// get_max_frame_samples() is sizing it for one receive().
     uint32_t get_max_frame_samples() const override;
     bool flush() override;
 

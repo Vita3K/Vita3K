@@ -88,6 +88,25 @@ const uint16_t mpeg_frame_samples[4][4] = {
 // Slot size (MPEG unit of measurement) - use [layer]
 const uint8_t mpeg_slot_size[4] = { 0, 1, 1, 4 }; // Rsvd, 3, 2, 1
 
+/// Samples per frame declared by this packet's own MP3 header, or 0 if the header is unusable.
+///
+/// The tables above are keyed by the version and layer in the header. get_mp3_data_size() returns the
+/// frame's byte size; this returns the count of samples it will decode to, which is the number the PCM
+/// bound has to be judged against.
+static uint32_t get_mp3_frame_samples(const uint8_t *data, uint32_t size) {
+    if (!data || size < 4)
+        return 0;
+    if (((data[0] & 0xFF) != 0xFF)
+        || ((data[1] & 0xE0) != 0xE0) // 3 sync bits
+        || ((data[1] & 0x18) == 0x08) // Version rsvd
+        || ((data[1] & 0x06) == 0x00)) // Layer rsvd
+        return 0;
+
+    const uint8_t ver = (data[1] & 0x18) >> 3;
+    const uint8_t lyr = (data[1] & 0x06) >> 1;
+    return mpeg_frame_samples[ver][lyr];
+}
+
 static uint32_t get_mp3_data_size(const uint8_t *data) {
     // Quick validity check
     if (((data[0] & 0xFF) != 0xFF)
@@ -132,6 +151,23 @@ uint32_t Mp3DecoderState::get(DecoderQuery query) {
 }
 
 bool Mp3DecoderState::send(const uint8_t *data, uint32_t size) {
+    // Refuse a packet that cannot fit this handle's frame size, before the ES is consumed.
+    //
+    // The guest declares the MPEG version when it creates the decoder and the PCM budget follows from
+    // that declaration (channels * 1152 bytes for MPEG-2/2.5, channels * 2304 for MPEG-1). FFmpeg
+    // decodes by the bitstream's own header instead, so a stream that does not match the declaration
+    // produces more PCM than the budget holds. Judging that after avcodec_receive_frame() is too late:
+    // the frame is already out of the decoder, and dropping it there leaves the guest with a reported
+    // success, a consumed packet and no audio. Comparing the header up front keeps the ES untouched
+    // and turns a silent data loss into a reported error.
+    const uint32_t header_samples = get_mp3_frame_samples(data, size);
+    if (header_samples > max_frame_samples) {
+        LOG_WARN("Mp3 packet declares {} samples per frame but this decoder was built for {}; rejecting it.",
+            header_samples, max_frame_samples);
+        es_size_used = 0;
+        return false;
+    }
+
     AVPacket *packet = av_packet_alloc();
 
     es_size_used = get_mp3_data_size(data);
@@ -203,18 +239,27 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
         const int channels = context->ch_layout.nb_channels;
         const size_t produced = static_cast<size_t>(frame->nb_samples) * channels * data_size;
 
-        // The bound above guarantees this fits; the check stays as a hard guard so a future change to
-        // the bound cannot turn into an overrun.
-        if (fits_output_capacity(produced)) {
-            progress_count++;
-            for (int i = 0; i < frame->nb_samples; i++) {
-                for (int ch = 0; ch < channels; ch++) {
-                    // Interleaved output layout: sample i of channel ch sits at
-                    // (i * channels + ch) * data_size. The previous stride mixed i and ch into the
-                    // byte offset, which walked past the frame for every row after the first.
-                    std::memcpy(data + (static_cast<size_t>(i) * channels + ch) * data_size,
-                        frame->data[ch] + static_cast<size_t>(data_size) * i, data_size);
-                }
+        // The bound above guarantees this fits for a stream that matches the declared frame size, and
+        // send() now rejects the ones that do not. Reaching this branch anyway would mean the guard is
+        // the only thing standing between a mismatch and an overrun, so it must not silently drop the
+        // frame: reporting its sample count would claim audio that was never written.
+        if (!fits_output_capacity(produced)) {
+            LOG_WARN("Mp3 frame of {} samples does not fit the remaining budget; reporting an error.",
+                frame->nb_samples);
+            if (size)
+                size->samples = 0;
+            av_frame_free(&frame);
+            return false;
+        }
+
+        progress_count++;
+        for (int i = 0; i < frame->nb_samples; i++) {
+            for (int ch = 0; ch < channels; ch++) {
+                // Interleaved output layout: sample i of channel ch sits at
+                // (i * channels + ch) * data_size. The previous stride mixed i and ch into the
+                // byte offset, which walked past the frame for every row after the first.
+                std::memcpy(data + (static_cast<size_t>(i) * channels + ch) * data_size,
+                    frame->data[ch] + static_cast<size_t>(data_size) * i, data_size);
             }
         }
     }
