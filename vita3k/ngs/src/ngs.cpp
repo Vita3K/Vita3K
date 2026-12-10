@@ -915,7 +915,7 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     //
     // Narrowing the saturated value to uint32_t and handing it to align3 was the earlier shape, and
     // it put the wrap straight back: align3(UINT32_MAX, 4) evaluates UINT32_MAX + 3 in 32 bits, which
-    // is 2 modulo 2^32, and masks it to 0. A patch term of ~480 GB (INT32_MAX x 4 outputs x 56 bytes,
+    // is 2 modulo 2^32, and masks it to 0. A patch term of ~309 GB (INT32_MAX x 4 outputs x 36 bytes,
     // all of it accepted by the parameter check) therefore contributed *nothing* to the budget the
     // size query reports, while init_rack still allocates one Patch per slot. The rack was then
     // budgeted far too small -- exactly the overrun the saturation was added to prevent, reintroduced
@@ -944,12 +944,12 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // of iterations before it could discover that the answer does not fit -- a size query that wedges
     // the emulator thread instead of failing. And because the fit check sat after the loops, the
     // 64-bit accumulator itself could wrap first: with a large patches_per_output the per-voice term
-    // reaches ~481 GB, so about 38 million voices overflow uint64_t, which is well inside int32_t.
+    // reaches ~309 GB, so about 59.6 million voices overflow uint64_t, which is well inside int32_t.
     // Wrapping in 64 bits and then comparing against UINT32_MAX - 8 answers "it fits" for a value
     // that is many times too large.
     //
     // Computing one voice's cost and multiplying keeps the arithmetic exact and lets the bounds check
-    // happen before any large quantity is formed. 481 GB per voice times voice_count stays far below
+    // happen before any large quantity is formed. 309 GB per voice times voice_count stays far below
     // UINT64_MAX as long as the check runs first, which is what makes the multiply itself safe.
     uint64_t per_voice = align3(static_cast<uint32_t>(sizeof(ngs::Voice)), 4);
     for (const uint32_t parameter_size : parameter_sizes)
@@ -1120,6 +1120,40 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     if (host->scheduler.closing)
         return false;
 
+    // Refuse a voice count this buffer could not possibly hold, before the count sizes any host-side
+    // container.
+    //
+    // get_required_memspace_size() bounds the *size query*, but nothing forces a title to call it:
+    // sceNgsRackInit() checks only the pointers, so a description whose voice_count was never
+    // validated arrives here, and the resize below runs on the guest's number directly. Measured on
+    // this toolchain: resize(INT32_MAX) really does commit 8.59 GB of host memory, and a negative
+    // count converts to ~1.8e19 elements and throws std::length_error out of the export.
+    //
+    // The bound used is init_info->size, the buffer the caller declared and init_rack allocates out
+    // of. That number is guest-supplied and nothing in this export layer range-checks it -- there is
+    // no is_valid_addr_len call here, and Ptr::get() does not validate either -- so it is a *declared
+    // capacity*, not evidence that the whole range maps to real guest memory. What the check below
+    // establishes is therefore narrower, and still worth having: a count the declared buffer cannot
+    // hold is refused before it reaches host memory. Each Voice is its own allocation of at least
+    // align(sizeof(Voice), 4) bytes drawn from a pool of exactly that many, so a count above
+    // size / align(sizeof(Voice), 4) cannot be satisfied whatever else the rack asks for. Counting
+    // only the Voice term -- no header, no parameter buffers, no patches -- keeps this a lower bound,
+    // so it can never refuse a rack the allocator would have accepted; a correctly sized buffer
+    // always satisfies it, because the size it was derived from already includes 120 bytes per voice
+    // plus a header. It also keeps host memory proportional to the declared buffer: at most 4 bytes
+    // of vector per 120 bytes of it.
+    //
+    // Deliberately not a check against system->max_voices. That would cap what a title may ask for on
+    // semantic grounds, and there is no evidence here about whether a rack larger than the system's
+    // declared voice budget is legal. This check is arithmetic and provable instead.
+    const uint32_t voice_min_cost = align3(static_cast<uint32_t>(sizeof(Voice)), 4);
+    const uint64_t voices_that_could_fit = voice_min_cost != 0 ? init_info->size / voice_min_cost : 0;
+    if (static_cast<uint64_t>(static_cast<int64_t>(description->voice_count)) > voices_that_could_fit) {
+        LOG_ERROR("[ngs-rack] voice_count {} cannot fit a {} byte rack buffer (at most {} voices)",
+            description->voice_count, init_info->size, voices_that_could_fit);
+        return false;
+    }
+
     // Check the caller's buffer before constructing anything in it.
     //
     // get_required_memspace_size() rounds its result up to alignof(Voice) so that the Voices laid out
@@ -1193,9 +1227,9 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     // The mempool rounds each allocation with align(size, 4) and there is no way to ask it for a
     // stronger alignment, so where a Voice lands depends on what was allocated before it. With the
     // original interleaved order -- Voice, its parameter buffers, next Voice -- a Player+Envelope pair
-    // is 84+72 = 156 bytes, and 156 is a multiple of 4 but not of 8, so the second Voice of a
-    // two-voice rack started 4 bytes off the 8-byte boundary alignof(Voice) requires. Measured:
-    // Voice #1 at offset 388 (388 % 8 == 4).
+    // is 84+72 = 156 bytes of parameter buffers (that pair, not sizeof(Voice)), and 156 is a multiple
+    // of 4 but not of 8, so the second Voice of a two-voice rack started 4 bytes off the 8-byte
+    // boundary alignof(Voice) requires. Measured: Voice #1 at offset 388 (388 % 8 == 4).
     //
     // Grouping the Voices together fixes it without touching the allocator: sizeof(T) is always a
     // multiple of alignof(T), and both Rack and Voice have alignof == 8, so consecutive Voice offsets
