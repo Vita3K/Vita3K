@@ -116,27 +116,28 @@ EXPORT(SceInt32, sceImeOpen, SceImeParam *param) {
 
 EXPORT(SceInt32, sceImeSetCaret, const SceImeCaret *caret) {
     TRACY_FUNC(sceImeSetCaret, caret);
+    std::unique_lock lock(emuenv.ime.mutex);
     if (!emuenv.ime.state)
         return RET_ERROR(SCE_IME_ERROR_NOT_OPENED);
+    if (caret->index > emuenv.ime.str.length())
+        return RET_ERROR(SCE_IME_ERROR_INVALID_PARAM);
+    // The caret moves with no event
+    emuenv.ime.caretIndex = emuenv.ime.edit_text.caretIndex = caret->index;
+    lock.unlock();
 
-    SceImeEvent event{};
-    event.param.caretIndex = caret->index;
-    call_event_handler(emuenv, thread_id, emuenv.ime.param.arg, event);
+#ifdef __ANDROID__
+    // The keyboard overlay shows the caret where it is now
+    ime::notify_ime_state_changed();
+#endif
 
     return 0;
 }
 
 EXPORT(SceInt32, sceImeSetPreeditGeometry, const SceImePreeditGeometry *preedit) {
     TRACY_FUNC(sceImeSetPreeditGeometry, preedit);
+    // Vita3K draws no preedit, and the call gives no event
     if (!emuenv.ime.state)
         return RET_ERROR(SCE_IME_ERROR_NOT_OPENED);
-
-    SceImeEvent event{};
-    event.param.rect.height = preedit->height;
-    event.param.rect.x = preedit->x;
-    event.param.rect.y = preedit->y;
-    call_event_handler(emuenv, thread_id, emuenv.ime.param.arg, event);
-
     return 0;
 }
 
@@ -160,12 +161,13 @@ EXPORT(SceInt32, sceImeUpdate) {
             event.id = emuenv.ime.events.front();
             emuenv.ime.events.pop_front();
             memcpy(emuenv.ime.edit_text.str.get(emuenv.mem), emuenv.ime.str.c_str(), (emuenv.ime.str.length() + 1) * sizeof(SceWChar16));
+            // The param is a union, so each event fills only its own field
             if (event.id == SCE_IME_EVENT_OPEN)
                 event.param.rect = KEYBOARD_RECT;
-            else {
-                event.param.text = emuenv.ime.edit_text;
+            else if (event.id == SCE_IME_EVENT_UPDATE_CARET)
                 event.param.caretIndex = emuenv.ime.caretIndex;
-            }
+            else
+                event.param.text = emuenv.ime.edit_text;
         }
         call_event_handler(emuenv, thread_id, emuenv.ime.param.arg, event);
     }

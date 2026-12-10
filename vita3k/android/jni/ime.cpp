@@ -40,6 +40,8 @@ void clear_ime_state(JNIEnv *env, jobject activity, jclass clazz) {
 }
 
 void push_ime_state(JNIEnv *env, jobject activity, jclass clazz, EmuEnvState &emuenv) {
+    // Held from reading the state to handing it to Java, so threads publish in the order they read
+    const std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
     const bool dialog_active = is_ime_dialog_active(emuenv);
     const bool sce_ime_active = emuenv.ime.state;
 
@@ -55,7 +57,6 @@ void push_ime_state(JNIEnv *env, jobject activity, jclass clazz, EmuEnvState &em
     bool multiline = false;
     std::string enter_label;
     {
-        std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
         std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
         text = emuenv.ime.str;
         preedit_start = emuenv.ime.edit_text.preeditIndex;
