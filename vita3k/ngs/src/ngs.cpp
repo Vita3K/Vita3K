@@ -861,6 +861,16 @@ namespace {
 uint32_t align3(const uint32_t value, const uint32_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
+
+/// Rounds `value` up to a multiple of `alignment` in 64 bits, which must be a power of two.
+///
+/// The 32-bit form above wraps when `value` is within `alignment - 1` of UINT32_MAX. For alignment 4
+/// it computes UINT32_MAX + 3, which is 2 modulo 2^32, and masks that to 0. Any value that has
+/// already been narrowed to uint32_t and may sit near the top of the range has to be rounded with
+/// this one instead, before it is narrowed at all.
+uint64_t align3_wide(const uint64_t value, const uint64_t alignment) {
+    return (value + alignment - 1) & ~(alignment - 1);
+}
 } // namespace
 
 uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *description) {
@@ -901,13 +911,20 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // the space it was given -- the same overrun the saturating accumulator below exists to stop,
     // reached through a different term.
     //
-    // Saturated to UINT32_MAX rather than left to wrap: an honest refusal is what turns this into a
-    // failure the title can see. patch_bytes feeds align3 below, which also needs the headroom.
+    // Saturated rather than left to wrap, and rounded here in 64 bits rather than after narrowing.
+    //
+    // Narrowing the saturated value to uint32_t and handing it to align3 was the earlier shape, and
+    // it put the wrap straight back: align3(UINT32_MAX, 4) evaluates UINT32_MAX + 3 in 32 bits, which
+    // is 2 modulo 2^32, and masks it to 0. A patch term of ~480 GB (INT32_MAX x 4 outputs x 56 bytes,
+    // all of it accepted by the parameter check) therefore contributed *nothing* to the budget the
+    // size query reports, while init_rack still allocates one Patch per slot. The rack was then
+    // budgeted far too small -- exactly the overrun the saturation was added to prevent, reintroduced
+    // by the alignment step. Rounding the wide value keeps it representable and lets the 64-bit
+    // accumulator below push it into the honest refusal at the end of this function.
     const uint64_t patch_bytes_exact = static_cast<uint64_t>(
         static_cast<int64_t>(description->patches_per_output) * static_cast<int64_t>(output_count)
         * static_cast<int64_t>(sizeof(ngs::Patch)));
-    const uint64_t patch_bytes_saturated = patch_bytes_exact > static_cast<uint64_t>(UINT32_MAX) ? static_cast<uint64_t>(UINT32_MAX) : patch_bytes_exact;
-    const uint32_t patch_bytes = static_cast<uint32_t>(patch_bytes_saturated);
+    const uint64_t patch_bytes = align3_wide(patch_bytes_exact, 4);
 
     // Budget exactly what init_rack consumes.
     //
@@ -939,7 +956,7 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
         for (const uint32_t parameter_size : parameter_sizes)
             if (parameter_size != 0)
                 total += align3(parameter_size, 4);
-        total += align3(patch_bytes, 4);
+        total += patch_bytes;
     }
 
     // Round the reported size up so a title that places the next rack immediately after this one keeps
