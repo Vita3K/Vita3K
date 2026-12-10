@@ -368,6 +368,7 @@ handoff_more                    skip     # threads ignore their core and priorit
 head_leaves_more                pass
 ime_open_memory                 pass
 ime_open_no_memory              pass
+ime_set_caret_geometry_events   fail     # the caret and preedit geometry calls give the handler an event with ID 0, and the caret call takes an index past the end of the text
 info                            pass
 info_fields                     pass
 info_size_before_uid            fail     # the info calls look up the UID before they check the size word
