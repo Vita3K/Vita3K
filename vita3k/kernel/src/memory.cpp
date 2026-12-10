@@ -327,11 +327,15 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
     MemBlockRef block;
     if (const SceInt32 error = find_block(kernel, uid, block))
         return error;
-    const std::lock_guard<std::mutex> guard(state.mutex);
-    // Another thread freed it first
-    if (!kernel.objects.remove<MemBlock>(uid, thread_id))
-        return SCE_KERNEL_ERROR_INVALID_UID;
-    unlist_block(mem, state, block);
+    {
+        const std::lock_guard<std::mutex> guard(state.mutex);
+        // Another thread freed it first
+        if (!kernel.objects.remove<MemBlock>(uid, thread_id))
+            return SCE_KERNEL_ERROR_INVALID_UID;
+        unlist_block(mem, state, block);
+    }
+    // A thread that ran code from the block doesn't keep it
+    kernel.invalidate_jit_cache(block->mapped_base(), block->mapped_size());
     return 0;
 }
 
