@@ -936,28 +936,39 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // sceNgsRackInit fail with SCE_NGS_ERROR once the rack layout started being budgeted this way.
     //
     // Each term is rounded separately, in the same order init_rack allocates them.
-    // Accumulated in 64 bits and saturated on the way out.
     //
-    // Every term is a uint32_t and the loop adds one per voice, so a large voice_count with a large
-    // patches_per_output wrapped the sum and reported a budget far smaller than the rack needs. The
-    // title then laid the next block out inside this one, and the rack it constructed ran off the end
-    // of the space it had been given. Accumulating in 64 bits keeps the intermediate sum exact; the
-    // saturation below is what turns an unrepresentable request into an honest refusal rather than a
-    // wrapped size.
+    // The per-voice cost is computed once and multiplied, rather than accumulated in a loop per voice.
+    //
+    // Two reasons, both from the review of R25. `voice_count` is an int32_t the guest supplies and the
+    // only check on it rejects <= 0, so a positive but enormous value made this function run billions
+    // of iterations before it could discover that the answer does not fit -- a size query that wedges
+    // the emulator thread instead of failing. And because the fit check sat after the loops, the
+    // 64-bit accumulator itself could wrap first: with a large patches_per_output the per-voice term
+    // reaches ~481 GB, so about 38 million voices overflow uint64_t, which is well inside int32_t.
+    // Wrapping in 64 bits and then comparing against UINT32_MAX - 8 answers "it fits" for a value
+    // that is many times too large.
+    //
+    // Computing one voice's cost and multiplying keeps the arithmetic exact and lets the bounds check
+    // happen before any large quantity is formed. 481 GB per voice times voice_count stays far below
+    // UINT64_MAX as long as the check runs first, which is what makes the multiply itself safe.
+    uint64_t per_voice = align3(static_cast<uint32_t>(sizeof(ngs::Voice)), 4);
+    for (const uint32_t parameter_size : parameter_sizes)
+        if (parameter_size != 0)
+            per_voice += align3(parameter_size, 4);
+    per_voice += patch_bytes;
+
     uint64_t total = align3(static_cast<uint32_t>(sizeof(ngs::Rack)), 4);
 
-    // Same order as init_rack: all Voices first, then the parameter buffers. The sum does not depend
-    // on the order -- each term is rounded on its own either way -- but keeping the two in step
-    // makes the correspondence auditable.
-    for (uint32_t voice = 0; voice < description->voice_count; voice++)
-        total += align3(static_cast<uint32_t>(sizeof(ngs::Voice)), 4);
+    // Anything that cannot be represented is refused here, before the multiplication, so the product
+    // below cannot wrap. The comparison leaves room for the final 8-byte rounding as well as the
+    // per-item rounding already folded into per_voice.
+    //
+    // voice_count is int32_t and positive at this point, so the cast is exact.
+    const uint64_t voice_count = static_cast<uint64_t>(static_cast<int64_t>(description->voice_count));
+    if (per_voice != 0 && voice_count > (static_cast<uint64_t>(UINT32_MAX) - 8) / per_voice)
+        return UINT32_MAX;
 
-    for (uint32_t voice = 0; voice < description->voice_count; voice++) {
-        for (const uint32_t parameter_size : parameter_sizes)
-            if (parameter_size != 0)
-                total += align3(parameter_size, 4);
-        total += patch_bytes;
-    }
+    total += per_voice * voice_count;
 
     // Round the reported size up so a title that places the next rack immediately after this one keeps
     // that rack's header aligned.
