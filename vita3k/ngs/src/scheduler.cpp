@@ -60,6 +60,21 @@ void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
                     continue;
                 }
 
+                // A retired patch keeps dest/source in its record but marks its slot inactive, and
+                // this walk used to order the queue by that leftover address. A destination that goes
+                // away leaves the retired patch pointing at where it used to be, so a new voice placed
+                // at the same address inherits an ordering constraint from a route that no longer
+                // exists -- the insert then lands the voice before a neighbour it has no relationship
+                // with, and a mixer can run before its source has produced this block.
+                // resort_to_respect_dependencies already skips these; this path did not, which is why
+                // the insert-time ordering was the only place the stale address still mattered.
+                //
+                // is_active() is output_sub_index != -1, and teardown clears that to -1 while
+                // deliberately keeping the allocation reusable, so skipping here costs nothing.
+                if (!patch.get(mem)->is_active()) {
+                    continue;
+                }
+
                 Voice *dest = patch.get(mem)->dest.get(mem);
                 if (!dest) {
                     continue;
