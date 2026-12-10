@@ -289,10 +289,31 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
         // chain is deliberately not run at all, so no module could have advanced the ramp even if it
         // wanted to, and stopping immediately is the pre-existing behaviour. Leaving release_owned
         // false on that path is what selects it.
+
+        // Whether this block may be heard. Decided here, once, before any cleanup below can move the
+        // flags it depends on.
+        //
+        // Two things can silence it. A paused voice never routes its output, but stop() further down
+        // clears is_paused and the delivery guard used to read it after that point -- so a paused SAS
+        // voice whose short release finished inside this very update got its final block delivered, on
+        // samples it had produced before the gain reached zero.
+        //
+        // The fallback directly above is the second case. It ends a key-off itself because no module
+        // could advance the ramp, and what the chain published on the way through is not a release tail
+        // but ordinary output from a voice that is being abandoned mid-route. The merge base skipped
+        // module processing entirely for a voice already in FINALIZING and delivered nothing, so
+        // routing that block would be a regression against it.
+        //
+        // The chain itself must still run in both cases: the envelope needs products[0].data to advance
+        // the ramp, and the finished callback has to fire. Only delivery is suppressed.
+        bool block_is_muted = voice->is_paused;
         if (voice->state == VOICE_STATE_FINALIZING && voice->is_releasing && !finished && !release_owned) {
             voice->is_releasing = false;
             finished = true;
+            // Nothing advanced the release, so anything this pass published is unrelated to it.
+            block_is_muted = true;
         }
+
         if (finished) {
             voice->is_keyed_off = true;
             voice->transition(mem, VOICE_STATE_FINALIZING);
@@ -308,19 +329,14 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
             stop(mem, voice);
         }
 
-        // A paused voice runs the chain but produces nothing that may be heard.
+        // Delivery is suppressed, not the chain.
         //
-        // pause() normally takes the voice out of the queue, and that is what kept a paused voice
-        // silent. off() deliberately puts it back when it is paused so the release its key-off starts
-        // can still be advanced -- but nothing here consulted is_paused, so the whole chain ran and
-        // its output was delivered, and a title that paused a voice and then keyed it off heard it
-        // again for the length of the release.
-        //
-        // Skipping the chain is not an option: the envelope refuses to run without
-        // products[0].data, so nothing would advance the ramp and the voice would never reach its
-        // finished callback. Running the chain and discarding the products is what keeps both
+        // block_is_muted was decided before the cleanup above, for the reasons given there. What is left
+        // to explain is why the chain ran at all: skipping it is not an option, because the envelope
+        // refuses to run without products[0].data, so nothing would advance the ramp and the voice would
+        // never reach its finished callback. Running the chain and discarding the products keeps both
         // properties -- the release still progresses, and nothing is mixed.
-        if (!voice->is_paused) {
+        if (!block_is_muted) {
             for (size_t i = 0; i < voice->rack->vdef->output_count; i++) {
                 if (voice->products[i].data) {
                     deliver_data(mem, queue_copy, voice, static_cast<uint8_t>(i), voice->products[i]);
