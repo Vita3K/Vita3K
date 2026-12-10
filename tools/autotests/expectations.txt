@@ -196,7 +196,7 @@ cpu_data_abort_store            fail     # a store to an unmapped address only l
 cpu_data_abort_store_freed      fail     # a store to a freed block only logs, the thread exits with status 7 and the app goes on
 cpu_fetch_data_page             fail     # code in a read and write block runs
 cpu_fetch_freed_block           pass
-cpu_fetch_freed_code            fail     # a thread still runs the code it ran from a block that was freed since
+cpu_fetch_freed_code            pass
 cpu_fetch_null_arm              pass
 cpu_fetch_null_callback         pass
 cpu_fetch_null_end_wait         pass
