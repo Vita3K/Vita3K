@@ -318,7 +318,8 @@ static ExitCode parse(Config &cfg, const fs::path &load_path, const fs::path &ro
     if (cfg.vita_fs_path.empty())
         cfg.set_vita_fs_path(root_vita_fs_path);
     else {
-        if (cfg.get_vita_fs_path() != root_vita_fs_path && !fs::exists(cfg.get_vita_fs_path())) {
+        std::error_code err{};
+        if (cfg.get_vita_fs_path() != root_vita_fs_path && !fs::exists(cfg.get_vita_fs_path(), err)) {
             LOG_ERROR("Cannot find Vita FS path: {}", cfg.vita_fs_path);
             return InvalidApplicationPath;
         }
