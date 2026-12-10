@@ -152,6 +152,25 @@ bool VoiceScheduler::requeue_active(const MemState &mem, Voice *voice) {
     return true;
 }
 
+bool VoiceScheduler::cancel_pending_release(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
+    // Only a release still in flight can be cancelled. AVAILABLE means there is nothing to cancel, and
+    // ACTIVE is refused by the export before it gets here, so acting on either would be a surprise.
+    if (voice->state != VOICE_STATE_FINALIZING)
+        return false;
+
+    // Mirror stop() without going through it: stop() insists on ACTIVE or FINALIZING, and the export is
+    // about to write AVAILABLE itself, so calling it here would work only by accident of ordering.
+    voice->is_keyed_off = false;
+    voice->is_releasing = false;
+    // A paused voice that off() put back must leave again. Play ends at a state check, not at a queue
+    // check, so a stale entry here would be run against a rack the reset is in the middle of clearing.
+    // deque_voice is safe to call on a voice that is not queued.
+    deque_voice(voice);
+    voice->is_paused = false;
+    return true;
+}
+
 bool VoiceScheduler::stop(const MemState &mem, Voice *voice) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (voice->state != VOICE_STATE_ACTIVE && voice->state != VOICE_STATE_FINALIZING)

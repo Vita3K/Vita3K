@@ -1231,6 +1231,18 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
         return RET_ERROR(SCE_NGS_ERROR_INVALID_STATE);
 
     if (init_flags == SCE_NGS_VOICE_INIT_BASE || init_flags == SCE_NGS_VOICE_INIT_ALL) {
+        // Cancel a release this reset overtakes, before the state below makes it unreachable.
+        //
+        // off() moves the voice to FINALIZING and starts an envelope ramp, and re-inserts it into the
+        // queue when it is paused so the ramp can still advance. Writing AVAILABLE here used to leave
+        // both behind: is_releasing stayed set, so the next Play took the release branch on its very
+        // first block and faded the new playback out, and the queue entry could still run against a
+        // rack the reset is clearing. The scheduler owns those three pieces, so it retires them.
+        //
+        // Done here rather than after the assignment because cancel_pending_release needs the state to
+        // still read FINALIZING. It takes the scheduler mutex, which NgsVoiceAccess above already holds,
+        // and that mutex is recursive, so this is not a second acquisition.
+        access.system_state()->scheduler.cancel_pending_release(emuenv.mem, voice);
         voice->state = ngs::VoiceState::VOICE_STATE_AVAILABLE;
     }
 

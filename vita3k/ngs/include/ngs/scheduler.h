@@ -110,6 +110,27 @@ public:
      */
     bool requeue_active(const MemState &mem, Voice *voice);
 
+    /**
+     * @brief Cancel a release a reset has overtaken, so the next Play starts a normal playback.
+     *
+     * sceNgsVoiceInit(BASE) and sceNgsVoiceInit(ALL) put a FINALIZING voice back to AVAILABLE without
+     * touching the release that off() started. Two leftovers then survive into the next playback:
+     * is_releasing stays set, so the envelope takes the release branch on the very first block and fades
+     * the new playback out; and a paused voice that off() re-inserted stays in the queue, where the next
+     * pass can still run it against a rack the reset has already cleared.
+     *
+     * Called by the export under this same mutex, before it rewrites the state, because that rewrite is
+     * what makes stop() refuse the voice. Keeping it here leaves the flags, the queue and the state
+     * transition in the one place that owns them.
+     *
+     * Only FINALIZING is acted on. A voice that is merely paused, or that is ACTIVE, is left exactly as
+     * it was: the export already refuses ACTIVE outright, and an init that does not reset the playback
+     * state must not disturb a pause.
+     *
+     * Returns true when a pending release was cancelled.
+     */
+    bool cancel_pending_release(const MemState &mem, Voice *voice);
+
     /// Outcome of one scheduler pass.
     enum class UpdateResult {
         Ok, ///< the pass ran
