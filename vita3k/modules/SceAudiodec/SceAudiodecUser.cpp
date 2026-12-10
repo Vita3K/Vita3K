@@ -436,8 +436,18 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             // whose output has nowhere to go, which is precisely how the backlog was created; for a
             // decoder that reports frame_samples == 0 the whole-frame guard below cannot catch this on
             // its own.
+            //
+            // Continue rather than break: filling this frame's budget is not a reason to abandon the
+            // rest of the call. sceAudiodecDecodeNFrames(nb_frames) has nb_frames separate slots, and a
+            // backlog that exactly fills one of them leaves the others untouched. Breaking here returned
+            // success having written one slot and consumed no ES, so the guest saw a short decode that
+            // it had no way to tell from a complete one. Advancing to the next slot lets that one be
+            // filled instead, and the frame bound of the loop ends the call once they run out.
+            //
+            // This is not the same as a drain that made no progress, which still ends the call: there
+            // the decoder has nothing further to place in any slot, so continuing would only spin.
             if (ctrl->pcm_size_given - frame_start >= ctrl->pcm_size_max)
-                break;
+                continue;
         }
 
         // Stop unless the room left can hold one whole frame of this decoder.
@@ -632,8 +642,18 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
 
     // this function is only called by libatrac
     const auto state = emuenv.kernel.obj_store.get<AudiodecState>();
+    //
+    // This used to be a STUBBED, which is an immediately-invoked lambda whose return only leaves
+    // the lambda -- the function carried on with a handle that is not ATRAC9. That is not merely a
+    // logging inaccuracy here. Everything below assumes an ATRAC9 decoder: the scratch buffer is
+    // sized from a size query that reports just the upcoming frame, and the receive that follows is
+    // given unlimited capacity. ATRAC9 cannot hold part of a frame back, so those two agree. The AAC
+    // decoder can, so its write may also include PCM queued by an earlier bounded decode and run
+    // past a vector sized only for the new frame. Rejecting the handle outright keeps the entry
+    // point's contract instead of relying on every decoder matching ATRAC9's no-backlog behaviour.
     if (!state->codecs[SCE_AUDIODEC_TYPE_AT9].contains(ctrl->handle)) {
-        STUBBED("Call to sceAudiodecPartlyDecode with a codec other than Atrac9, report it to the devs");
+        LOG_ERROR("sceAudiodecPartlyDecode called with a codec other than Atrac9, report it to the devs");
+        return SCE_AUDIODEC_ERROR_INVALID_TYPE;
     }
 
     const std::shared_ptr<DecoderState> &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
@@ -663,15 +683,22 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     // block, so the guest budget does not apply. Clear any limit left behind by
     // decode_audio_frames, otherwise the loop below could be handed less than it asked for.
     //
-    // Restored on the way out, not left at UINT32_MAX: decode_audio_frames() sets this per call and
-    // expects to own it for the duration of its own borrow. A sibling guard keeps that honest even
-    // if this function returns early.
+    // Cleared to a concrete span rather than to UINT32_MAX. "Unlimited" was wrong for a decoder that
+    // can hold part of a frame back: the size query reports only the upcoming frame, the vector is
+    // resized to exactly that, and an unlimited receive is then free to add PCM still queued from an
+    // earlier call on top of it. Each round now sets the limit to the span it just allocated, which
+    // is what the decoder must not write past. For ATRAC9 the two agree -- its size query is its whole
+    // frame -- so this costs nothing on the path this entry point actually serves.
+    //
+    // Restored on the way out, not left behind: decode_audio_frames() sets this per call and expects
+    // to own it for the duration of its own borrow. A sibling guard keeps that honest even if this
+    // function returns early.
     class CapacityRestore {
     public:
         explicit CapacityRestore(DecoderState &decoder)
             : decoder(decoder)
             , saved(decoder.output_capacity) {
-            decoder.output_capacity = UINT32_MAX;
+            decoder.output_capacity = 0;
         }
         ~CapacityRestore() { decoder.output_capacity = saved; }
         CapacityRestore(const CapacityRestore &) = delete;
@@ -700,6 +727,9 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
         ctrl->pcm_size_given += pcm_size_given;
         const uint32_t old_size = temp_storage.size();
         temp_storage.resize(old_size + pcm_size_given);
+        // Bound the write to the span just allocated above. The size query is what temp_storage was
+        // grown by, so anything the decoder writes beyond it would leave the vector.
+        decoder->output_capacity = pcm_size_given;
         decoder->receive(temp_storage.data() + old_size, &size);
     }
 

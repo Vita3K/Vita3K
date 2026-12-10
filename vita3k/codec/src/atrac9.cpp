@@ -133,10 +133,17 @@ bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
     // cursor by the sample count it is given, so it would step over bytes that were never written and
     // hand the guest uninitialised audio. Zero samples is the honest answer, and it also stops the
     // caller's drain loop, because progress_count is left alone.
+    //
+    // The size query is a separate case and deliberately not folded into either branch above. It has
+    // to report the frame length, because that is what lets a caller size a buffer before asking for
+    // the frame; but it consumes no input and hands out no PCM, so it must not count as progress. It
+    // used to bump progress_count through the shared condition, which let PartlyDecode's sizing call
+    // satisfy the drain loop's "did anything happen" test on its own.
     uint32_t samples = 0;
-    if (!data || fits_output_capacity(produced)) {
-        if (data)
-            memcpy(data, result.data(), produced);
+    if (!data) {
+        samples = static_cast<uint32_t>(info->frameSamples);
+    } else if (fits_output_capacity(produced)) {
+        memcpy(data, result.data(), produced);
         samples = static_cast<uint32_t>(info->frameSamples);
         progress_count++;
     }

@@ -233,6 +233,15 @@ bool AacDecoderState::has_drainable_output() const {
         return true;
     if (!swr)
         return false;
+    // A broken resampler cannot emit anything: receive() returns zero samples and leaves
+    // progress_count alone. Letting this query stay true would hand the caller "success with
+    // nothing produced", which its drain loop reads as "come back later" -- and it never reaches
+    // send(), so the failure that caused the break is never reported. Reporting no drainable
+    // output instead makes the next call fall through to send(), which is where the broken state
+    // is surfaced. A successful clear rebuilds the resampler and clears the flag, so normal
+    // draining comes back with it.
+    if (resampler_broken)
+        return false;
     // swr_get_delay() expresses the delay in units of the given base, so the base has to be a rate
     // the resampler actually converts between. configure_resampler() builds every context with
     // out_sample_rate on both sides, so that is the right base; using context->sample_rate would
