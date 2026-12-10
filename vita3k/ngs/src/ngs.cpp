@@ -890,8 +890,24 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // Voice::patch only ever indexes ports below the definition's output count, so budgeting
     // MAX_OUTPUT_PORT ports wasted (MAX_OUTPUT_PORT - output_count) slots per voice.
     const uint32_t output_count = description->definition ? description->definition.get(mem)->output_count : 0;
-    const uint32_t patch_bytes = description->patches_per_output
-        * output_count * static_cast<uint32_t>(sizeof(ngs::Patch));
+
+    // The product is computed in 64 bits before it is ever narrowed.
+    //
+    // `patches_per_output` is an int32_t the guest supplies and `output_count` is a uint32_t, so
+    // `patches_per_output * output_count` on the 32-bit types is a modulo-2^32 multiply: a negative
+    // patches_per_output sign-extends into a huge unsigned value, and even two legal positives wrap
+    // (65536 x 65536 x sizeof(Patch) is 154 GB exactly, which comes back as 0). Either way the rack
+    // is budgeted too small, the title lays the next block out inside it, and init_rack runs past
+    // the space it was given -- the same overrun the saturating accumulator below exists to stop,
+    // reached through a different term.
+    //
+    // Saturated to UINT32_MAX rather than left to wrap: an honest refusal is what turns this into a
+    // failure the title can see. patch_bytes feeds align3 below, which also needs the headroom.
+    const uint64_t patch_bytes_exact = static_cast<uint64_t>(
+        static_cast<int64_t>(description->patches_per_output) * static_cast<int64_t>(output_count)
+        * static_cast<int64_t>(sizeof(ngs::Patch)));
+    const uint64_t patch_bytes_saturated = patch_bytes_exact > static_cast<uint64_t>(UINT32_MAX) ? static_cast<uint64_t>(UINT32_MAX) : patch_bytes_exact;
+    const uint32_t patch_bytes = static_cast<uint32_t>(patch_bytes_saturated);
 
     // Budget exactly what init_rack consumes.
     //

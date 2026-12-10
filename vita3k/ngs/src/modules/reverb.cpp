@@ -205,8 +205,22 @@ bool ReverbModule::process(KernelState &kern, const MemState &mem, const SceUID 
     // title that called sceNgsVoiceSetParamsBlock mid-playback to change the decay time heard
     // nothing different: the combs kept the feedback they were built with. Comparing the values the
     // lines are tuned from closes that.
-    const float desired_decay = std::clamp(params->fDecayTime, 0.1f, 20.0f);
-    const float desired_diffusion = std::clamp(params->fDiffusion, 0.0f, 1.0f);
+    // Both are guarded for finiteness before the clamp, for the same reason fReverb and fDryMB are:
+    // std::clamp is `max(min(v, hi), lo)`, and every comparison against NaN is false, so a NaN passes
+    // straight through a clamp unchanged. That matters more here than it does for the two dB levels:
+    //
+    //  * desired_decay feeds pow(10, -3 / (decay * 10)) below, so a NaN decay makes `feedback` NaN,
+    //    and a NaN feedback is stored into the combs and multiplies through the whole tail. The
+    //    reverb stops being silent and starts being NaN, which is audible as a click followed by
+    //    the tail vanishing.
+    //  * the re-tuning test a few lines below compares state->decay != desired_decay. NaN != NaN is
+    //    true, so a NaN decay re-tunes -- reallocating every delay line -- on every single block,
+    //    which is a per-frame allocation cost no title asked for.
+    //
+    // 0.1f and 0.0f are the floor of each range: the shortest usable decay and a fully diffused
+    // (no early-reflection) tail. Both are what the clamp would produce for the smallest legal input.
+    const float desired_decay = std::isfinite(params->fDecayTime) ? std::clamp(params->fDecayTime, 0.1f, 20.0f) : 0.1f;
+    const float desired_diffusion = std::isfinite(params->fDiffusion) ? std::clamp(params->fDiffusion, 0.0f, 1.0f) : 0.0f;
 
     if (!state->initialised || state->sample_rate != sample_rate
         || state->decay != desired_decay || state->diffusion != desired_diffusion) {
