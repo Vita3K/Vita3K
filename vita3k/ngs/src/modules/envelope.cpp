@@ -122,6 +122,10 @@ void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, cons
             state->nCurrentPoint = 0;
             state->fPosition = 0.0f;
             state->fCurrentHeight = 0.0f;
+            // The segment walk is part of the guest-visible state, so the host counter that drives it
+            // has to be rewound in the same place or the next playback resumes partway into point 0.
+            if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>())
+                logical->segment_samples_done = 0.0;
         }
     }
 
@@ -152,6 +156,13 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     if (granularity <= 0) {
         return false;
     }
+
+    // Milliseconds per sample in double precision.
+    //
+    // Every position calculation below goes through this rather than accumulating in the float the
+    // guest sees; see segment_samples_done for why the float accumulator cannot reach the end of a
+    // long segment.
+    const double ms_per_sample_double = 1000.0 / static_cast<double>(sample_rate);
 
     const SceNgsEnvelopeParams *params = data.get_parameters<SceNgsEnvelopeParams>(mem);
 
@@ -189,13 +200,18 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     // may have been replaced by a shorter one. Keeping the old position would make the interpolation
     // parameter exceed 1 for this sample; interpolate() clamps, but the envelope would then jump to the
     // segment end instead of resuming near its start.
+    //
+    // The counter is authoritative and fPosition is its mirror: clamping the float and reading it back
+    // would lose the sub-ulp part of a long segment's progress once per audio block.
     {
         const float current_segment_len = static_cast<float>(params->envelopePoints[state->nCurrentPoint].uMsecsToNextPoint);
         if (current_segment_len > 0.0f) {
-            state->fPosition = std::clamp(state->fPosition, 0.0f, current_segment_len);
+            logical->segment_samples_done = std::clamp(logical->segment_samples_done, 0.0,
+                static_cast<double>(current_segment_len) / ms_per_sample_double);
         } else {
-            state->fPosition = 0.0f;
+            logical->segment_samples_done = 0.0;
         }
+        state->fPosition = static_cast<float>(logical->segment_samples_done * ms_per_sample_double);
     }
 
     // Translate the voice's release request into the envelope's own state.
@@ -226,8 +242,11 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         const SceNgsEnvelopePoint &point = params->envelopePoints[state->nCurrentPoint];
         const float segment_len = static_cast<float>(point.uMsecsToNextPoint);
         if (segment_len > 0.0f) {
-            const float t = std::clamp(state->fPosition / segment_len, 0.0f, 1.0f);
-            logical->release_start = interpolate(state->fCurrentHeight, point.fAmplitude, t, point.eCurveType);
+            const double t = std::clamp(logical->segment_samples_done * ms_per_sample_double
+                    / static_cast<double>(point.uMsecsToNextPoint),
+                0.0, 1.0);
+            logical->release_start = interpolate(state->fCurrentHeight, point.fAmplitude,
+                static_cast<float>(t), point.eCurveType);
         } else {
             logical->release_start = state->fCurrentHeight;
         }
@@ -235,8 +254,6 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         // A fresh release must not inherit the previous one's finished state.
         logical->release_silent = false;
     }
-    const float ms_per_sample = 1000.0f / static_cast<float>(sample_rate);
-
     bool release_done = false;
 
     for (int32_t i = 0; i < granularity; ++i) {
@@ -280,7 +297,8 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
             }
 
             // Last point with no loop: hold this amplitude. fPosition stays at 0 so the resting state
-            // is the same one a positive-length final segment ends in.
+            // is the same one a positive-length final segment ends in, and the counter goes with it.
+            logical->segment_samples_done = 0.0;
             state->fPosition = 0.0f;
             at_rest = true;
             break;
@@ -390,8 +408,10 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         } else if (at_rest) {
             height = state->fCurrentHeight;
         } else if (segment_len > 0.0f) {
-            const float t = state->fPosition / segment_len;
-            height = interpolate(state->fCurrentHeight, target, t, point.eCurveType);
+            const double t = std::clamp(logical->segment_samples_done * ms_per_sample_double
+                    / static_cast<double>(point.uMsecsToNextPoint),
+                0.0, 1.0);
+            height = interpolate(state->fCurrentHeight, target, static_cast<float>(t), point.eCurveType);
         } else {
             // Zero-length point reached while not releasing. The instant-point walk above normally
             // consumes these, so this is the resting case: hold the current amplitude. The
@@ -406,11 +426,20 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         // resting case; segment_len > 0 covers a zero-length point reached while releasing, where
         // there is no segment to advance through and subtracting it from fPosition would push the
         // position negative.
+        //
+        // Progress is counted in samples and the endpoint is decided from the count, because the
+        // float fPosition cannot represent the step once the position is large: see
+        // segment_samples_done. fPosition keeps receiving the value it always did.
         if (!state->nReleasing && !at_rest && segment_len > 0.0f) {
-            state->fPosition += ms_per_sample;
-            if (state->fPosition >= segment_len) {
+            logical->segment_samples_done += 1.0;
+            const double position_ms = logical->segment_samples_done * ms_per_sample_double;
+            state->fPosition = static_cast<float>(position_ms);
+            if (position_ms >= static_cast<double>(point.uMsecsToNextPoint)) {
                 state->fCurrentHeight = target;
-                state->fPosition -= segment_len;
+                // Carry the overshoot into the next segment, as the float position used to: the
+                // counter is rebased rather than zeroed so the sub-sample remainder is not lost.
+                logical->segment_samples_done = std::max(0.0, logical->segment_samples_done - static_cast<double>(point.uMsecsToNextPoint) / ms_per_sample_double);
+                state->fPosition = static_cast<float>(logical->segment_samples_done * ms_per_sample_double);
 
                 const int32_t next = state->nCurrentPoint + 1;
                 if (next < num_points) {
@@ -427,6 +456,7 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                     // to a value that is not an index. This is an approximation.
                     state->nCurrentPoint = static_cast<int32_t>(params->uLoopStart);
                 } else {
+                    logical->segment_samples_done = 0.0;
                     state->fPosition = 0.0f;
                 }
             }

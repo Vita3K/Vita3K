@@ -87,6 +87,20 @@ struct EnvelopeLogicalState : public ModuleLogicalState {
     /// a guest that changes uReleaseMsecs mid-release does not move the ramp underneath itself.
     double release_samples_done = 0.0;
 
+    /// Samples advanced into the current envelope segment.
+    ///
+    /// SceNgsEnvelopeStates::fPosition is the guest-visible position and it is a float32, so adding
+    /// the per-sample step to it stops having any effect once the position is large enough that the
+    /// step falls below one ulp. At 48 kHz the step is 0.0208 ms, and above 524288 ms one ulp is
+    /// 0.0625 ms: the addition rounds straight back to the same value, the position never reaches
+    /// the segment's end, and a linear point with uMsecsToNextPoint = 1000000 holds the gain at
+    /// about 0.524 for ever instead of arriving at its target.
+    ///
+    /// Counting samples here and deriving the position from the count has no such floor -- the same
+    /// reasoning as release_samples_done above. fPosition still receives the value it always did, so
+    /// the guest-visible layout and what a title reads back are unchanged.
+    double segment_samples_done = 0.0;
+
     /// The uReleaseMsecs value release_samples_done is currently measured against, in milliseconds.
     ///
     /// sceNgsVoiceLockParams and sceNgsVoiceUnlockParams accept a parameter update while the voice is
