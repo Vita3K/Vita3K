@@ -171,9 +171,15 @@ bool ReverbModule::process(KernelState &kern, const MemState &mem, const SceUID 
     //
     // This is an approximation, not a reproduction of the hardware. If the units are ever settled,
     // this is the place to replace the clamps with the real conversion.
-    const float wet_db = std::clamp(params->fReverb, -10000.0f, 0.0f);
+    // std::clamp cannot screen a NaN: it is implemented as max(min(v, hi), lo), both comparisons
+    // against NaN are false, so the value is returned unchanged. A NaN then propagates through the
+    // dry mix below and every sample written for the block becomes NaN -- and the scheduler hands
+    // the block on without a finiteness check. Falling back to the floor for the wet level and to
+    // the unity-dry end for fDryMB keeps a malformed parameter from producing non-finite audio
+    // while leaving every finite value's behaviour exactly as it was.
+    const float wet_db = std::isfinite(params->fReverb) ? std::clamp(params->fReverb, -10000.0f, 0.0f) : -10000.0f;
     const float wet = (wet_db <= -10000.0f) ? 0.0f : std::pow(10.0f, wet_db / 20.0f) * 0.35f;
-    const float dry_trim = std::clamp(params->fDryMB, 0.0f, 1.0f);
+    const float dry_trim = std::isfinite(params->fDryMB) ? std::clamp(params->fDryMB, 0.0f, 1.0f) : 0.0f;
     const float dry = clamp01(1.0f - dry_trim * 0.5f);
 
     // A zero wet level silences the reverb, not the module.

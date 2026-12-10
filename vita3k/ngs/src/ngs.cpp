@@ -374,9 +374,22 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
             if (table_it != patch_tables.end() && out < table_it->second.size()
                 && sub < table_it->second[out].size()) {
                 if (Patch *retired = table_it->second[out][sub].get(mem)) {
+                    // The slot goes back to the free list, but the owner record keeps both ends.
+                    //
+                    // Clearing them made every later volume setter fail: acquire_patch_owner()
+                    // reports a miss unless both recorded voices are set, PatchAccess turns that
+                    // into SCE_NGS_ERROR_INVALID_HANDLE, and the title's calls on a patch whose
+                    // route was just removed were refused. A title that removes A->B while B is
+                    // still live, sets the volume for the route it is about to create, and then
+                    // routes A->C had that staging silently dropped, and the new route mixed at a
+                    // stale gain.
+                    //
+                    // Keeping them is safe because the record is only a hint: PatchAccess
+                    // re-validates whatever it reads against the live registries under the
+                    // scheduler mutex, so a destination that is gone still refuses the calls that
+                    // need it. output_sub_index is what marks the slot free, and that is still
+                    // cleared here.
                     retired->output_sub_index = -1;
-                    retired->dest = Ptr<Voice>();
-                    retired->source = Ptr<Voice>();
                 }
             }
         }
@@ -890,7 +903,15 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // sceNgsRackInit fail with SCE_NGS_ERROR once the rack layout started being budgeted this way.
     //
     // Each term is rounded separately, in the same order init_rack allocates them.
-    uint32_t total = align3(static_cast<uint32_t>(sizeof(ngs::Rack)), 4);
+    // Accumulated in 64 bits and saturated on the way out.
+    //
+    // Every term is a uint32_t and the loop adds one per voice, so a large voice_count with a large
+    // patches_per_output wrapped the sum and reported a budget far smaller than the rack needs. The
+    // title then laid the next block out inside this one, and the rack it constructed ran off the end
+    // of the space it had been given. Accumulating in 64 bits keeps the intermediate sum exact; the
+    // saturation below is what turns an unrepresentable request into an honest refusal rather than a
+    // wrapped size.
+    uint64_t total = align3(static_cast<uint32_t>(sizeof(ngs::Rack)), 4);
 
     // Same order as init_rack: all Voices first, then the parameter buffers. The sum does not depend
     // on the order -- each term is rounded on its own either way -- but keeping the two in step
@@ -914,7 +935,17 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // the next rack back to back then constructs its Rack header at a misaligned address -- before any
     // per-Voice assertion could notice. The old two-copy layout added 312 parameter bytes and
     // preserved alignment by luck.
-    return align3(total, 8);
+    // The API returns a uint32_t, so a request that does not fit is reported as the largest size
+    // that can be represented. sceNgsRackGetRequiredMemorySize surfaces that to the title, which then
+    // fails its own allocation check instead of handing init_rack a buffer sized from a wrapped
+    // value.
+    //
+    // The comparison leaves room for the rounding: align3 adds up to 7 before masking, so a value
+    // within 7 of UINT32_MAX would itself wrap to a small number. Saturating anything above
+    // UINT32_MAX - 8 keeps the final align3 representable either way.
+    if (total > static_cast<uint64_t>(UINT32_MAX) - 8)
+        return UINT32_MAX;
+    return align3(static_cast<uint32_t>(total), 8);
 }
 
 bool init(State &ngs, MemState &mem) {
@@ -1025,6 +1056,26 @@ void log_pool_state(const char *stage, ngs::Rack *rack, const SceNgsRackDescript
 } // namespace
 
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
+    // Serialise against system teardown for the whole of the construction.
+    //
+    // release_system() requires the scheduler mutex and does its work under it, so this function
+    // registering the finished rack with host->racks.push_back() without that mutex raced it: a
+    // teardown could clear the vector while a push_back was growing it, or finish walking the racks
+    // and then miss the one this just added -- which then had no owner left to free it.
+    //
+    // Acquiring the host state first is also what makes the rest safe. host_state() is acquire-only
+    // and the entry is erased during teardown, so a released system yields null here and the call is
+    // refused instead of constructing a rack into a system that is going away. Holding the mutex
+    // makes that check authoritative: `closing` is written under the same mutex, so it cannot change
+    // between this test and the registration below.
+    const std::shared_ptr<SystemHostState> host = system ? system->host_state() : nullptr;
+    if (!host)
+        return false;
+
+    std::lock_guard<std::recursive_mutex> scheduler_lock(host->scheduler.mutex);
+    if (host->scheduler.closing)
+        return false;
+
     // Check the caller's buffer before constructing anything in it.
     //
     // get_required_memspace_size() rounds its result up to alignof(Voice) so that the Voices laid out
@@ -1190,7 +1241,10 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         }
     }
 
-    system->racks().push_back(rack);
+    // Same host state the lock and the liveness check above were taken from, rather than a fresh
+    // lookup: the system address can be reused between the two calls, and a new lookup would then
+    // register this rack under a different system's scheduler.
+    host->racks.push_back(rack);
 
     return true;
 }

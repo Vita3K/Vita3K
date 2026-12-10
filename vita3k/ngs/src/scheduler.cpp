@@ -36,6 +36,18 @@ bool VoiceScheduler::deque_voice(Voice *voice) {
 
 void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
+
+    // Never queue the same voice twice.
+    //
+    // A voice keeps its queue entry while it is releasing. sceNgsVoiceInit resets the voice but does
+    // not take that entry back, so the sceNgsVoicePlay that follows inserted it a second time. The
+    // queue then held two entries for one voice, and release_rack removed only the first before
+    // destroying the voice -- the next update walked into the remaining one. requeue_active has
+    // always refused duplicates; the two callers that reach here directly (play, resume, and the
+    // key-off path in off()) did not go through it.
+    if (std::ranges::find(queue, voice) != queue.end())
+        return;
+
     int32_t lowest_dest_pos = queue.size();
 
     // Check its dependencies position
@@ -281,9 +293,23 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
             stop(mem, voice);
         }
 
-        for (size_t i = 0; i < voice->rack->vdef->output_count; i++) {
-            if (voice->products[i].data) {
-                deliver_data(mem, queue_copy, voice, static_cast<uint8_t>(i), voice->products[i]);
+        // A paused voice runs the chain but produces nothing that may be heard.
+        //
+        // pause() normally takes the voice out of the queue, and that is what kept a paused voice
+        // silent. off() deliberately puts it back when it is paused so the release its key-off starts
+        // can still be advanced -- but nothing here consulted is_paused, so the whole chain ran and
+        // its output was delivered, and a title that paused a voice and then keyed it off heard it
+        // again for the length of the release.
+        //
+        // Skipping the chain is not an option: the envelope refuses to run without
+        // products[0].data, so nothing would advance the ramp and the voice would never reach its
+        // finished callback. Running the chain and discarding the products is what keeps both
+        // properties -- the release still progresses, and nothing is mixed.
+        if (!voice->is_paused) {
+            for (size_t i = 0; i < voice->rack->vdef->output_count; i++) {
+                if (voice->products[i].data) {
+                    deliver_data(mem, queue_copy, voice, static_cast<uint8_t>(i), voice->products[i]);
+                }
             }
         }
 

@@ -142,8 +142,15 @@ private:
  */
 class PatchAccess {
 public:
-    explicit PatchAccess(const void *patch)
-        : patch(patch) {
+    /// How much of the recorded routing this access has to find alive.
+    enum class Require {
+        BothEnds, ///< Reads or writes the destination, or the route itself.
+        SourceOnly, ///< Only touches the patch's own storage, e.g. the volume matrix.
+    };
+
+    explicit PatchAccess(const void *patch, Require require = Require::BothEnds)
+        : patch(patch)
+        , require(require) {
         if (!ngs::acquire_patch_owner(patch, source, source_generation, dest, dest_generation, host))
             return;
         if (!host)
@@ -180,7 +187,14 @@ public:
 
         if (!ngs::Voice::still_live(source, source_generation))
             return;
-        if (!ngs::Voice::still_live(dest, dest_generation))
+        // The destination is only demanded by the callers that actually use it.
+        //
+        // Retiring a route keeps both ends in the owner record so the patch's own storage stays
+        // reachable -- see the note in Voice::release_host_state -- and that leaves a record whose
+        // destination can legitimately be gone while the source lives on. The volume setters write
+        // the matrix and read neither end's routing, so they ask for the source alone; anything that
+        // reads the destination still asks for both and is still refused.
+        if (require == Require::BothEnds && !ngs::Voice::still_live(dest, dest_generation))
             return;
 
         alive = true;
@@ -200,6 +214,7 @@ public:
 
 private:
     const void *patch = nullptr;
+    Require require = Require::BothEnds;
     const ngs::Voice *source = nullptr;
     uint32_t source_generation = 0;
     const ngs::Voice *dest = nullptr;
@@ -625,9 +640,15 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
                 && pending.release_data.rack_generation == rack_generation)
                 already_queued = true;
 
+        // A second release for a rack that is already queued cannot be honoured: the scheduler
+        // releases the rack once, from the first entry's callback. Replying SCE_NGS_OK to the second
+        // call told its caller the request had been accepted when nothing would ever notify it, so a
+        // title waiting on that callback waited for ever. Reporting the handle as no longer valid is
+        // the honest answer -- the rack is on its way out and the request was not taken. The teardown
+        // itself still happens exactly once.
         if (already_queued) {
-            LOG_WARN_ONCE("sceNgsRackRelease queued twice for the same rack; keeping the first.");
-            return SCE_NGS_OK;
+            LOG_WARN_ONCE("sceNgsRackRelease queued twice for the same rack; the release is already pending.");
+            return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
         }
 
         ngs::OperationPending op;
@@ -1339,7 +1360,7 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolume, ngs::Patch *patch, const SceInt32 ou
     // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
     // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
     // instead of being treated as a licence to write through a possibly freed pointer.
-    PatchAccess access(patch);
+    PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
@@ -1367,7 +1388,7 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumes, ngs::Patch *patch, const SceInt32 o
     // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
     // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
     // instead of being treated as a licence to write through a possibly freed pointer.
-    PatchAccess access(patch);
+    PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 
@@ -1398,7 +1419,7 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumesMatrix, ngs::Patch *patch, const SceN
     // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
     // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
     // instead of being treated as a licence to write through a possibly freed pointer.
-    PatchAccess access(patch);
+    PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
 

@@ -91,9 +91,19 @@ void design_filter(SceNgsParamFilterMode mode, float freq, float resonance, floa
         a2 = 1.0f - alpha;
         break;
     case SCE_NGS_FILTER_BANDPASS_ZERO:
-        b0 = 0.0f;
-        b1 = 1.0f;
-        b2 = 0.0f;
+        // Constant skirt gain, peak gain = Q -- the companion to BANDPASS_PEAK's constant 0 dB
+        // peak gain, which is what the two names distinguish.
+        //
+        // The numerator used to be (0, 1, 0). That is the constant-0-dB-peak bandpass from the
+        // cookbook formulas only once it has been normalised by 1/a0, and this code applies no such
+        // scaling. Unnormalised it does not reject DC at all: at 48 kHz, 1 kHz and Q = 0.7071 the
+        // DC gain comes out at about 58.4, so a constant input of 0.01 settled at 0.58 -- below the
+        // output clamp, but louder at 0 Hz than at the centre frequency. Opposite-sign outer taps
+        // with a zero middle tap give the DC null this mode is for, and scaling them by Q keeps the
+        // skirt-gain convention rather than collapsing the mode onto BANDPASS_PEAK.
+        b0 = alpha * q;
+        b1 = 0.0f;
+        b2 = -(alpha * q);
         a0 = 1.0f + alpha;
         a1 = -2.0f * cosw0;
         a2 = 1.0f - alpha;

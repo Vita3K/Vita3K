@@ -73,6 +73,17 @@ struct EnvelopeLogicalState : public ModuleLogicalState {
     /// belong to a voice that is already ending, and without this they fell back into the ordinary
     /// interpolation branch and made the tail of the block audible again.
     bool release_silent = false;
+
+    /// Samples the release ramp has already been advanced by.
+    ///
+    /// The fraction has to be derived from a counter rather than accumulated in fReleaseScale: that
+    /// field is a float32 in the guest-visible block, and for a long enough release the per-sample
+    /// step falls below its ulp at 1.0 (about 5.96e-8, against a step of 2.08e-8 for uReleaseMsecs
+    /// of 1000000 at 48 kHz). Subtracting then rounds straight back to 1.0f, so the ramp never
+    /// starts and the voice stays in FINALIZING for ever instead of ever finishing. Counting here
+    /// and computing the remaining fraction from it keeps the guest layout untouched and makes
+    /// every accepted duration progress.
+    double release_samples_done = 0.0;
 };
 
 struct EnvelopeModule : public Module {

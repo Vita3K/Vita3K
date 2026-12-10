@@ -102,6 +102,10 @@ void EnvelopeModule::on_state_change(const MemState &mem, ModuleData &data, cons
     if (state) {
         state->nReleasing = 0;
         state->fReleaseScale = 1.0f;
+        // The fresh-playback reset has to cover the host-side counter too: a leftover count would
+        // start the next release part-way down, or immediately past its end.
+        if (EnvelopeLogicalState *logical = data.get_logical_state<EnvelopeLogicalState>())
+            logical->release_samples_done = 0.0;
 
         // Rewind the point walk as well, but only for a playback that is actually starting.
         //
@@ -202,6 +206,8 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     if (data.parent->is_releasing && !state->nReleasing) {
         state->nReleasing = 1;
         state->fReleaseScale = 1.0f;
+        // Every release starts from the beginning, so the sample count does.
+        logical->release_samples_done = 0.0;
 
         // Capture the gain actually being applied right now, rather than fCurrentHeight.
         //
@@ -295,10 +301,26 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         float height;
         if (state->nReleasing) {
             if (params->uReleaseMsecs > 0) {
-                // Ramp down over the requested time: done in this sample, then scaled by the remaining
-                // fraction.
-                const float step = ms_per_sample / static_cast<float>(params->uReleaseMsecs);
-                state->fReleaseScale = std::max(0.0f, state->fReleaseScale - step);
+                // Ramp down over the requested time, measured in samples rather than accumulated as a
+                // float fraction.
+                //
+                // Subtracting a per-sample step from fReleaseScale every sample is what used to happen,
+                // and it cannot work for a long release: fReleaseScale is a float32 starting at 1.0,
+                // where one ulp is about 5.96e-8, while uReleaseMsecs = 1000000 at 48 kHz gives a step
+                // of about 2.08e-8. The subtraction rounds back to 1.0f on every sample, so the ramp
+                // never starts, the envelope never reports completion, and the scheduler holds the
+                // voice in FINALIZING for ever instead of invoking its finished callback.
+                //
+                // Counting samples and deriving the fraction from the count has no such floor: the
+                // count is a double, and the remaining fraction is exact to float precision for every
+                // duration the parameter-copy path accepts. The guest-visible field still receives the
+                // value it always did.
+                const double total_samples = static_cast<double>(params->uReleaseMsecs) * sample_rate / 1000.0;
+                logical->release_samples_done += 1.0;
+                const double remaining = (total_samples > 0.0)
+                    ? std::max(0.0, 1.0 - logical->release_samples_done / total_samples)
+                    : 0.0;
+                state->fReleaseScale = static_cast<float>(remaining);
                 height = logical->release_start * state->fReleaseScale;
 
                 // The ramp has reached silence. Clear the flag so the scheduler stops the voice on its
