@@ -254,6 +254,18 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
         // process() signature for no behavioural gain.
         const std::shared_ptr<std::mutex> voice_mutex_owner = voice->mutex();
         std::unique_lock<std::mutex> voice_lock(*voice_mutex_owner);
+
+        // A callback in an earlier iteration can release this voice before this iteration reaches it.
+        // sceNgsVoiceInit takes it out of the queue and clears is_paused, but queue_copy still holds
+        // the pointer, so the loop used to go on and deliver a block for a voice the guest had already
+        // handed back -- on whatever samples the reset left behind.
+        //
+        // Asked under the voice lock because the release happened there. A voice that a later Play
+        // restarted is ACTIVE again and must still run, so only the states that cannot produce output
+        // any more are skipped.
+        if (voice->state != VOICE_STATE_ACTIVE && voice->state != VOICE_STATE_FINALIZING)
+            continue;
+
         memset(voice->products, 0, sizeof(voice->products));
 
         // Whether this voice was already finishing when the pass started.
@@ -325,8 +337,16 @@ VoiceScheduler::UpdateResult VoiceScheduler::update(KernelState &kern, const Mem
         //
         // The chain itself must still run in both cases: the envelope needs products[0].data to advance
         // the ramp, and the finished callback has to fire. Only delivery is suppressed.
+        //
+        // The third is an abandoned release, and it is decided without asking whether the chain
+        // already reported completion. A player can publish its last partial block and report
+        // completion on the same call, so `finished` being true says nothing about whether anything
+        // advanced the ramp. Gating the mute on it let an unpaused voice with a bypassed envelope
+        // deliver ordinary PCM after key-off. What separates this case from normal playback is
+        // `release_owned`, not `finished`: a voice still ACTIVE when its player completes is not in
+        // FINALIZING at all, and a release an envelope can advance leaves release_owned true.
         bool block_is_muted = voice->is_paused;
-        if (voice->state == VOICE_STATE_FINALIZING && voice->is_releasing && !finished && !release_owned) {
+        if (voice->state == VOICE_STATE_FINALIZING && voice->is_releasing && !release_owned) {
             voice->is_releasing = false;
             finished = true;
             // Nothing advanced the release, so anything this pass published is unrelated to it.

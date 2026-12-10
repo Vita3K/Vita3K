@@ -99,7 +99,7 @@ struct EnvelopeLogicalState : public ModuleLogicalState {
     /// Holding the denominator fixed for the stretch the ramp is already crossing keeps the gain
     /// monotonic. A negative sentinel means "no duration recorded yet"; the first released sample
     /// always stores whatever the guest last wrote, so a ramp begins against the right total.
-    int32_t release_last_total_ms = -1;
+    int64_t release_last_total_ms = -1;
 };
 
 struct EnvelopeModule : public Module {

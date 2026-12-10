@@ -336,9 +336,9 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 // was on the changeover sample and lets it keep falling at the new rate. Fraction
                 // covered is the thing to preserve rather than elapsed samples, because the duration
                 // is what defines how many samples the ramp is long.
-                const int32_t total_ms = params->uReleaseMsecs;
+                const int64_t total_ms = static_cast<int64_t>(params->uReleaseMsecs);
                 if (logical->release_last_total_ms != total_ms) {
-                    const int32_t previous_ms = logical->release_last_total_ms;
+                    const int64_t previous_ms = logical->release_last_total_ms;
                     if (previous_ms > 0 && total_ms > 0) {
                         const double previous_total = static_cast<double>(previous_ms) * sample_rate / 1000.0;
                         const double covered = (previous_total > 0.0)
