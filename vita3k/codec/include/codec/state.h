@@ -92,6 +92,28 @@ struct DecoderState {
     std::recursive_mutex codec_mutex;
 
     /**
+     * @brief Which libaudiodec codec type created this decoder, for entry points that serve one only.
+     *
+     * sceAudiodecPartlyDecode is documented as ATRAC9-only and its buffer sizing depends on that, so
+     * it has to know the type of the handle it was given. Holding it here rather than looking the
+     * handle up in the per-type sets keeps the answer with the decoder it describes: those sets are
+     * cleared by sceAudiodecInitLibrary without touching the decoders themselves, so a lookup could
+     * deny a decoder that is still perfectly alive. The value is fixed at creation and never changes,
+     * so reading it needs no lock of its own.
+     */
+    uint32_t codec_type = 0;
+
+    /**
+     * @brief Whether this decoder has everything it needs to convert audio.
+     *
+     * A decoder whose setup failed has to be refused at creation rather than registered and failed
+     * later: the guest can act on the error at creation time, but not once it has committed the
+     * stream to a handle that will reject every packet. Each decoder answers for what it depends on;
+     * the base has nothing to check.
+     */
+    virtual bool is_usable() const { return true; }
+
+    /**
      * @brief Bytes the caller's output buffer can still take, UINT32_MAX meaning "no limit".
      *
      * This is a hard bound on one receive() call, in bytes, and every audio decoder that
@@ -444,6 +466,20 @@ struct AacDecoderState : public DecoderState {
      * unusable behind a call the guest believes worked.
      */
     bool flush() override;
+
+    /**
+     * @brief Whether the resampler the constructor set up is usable.
+     *
+     * The constructor configures it for the layout and rate the stream starts with, and that can
+     * fail. When it does there is nothing this decoder can convert with until receive() or flush()
+     * rebuilds the context, and both of those may never be reached: a title that creates the
+     * decoder and then only ever sends packets would keep getting API_FAIL from the first frame
+     * onwards, long after the point where it could still have handled the error differently.
+     *
+     * The creation path asks this and unregisters the handle instead of reporting success, so a
+     * decoder that cannot work is refused where the guest can still see why.
+     */
+    bool is_usable() const override;
 
     explicit AacDecoderState(uint32_t sample_rate, uint32_t channels);
     ~AacDecoderState() override;

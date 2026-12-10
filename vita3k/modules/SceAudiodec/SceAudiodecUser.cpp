@@ -185,6 +185,9 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
             state->codecs[codec].erase(handle);
             return SCE_AUDIODEC_AT9_ERROR_INVALID_CONFIG;
         }
+        // Fixed at creation, so the single-codec entry points can ask the decoder instead of
+        // searching a handle set that sceAudiodecInitLibrary can clear underneath them.
+        decoder->codec_type = codec;
         state->decoders[handle] = decoder;
 
         info.channels = decoder->get(DecoderQuery::CHANNELS);
@@ -200,6 +203,21 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
     case SCE_AUDIODEC_TYPE_AAC: {
         SceAudiodecInfoAac &info = ctrl->info.get(emuenv.mem)->aac;
         DecoderPtr decoder = std::make_shared<AacDecoderState>(info.sample_rate, info.channels);
+
+        // Refuse here rather than at the first decode. The constructor sets up the resampler for the
+        // declared layout and rate, and when that fails nothing this decoder does can convert audio
+        // with it until a later frame or a flush rebuilds the context. Registering the handle anyway
+        // meant the guest was told the decoder exists, and then got API_FAIL from its first packet on
+        // -- after it had already committed the stream to this decoder. Reporting it now leaves the
+        // guest the option the API provides.
+        if (!decoder->is_usable()) {
+            state->codecs[codec].erase(handle);
+            LOG_ERROR("AAC decoder could not set up its resampler; refused before registration.");
+            return SCE_AUDIODEC_ERROR_API_FAIL;
+        }
+        // Fixed at creation, so the single-codec entry points can ask the decoder instead of
+        // searching a handle set that sceAudiodecInitLibrary can clear underneath them.
+        decoder->codec_type = codec;
         state->decoders[handle] = decoder;
 
         ctrl->es_size_max = SCE_AUDIODEC_AAC_MAX_ES_SIZE;
@@ -225,6 +243,9 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
         switch (info.version) {
         case SCE_AUDIODEC_MP3_MPEG_VERSION_1: {
             DecoderPtr decoder = std::make_shared<Mp3DecoderState>(info.channels, 1152);
+            // Fixed at creation, so the single-codec entry points can ask the decoder instead of
+            // searching a handle set that sceAudiodecInitLibrary can clear underneath them.
+            decoder->codec_type = codec;
             state->decoders[handle] = decoder;
             ctrl->pcm_size_max = info.channels * SCE_AUDIODEC_MP3_V1_MAX_PCM_SIZE;
             return 0;
@@ -232,6 +253,9 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
         case SCE_AUDIODEC_MP3_MPEG_VERSION_2:
         case SCE_AUDIODEC_MP3_MPEG_VERSION_2_5: {
             DecoderPtr decoder = std::make_shared<Mp3DecoderState>(info.channels, 576);
+            // Fixed at creation, so the single-codec entry points can ask the decoder instead of
+            // searching a handle set that sceAudiodecInitLibrary can clear underneath them.
+            decoder->codec_type = codec;
             state->decoders[handle] = decoder;
             ctrl->pcm_size_max = info.channels * SCE_AUDIODEC_MP3_V2_MAX_PCM_SIZE;
             return 0;
@@ -419,35 +443,36 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         // resampler keeps accepting input, so with a persistently small budget the pending audio grew
         // call after call and drifted further behind what had already been handed to the guest.
         //
-        // Draining first means a packet is only consumed when the output side is clear. Two cases end
-        // the frame without sending:
-        //   - the budget could not take all of it, so the decoder still reports drainable output;
-        //   - the budget was filled exactly, leaving no room for a new packet's output.
-        // Either way the guest is told what was delivered and can come back with more room. The ES
-        // buffer is left untouched, so no packet is lost by deferring it.
+        // Draining first means a packet is only consumed when the output side is clear. Whatever ends
+        // the frame here, the ES buffer is left untouched, so no packet is lost by deferring it; the
+        // guest is told what was delivered and can come back with more room.
         if (decoder->has_drainable_output()) {
             if (const int drain_error = drain_pending())
                 return drain_error;
 
+            // Still holding audio after a drain that ran to completion: this slot cannot take the rest
+            // of it, so stop and report a short frame. The guest comes back with more room.
             if (decoder->has_drainable_output())
                 break;
 
-            // The backlog emptied but used up the budget doing it. Sending now would consume a packet
-            // whose output has nowhere to go, which is precisely how the backlog was created; for a
-            // decoder that reports frame_samples == 0 the whole-frame guard below cannot catch this on
-            // its own.
+            // The backlog emptied, so there is nothing further to hand out and continuing costs nothing
+            // -- but sending has to wait for room that can hold a whole frame. That room is what the
+            // guard after this block checks. Breaking here instead was wrong twice over:
             //
-            // Continue rather than break: filling this frame's budget is not a reason to abandon the
-            // rest of the call. sceAudiodecDecodeNFrames(nb_frames) has nb_frames separate slots, and a
-            // backlog that exactly fills one of them leaves the others untouched. Breaking here returned
-            // success having written one slot and consumed no ES, so the guest saw a short decode that
-            // it had no way to tell from a complete one. Advancing to the next slot lets that one be
-            // filled instead, and the frame bound of the loop ends the call once they run out.
+            // For a decoder that reports frame_samples == 0 (AAC) the whole-frame guard cannot help,
+            // because it opts out of it. With a slot too small to hold one more interleaved sample, the
+            // send gate below would then pass on a slot that has no room at all, consume the packet, and
+            // leave its output with nowhere to go -- the very backlog this pre-drain exists to prevent.
             //
-            // This is not the same as a drain that made no progress, which still ends the call: there
-            // the decoder has nothing further to place in any slot, so continuing would only spin.
-            if (ctrl->pcm_size_given - frame_start >= ctrl->pcm_size_max)
-                continue;
+            // For every decoder it abandoned the rest of the call. sceAudiodecDecodeNFrames(nb_frames)
+            // has nb_frames separate slots, and a backlog that exactly filled one of them left the others
+            // untouched: the call returned success having written one slot and consumed no ES, so the
+            // guest saw a short decode it had no way to tell from a complete one.
+            //
+            // Skipping the send is what makes continuing safe, and that is decided once, below. A drain
+            // that made no progress at all still ends the call: there the decoder has nothing further to
+            // place in any slot, so continuing would only spin.
+            continue;
         }
 
         // Stop unless the room left can hold one whole frame of this decoder.
@@ -487,7 +512,7 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             // built from, and the only way to make it smaller -- channels == 0 -- is already caught
             // above. Stated anyway because it is the one condition under which a packet is thrown away
             // rather than deferred, and it costs a comparison to rule out.
-            if (ctrl->pcm_size_max < bytes_per_sample)
+            if ((ctrl->pcm_size_max - (ctrl->pcm_size_given - frame_start)) < bytes_per_sample)
                 break;
 
             if (frame_samples != 0) {
@@ -651,14 +676,26 @@ EXPORT(int, sceAudiodecPartlyDecode, SceAudiodecCtrl *ctrl, SceUInt32 samples_of
     // decoder can, so its write may also include PCM queued by an earlier bounded decode and run
     // past a vector sized only for the new frame. Rejecting the handle outright keeps the entry
     // point's contract instead of relying on every decoder matching ATRAC9's no-backlog behaviour.
-    if (!state->codecs[SCE_AUDIODEC_TYPE_AT9].contains(ctrl->handle)) {
-        LOG_ERROR("sceAudiodecPartlyDecode called with a codec other than Atrac9, report it to the devs");
-        return SCE_AUDIODEC_ERROR_INVALID_TYPE;
-    }
-
+    // Resolve the handle first, under the map mutex, and take the type from the decoder it found.
+    //
+    // The type used to be read from the ATRAC9 handle set, without the mutex, and that was wrong in
+    // both directions. Without the lock it raced sceAudiodecDeleteDecoder, which erases from the same
+    // set; and the set is what sceAudiodecInitLibrary resets to empty for the codec it re-initialises,
+    // without touching the decoders in state->decoders. So a live ATRAC9 decoder whose library had
+    // just been reinitialised looked absent here and this entry point refused it, while every ordinary
+    // decode still found the handle and worked.
+    //
+    // Asking the decoder puts the type where it cannot go stale: it is written once at creation and
+    // never changes, so it needs no lock of its own, and the handle resolution that does need one has
+    // already happened.
     const std::shared_ptr<DecoderState> &decoder = lock_and_find(ctrl->handle, state->decoders, state->mutex);
     if (!decoder)
         return RET_ERROR(SCE_AUDIODEC_ERROR_NOT_HANDLE_IN_USE);
+
+    if (decoder->codec_type != SCE_AUDIODEC_TYPE_AT9) {
+        LOG_ERROR("sceAudiodecPartlyDecode called with a codec other than Atrac9, report it to the devs");
+        return SCE_AUDIODEC_ERROR_INVALID_TYPE;
+    }
 
     // This entry point reaches the same decoder instance as decode_audio_frames() and
     // ClearContext, so it has to take the same lock. It was the one path that did not, and it

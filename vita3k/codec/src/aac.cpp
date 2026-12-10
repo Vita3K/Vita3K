@@ -56,6 +56,19 @@ AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels)
     // it if the decoder later reports different ones (HE-AAC/SBR doubles both).
     if (!configure_resampler(channels))
         LOG_WARN("AAC resampler initial configuration failed.");
+    // Marked broken, not merely left with swr == nullptr: the flag is what receive() checks before
+    // it hands a frame to a resampler that was never configured, so leaving it clear would let the
+    // first packet through and fail further from the cause. configure_resampler() clears it on success,
+    // which is also what makes a later rebuild able to recover the decoder.
+    if (!swr)
+        resampler_broken = true;
+}
+
+bool AacDecoderState::is_usable() const {
+    // Both halves matter. swr is null when the constructor could not build one at all; resampler_broken
+    // is set when a rebuild for a new layout failed, which leaves the old context in place but reading
+    // the wrong number of planes. Either way nothing here can convert a frame correctly.
+    return !resampler_broken && swr != nullptr;
 }
 
 bool AacDecoderState::configure_resampler(uint32_t in_channels) {
@@ -96,6 +109,10 @@ bool AacDecoderState::configure_resampler(uint32_t in_channels) {
     swr_free(&swr);
     swr = fresh;
     swr_in_channels = in_channels;
+    // A context that just initialised is by definition usable again, so stop reporting the failure.
+    // Without this, a decoder whose first layout failed would stay refused for ever even after a later
+    // frame rebuilt the resampler successfully.
+    resampler_broken = false;
 
     return true;
 }
