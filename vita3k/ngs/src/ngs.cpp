@@ -966,7 +966,7 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // voice_count is int32_t and positive at this point, so the cast is exact.
     const uint64_t voice_count = static_cast<uint64_t>(static_cast<int64_t>(description->voice_count));
     if (per_voice != 0 && voice_count > (static_cast<uint64_t>(UINT32_MAX) - 8) / per_voice)
-        return UINT32_MAX;
+        return 0;
 
     total += per_voice * voice_count;
 
@@ -979,16 +979,19 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // the next rack back to back then constructs its Rack header at a misaligned address -- before any
     // per-Voice assertion could notice. The old two-copy layout added 312 parameter bytes and
     // preserved alignment by luck.
-    // The API returns a uint32_t, so a request that does not fit is reported as the largest size
-    // that can be represented. sceNgsRackGetRequiredMemorySize surfaces that to the title, which then
-    // fails its own allocation check instead of handing init_rack a buffer sized from a wrapped
-    // value.
+    // A request that does not fit returns 0, which the export turns into
+    // SCE_NGS_ERROR_PARAM_OUT_OF_RANGE rather than reporting it to the title as a size.
     //
-    // The comparison leaves room for the rounding: align3 adds up to 7 before masking, so a value
-    // within 7 of UINT32_MAX would itself wrap to a small number. Saturating anything above
-    // UINT32_MAX - 8 keeps the final align3 representable either way.
+    // Clamping to UINT32_MAX was wrong. The export assigned that straight to *size and returned
+    // success, so a title was told a rack it could never allocate needs 4294967295 bytes, with no way
+    // to tell a refusal from a size. Nothing can be laid out after it either: the guest would advance
+    // its cursor by that amount. Zero cannot collide with a legitimate answer, because a rack always
+    // occupies at least its own header.
+    //
+    // The check runs before align3, because align3 adds up to 7 before masking and would itself
+    // wrap a value that close to UINT32_MAX into something that looks like a real size.
     if (total > static_cast<uint64_t>(UINT32_MAX) - 8)
-        return UINT32_MAX;
+        return 0;
     return align3(static_cast<uint32_t>(total), 8);
 }
 

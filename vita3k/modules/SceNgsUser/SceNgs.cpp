@@ -506,7 +506,15 @@ EXPORT(int, sceNgsRackGetRequiredMemorySize, ngs::System *system, SceNgsRackDesc
         || description->max_patches_per_input < 0 || description->patches_per_output < 0) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
-    *size = ngs::Rack::get_required_memspace_size(emuenv.mem, description);
+
+    // A size of 0 means the request cannot be expressed, not that it needs no memory: a rack always
+    // occupies at least its header. Reporting that as success with a saturated *size left the title
+    // holding a number it could never allocate, with no way to know the query had been refused.
+    const uint32_t required = ngs::Rack::get_required_memspace_size(emuenv.mem, description);
+    if (required == 0)
+        return RET_ERROR(SCE_NGS_ERROR_PARAM_OUT_OF_RANGE);
+
+    *size = required;
     return 0;
 }
 
