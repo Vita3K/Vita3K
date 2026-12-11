@@ -195,7 +195,7 @@ cpu_data_abort_load_freed       fail     # a load from a freed block only logs, 
 cpu_data_abort_store            fail     # a store to an unmapped address only logs, the thread exits with status 7 and the app goes on
 cpu_data_abort_store_freed      fail     # a store to a freed block only logs, the thread exits with status 7 and the app goes on
 cpu_fetch_data_page             fail     # code in a read and write block runs
-cpu_fetch_freed_block           timeout  # a fetch outside guest memory reads zeros and runs them
+cpu_fetch_freed_block           pass
 cpu_fetch_freed_code            fail     # a thread still runs the code it ran from a block that was freed since
 cpu_fetch_null_arm              pass
 cpu_fetch_null_callback         pass
@@ -322,6 +322,8 @@ gxm_deferred_ring_usage         fail     # the command list words are a host poi
 gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_display_queue_finish_wait   pass
 gxm_fragment_program_cache      pass
+gxm_initialize_blocks           fail     # sceGxmInitialize makes no block and takes no main memory or CDRAM, its notification region is in no block
+gxm_initialize_main_memory      fail     # sceGxmInitialize takes no main memory
 gxm_initialize_twice            pass
 gxm_map_alias_close             crash    # an opened block is its original, the unmap of a freed block's range crashes
 gxm_map_alias_pages             crash    # an opened block is its original, the unmap of a freed block's range crashes
@@ -343,6 +345,7 @@ gxm_map_uninitialized           fail     # the map calls don't check that libgxm
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
+gxm_render_target_block_access  fail     # a render target's driver memory stays the app's: its info call, find, map and free work
 gxm_render_target_memory        crash    # render target sizes and driver memory blocks, a width of 0 aborts
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
@@ -363,6 +366,8 @@ gxm_wait_errors                 fail     # no notification region or display que
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
 head_leaves_more                pass
+ime_open_memory                 pass
+ime_open_no_memory              pass
 info                            pass
 info_fields                     pass
 info_size_before_uid            fail     # the info calls look up the UID before they check the size word
