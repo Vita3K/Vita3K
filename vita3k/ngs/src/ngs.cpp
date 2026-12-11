@@ -381,6 +381,45 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // alone is not enough: a released voice leaves its owner record behind (see below), and once the
     // guest reuses that address for a new voice the record names an address that is now somebody
     // else. Acting on that match would retire a route that the new voice has just created.
+    //
+    // Why the lookup below is not a guess. Three facts, each checkable here:
+    //
+    //   1. register_live() assigns entry.generation from next_voice_generation, which starts at 1 and
+    //      only increases, so a registered voice always resolves a number and no two voices share one.
+    //   2. Voice::init() calls register_live() unconditionally, before any initialization step that
+    //      can fail (only `rack = mama;` precedes it), and init_rack() increments
+    //      constructed_voices only after new (v) Voice(); v->init(rack); returns. A voice the
+    //      rollback loop visits has therefore been registered.
+    //   3. unregister_live() is the only place that erases live_voices, and each teardown site calls
+    //      it right after this function -- with only comments in between, no branch or early return.
+    //
+    // A throw escaping init() after registration would leave an entry behind, so the whole path was
+    // traced rather than assumed:
+    //
+    //   There is no catch between init() and the top of the thread's run loop. The export wrapper
+    //   (module/bridge.h, make_bridge) does not catch, call_import (module_parent.cpp) does not
+    //   catch, and neither does the import dispatch in kernel/src/thread.cpp. init_rack() has one
+    //   caller, sceNgsRackInit, which has none either. So the exception propagates all the way out
+    //   of the thread body and reaches std::terminate.
+    //
+    //   terminate_handler (util/src/logging.cpp) logs, flushes, and then calls std::abort(), so the
+    //   process ends there. It never resumes with constructed_voices un-incremented and a live entry
+    //   left in live_voices, which is the only state that would actually be dangerous.
+    //
+    // Note the limit of this argument: it is a claim about today's call graph, established by
+    // reading every frame between init() and the run loop. If someone later wraps an export in a
+    // catch and continues, this reasoning stops holding.
+    //
+    // Do not lean on the read side to cover that case. still_live() checks only that the address is
+    // in live_voices and that its generation equals the one passed in, and VoiceLiveness carries no
+    // "initialization finished" flag. So it refuses a reused address (generation mismatch) but
+    // returns true for an entry registered at the original address with its original generation
+    // whose init() never completed. Generations distinguish re-registrations, not readiness.
+    //
+    // Today that gap is closed by the call graph, not by the map: the exception aborts before
+    // anything could resume. A future catch-and-continue would need its own design -- a
+    // register-then-commit split in init() makes an unfinished entry invisible to the read side,
+    // which is stronger than a rollback guard because it leaves no window at all.
     uint32_t self_generation = 0;
     bool self_generation_known = false;
     if (const auto live_it = live_voices.find(k); live_it != live_voices.end()) {
@@ -388,12 +427,21 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
         self_generation_known = true;
     }
 
-    // True only for the voice being released, not for a replacement at the same address. When the
-    // generation is unknown the voice is not in the registry at all, so there is nothing to compare
-    // against and the address is all that is left -- that case cannot arise from the call sites,
-    // which all run before unregister_live().
+    // True only for the voice being released, not for a replacement at the same address.
+    //
+    // The generation is required, not optional. An unknown generation means this voice is not in the
+    // registry, which the call-site invariant forbids: Voice::init() calls register_live(), which
+    // assigns a generation from a counter starting at 1, before the voice can be reached through any
+    // export; init_rack() increments its constructed count only after that; and all three teardown
+    // sites run this function before unregister_live(), with no return or continue in between.
+    //
+    // So rather than falling back to an address comparison -- which is exactly the match this fix
+    // exists to remove -- treat "unknown" as "not this voice". Refusing to act leaves the record in
+    // place, and the read side still refuses it because still_live() compares generations. Nothing
+    // is retired on behalf of a voice we cannot identify, and if the invariant is ever broken the
+    // symptom is a stale record rather than a live route torn down by mistake.
     const auto is_this_voice = [&](const Voice *voice, uint32_t generation) {
-        return voice == self && (!self_generation_known || generation == self_generation);
+        return voice == self && self_generation_known && generation == self_generation;
     };
 
     for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
@@ -435,10 +483,9 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
             }
         }
 
-        // The source owns the allocation, so its release retires the ticket. A record with no source
-        // cannot be validated by anyone and is retired too. A released *destination* leaves the
-        // ticket in place for the reason above.
-        if (is_source || owner.source == nullptr)
+        // The source owns the allocation, so its release retires the ticket. A released *destination*
+        // leaves the ticket in place for the reason above.
+        if (is_source)
             owners_it = patch_owners.erase(owners_it);
         else
             ++owners_it;
