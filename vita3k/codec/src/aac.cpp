@@ -30,8 +30,6 @@ extern "C" {
 
 #include <util/log.h>
 
-#include <atomic>
-
 AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels)
     : out_channels(channels)
     , out_sample_rate(static_cast<int>(sample_rate)) {
@@ -209,8 +207,8 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
     // rate the guest asked for, the rate and layout libavcodec reports, and how many samples a frame
     // carries. That is the evidence this question needs -- whether the reported rate and the sample
     // count describe the same duration -- and it cannot be settled from the repository alone.
-    static std::atomic<bool> logged_stream{ false };
-    if (!logged_stream.exchange(true)) {
+    if (!stream_info_logged) {
+        stream_info_logged = true;
         LOG_WARN("AAC stream: declared {} Hz / {} ch, decoder reports {} Hz / {} ch, {} samples/frame.",
             out_sample_rate, out_channels, frame->sample_rate, frame->ch_layout.nb_channels,
             frame->nb_samples);
@@ -240,6 +238,9 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
 
 bool AacDecoderState::flush() {
     DecoderState::flush();
+
+    // A clear starts a new stream, so the next one logs its own numbers.
+    stream_info_logged = false;
 
     // libavcodec is now reset, but the resampler still holds samples decoded from the previous
     // stream. Rebuilding it drops that backlog and returns it to the guest's declared layout, so

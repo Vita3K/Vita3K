@@ -437,6 +437,19 @@ struct AacDecoderState : public DecoderState {
     bool frame_feedable = false;
 
     /**
+     * @brief Whether the one-shot diagnostic line for this stream has been written.
+     *
+     * Per decoder instance, not a function-local static: a static is shared by the whole process,
+     * so the first decoder to reach the line silenced it for every decoder, every later game and
+     * every new stream in the same one. Reset by flush(), which is where a new stream starts, so a
+     * clear followed by a new stream logs its own numbers.
+     *
+     * A plain bool is enough because the caller holds codec_mutex for a whole decode operation --
+     * the same lock that already protects output_capacity and the rest of the per-call state.
+     */
+    bool stream_info_logged = false;
+
+    /**
      * @brief Set when the resampler could not be rebuilt for the layout of a new frame.
      *
      * The old context is kept, but it reads a different number of planes than the frame carries, so
