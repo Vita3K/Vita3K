@@ -117,15 +117,15 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
 
     auto &mem = emuenv.mem;
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    MemBlockRef block;
-    if (const SceInt32 error = reserve_block(mem, *state, "kubridge_reserve", *info, size, (*addr.get(mem)).address(), block))
-        return RET_ERROR(error);
-    open_block(emuenv.kernel, *state, block);
-    *addr.get(mem) = Ptr<void>(block->vbase);
+    const auto block = reserve_block(mem, *state, "kubridge_reserve", *info, size, (*addr.get(mem)).address());
+    if (!block)
+        return RET_ERROR(block.error());
+    open_block(emuenv.kernel, *state, *block);
+    *addr.get(mem) = Ptr<void>((*block)->vbase);
 
     LOG_DEBUG("kuKernelMemReserve: addr=0x{:08X} size={} type=0x{:08X} uid=0x{:08X}",
-        block->vbase, size, static_cast<uint32_t>(memBlockType), block->uid);
-    return block->uid;
+        (*block)->vbase, size, static_cast<uint32_t>(memBlockType), (*block)->uid);
+    return (*block)->uid;
 }
 
 // kuKernelMemCommit — commit physical pages to a reserved range.
