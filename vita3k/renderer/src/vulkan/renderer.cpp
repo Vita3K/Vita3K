@@ -1506,10 +1506,13 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent,
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
-        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
+        // ask for a 4 KiB aligned buffer so the host memory already is, the offset below is then 0 and
+        // the buffer offsets (surface copies for example) keep the alignment of the guest address
+        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc, KiB(4));
         const uintptr_t buffer_ptr_val = std::bit_cast<uintptr_t>(buffer.mapped_data);
         const uintptr_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
         buffer.mapped_data = std::bit_cast<void *>(buffer_ptr_val + buffer_offset);
+        LOG_DEBUG_IF(buffer_offset != 0, "The page table buffer for 0x{:X} starts {} bytes before the 4 KiB boundary", address.address(), buffer_offset);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
