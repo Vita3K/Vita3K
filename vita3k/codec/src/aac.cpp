@@ -94,11 +94,17 @@ bool AacDecoderState::configure_resampler(uint32_t in_channels) {
     // Pass-through: both sides use the declared rate, so the decoded sample count is handed out
     // unchanged and swr only performs the format and layout conversion.
     //
-    // Converting to the declared rate was tried and reverted: it silenced the voice in game. The
-    // decoder can report a *lower* rate than the guest declared, and converting that up doubles the
-    // sample count past the PCM budget the guest sized from its declaration, so nothing is delivered
-    // at all. The declared rate is therefore kept until the real numbers are known -- send() logs
-    // them once per stream (see below), and that log is what should decide the question.
+    // Converting to the declared rate was tried and reverted, because it silenced the voice in game.
+    // The mechanism recorded at the time -- a decoder rate below the declared one, converted up past
+    // the PCM budget -- has since been checked against a playthrough and does not hold for these
+    // streams: the observed SBR case reports *twice* the declared rate, where the conversion halves
+    // the sample count instead of growing it, and the budget works out to exactly one frame whether
+    // the pass-through or the conversion delivers it. So that explanation is unverified, not settled,
+    // and the silence itself is still unexplained; the difference actually measured between the two
+    // arrangements is that the conversion retains frames in the resampler across receive() calls.
+    //
+    // The declared rate is therefore kept until the real numbers are known -- send() logs them once
+    // per stream (see below), and that log is what should decide the question.
     const int input_rate = out_sample_rate;
     const int alloc_ret = swr_alloc_set_opts2(&fresh,
         &out_layout, AV_SAMPLE_FMT_S16, out_sample_rate,
