@@ -374,10 +374,35 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // Generations come from a monotonic counter, so a replacement Voice constructed at the same guest
     // address never inherits the old one's number and a stale destination stays refused. Nothing on
     // this path dereferences the stale pointer: still_live() uses it only as a map key.
+    // This voice's generation, read before it is retired.
+    //
+    // release_host_state() runs before unregister_live() at every call site, so the live entry is
+    // still here and carries the number this voice was registered with. Matching on the address
+    // alone is not enough: a released voice leaves its owner record behind (see below), and once the
+    // guest reuses that address for a new voice the record names an address that is now somebody
+    // else. Acting on that match would retire a route that the new voice has just created.
+    uint32_t self_generation = 0;
+    bool self_generation_known = false;
+    if (const auto live_it = live_voices.find(k); live_it != live_voices.end()) {
+        self_generation = live_it->second.generation;
+        self_generation_known = true;
+    }
+
+    // True only for the voice being released, not for a replacement at the same address. When the
+    // generation is unknown the voice is not in the registry at all, so there is nothing to compare
+    // against and the address is all that is left -- that case cannot arise from the call sites,
+    // which all run before unregister_live().
+    const auto is_this_voice = [&](const Voice *voice, uint32_t generation) {
+        return voice == self && (!self_generation_known || generation == self_generation);
+    };
+
     for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
         const PatchOwner &owner = owners_it->second;
 
-        if (owner.source != self && owner.dest != self) {
+        const bool is_source = is_this_voice(owner.source, owner.source_generation);
+        const bool is_dest = is_this_voice(owner.dest, owner.dest_generation);
+
+        if (!is_source && !is_dest) {
             ++owners_it;
             continue;
         }
@@ -392,8 +417,13 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
         //
         // Marking it inactive instead keeps the slot reusable through the path Voice::patch already
         // has (output_sub_index == -1 means "free") and keeps the staged volume matrix.
-        if (owner.source && owner.source != self && owner.source->rack && owner.output_index >= 0
-            && owner.output_sub_index >= 0) {
+        //
+        // Only a destination that is really this voice retires the source's slot. Voice::patch()
+        // activates the slot before it publishes the owner record, so a replacement released inside
+        // that window would otherwise clear the slot the route creation had just taken, and the
+        // route would come back successful but inactive.
+        if (is_dest && owner.source && owner.source != self && owner.source->rack
+            && owner.output_index >= 0 && owner.output_sub_index >= 0) {
             const uint32_t out = static_cast<uint32_t>(owner.output_index);
             const uint32_t sub = static_cast<uint32_t>(owner.output_sub_index);
             auto table_it = patch_tables.find(key_of(owner.source));
@@ -408,7 +438,7 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
         // The source owns the allocation, so its release retires the ticket. A record with no source
         // cannot be validated by anyone and is retired too. A released *destination* leaves the
         // ticket in place for the reason above.
-        if (owner.source == self || owner.source == nullptr)
+        if (is_source || owner.source == nullptr)
             owners_it = patch_owners.erase(owners_it);
         else
             ++owners_it;
