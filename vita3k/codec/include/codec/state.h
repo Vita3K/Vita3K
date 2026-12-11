@@ -342,6 +342,10 @@ struct Mp3DecoderState : public DecoderState {
      */
     uint32_t max_frame_samples = 1152;
 
+    /// Channel count this handle was created for. The PCM budget follows it, so a packet that would
+    /// change the decoder's layout is refused before send().
+    uint32_t declared_channels = 0;
+
     uint32_t get(DecoderQuery query) override;
     uint32_t get_es_size() override;
 

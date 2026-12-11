@@ -88,6 +88,24 @@ const uint16_t mpeg_frame_samples[4][4] = {
 // Slot size (MPEG unit of measurement) - use [layer]
 const uint8_t mpeg_slot_size[4] = { 0, 1, 1, 4 }; // Rsvd, 3, 2, 1
 
+/// Channel count declared by this packet's own MP3 header, or 0 if the header is unusable.
+///
+/// The mode field is the top two bits of the fourth byte: 11 is single channel, everything else
+/// (stereo, joint stereo, dual channel) carries two. Reading it up front is what keeps a packet from
+/// changing the decoder's layout during send(), which would leave the handle needing more room per
+/// frame than the budget the guest declared.
+static uint32_t get_mp3_packet_channels(const uint8_t *data, uint32_t size) {
+    if (!data || size < 4)
+        return 0;
+    if (((data[0] & 0xFF) != 0xFF)
+        || ((data[1] & 0xE0) != 0xE0) // 3 sync bits
+        || ((data[1] & 0x18) == 0x08) // Version rsvd
+        || ((data[1] & 0x06) == 0x00)) // Layer rsvd
+        return 0;
+
+    return ((data[3] & 0xC0) == 0xC0) ? 1u : 2u;
+}
+
 /// Samples per frame declared by this packet's own MP3 header, or 0 if the header is unusable.
 ///
 /// The tables above are keyed by the version and layer in the header. get_mp3_data_size() returns the
@@ -160,6 +178,20 @@ bool Mp3DecoderState::send(const uint8_t *data, uint32_t size) {
     // the frame is already out of the decoder, and dropping it there leaves the guest with a reported
     // success, a consumed packet and no audio. Comparing the header up front keeps the ES untouched
     // and turns a silent data loss into a reported error.
+    // Refuse a packet that carries more channels than this handle was built for, before it is
+    // consumed. The PCM budget follows the declared channel count, so a packet that widens the layout
+    // during send() leaves the next frame needing more room than the budget holds: the capacity check
+    // then stops handing out audio while the packet has already been consumed, and the handle stays
+    // stuck because the layout it switched to is never restored. Fewer channels than declared are not
+    // refused: that direction cannot overflow the budget.
+    const uint32_t packet_channels = get_mp3_packet_channels(data, size);
+    if (packet_channels > declared_channels) {
+        LOG_WARN("Mp3 packet carries {} channel(s) but this decoder was built for {}; rejecting it.",
+            packet_channels, declared_channels);
+        es_size_used = 0;
+        return false;
+    }
+
     const uint32_t header_samples = get_mp3_frame_samples(data, size);
     if (header_samples > max_frame_samples) {
         LOG_WARN("Mp3 packet declares {} samples per frame but this decoder was built for {}; rejecting it.",
@@ -273,7 +305,8 @@ bool Mp3DecoderState::receive(uint8_t *data, DecoderSize *size) {
 }
 
 Mp3DecoderState::Mp3DecoderState(uint32_t channels, uint32_t max_samples_per_frame)
-    : max_frame_samples(max_samples_per_frame ? max_samples_per_frame : 1152) {
+    : max_frame_samples(max_samples_per_frame ? max_samples_per_frame : 1152)
+    , declared_channels(channels ? channels : 1) {
     codec = avcodec_find_decoder(AV_CODEC_ID_MP3);
     assert(codec);
 

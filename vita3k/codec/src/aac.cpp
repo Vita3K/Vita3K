@@ -48,7 +48,17 @@ AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels)
     context->sample_rate = sample_rate;
 
     int err = avcodec_open2(context, codec, nullptr);
-    assert(err == 0);
+    if (err < 0) {
+        LOG_WARN("AAC decoder failed to open: {}.", log_hex(static_cast<uint32_t>(err)));
+        // Nothing below works without an open codec: receive() would call avcodec_send_packet on a
+        // context that was never opened. Leaving it to the assert() is not enough, because Release
+        // compiles asserts out -- and the resampler can still be configured at this layout and rate,
+        // so building it would make is_usable() report a working decoder for a dead context.
+        // swr stays null and resampler_broken stays set, so the creation export refuses the handle
+        // instead of registering it.
+        resampler_broken = true;
+        return;
+    }
 
     swr = nullptr;
 

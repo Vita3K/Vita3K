@@ -472,7 +472,22 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
             // Skipping the send is what makes continuing safe, and that is decided once, below. A drain
             // that made no progress at all still ends the call: there the decoder has nothing further to
             // place in any slot, so continuing would only spin.
-            continue;
+            //
+            // But "no backlog" does not mean "no room". Continuing unconditionally ended the call for
+            // sceAudiodecDecode, which has exactly one slot: with mono AAC and a 1536-byte budget, a
+            // 1024-sample frame leaves 256 samples queued, the next call drains them into 512 bytes, and
+            // the remaining 1024 bytes plus the packet the guest supplied went unused. So recompute the
+            // room the drain actually left -- frame_used is not updated by the writes inside
+            // drain_pending() -- and only skip the send when the slot truly cannot take one more sample.
+            frame_used = ctrl->pcm_size_given - frame_start;
+            const uint32_t remaining_now = (frame_used < ctrl->pcm_size_max)
+                ? ctrl->pcm_size_max - frame_used
+                : 0;
+            const uint32_t channels_now = decoder->get(DecoderQuery::CHANNELS);
+            if (channels_now == 0 || remaining_now < channels_now * sizeof(int16_t))
+                continue;
+
+            // Room remains: fall through to the send gate below with the updated frame_used.
         }
 
         // Stop unless the room left can hold one whole frame of this decoder.
