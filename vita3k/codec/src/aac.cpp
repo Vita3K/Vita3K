@@ -96,15 +96,21 @@ bool AacDecoderState::configure_resampler(uint32_t in_channels) {
     //
     // Converting to the declared rate was tried and reverted, because it silenced the voice in game.
     // The mechanism recorded at the time -- a decoder rate below the declared one, converted up past
-    // the PCM budget -- has since been checked against a playthrough and does not hold for these
-    // streams: the observed SBR case reports *twice* the declared rate, where the conversion halves
-    // the sample count instead of growing it, and the budget works out to exactly one frame whether
-    // the pass-through or the conversion delivers it. So that explanation is unverified, not settled,
-    // and the silence itself is still unexplained; the difference actually measured between the two
-    // arrangements is that the conversion retains frames in the resampler across receive() calls.
+    // the PCM budget -- does not hold for these streams: the observed SBR case reports *twice* the
+    // declared rate, where the conversion halves the sample count instead of growing it, and the
+    // budget works out to exactly one frame either way.
     //
-    // The declared rate is therefore kept until the real numbers are known -- send() logs them once
-    // per stream (see below), and that log is what should decide the question.
+    // The actual cause is downstream of this function. On a converting context swr_get_delay() keeps
+    // reporting a residual after the resampler has already handed out every sample it will produce,
+    // so has_drainable_output() stays true with nothing left to drain. The caller's pre-send drain
+    // breaks out of the whole Decode call when a drain writes no PCM, so no further packets were ever
+    // sent and the stream went silent after the first frame. Keeping the rate pinned on both sides
+    // avoids that because a non-converting context reports a delay of zero throughout -- that is why
+    // this arrangement works, not the budget argument.
+    //
+    // Restoring the conversion therefore needs has_drainable_output() reworked to answer "would
+    // receive() deliver anything", which a nonzero delay cannot answer. Until that is done and
+    // verified, the declared rate stays on both sides.
     const int input_rate = out_sample_rate;
     const int alloc_ret = swr_alloc_set_opts2(&fresh,
         &out_layout, AV_SAMPLE_FMT_S16, out_sample_rate,
