@@ -689,16 +689,16 @@ EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32
 
     switch (paramId) {
     case SCE_SYSTEM_PARAM_ID_LANG:
-        *value = (SceSystemParamLang)emuenv.cfg.sys_lang;
+        *value = (SceSystemParamLang)emuenv.cfg.current_config.sys_lang;
         return 0;
     case SCE_SYSTEM_PARAM_ID_ENTER_BUTTON:
-        *value = (SceSystemParamEnterButtonAssign)emuenv.cfg.sys_button;
+        *value = (SceSystemParamEnterButtonAssign)emuenv.cfg.current_config.sys_button;
         return 0;
     case SCE_SYSTEM_PARAM_ID_DATE_FORMAT:
-        *value = (SceSystemParamDateFormat)emuenv.cfg.sys_date_format;
+        *value = (SceSystemParamDateFormat)emuenv.cfg.current_config.sys_date_format;
         return 0;
     case SCE_SYSTEM_PARAM_ID_TIME_FORMAT:
-        *value = (SceSystemParamTimeFormat)emuenv.cfg.sys_time_format;
+        *value = (SceSystemParamTimeFormat)emuenv.cfg.current_config.sys_time_format;
         return 0;
     case SCE_SYSTEM_PARAM_ID_TIME_ZONE:
     case SCE_SYSTEM_PARAM_ID_SUMMERTIME:
