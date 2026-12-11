@@ -372,7 +372,11 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // both ends against the live registry under the scheduler mutex, and still_live() compares the
     // generation stored here against the one published for whatever voice is at that address now.
     // Generations come from a monotonic counter, so a replacement Voice constructed at the same guest
-    // address never inherits the old one's number and a stale destination stays refused. Nothing on
+    // address does not inherit the old one's number, and a stale destination is refused. That is the
+    // guarantee, and it is why retiring a *destination* leaves this record behind: the record outlives
+    // the destination's live_voices entry by design, so its stored generation is exactly what a reused
+    // address gets compared against. The comparison is only as good as the counter not repeating, which
+    // is why the bound on it is stated below rather than assumed here. Nothing on
     // this path dereferences the stale pointer: still_live() uses it only as a map key.
     // This voice's generation, read before it is retired.
     //
@@ -388,11 +392,14 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     //      only increases, so a registered voice always resolves a number. Distinct live voices get
     //      distinct stamps, with one bound worth stating: the counter is uint32_t, so after 2^32
     //      registrations values repeat (about 49.7 days at 1000 registrations per second, and no
-    //      play session reaches it). This is not a claim of uniqueness across the process lifetime,
-    //      and the check below does not depend on one -- a repeated value only matters if the older
-    //      record is still in the map when the newer one is compared, and the map holds live
-    //      registrations only. What the stamp provides is that an address reused by a *newer* voice
-    //      cannot match the record of an older one.
+    //      play session reaches it). This is not a claim of uniqueness across the process lifetime.
+    //      For live_voices that is enough, because a repeated value only matters if an older entry is
+    //      still in that map when a newer one is compared, and live_voices holds live registrations.
+    //      patch_owners is the exception and the reason the bound has to be written down: a retired
+    //      *destination* keeps its record so the source's slot can be retired through it, so that
+    //      record and its generation outlive the voice. A wrap could therefore let a new voice at the
+    //      reused address match the retained generation. That needs the full 2^32 to be exhausted,
+    //      which is why it is a documented bound and not a fix; nothing here claims otherwise.
     //   2. Voice::init() calls register_live() unconditionally, before any initialization step that
     //      can fail (only `rack = mama;` precedes it), and init_rack() increments
     //      constructed_voices only after new (v) Voice(); v->init(rack); returns. A voice the
@@ -450,7 +457,9 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // What the read side does and does not cover, stated precisely because it is easy to overclaim.
     // still_live() matches the address against live_voices and then requires its generation to equal
     // the one passed in. That rejects the case this check is about -- a different voice that was
-    // registered at a reused address, whose generation necessarily differs. It does NOT reject a
+    // registered at a reused address, whose generation differs unless the counter has wrapped (the
+    // bound is stated above; the "unless" is the honest form and is the one thing a retained
+    // patch_owners generation could collide with). It does NOT reject a
     // record registered at the original address with its original generation whose init never
     // completed: both fields still match, and VoiceLiveness carries no "initialization finished"
     // flag, so still_live() returns true. Generations distinguish re-registration; they say nothing
