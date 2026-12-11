@@ -427,14 +427,6 @@ struct AacDecoderState : public DecoderState {
      */
     uint32_t swr_in_channels = 0;
 
-    /// Sample rate swr is currently configured to *read*.
-    ///
-    /// HE-AAC/SBR makes libavcodec produce frames at twice the declared rate, so the input side
-    /// cannot be assumed to match the output side. Keeping the real rate here is what lets the
-    /// resampler convert to the declared rate instead of passing the doubled sample count through
-    /// under a rate that no longer describes its duration.
-    int swr_in_rate = 0;
-
     /**
      * @brief Whether the current decoded frame still has to be handed to the resampler.
      *
@@ -473,7 +465,7 @@ struct AacDecoderState : public DecoderState {
      *
      * @param in_channels Channel count of the frame about to be fed.
      */
-    bool configure_resampler(uint32_t in_channels, int in_rate);
+    bool configure_resampler(uint32_t in_channels);
 
     /**
      * @brief Drop all decoded but not yet delivered audio, and reset the codec.

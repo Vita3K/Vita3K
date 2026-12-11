@@ -66,7 +66,7 @@ AacDecoderState::AacDecoderState(uint32_t sample_rate, uint32_t channels)
     // it if the decoder later reports different ones (HE-AAC/SBR doubles both).
     // Nothing has been decoded yet, so the declared rate is the only rate known; send() rebuilds
     // this as soon as a frame arrives at a different one.
-    if (!configure_resampler(channels, out_sample_rate))
+    if (!configure_resampler(channels))
         LOG_WARN("AAC resampler initial configuration failed.");
     // Marked broken, not merely left with swr == nullptr: the flag is what receive() checks before
     // it hands a frame to a resampler that was never configured, so leaving it clear would let the
@@ -83,7 +83,7 @@ bool AacDecoderState::is_usable() const {
     return !resampler_broken && swr != nullptr;
 }
 
-bool AacDecoderState::configure_resampler(uint32_t in_channels, int in_rate) {
+bool AacDecoderState::configure_resampler(uint32_t in_channels) {
     if (in_channels == 0 || out_channels == 0 || out_sample_rate <= 0)
         return false;
 
@@ -93,17 +93,15 @@ bool AacDecoderState::configure_resampler(uint32_t in_channels, int in_rate) {
     av_channel_layout_default(&out_layout, static_cast<int>(out_channels));
 
     SwrContext *fresh = nullptr;
-    // The input side is the rate the frame arrived at and the output side is the declared rate.
-    // For an SBR stream whose core rate was declared, that difference is a factor of two, and
-    // converting it is what keeps the emitted samples and the reported rate describing the same
-    // duration. A stream that already arrives at the declared rate converts 1:1.
-    // Input rate is what the frame really arrived at, output rate is what the guest declared.
+    // Pass-through: both sides use the declared rate, so the decoded sample count is handed out
+    // unchanged and swr only performs the format and layout conversion.
     //
-    // Telling swr the declared rate on both sides made it pass the decoder's sample count through
-    // unchanged, so an SBR frame of 2048 samples at 48 kHz was handed out as 2048 samples of a
-    // 24 kHz stream -- twice the duration the audio really has. Converting between the two keeps
-    // the sample count and the reported rate describing the same amount of time.
-    const int input_rate = in_rate > 0 ? in_rate : out_sample_rate;
+    // Converting to the declared rate was tried and reverted: it silenced the voice in game. The
+    // decoder can report a *lower* rate than the guest declared, and converting that up doubles the
+    // sample count past the PCM budget the guest sized from its declaration, so nothing is delivered
+    // at all. The declared rate is therefore kept until the real numbers are known -- send() logs
+    // them once per stream (see below), and that log is what should decide the question.
+    const int input_rate = out_sample_rate;
     const int alloc_ret = swr_alloc_set_opts2(&fresh,
         &out_layout, AV_SAMPLE_FMT_S16, out_sample_rate,
         &in_layout, AV_SAMPLE_FMT_FLTP, input_rate,
@@ -128,7 +126,6 @@ bool AacDecoderState::configure_resampler(uint32_t in_channels, int in_rate) {
     swr_free(&swr);
     swr = fresh;
     swr_in_channels = in_channels;
-    swr_in_rate = input_rate;
     // A context that just initialised is by definition usable again, so stop reporting the failure.
     // Without this, a decoder whose first layout failed would stay refused for ever even after a later
     // frame rebuilt the resampler successfully.
@@ -208,11 +205,19 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
     // rest, and it emits one output sample per input sample so the audio comes out twice as long.
     // The output side stays pinned to the guest's declared layout and rate either way.
     const uint32_t in_channels = static_cast<uint32_t>(frame->ch_layout.nb_channels);
-    // The rate matters as much as the layout: an SBR frame arrives at twice the declared rate, and
-    // a resampler still built for the declared rate would pass that sample count through unchanged.
-    const int in_rate = frame->sample_rate > 0 ? frame->sample_rate : out_sample_rate;
-    if (in_channels > 0 && (in_channels != swr_in_channels || in_rate != swr_in_rate)) {
-        if (!configure_resampler(in_channels, in_rate)) {
+    // One line per stream, so a playthrough says what the decoder actually produced: the declared
+    // rate the guest asked for, the rate and layout libavcodec reports, and how many samples a frame
+    // carries. That is the evidence this question needs -- whether the reported rate and the sample
+    // count describe the same duration -- and it cannot be settled from the repository alone.
+    static std::atomic<bool> logged_stream{ false };
+    if (!logged_stream.exchange(true)) {
+        LOG_WARN("AAC stream: declared {} Hz / {} ch, decoder reports {} Hz / {} ch, {} samples/frame.",
+            out_sample_rate, out_channels, frame->sample_rate, frame->ch_layout.nb_channels,
+            frame->nb_samples);
+    }
+
+    if (in_channels > 0 && in_channels != swr_in_channels) {
+        if (!configure_resampler(in_channels)) {
             // The frame's layout differs from what swr reads, and the rebuild that would have made
             // them agree failed. Keeping the old context and converting anyway is not a safe
             // fallback: it would read the wrong number of planes, so the audio would be wrong in a
@@ -221,9 +226,9 @@ bool AacDecoderState::send(const uint8_t *data, uint32_t size) {
             // Declare the decoder broken instead. The frame is kept so receive() can drain whatever
             // the old context still holds (that audio is valid -- it belongs to the previous layout),
             // but no further packet is taken, so the mismatch cannot be converted.
-            LOG_WARN("AAC input changed to {} channel(s) at {} Hz and the resampler could not be "
-                     "rebuilt; decoder disabled.",
-                in_channels, in_rate);
+            LOG_WARN("AAC input changed to {} channel(s) and the resampler could not be rebuilt; "
+                     "decoder disabled.",
+                in_channels);
             frame_feedable = false;
             resampler_broken = true;
             return false;
@@ -252,7 +257,7 @@ bool AacDecoderState::flush() {
     //
     // Rebuilding returns the output side to the declared layout and rate; the input side is reset to
     // the declared rate too, and send() rebuilds it again as soon as a frame arrives at another.
-    if (configure_resampler(out_channels, out_sample_rate)) {
+    if (configure_resampler(out_channels)) {
         resampler_broken = false;
     } else {
         LOG_WARN("AAC resampler reset failed; decoder disabled until it can be rebuilt.");
