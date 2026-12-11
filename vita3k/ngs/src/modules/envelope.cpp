@@ -203,11 +203,18 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
     //
     // The counter is authoritative and fPosition is its mirror: clamping the float and reading it back
     // would lose the sub-ulp part of a long segment's progress once per audio block.
+    //
+    // The upper bound is the raw uMsecsToNextPoint widened straight to double. Going through the float
+    // would round the *limit* itself: 0x8000007F ms becomes 2147483648, 127 ms short of the true length,
+    // and because this clamp runs at the start of every process() call it would pin the counter there
+    // forever. A block advances far less than 127 ms, so the position would never reach the real end and
+    // the segment would never complete -- the same freeze this counter exists to fix, reintroduced by
+    // the bound instead of the accumulator.
     {
-        const float current_segment_len = static_cast<float>(params->envelopePoints[state->nCurrentPoint].uMsecsToNextPoint);
-        if (current_segment_len > 0.0f) {
+        const double current_segment_ms = static_cast<double>(params->envelopePoints[state->nCurrentPoint].uMsecsToNextPoint);
+        if (current_segment_ms > 0.0) {
             logical->segment_samples_done = std::clamp(logical->segment_samples_done, 0.0,
-                static_cast<double>(current_segment_len) / ms_per_sample_double);
+                current_segment_ms / ms_per_sample_double);
         } else {
             logical->segment_samples_done = 0.0;
         }
