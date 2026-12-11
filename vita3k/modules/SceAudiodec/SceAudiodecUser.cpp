@@ -447,13 +447,21 @@ static int decode_audio_frames(EmuEnvState &emuenv, const char *export_name, Sce
         // the frame here, the ES buffer is left untouched, so no packet is lost by deferring it; the
         // guest is told what was delivered and can come back with more room.
         if (decoder->has_drainable_output()) {
+            const uint32_t given_before_drain = ctrl->pcm_size_given;
             if (const int drain_error = drain_pending())
                 return drain_error;
 
-            // Still holding audio after a drain that ran to completion: this slot cannot take the rest
-            // of it, so stop and report a short frame. The guest comes back with more room.
-            if (decoder->has_drainable_output())
+            // Still holding audio after a drain that ran to completion. If the drain wrote PCM into
+            // this slot, the slot is simply full and the audio that remains belongs in the next one:
+            // DecodeNFrames gives us more slots, so move on without consuming ES. Breaking here ended
+            // the call after one slot -- 512 bytes written of three slots' worth, with the rest of the
+            // backlog sitting in the resampler. A drain that wrote nothing cannot make progress
+            // anywhere, and that one still ends the call.
+            if (decoder->has_drainable_output()) {
+                if (ctrl->pcm_size_given != given_before_drain)
+                    continue;
                 break;
+            }
 
             // The backlog emptied, so there is nothing further to hand out and continuing costs nothing
             // -- but sending has to wait for room that can hold a whole frame. That room is what the

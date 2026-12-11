@@ -59,6 +59,9 @@ uint32_t Atrac9DecoderState::get_es_size() {
 
 bool Atrac9DecoderState::flush() {
     Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
+    // The caller asked to discard what the decoder was holding, so the frame in `result` goes with
+    // it. Without this, a receive() with no send() after the flush handed the pre-flush PCM back.
+    result_ready = false;
     superframe_frame_idx = 0;
     superframe_data_left = info->superframeSize;
 
@@ -101,6 +104,7 @@ bool Atrac9DecoderState::send(const uint8_t *data, uint32_t size) {
         return false;
     }
 
+    result_ready = true;
     es_size_used = static_cast<uint32_t>(decode_used);
     superframe_data_left -= decode_used;
     superframe_frame_idx++;
@@ -141,7 +145,14 @@ bool Atrac9DecoderState::receive(uint8_t *data, DecoderSize *size) {
     // satisfy the drain loop's "did anything happen" test on its own.
     uint32_t samples = 0;
     if (!data) {
+        // A size query still reports the frame length: it asks how much room a frame needs, not
+        // whether one is currently held.
         samples = static_cast<uint32_t>(info->frameSamples);
+    } else if (!result_ready) {
+        // Nothing decoded since the last flush (or since construction). The bytes in `result`
+        // predate the reset the caller asked for, so handing them out would deliver discarded
+        // audio. Reporting zero samples also leaves progress_count alone, which stops the
+        // caller's drain loop.
     } else if (fits_output_capacity(produced)) {
         memcpy(data, result.data(), produced);
         samples = static_cast<uint32_t>(info->frameSamples);

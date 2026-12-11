@@ -304,6 +304,13 @@ struct Atrac9DecoderState : public DecoderState {
     void *atrac9_info;
     uint32_t es_size_used;
     std::vector<uint8_t> result;
+
+    /// Whether `result` holds a frame that has not been handed out yet.
+    ///
+    /// flush() resets the decoder, so the samples in `result` describe audio that the caller asked
+    /// to discard. Clearing this on flush is what stops a receive() with no send() in between from
+    /// returning the pre-flush PCM.
+    bool result_ready = false;
     int superframe_frame_idx;
     int superframe_data_left;
 
@@ -420,6 +427,14 @@ struct AacDecoderState : public DecoderState {
      */
     uint32_t swr_in_channels = 0;
 
+    /// Sample rate swr is currently configured to *read*.
+    ///
+    /// HE-AAC/SBR makes libavcodec produce frames at twice the declared rate, so the input side
+    /// cannot be assumed to match the output side. Keeping the real rate here is what lets the
+    /// resampler convert to the declared rate instead of passing the doubled sample count through
+    /// under a rate that no longer describes its duration.
+    int swr_in_rate = 0;
+
     /**
      * @brief Whether the current decoded frame still has to be handed to the resampler.
      *
@@ -458,7 +473,7 @@ struct AacDecoderState : public DecoderState {
      *
      * @param in_channels Channel count of the frame about to be fed.
      */
-    bool configure_resampler(uint32_t in_channels);
+    bool configure_resampler(uint32_t in_channels, int in_rate);
 
     /**
      * @brief Drop all decoded but not yet delivered audio, and reset the codec.
