@@ -217,12 +217,23 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
                 current_segment_ms / ms_per_sample_double);
             state->fPosition = static_cast<float>(logical->segment_samples_done * ms_per_sample_double);
         } else {
-            // A zero-length point is instantaneous, but the counter can still hold the fraction of a
-            // sample that carried past the end of the previous segment, and that fraction belongs to
-            // the segment *after* this point. Clearing it here lost the carry whenever an audio block
-            // happened to begin on the instant point -- audible as the next segment starting at its own
-            // t = 0 instead of where the previous one left off. The resting state clears the counter
-            // explicitly when the walk settles, so leaving it alone here is safe.
+            // A zero-length point is instantaneous, and the counter can hold one of two different
+            // things when a block begins on it:
+            //
+            //   * the fraction of a sample that carried past the previous segment's end. It belongs to
+            //     the segment *after* this point, clearing it restarts that segment at its own t = 0.
+            //     A genuine carry is always below one sample, because the walk adds one sample at a
+            //     time and completes as soon as the position reaches the end.
+            //   * the time already elapsed inside this point's own segment, when the guest has just
+            //     edited its duration to zero. sceNgsVoiceLockParams permits that edit while the voice
+            //     is ACTIVE, and it does not rewind the walk. Half a second into a 1000 ms point that
+            //     becomes zero leaves 24000 samples here; carrying those into a 100 ms decay would put
+            //     it at t = 5, clamped to 1, and the whole ramp would be skipped.
+            //
+            // So the size tells them apart. Below one sample is carry and is kept; anything else is
+            // elapsed time for a segment that no longer exists and is dropped.
+            if (logical->segment_samples_done >= 1.0)
+                logical->segment_samples_done = 0.0;
             state->fPosition = 0.0f;
         }
     }
