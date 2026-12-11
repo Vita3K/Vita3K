@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseIntArray;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.ViewGroup;
@@ -56,6 +57,7 @@ import org.libsdl.app.VitaTextEdit;
 import org.libsdl.app.SDLSurface;
 import org.vita3k.emulator.data.AppStorage;
 import org.vita3k.emulator.data.NativeImeState;
+import org.vita3k.emulator.data.TouchSwitchBinding;
 import org.vita3k.emulator.overlay.InputOverlay;
 import org.vita3k.emulator.overlay.OverlayLayout;
 import org.vita3k.emulator.overlay.OverlayStore;
@@ -91,6 +93,7 @@ public class Emulator extends SDLActivity
     private SettingsViewModel pauseSettingsViewModel;
     private SettingsViewModel pauseGlobalSettingsViewModel;
     private InputManager inputManager;
+    private final SparseIntArray pressedTouchSwitchKeys = new SparseIntArray();
     private boolean nativeKeyboardRequested;
     private boolean imeDismissedByUser;
     private boolean imeVisible;
@@ -254,6 +257,7 @@ public class Emulator extends SDLActivity
 
     @Override
     protected void onPause() {
+        pressedTouchSwitchKeys.clear();
         suspendForBackgroundIfNeeded();
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE);
         super.onPause();
@@ -299,6 +303,9 @@ public class Emulator extends SDLActivity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handleTouchSwitchKey(event))
+            return true;
+
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && nativeKeyboardRequested) {
             if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0) {
                 dismissImeFromKeyboard(mTextEdit);
@@ -324,6 +331,40 @@ public class Emulator extends SDLActivity
         }
 
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean handleTouchSwitchKey(KeyEvent event) {
+        if (!TouchSwitchBinding.INSTANCE.accepts(event))
+            return false;
+
+        final int deviceId = event.getDeviceId();
+        final int keyCode = event.getKeyCode();
+        final boolean tracked = pressedTouchSwitchKeys.get(deviceId, KeyEvent.KEYCODE_UNKNOWN) == keyCode;
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            if (tracked)
+                pressedTouchSwitchKeys.delete(deviceId);
+            return tracked;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN)
+            return false;
+        if (event.getRepeatCount() != 0)
+            return tracked;
+
+        if (tracked)
+            pressedTouchSwitchKeys.delete(deviceId);
+        final InputOverlay overlay = getmOverlay();
+        if (overlay == null || sessionViewModel == null || nativeKeyboardRequested || isFinishing()
+                || keyCode != TouchSwitchBinding.INSTANCE.load(this))
+            return false;
+
+        final var uiState = sessionViewModel.getUiState();
+        if (uiState.getShowMenu() || uiState.isEditingControls() || uiState.getShowExitConfirmation()
+                || !NativeLib.INSTANCE.isAppRunning())
+            return false;
+
+        overlay.toggleTouchscreen();
+        pressedTouchSwitchKeys.put(deviceId, keyCode);
+        return true;
     }
 
     @Keep
@@ -1308,6 +1349,7 @@ public class Emulator extends SDLActivity
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
+        pressedTouchSwitchKeys.delete(deviceId);
         updateControllerConnectionState();
     }
 

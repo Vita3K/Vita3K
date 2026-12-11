@@ -58,6 +58,7 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
   private boolean mAllowVirtualController = true;
   private boolean mControllerAttached = false;
   private InputOverlayDrawableButton mButtonBeingConfigured;
+  private InputOverlayDrawableButton mTouchSwitchButton;
   private InputOverlayDrawableDpad mDpadBeingConfigured;
   private InputOverlayDrawableJoystick mJoystickBeingConfigured;
   private float mScale = 1.0f;
@@ -288,16 +289,19 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
           if (button.getBounds()
                   .contains((int) event.getX(pointerIndex), (int) event.getY(pointerIndex)))
           {
-            button.setPressedState(true);
             button.setTrackId(event.getPointerId(pointerIndex));
             concerned = true;
 
             if (legacyId == ButtonType.BUTTON_TOUCH_SWITCH)
-              setTouchState(button.getPressed());
-            else if (legacyId == ButtonType.BUTTON_TOUCH_HIDE)
-              mHideOverlayButtons = !mHideOverlayButtons;
+              toggleTouchscreen();
             else
-              setButton(button.getControl(), true);
+            {
+              button.setPressedState(true);
+              if (legacyId == ButtonType.BUTTON_TOUCH_HIDE)
+                mHideOverlayButtons = !mHideOverlayButtons;
+              else
+                setButton(button.getControl(), true);
+            }
           }
           break;
         case MotionEvent.ACTION_UP:
@@ -612,9 +616,10 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
             R.drawable.button_r3_pressed, ButtonType.TRIGGER_R3,
             ControlId.r3, OVERLAY_MASK_L3R3, layout, layoutBounds, mScale, mOpacity));
 
-    overlayButtons.add(initializeOverlayButton(getContext(), R.drawable.button_touch_f,
+    mTouchSwitchButton = initializeOverlayButton(getContext(), R.drawable.button_touch_f,
             R.drawable.button_touch_b, ButtonType.BUTTON_TOUCH_SWITCH,
-            ControlId.touch, OVERLAY_MASK_TOUCH_SCREEN_SWITCH, layout, layoutBounds, mScale, mOpacity));
+            ControlId.touch, OVERLAY_MASK_TOUCH_SCREEN_SWITCH, layout, layoutBounds, mScale, mOpacity);
+    overlayButtons.add(mTouchSwitchButton);
 
     // show hide button
     overlayButtons.add(initializeOverlayButton(getContext(), R.drawable.button_hide,
@@ -637,8 +642,16 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
               ControlId.axis_right_y, layout, layoutBounds, mScale, mOpacity));
   }
 
+  public void toggleTouchscreen()
+  {
+    mTouchSwitchButton.setPressedState(true);
+    setTouchState(mTouchSwitchButton.getPressed());
+    invalidate();
+  }
+
   public void refreshControls()
   {
+    final boolean rearTouch = mTouchSwitchButton != null && mTouchSwitchButton.getPressed();
     // Remove all the overlay buttons from the HashSet.
     overlayButtons.clear();
     overlayDpads.clear();
@@ -646,6 +659,8 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
 
     LayoutBounds layoutBounds = resolveLayoutBounds();
     addVitaOverlayControls(layoutBounds, mLayout);
+    if (rearTouch)
+      mTouchSwitchButton.setPressedState(true);
 
     invalidate();
   }

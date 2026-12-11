@@ -523,6 +523,11 @@
     <string name="settings_controls_l3r3_desc">Add the stick-click buttons to the touch overlay.</string>
     <string name="settings_controls_touch_switch">Show Touchscreen Switch</string>
     <string name="settings_controls_touch_switch_desc">Show the button that switches between front and rear touch input.</string>
+    <string name="settings_controls_bind_touch_switch">Touchscreen Switch</string>
+    <string name="settings_controls_bind_touch_switch_desc">Assign a hardware button or keyboard key to switch between front and rear touch input during a game. The shortcut works even when the on-screen switch is hidden and takes priority over the button’s game action.</string>
+    <string name="settings_controls_capture_touch_switch_prompt">Press the hardware button or keyboard key you want to use.</string>
+    <string name="settings_controls_bind_unassigned">Unassigned</string>
+    <string name="settings_controls_bind_clear">Clear binding</string>
     <string name="settings_controls_hide_toggle">Show Hide Toggle</string>
     <string name="settings_controls_hide_toggle_desc">Show the button that temporarily hides the on-screen controls.</string>
     <string name="settings_controls_scale">Overlay Scale</string>
