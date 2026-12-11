@@ -215,10 +215,16 @@ bool EnvelopeModule::process(KernelState &kern, const MemState &mem, const SceUI
         if (current_segment_ms > 0.0) {
             logical->segment_samples_done = std::clamp(logical->segment_samples_done, 0.0,
                 current_segment_ms / ms_per_sample_double);
+            state->fPosition = static_cast<float>(logical->segment_samples_done * ms_per_sample_double);
         } else {
-            logical->segment_samples_done = 0.0;
+            // A zero-length point is instantaneous, but the counter can still hold the fraction of a
+            // sample that carried past the end of the previous segment, and that fraction belongs to
+            // the segment *after* this point. Clearing it here lost the carry whenever an audio block
+            // happened to begin on the instant point -- audible as the next segment starting at its own
+            // t = 0 instead of where the previous one left off. The resting state clears the counter
+            // explicitly when the walk settles, so leaving it alone here is safe.
+            state->fPosition = 0.0f;
         }
-        state->fPosition = static_cast<float>(logical->segment_samples_done * ms_per_sample_double);
     }
 
     // Translate the voice's release request into the envelope's own state.
