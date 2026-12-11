@@ -1865,7 +1865,7 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
 
 namespace renderer::vulkan {
 
-void VKState::precompile_shader(const ShadersHash &hash) {
+void VKState::precompile_shader(const ShadersHash &hash, const Config &) {
     Sha256Hash empty_hash{};
     if (hash.vert != empty_hash) {
         pipeline_cache.precompile_shader(hash.vert);

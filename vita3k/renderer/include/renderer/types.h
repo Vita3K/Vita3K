@@ -235,9 +235,16 @@ struct VertexProgram : ShaderProgram {
     shader::usse::AttributeInformationMap attribute_infos;
 };
 
+// A program of the shader cache manifest, shared by both backends. The hashes are those of the gxp programs.
 struct ShadersHash {
+    // OpenGL only: the variant of the program which writes the window depth (see shader::Hints::gl_depth_replacement)
+    static constexpr uint32_t GL_DEPTH_REPLACEMENT = 1 << 0;
+
     Sha256Hash frag;
     Sha256Hash vert;
+    uint32_t flags = 0;
+
+    bool operator==(const ShadersHash &) const = default;
 };
 
 struct RenderTarget {

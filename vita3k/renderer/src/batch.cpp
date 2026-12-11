@@ -293,7 +293,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         auto last_overlay_update = precompile_start;
 
         if (state.set_current()) {
-            state.precompile_shaders(state.precompile_queue, [&](int done) {
+            state.precompile_shaders(state.precompile_queue, config, [&](int done) {
                 state.precompile_progress = done;
                 run_render_tasks(state);
                 if (progress_overlay) {
