@@ -48,7 +48,17 @@ void PlayerModule::on_state_change(const MemState &mem, ModuleData &data, const 
         logical->adpcm_buffer.clear();
 
         std::memset(&logical->adpcm_history, 0, sizeof(logical->adpcm_history));
-    } else if (data.parent->is_keyed_off) {
+    } else if (data.parent->is_keyed_off && !data.parent->is_releasing) {
+        // Rewind to the configured start -- but not while a release is being ramped.
+        //
+        // The scheduler now keeps a keyed-off voice running while its envelope fades it out, and the
+        // fade is only meaningful if it fades the audio that is currently playing. Rewinding here
+        // first made a SAS voice restart its sample and then fade, so the release played from the
+        // beginning instead of from the current position. With is_releasing set, the position is left
+        // exactly where it was and the ramp runs over the audio the voice was already producing.
+        //
+        // The plain keyed-off path (no envelope in the chain, so no release) still rewinds, which is
+        // the behaviour the voice had before the ramp existed.
         state->current_buffer = params->start_buffer;
         state->current_byte_position_in_buffer = params->start_bytes;
         logical->current_loop_count = 0;
@@ -140,8 +150,18 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
                 }
             }
 
-            // Stop processing if no valid buffer is available or if the buffer is empty
-            finished = true;
+            // [vita3k-ngs] A voice with no queued buffer has not finished - the guest may simply not
+            // have filled it yet. Reporting "finished" made the scheduler stop() the voice, so a
+            // newly created voice could be torn down before its first buffer arrived. Emit a
+            // silent block and keep the voice alive; the END_OF_DATA path above handles a real
+            // end of stream.
+            {
+                const uint32_t gran = static_cast<uint32_t>(granularity);
+                if (gran > 0) {
+                    data.ensure_scratch_size(static_cast<size_t>(gran) * sizeof(float) * 2);
+                    std::ranges::fill(data.scratch_data, 0);
+                }
+            }
             break;
         } else if (state->current_byte_position_in_buffer >= params->buffer_params[state->current_buffer].bytes_count) {
             const int32_t prev_index = state->current_buffer;
@@ -168,6 +188,8 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
                     voice_lock.lock();
                     break;
                 } else {
+                    // The callback reports which buffer just finished and hands over the address
+                    // to refill.
                     data.invoke_callback(kern, mem, thread_id, SCE_NGS_PLAYER_SWAPPED_BUFFER, prev_index,
                         params->buffer_params[state->current_buffer].buffer.address());
                 }
