@@ -26,6 +26,7 @@ struct MemState;
 
 #include <array>
 #include <bitset>
+#include <expected>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -194,10 +195,10 @@ struct SysmemState {
 
 // Allocates a block of the row's type of size bytes at fixed_base, or else at the lowest address of
 // its partition that fits, the first extra_low of them with no pages. The app has no UID for it until
-// open_block.
-SceInt32 alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low, MemBlockRef &block);
+// open_block. Gives the error that stopped it.
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
-SceInt32 reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base, MemBlockRef &block);
+std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base);
 // Allocates a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *name, SceSize size);
 // Gives the app a UID for a block
@@ -212,5 +213,5 @@ SceInt32 charge_part(SysmemState &state, PhyMemPart part, SceSize size);
 void uncharge_part(SysmemState &state, PhyMemPart part, SceSize size);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held
 SceSize free_size(const SysmemState &state, PhyMemPart part);
-// Finds the block with this UID. Returns 0, INVALID_UID, or INVALID_UID_CLASS for another class or a thread.
-SceInt32 find_block(KernelState &kernel, SceUID uid, MemBlockRef &block);
+// Finds the block with this UID, or gives INVALID_UID, or INVALID_UID_CLASS for another class or a thread
+std::expected<MemBlockRef, SceInt32> find_block(KernelState &kernel, SceUID uid);

@@ -104,11 +104,11 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         return RET_ERROR(error);
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    MemBlockRef block;
-    if (const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, 0, block))
-        return RET_ERROR(error);
-    open_block(emuenv.kernel, *state, block);
-    return block->uid;
+    const auto block = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, 0);
+    if (!block)
+        return RET_ERROR(block.error());
+    open_block(emuenv.kernel, *state, *block);
+    return (*block)->uid;
 }
 
 EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
@@ -125,18 +125,17 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     state->vm_space_used += size;
     lock.unlock();
 
-    MemBlockRef block;
-    const SceInt32 error = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0, block);
-    if (!error)
-        open_block(emuenv.kernel, *state, block);
+    const auto block = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0);
+    if (block)
+        open_block(emuenv.kernel, *state, *block);
     lock.lock();
     // Another thread may have freed the block before the lock
-    if (error || !emuenv.kernel.objects.find<MemBlock>(block->uid)) {
+    if (!block || !emuenv.kernel.objects.find<MemBlock>((*block)->uid)) {
         state->vm_space_used -= size;
-        return RET_ERROR(error ? error : SCE_KERNEL_ERROR_INVALID_UID);
+        return RET_ERROR(block ? SCE_KERNEL_ERROR_INVALID_UID : block.error());
     }
-    state->vm_blocks.emplace(block->uid, size);
-    return block->uid;
+    state->vm_blocks.emplace((*block)->uid, size);
+    return (*block)->uid;
 }
 
 EXPORT(int, sceKernelAllocUnmapMemBlock) {
@@ -232,10 +231,10 @@ EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
     TRACY_FUNC(sceKernelGetMemBlockBase, uid, basep);
     if (!basep)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    MemBlockRef block;
-    if (const SceInt32 error = find_block(emuenv.kernel, uid, block))
-        return RET_ERROR(error);
-    const Ptr<void> base(block->vbase);
+    const auto block = find_block(emuenv.kernel, uid);
+    if (!block)
+        return RET_ERROR(block.error());
+    const Ptr<void> base((*block)->vbase);
     if (!is_valid_addr_len(emuenv.mem, basep.address(), sizeof(base)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     copy_to_guest(emuenv.mem, basep.address(), &base, sizeof(base));
