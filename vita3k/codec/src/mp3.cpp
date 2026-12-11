@@ -88,6 +88,26 @@ const uint16_t mpeg_frame_samples[4][4] = {
 // Slot size (MPEG unit of measurement) - use [layer]
 const uint8_t mpeg_slot_size[4] = { 0, 1, 1, 4 }; // Rsvd, 3, 2, 1
 
+/// Skip leading zero padding, the way FFmpeg does before it reads the header.
+///
+/// FFmpeg's MP3 decoder tolerates one or more zero bytes ahead of the sync word, and the checks
+/// here have to look at the same bytes it will look at. Without this, a single 0x00 in front of a
+/// valid stereo frame made both validators below report "unusable", so the packet reached FFmpeg
+/// unexamined and the decoder changed the handle's layout -- the stall the channel gate exists to
+/// prevent.
+///
+/// Only the validators skip. get_mp3_data_size() is left alone because it decides how much ES is
+/// consumed, and changing that would move the caller's cursor by a different amount for the same
+/// packet.
+static const uint8_t *skip_mp3_zero_padding(const uint8_t *data, uint32_t size, uint32_t *remaining) {
+    uint32_t skipped = 0;
+    while (skipped < size && data[skipped] == 0x00)
+        skipped++;
+    if (remaining)
+        *remaining = size - skipped;
+    return data + skipped;
+}
+
 /// Channel count declared by this packet's own MP3 header, or 0 if the header is unusable.
 ///
 /// The mode field is the top two bits of the fourth byte: 11 is single channel, everything else
@@ -95,7 +115,10 @@ const uint8_t mpeg_slot_size[4] = { 0, 1, 1, 4 }; // Rsvd, 3, 2, 1
 /// changing the decoder's layout during send(), which would leave the handle needing more room per
 /// frame than the budget the guest declared.
 static uint32_t get_mp3_packet_channels(const uint8_t *data, uint32_t size) {
-    if (!data || size < 4)
+    if (!data)
+        return 0;
+    data = skip_mp3_zero_padding(data, size, &size);
+    if (size < 4)
         return 0;
     if (((data[0] & 0xFF) != 0xFF)
         || ((data[1] & 0xE0) != 0xE0) // 3 sync bits
@@ -112,7 +135,10 @@ static uint32_t get_mp3_packet_channels(const uint8_t *data, uint32_t size) {
 /// frame's byte size; this returns the count of samples it will decode to, which is the number the PCM
 /// bound has to be judged against.
 static uint32_t get_mp3_frame_samples(const uint8_t *data, uint32_t size) {
-    if (!data || size < 4)
+    if (!data)
+        return 0;
+    data = skip_mp3_zero_padding(data, size, &size);
+    if (size < 4)
         return 0;
     if (((data[0] & 0xFF) != 0xFF)
         || ((data[1] & 0xE0) != 0xE0) // 3 sync bits
