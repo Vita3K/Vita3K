@@ -528,11 +528,6 @@ void shutdown_app_runtime(EmuEnvState &state) {
 
     state.app_info = {};
 
-    state.regmgr.system_dreg.clear();
-    state.regmgr.system_dreg_path.clear();
-    state.regmgr.reg_category_template.clear();
-    state.regmgr.reg_template.clear();
-
     state.kernel.deinit(state.mem);
 
     state.renderer->cleanup();

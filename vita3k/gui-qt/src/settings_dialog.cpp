@@ -55,6 +55,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStringList>
@@ -153,6 +155,11 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
     m_ui->windows_rounded_corners->setVisible(false);
 #endif
 
+    m_ui->fake_psn_region->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral("[A-Za-z0-9]{2}")), m_ui->fake_psn_region));
+    m_ui->fake_psn_service_id->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral("[ -~]{1,24}")), m_ui->fake_psn_service_id));
+
     load_config();
     setup_connections();
     update_gpu_visibility();
@@ -189,6 +196,7 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
         m_ui->gb_custom_config->setVisible(false);
         m_ui->gb_screenshot->setVisible(false);
 
+        m_ui->gb_fake_psn_auth->setVisible(false);
         m_ui->gb_network_http_section->setVisible(false);
         m_ui->gb_adhoc->setVisible(false);
     }
@@ -533,6 +541,11 @@ void SettingsDialog::load_config() {
     }
 
     m_ui->psn_signed_in->setChecked(m_config.psn_signed_in);
+    m_ui->fake_psn_region->setText(QString::fromStdString(emuenv.cfg.fake_psn_domain));
+    m_ui->use_custom_service_id->setChecked(emuenv.cfg.fake_psn_custom_service_id);
+    m_ui->fake_psn_service_id->setEnabled(emuenv.cfg.fake_psn_custom_service_id);
+    m_ui->fake_psn_service_id->setText(QString::fromStdString(emuenv.cfg.fake_psn_service_id));
+    m_ui->fake_psn_validity->setValue(emuenv.cfg.fake_psn_validity_seconds);
     m_ui->http_enable->setChecked(emuenv.cfg.http_enable);
     m_ui->http_timeout_attempts->setValue(emuenv.cfg.http_timeout_attempts);
     m_ui->http_timeout_sleep->setValue(emuenv.cfg.http_timeout_sleep_ms);
@@ -699,6 +712,12 @@ void SettingsDialog::build_desired_config(Config &desired) const {
         current.ime_langs.push_back(0x00000004ULL); // English (US)
 
     current.psn_signed_in = m_ui->psn_signed_in->isChecked();
+    if (m_app_path.empty()) {
+        desired.fake_psn_domain = m_ui->fake_psn_region->text().toStdString();
+        desired.fake_psn_custom_service_id = m_ui->use_custom_service_id->isChecked();
+        desired.fake_psn_service_id = m_ui->fake_psn_service_id->text().toStdString();
+        desired.fake_psn_validity_seconds = m_ui->fake_psn_validity->value();
+    }
     desired.http_enable = m_ui->http_enable->isChecked();
     desired.http_timeout_attempts = m_ui->http_timeout_attempts->value();
     desired.http_timeout_sleep_ms = m_ui->http_timeout_sleep->value();
@@ -765,6 +784,20 @@ bool SettingsDialog::prompt_restart_if_needed(const app::SettingsCommitResult &r
 }
 
 bool SettingsDialog::commit_changes(bool close_after) {
+    // These global fields are also used by per-game PSN Signed In settings.
+    if (m_app_path.empty() && !m_ui->fake_psn_region->hasAcceptableInput()) {
+        QMessageBox::warning(this, tr("Fake PSN authentication"),
+            tr("Domain code must contain two ASCII letters or digits."));
+        m_ui->fake_psn_region->setFocus();
+        return false;
+    }
+    if (m_app_path.empty() && m_ui->use_custom_service_id->isChecked()
+        && !m_ui->fake_psn_service_id->hasAcceptableInput()) {
+        QMessageBox::warning(this, tr("Fake PSN authentication"),
+            tr("Custom Service ID must contain 1 to 24 printable ASCII characters."));
+        m_ui->fake_psn_service_id->setFocus();
+        return false;
+    }
     const std::string previous_user_lang = emuenv.cfg.user_lang;
     const int previous_log_level = emuenv.cfg.log_level;
     const bool update_gui_settings = m_gui_settings && m_app_path.empty();
@@ -1000,6 +1033,8 @@ void SettingsDialog::update_http_retry_labels() {
 }
 
 void SettingsDialog::setup_connections() {
+    connect(m_ui->use_custom_service_id, &QCheckBox::toggled,
+        m_ui->fake_psn_service_id, &QWidget::setEnabled);
     for (auto *bb : m_button_boxes) {
         connect(bb->button(QDialogButtonBox::Save), &QPushButton::clicked,
             this, &SettingsDialog::on_save_clicked);
@@ -1299,6 +1334,11 @@ void SettingsDialog::setup_connections() {
         { m_ui->log_font_family, tr("Log Font"), m_tooltips->log_font },
         { m_ui->combo_stylesheets, tr("Stylesheet"), m_tooltips->gui_stylesheet },
         // Network
+        { m_ui->gb_fake_psn_auth, tr("Fake PSN authentication"), tr("When PSN Signed In is enabled, generate an unsigned ticket for compatible community servers. This also applies to per-game PSN Signed In settings. Online ID uses the active profile name (up to 16 bytes); Account ID and country use RegMgr. Not for PlayStation Network.") },
+        { m_ui->fake_psn_region, tr("Domain code"), tr("Two-character ticket domain, separate from the country code. Default value: un. Use the value expected by your server.") },
+        { m_ui->use_custom_service_id, tr("Use Custom Service ID"), tr("Override the Service ID supplied by the game. Default value: disabled. Enable only if your community server requires a custom value.") },
+        { m_ui->fake_psn_service_id, tr("Custom Service ID"), tr("Service ID to include in tickets when Use Custom Service ID is enabled. Enter 1 to 24 printable ASCII characters. Default value: empty, with Use Custom Service ID disabled. Each request then uses the Service ID supplied by the game.") },
+        { m_ui->fake_psn_validity, tr("Ticket validity"), tr("Lifetime of a newly generated ticket, from 1 to 86400 seconds. Default value: 600 seconds.") },
         { m_ui->psn_signed_in, tr("PSN Signed In"), m_tooltips->psn_signed_in },
         { m_ui->http_enable, tr("Enable HTTP Networking"), m_tooltips->http_enable },
         { m_ui->label_timeout_attempts, tr("Timeout Attempts"), m_tooltips->http_timeout_attempts },
@@ -1477,6 +1517,9 @@ void SettingsDialog::update_current_emu_path_label() {
 }
 
 void SettingsDialog::setup_dirty_tracking() {
+    for (auto *edit : { m_ui->fake_psn_region, m_ui->fake_psn_service_id })
+        connect(edit, &QLineEdit::textChanged, this, [this] { mark_dirty(); });
+    connect(m_ui->fake_psn_validity, &QSpinBox::valueChanged, this, [this] { mark_dirty(); });
     for (auto *cb : findChildren<QCheckBox *>())
         connect(cb, &QCheckBox::toggled, this, [this] { mark_dirty(); });
     for (auto *rb : findChildren<QRadioButton *>())
