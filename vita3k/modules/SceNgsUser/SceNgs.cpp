@@ -1377,9 +1377,18 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolume, ngs::Patch *patch, const SceInt32 ou
     //
     // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
     // so a patch the title configured before routing it, or after un-routing it, still resolves here.
-    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
-    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
-    // instead of being treated as a licence to write through a possibly freed pointer.
+    //
+    // Teardown erases it only when the *source* voice leaves: that rack owns the pool the patch was
+    // allocated from, so its teardown is what destroys the patch. Releasing the destination alone
+    // leaves the record in place because the allocation survives, and this setter must still reach it.
+    // That is what lets a title remove A->B, stage the volume for the route it is about to create,
+    // release B, and then route A->C: the staging is read back when the route is created instead of
+    // having been refused here with SCE_NGS_ERROR_INVALID_HANDLE.
+    //
+    // So a miss means "the patch is gone", not "the patch is unrouted", and it is refused instead of
+    // being treated as a licence to write through a possibly freed pointer. A record whose destination
+    // has gone is exactly why this asks for SourceOnly -- the matrix is the patch's own storage, so the
+    // destination is never needed here.
     PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
@@ -1405,9 +1414,18 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumes, ngs::Patch *patch, const SceInt32 o
     //
     // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
     // so a patch the title configured before routing it, or after un-routing it, still resolves here.
-    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
-    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
-    // instead of being treated as a licence to write through a possibly freed pointer.
+    //
+    // Teardown erases it only when the *source* voice leaves: that rack owns the pool the patch was
+    // allocated from, so its teardown is what destroys the patch. Releasing the destination alone
+    // leaves the record in place because the allocation survives, and this setter must still reach it.
+    // That is what lets a title remove A->B, stage the volume for the route it is about to create,
+    // release B, and then route A->C: the staging is read back when the route is created instead of
+    // having been refused here with SCE_NGS_ERROR_INVALID_HANDLE.
+    //
+    // So a miss means "the patch is gone", not "the patch is unrouted", and it is refused instead of
+    // being treated as a licence to write through a possibly freed pointer. A record whose destination
+    // has gone is exactly why this asks for SourceOnly -- the matrix is the patch's own storage, so the
+    // destination is never needed here.
     PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
@@ -1436,9 +1454,18 @@ EXPORT(SceInt32, sceNgsVoicePatchSetVolumesMatrix, ngs::Patch *patch, const SceN
     //
     // Routing removal does not erase the record -- Voice::remove_patch() only clears output_sub_index --
     // so a patch the title configured before routing it, or after un-routing it, still resolves here.
-    // Only teardown erases the record, and it does so as part of destroying the patch. That makes a
-    // miss mean "the patch is gone", not "the patch is unrouted", and it is why a miss is refused
-    // instead of being treated as a licence to write through a possibly freed pointer.
+    //
+    // Teardown erases it only when the *source* voice leaves: that rack owns the pool the patch was
+    // allocated from, so its teardown is what destroys the patch. Releasing the destination alone
+    // leaves the record in place because the allocation survives, and this setter must still reach it.
+    // That is what lets a title remove A->B, stage the volume for the route it is about to create,
+    // release B, and then route A->C: the staging is read back when the route is created instead of
+    // having been refused here with SCE_NGS_ERROR_INVALID_HANDLE.
+    //
+    // So a miss means "the patch is gone", not "the patch is unrouted", and it is refused instead of
+    // being treated as a licence to write through a possibly freed pointer. A record whose destination
+    // has gone is exactly why this asks for SourceOnly -- the matrix is the patch's own storage, so the
+    // destination is never needed here.
     PatchAccess access(patch, PatchAccess::Require::SourceOnly);
     if (!access.ok())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);

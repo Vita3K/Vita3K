@@ -179,6 +179,17 @@ void register_patch_owner(const void *patch, const Voice *source, uint32_t sourc
 }
 
 /// Looks up a patch's owner without touching the patch. False if the patch is unknown.
+///
+/// The destination is deliberately not required to be present. A route whose destination has been
+/// released keeps its ticket -- see the note in Voice::release_host_state -- so that a title can still
+/// stage the volume matrix for the route it is about to create. Returning false here for those records
+/// made every volume setter fail with SCE_NGS_ERROR_INVALID_HANDLE after the destination went away.
+///
+/// What keeps that safe is the caller, not this lookup: PatchAccess re-validates both ends against the
+/// live registry under the scheduler mutex and asks for the destination only when the call actually
+/// reads it (Require::BothEnds). A stale destination pointer is never dereferenced here or there; it is
+/// only ever compared as a map key, and the generation check against a monotonic counter rejects a
+/// voice that has since been replaced at the same address.
 bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &source_generation,
     const Voice *&dest, uint32_t &dest_generation, std::shared_ptr<SystemHostState> &owner) {
     if (!patch)
@@ -192,7 +203,7 @@ bool acquire_patch_owner(const void *patch, const Voice *&source, uint32_t &sour
     dest = it->second.dest;
     dest_generation = it->second.dest_generation;
     owner = it->second.owner;
-    return owner != nullptr && source != nullptr && dest != nullptr;
+    return owner != nullptr && source != nullptr;
 }
 
 /// Drops a patch's owner record. Called from teardown alongside the patch table.
@@ -342,19 +353,36 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // Drop the owner tickets of every patch this voice's routing table held. Without this a patch
     // address reused later would resolve to the previous voice's owner and the generation check would
     // be made against a ticket that no longer describes it.
+    //
+    // Which end is leaving decides whether the ticket leaves with it, and the two cases differ because
+    // the patch allocation belongs to the *source*: Voice::patch() runs on the source and allocates
+    // from its rack's pool, so that rack's teardown is what actually destroys the patch.
+    //
+    // Releasing the source therefore retires the record: patch_tables.erase(k) above has already
+    // dropped the table that held the allocation, and a registry miss then means the patch is really
+    // gone, which the callers rely on -- see acquire_patch_owner's note on unrouted patches.
+    //
+    // Releasing only the destination leaves the allocation intact and still addressable, which is the
+    // state the volume setters are allowed to write in. Erasing the record there made those calls fail:
+    // a title that removes A->B while B is live, stages a volume on the now-unrouted patch, releases B,
+    // and then routes A->C had that staging refused with SCE_NGS_ERROR_INVALID_HANDLE, and the new
+    // route then mixed at whatever gain the matrix had held before.
+    //
+    // Keeping the record is safe because it is only a hint. PatchAccess re-reads it and re-validates
+    // both ends against the live registry under the scheduler mutex, and still_live() compares the
+    // generation stored here against the one published for whatever voice is at that address now.
+    // Generations come from a monotonic counter, so a replacement Voice constructed at the same guest
+    // address never inherits the old one's number and a stale destination stays refused. Nothing on
+    // this path dereferences the stale pointer: still_live() uses it only as a map key.
     for (auto owners_it = patch_owners.begin(); owners_it != patch_owners.end();) {
         const PatchOwner &owner = owners_it->second;
 
-        // A patch dies with either end: its rack owns the pool it was allocated from. Dropping the
-        // record here is what turns "registry miss" into a reliable signal that the patch is gone,
-        // which the callers now rely on -- see acquire_patch_owner's note on unrouted patches.
         if (owner.source != self && owner.dest != self) {
             ++owners_it;
             continue;
         }
 
-        // Retire the surviving end's slot before the record goes away -- as a reusable slot, not by
-        // discarding the allocation.
+        // Retire the surviving end's slot -- as a reusable slot, not by discarding the allocation.
         //
         // The record is the only thing that knows which voice and which sub-index this patch lives at,
         // so the slot has to be dealt with here. Dropping the Ptr was wrong: the Patch was allocated
@@ -363,9 +391,7 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
         // the next sceNgsPatchCreateRouting because the only patch block was still consumed.
         //
         // Marking it inactive instead keeps the slot reusable through the path Voice::patch already
-        // has (output_sub_index == -1 means "free") and keeps the staged volume matrix, while clearing
-        // dest/source so a recycled patch address can never deliver the old source's audio into a new
-        // destination.
+        // has (output_sub_index == -1 means "free") and keeps the staged volume matrix.
         if (owner.source && owner.source != self && owner.source->rack && owner.output_index >= 0
             && owner.output_sub_index >= 0) {
             const uint32_t out = static_cast<uint32_t>(owner.output_index);
@@ -374,27 +400,18 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
             if (table_it != patch_tables.end() && out < table_it->second.size()
                 && sub < table_it->second[out].size()) {
                 if (Patch *retired = table_it->second[out][sub].get(mem)) {
-                    // The slot goes back to the free list, but the owner record keeps both ends.
-                    //
-                    // Clearing them made every later volume setter fail: acquire_patch_owner()
-                    // reports a miss unless both recorded voices are set, PatchAccess turns that
-                    // into SCE_NGS_ERROR_INVALID_HANDLE, and the title's calls on a patch whose
-                    // route was just removed were refused. A title that removes A->B while B is
-                    // still live, sets the volume for the route it is about to create, and then
-                    // routes A->C had that staging silently dropped, and the new route mixed at a
-                    // stale gain.
-                    //
-                    // Keeping them is safe because the record is only a hint: PatchAccess
-                    // re-validates whatever it reads against the live registries under the
-                    // scheduler mutex, so a destination that is gone still refuses the calls that
-                    // need it. output_sub_index is what marks the slot free, and that is still
-                    // cleared here.
                     retired->output_sub_index = -1;
                 }
             }
         }
 
-        owners_it = patch_owners.erase(owners_it);
+        // The source owns the allocation, so its release retires the ticket. A record with no source
+        // cannot be validated by anyone and is retired too. A released *destination* leaves the
+        // ticket in place for the reason above.
+        if (owner.source == self || owner.source == nullptr)
+            owners_it = patch_owners.erase(owners_it);
+        else
+            ++owners_it;
     }
 }
 
@@ -901,29 +918,43 @@ uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *
     // MAX_OUTPUT_PORT ports wasted (MAX_OUTPUT_PORT - output_count) slots per voice.
     const uint32_t output_count = description->definition ? description->definition.get(mem)->output_count : 0;
 
-    // The product is computed in 64 bits before it is ever narrowed.
+    // The patch term: formed in 64 bits, bounded before it is multiplied, and rounded before it is
+    // narrowed. Each clause below is one way this term went wrong.
     //
-    // `patches_per_output` is an int32_t the guest supplies and `output_count` is a uint32_t, so
-    // `patches_per_output * output_count` on the 32-bit types is a modulo-2^32 multiply: a negative
-    // patches_per_output sign-extends into a huge unsigned value, and even two legal positives wrap
-    // (65536 x 65536 x sizeof(Patch) is 154 GB exactly, which comes back as 0). Either way the rack
-    // is budgeted too small, the title lays the next block out inside it, and init_rack runs past
-    // the space it was given -- the same overrun the saturating accumulator below exists to stop,
-    // reached through a different term.
+    // -- Widening. `patches_per_output` is an int32_t the guest supplies and `output_count` a uint32_t
+    // read back from the voice definition, so forming their product on the 32-bit types is a modulo-2^32
+    // multiply: a negative patches_per_output sign-extends into a huge unsigned value, and even two
+    // legal positives wrap (65536 x 65536 x sizeof(Patch) is 154 GB exactly, which comes back as 0).
+    // Either way the rack is budgeted too small, the title lays the next block out inside it, and
+    // init_rack runs past the space it was given.
     //
-    // Saturated rather than left to wrap, and rounded here in 64 bits rather than after narrowing.
+    // -- Bounding. Nothing in between constrains either magnitude, so the three-way product can exceed
+    // 64 bits outright. The earlier code formed it as
+    // `static_cast<int64_t>(a) * static_cast<int64_t>(b) * static_cast<int64_t>(c)` and cast the result
+    // to uint64_t only afterwards. That is a *signed* multiply, so it overflowed int64_t -- undefined
+    // behaviour, and observed as a negative product reinterpreting as a small positive byte count. An
+    // unrepresentable request then came back as a few gigabytes and was accepted, which is the same
+    // overrun reached through yet another route.
     //
-    // Narrowing the saturated value to uint32_t and handing it to align3 was the earlier shape, and
-    // it put the wrap straight back: align3(UINT32_MAX, 4) evaluates UINT32_MAX + 3 in 32 bits, which
-    // is 2 modulo 2^32, and masks it to 0. A patch term of ~309 GB (INT32_MAX x 4 outputs x 36 bytes,
-    // all of it accepted by the parameter check) therefore contributed *nothing* to the budget the
-    // size query reports, while init_rack still allocates one Patch per slot. The rack was then
-    // budgeted far too small -- exactly the overrun the saturation was added to prevent, reintroduced
-    // by the alignment step. Rounding the wide value keeps it representable and lets the 64-bit
-    // accumulator below push it into the honest refusal at the end of this function.
-    const uint64_t patch_bytes_exact = static_cast<uint64_t>(
-        static_cast<int64_t>(description->patches_per_output) * static_cast<int64_t>(output_count)
-        * static_cast<int64_t>(sizeof(ngs::Patch)));
+    // No accepted answer can exceed this ceiling anyway: the function returns uint32_t, and the final
+    // gate already refuses anything above UINT32_MAX - 8. Checking that same ceiling here, on the
+    // factors, keeps every intermediate representable and turns the unrepresentable case into the
+    // honest refusal the export expects (0 -> SCE_NGS_ERROR_PARAM_OUT_OF_RANGE). The first multiply
+    // needs no guard -- INT32_MAX x UINT32_MAX is below 2^63 -- so only the scaling by sizeof(Patch)
+    // does, checked as a division so it cannot overflow itself.
+    //
+    // -- Rounding. Narrowing to uint32_t and handing that to align3 was the earlier shape, and it put
+    // the wrap straight back: align3(UINT32_MAX, 4) evaluates UINT32_MAX + 3 in 32 bits, which is 2
+    // modulo 2^32, and masks it to 0. A patch term of ~309 GB (INT32_MAX x 4 outputs x 36 bytes, all of
+    // it accepted by the parameter check) therefore contributed *nothing* to the budget the size query
+    // reports, while init_rack still allocates one Patch per slot. Rounding the wide value instead
+    // keeps it representable and lets the accumulator below turn it into the honest refusal at the end.
+    const uint64_t max_patch_term = static_cast<uint64_t>(UINT32_MAX) - 8;
+    uint64_t patch_bytes_exact = static_cast<uint64_t>(description->patches_per_output)
+        * static_cast<uint64_t>(output_count);
+    if (patch_bytes_exact > max_patch_term / sizeof(ngs::Patch))
+        return 0;
+    patch_bytes_exact *= sizeof(ngs::Patch);
     const uint64_t patch_bytes = align3_wide(patch_bytes_exact, 4);
 
     // Budget exactly what init_rack consumes.
