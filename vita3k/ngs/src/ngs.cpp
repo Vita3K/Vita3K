@@ -385,7 +385,14 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     // Why the lookup below is not a guess. Three facts, each checkable here:
     //
     //   1. register_live() assigns entry.generation from next_voice_generation, which starts at 1 and
-    //      only increases, so a registered voice always resolves a number and no two voices share one.
+    //      only increases, so a registered voice always resolves a number. Distinct live voices get
+    //      distinct stamps, with one bound worth stating: the counter is uint32_t, so after 2^32
+    //      registrations values repeat (about 49.7 days at 1000 registrations per second, and no
+    //      play session reaches it). This is not a claim of uniqueness across the process lifetime,
+    //      and the check below does not depend on one -- a repeated value only matters if the older
+    //      record is still in the map when the newer one is compared, and the map holds live
+    //      registrations only. What the stamp provides is that an address reused by a *newer* voice
+    //      cannot match the record of an older one.
     //   2. Voice::init() calls register_live() unconditionally, before any initialization step that
     //      can fail (only `rack = mama;` precedes it), and init_rack() increments
     //      constructed_voices only after new (v) Voice(); v->init(rack); returns. A voice the
@@ -437,9 +444,18 @@ void Voice::release_host_state(const Voice *self, const MemState &mem) {
     //
     // So rather than falling back to an address comparison -- which is exactly the match this fix
     // exists to remove -- treat "unknown" as "not this voice". Refusing to act leaves the record in
-    // place, and the read side still refuses it because still_live() compares generations. Nothing
-    // is retired on behalf of a voice we cannot identify, and if the invariant is ever broken the
-    // symptom is a stale record rather than a live route torn down by mistake.
+    // place: nothing is retired on behalf of a voice we cannot identify, so if the invariant is ever
+    // broken the symptom is a stale record rather than a live route torn down by mistake.
+    //
+    // What the read side does and does not cover, stated precisely because it is easy to overclaim.
+    // still_live() matches the address against live_voices and then requires its generation to equal
+    // the one passed in. That rejects the case this check is about -- a different voice that was
+    // registered at a reused address, whose generation necessarily differs. It does NOT reject a
+    // record registered at the original address with its original generation whose init never
+    // completed: both fields still match, and VoiceLiveness carries no "initialization finished"
+    // flag, so still_live() returns true. Generations distinguish re-registration; they say nothing
+    // about readiness. The unfinished-init case is excluded by the call graph traced below, not by
+    // the read side, so if that call graph ever gains a catch, this lookup will not cover the gap.
     const auto is_this_voice = [&](const Voice *voice, uint32_t generation) {
         return voice == self && self_generation_known && generation == self_generation;
     };
