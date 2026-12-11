@@ -274,9 +274,12 @@ EXPORT(int, sceClibMspaceMallocStatsFast) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceClibMspaceMallocUsableSize) {
-    TRACY_FUNC(sceClibMspaceMallocUsableSize);
-    return UNIMPLEMENTED();
+EXPORT(SceSize, sceClibMspaceMallocUsableSize, Ptr<void> pointer) {
+    TRACY_FUNC(sceClibMspaceMallocUsableSize, pointer);
+    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    if (!pointer)
+        return 0;
+    return static_cast<SceSize>(mspace_usable_size(pointer.get(emuenv.mem)));
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMemalign, Ptr<void> space, uint32_t alignment, uint32_t size) {
