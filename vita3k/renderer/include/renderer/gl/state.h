@@ -185,8 +185,8 @@ struct GLState : public renderer::State {
 
     std::string_view get_gpu_name() override;
 
-    void precompile_shader(const ShadersHash &hash) override;
-    void precompile_shaders(const std::vector<ShadersHash> &hashes, const std::function<void(int)> &on_progress) override;
+    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
+    void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const std::function<void(int)> &on_progress) override;
     void preclose_action() override;
 
     bool has_pending_readbacks() const override {

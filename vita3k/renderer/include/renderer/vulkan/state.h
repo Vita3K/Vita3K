@@ -177,7 +177,7 @@ struct VKState : public renderer::State {
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 
-    void precompile_shader(const ShadersHash &hash) override;
+    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
     void preclose_action() override;
 
     inline FrameObject &frame() {

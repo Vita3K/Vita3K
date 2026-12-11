@@ -17,16 +17,14 @@
 
 #pragma once
 
+#include <shader/spirv_recompiler.h>
 #include <util/fs.h>
 #include <util/hash.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
-
-namespace shader {
-struct Hints;
-}
 
 struct SceGxmProgram;
 struct FeatureState;
@@ -39,9 +37,26 @@ struct State;
 // Keep generated depth-replacement variants distinct in memory and on disk.
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement);
 
+// What a shader was translated from. The cache keeps it next to the generated shaders, so that a
+// backend can translate the shaders the other one listed in the manifest before the game loads them.
+struct ShaderRecord {
+    std::vector<uint8_t> program;
+    std::vector<SceGxmVertexAttribute> attributes;
+    // attributes points to the member above, the variant flags are cleared
+    shader::Hints hints{};
+    bool maskupdate = false;
+
+    const SceGxmProgram &get_program() const {
+        return *reinterpret_cast<const SceGxmProgram *>(program.data());
+    }
+};
+
 // Shaders.
+// The manifest is shared by both backends. Reading it removes the generated shaders which are outdated.
 bool get_shaders_cache_hashs(State &renderer);
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs);
+// Returns nullptr when the shader has no valid record
+std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash);
 std::string load_glsl_shader(const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache);
 std::vector<uint32_t> load_spirv_shader(const SceGxmProgram &program, const FeatureState &features, bool is_vulkan, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache);
 std::string pre_load_shader_glsl(const fs::path &shader_path);

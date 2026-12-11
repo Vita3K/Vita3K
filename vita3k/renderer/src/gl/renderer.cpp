@@ -1255,12 +1255,12 @@ std::string_view GLState::get_gpu_name() {
     return gl_renderer;
 }
 
-void GLState::precompile_shader(const ShadersHash &hash) {
-    pre_compile_program(*this, hash);
+void GLState::precompile_shader(const ShadersHash &hash, const Config &cfg) {
+    pre_compile_programs(*this, { hash }, cfg.spirv_shader, nullptr);
 }
 
-void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const std::function<void(int)> &on_progress) {
-    pre_compile_programs(*this, hashes, on_progress);
+void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const std::function<void(int)> &on_progress) {
+    pre_compile_programs(*this, hashes, cfg.spirv_shader, on_progress);
 }
 
 void GLState::preclose_action() {

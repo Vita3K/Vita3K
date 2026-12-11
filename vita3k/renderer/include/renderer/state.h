@@ -119,6 +119,8 @@ struct State {
     std::mutex notification_mutex;
 
     std::vector<ShadersHash> shaders_cache_hashs;
+    // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
+    std::array<uint32_t, 2> shaders_cache_features{ ~0u, ~0u };
     std::string shader_version;
 
     int last_scene_id = 0;
@@ -240,13 +242,13 @@ struct State {
 
     virtual std::string_view get_gpu_name() = 0;
 
-    virtual void precompile_shader(const ShadersHash &hash) = 0;
-    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const std::function<void(int)> &on_progress) {
+    virtual void precompile_shader(const ShadersHash &hash, const Config &cfg) = 0;
+    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const std::function<void(int)> &on_progress) {
         int done = 0;
         for (const ShadersHash &hash : hashes) {
             if (render_abort.load(std::memory_order_relaxed))
                 break;
-            precompile_shader(hash);
+            precompile_shader(hash, cfg);
             if (on_progress)
                 on_progress(++done);
         }
