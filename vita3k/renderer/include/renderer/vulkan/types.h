@@ -137,6 +137,9 @@ struct MappedMemory {
     vk::Buffer buffer;
     uint32_t size;
     vk::DeviceAddress buffer_address;
+    // Bytes from the start of the vk::Buffer to the start of the mapped guest memory.
+    // The page table method aligns the host memory to 4 KiB inside its buffer, so this is not always 0.
+    uint32_t buffer_offset = 0;
 };
 
 enum struct BufferType {
