@@ -345,9 +345,12 @@ gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is fr
 gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
+gxm_parameter_buffer_block      fail     # the parameter buffer takes no addresses, and sceGxmInitialize takes one of 0 bytes
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_block_access  fail     # a render target's driver memory stays mapped for the app: its info call, find, map and a CPU read of it work
+gxm_render_target_block_free    fail     # a render target's driver memory stays mapped for the app: the find and the info call at its address work
 gxm_render_target_memory        fail     # a render target's driver memory stays mapped for the app: it maps with sceGxmMapMemory, and a second render target in it gives DRIVER
+gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
@@ -724,6 +727,15 @@ remote_lower_to_ready_tie       fail     # threads ignore their core and priorit
 remote_priority_change          fail     # threads ignore their core and priority
 remote_raise_to_running_tie     fail     # threads ignore their core and priority
 remote_same_priority_ready      fail     # threads are never STANDBY and ignore their core and priority, so T and U end before the gate lifts
+render_blend                    pass
+render_clear                    pass
+render_cull                     pass
+render_depth                    pass
+render_rasterization            pass
+render_stencil                  pass
+render_texture_formats          pass
+render_texture_sampling         pass
+render_vertex_color             pass
 requeue_lower_same              pass
 restart_callback_new_run        pass
 restart_handler_sees_init       pass
