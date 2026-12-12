@@ -176,14 +176,17 @@ Buffer::~Buffer() {
     destroy();
 }
 
-void Buffer::init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info) {
+void Buffer::init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info, vk::DeviceSize min_alignment) {
     vk::BufferCreateInfo buffer_info{
         .size = size,
         .usage = usage_flags,
         .sharingMode = vk::SharingMode::eExclusive
     };
     vma::AllocationInfo alloc_info;
-    std::tie(buffer, allocation) = allocator.createBuffer(buffer_info, alloc_create_info, alloc_info);
+    if (min_alignment > 0)
+        std::tie(buffer, allocation) = allocator.createBufferWithAlignment(buffer_info, alloc_create_info, min_alignment, alloc_info);
+    else
+        std::tie(buffer, allocation) = allocator.createBuffer(buffer_info, alloc_create_info, alloc_info);
     mapped_data = alloc_info.pMappedData;
 }
 

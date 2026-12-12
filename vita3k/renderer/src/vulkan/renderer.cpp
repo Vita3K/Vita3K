@@ -1506,10 +1506,13 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent,
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
-        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
+        // ask for a 4 KiB aligned buffer so the host memory already is, the offset below is then 0 and
+        // the buffer offsets (surface copies for example) keep the alignment of the guest address
+        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc, KiB(4));
         const uintptr_t buffer_ptr_val = std::bit_cast<uintptr_t>(buffer.mapped_data);
         const uintptr_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
         buffer.mapped_data = std::bit_cast<void *>(buffer_ptr_val + buffer_offset);
+        LOG_DEBUG_IF(buffer_offset != 0, "The page table buffer for 0x{:X} starts {} bytes before the 4 KiB boundary", address.address(), buffer_offset);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
@@ -1518,7 +1521,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         const vk::Buffer mapped_buffer = buffer.buffer;
 
         add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
         break;
     }
 
@@ -1665,7 +1668,8 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
         return { nullptr, 0 };
     }
 
-    return std::make_tuple(mapped_memory->second.buffer, address.address() - mapped_memory->first);
+    // the mapped guest memory may start after the beginning of the buffer (page table method)
+    return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
 uintptr_t VKState::get_matching_device_address(const Address address) {
