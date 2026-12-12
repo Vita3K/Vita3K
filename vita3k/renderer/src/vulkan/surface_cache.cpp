@@ -18,6 +18,7 @@
 #include <renderer/vulkan/surface_cache.h>
 
 #include <gxm/functions.h>
+#include <renderer/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
@@ -630,8 +631,66 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     // must do a first transition to draw the placeholder color
     image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
 
-    vk::ClearColorValue clear_color{ std::array<float, 4>({ 0.0f, 0.0f, 0.0f, 0.0f }) };
-    cmd_buffer.clearColorImage(image.image, vk::ImageLayout::eTransferDstOptimal, clear_color, vkutil::color_subresource_range);
+    // On the Vita a color surface is just memory, and drawing to it keeps what was already there. Some games fill
+    // a render target with the CPU and then only draw the parts that change (LittleBigPlanet PS Vita does this for
+    // its sticker indirection table), so start a new U8U8U8U8 surface with the guest memory instead of a cleared
+    // image. Other formats stay cleared: old memory read as floats can be NaN (see #4451).
+    const bool upload_from_guest = base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8
+        && (tiling == SurfaceTiling::Linear || tiling == SurfaceTiling::Tiled)
+        && info_added.swizzle.r == vk::ComponentSwizzle::eR && info_added.swizzle.g == vk::ComponentSwizzle::eG
+        && info_added.swizzle.b == vk::ComponentSwizzle::eB;
+    if (upload_from_guest) {
+        const uint32_t pixel_stride = bytes_per_stride / 4;
+        const uint32_t row_bytes = original_width * 4;
+        vkutil::Buffer staging(static_cast<vk::DeviceSize>(row_bytes) * original_height);
+        staging.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+        uint8_t *dst = static_cast<uint8_t *>(staging.mapped_data);
+        const uint8_t *src = Ptr<const uint8_t>(address).get(mem);
+        if (tiling == SurfaceTiling::Tiled) {
+            std::vector<uint8_t> linear(static_cast<size_t>(pixel_stride) * original_height * 4);
+            renderer::texture::tiled_texture_to_linear_texture(linear.data(), src, pixel_stride, original_height, 32);
+            for (uint32_t y = 0; y < original_height; y++)
+                memcpy(dst + y * row_bytes, linear.data() + static_cast<size_t>(y) * pixel_stride * 4, row_bytes);
+        } else {
+            for (uint32_t y = 0; y < original_height; y++)
+                memcpy(dst + y * row_bytes, src + static_cast<size_t>(y) * bytes_per_stride, row_bytes);
+        }
+
+        const vk::BufferImageCopy region{
+            .bufferOffset = 0,
+            .bufferRowLength = original_width,
+            .bufferImageHeight = original_height,
+            .imageSubresource = vkutil::color_subresource_layer,
+            .imageOffset = { 0, 0, 0 },
+            .imageExtent = { original_width, original_height, 1 }
+        };
+        vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
+        if (width == original_width && height == original_height) {
+            cmd_buffer.copyBufferToImage(staging.buffer, image.image, vk::ImageLayout::eTransferDstOptimal, region);
+        } else {
+            // upscaled surface: upload at the native size, then stretch it
+            vkutil::Image native;
+            native.width = original_width;
+            native.height = original_height;
+            native.format = image.format;
+            native.init_image(vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, vkutil::default_comp_mapping);
+            native.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
+            cmd_buffer.copyBufferToImage(staging.buffer, native.image, vk::ImageLayout::eTransferDstOptimal, region);
+            native.transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc);
+            const vk::ImageBlit blit{
+                .srcSubresource = vkutil::color_subresource_layer,
+                .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(original_width), static_cast<int32_t>(original_height), 1 } },
+                .dstSubresource = vkutil::color_subresource_layer,
+                .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(width), static_cast<int32_t>(height), 1 } }
+            };
+            cmd_buffer.blitImage(native.image, vk::ImageLayout::eTransferSrcOptimal, image.image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eNearest);
+            destroy_queue.add_image(native);
+        }
+        destroy_queue.add_buffer(staging);
+    } else {
+        vk::ClearColorValue clear_color{ std::array<float, 4>({ 0.0f, 0.0f, 0.0f, 0.0f }) };
+        cmd_buffer.clearColorImage(image.image, vk::ImageLayout::eTransferDstOptimal, clear_color, vkutil::color_subresource_range);
+    }
     image.transition_to(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
     if (info_added.mip_levels > 1)
         vkutil::transition_image_layout_discard(cmd_buffer, image.image, vkutil::ImageLayout::Undefined, vkutil::ImageLayout::ColorAttachmentReadWrite,
