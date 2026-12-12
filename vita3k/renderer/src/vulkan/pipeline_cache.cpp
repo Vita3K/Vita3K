@@ -1170,11 +1170,20 @@ vk::ShaderModule PipelineCache::precompile_shader(const Sha256Hash &hash, bool s
             return it->second;
     }
 
+    return create_precompiled_module(hash, load_precompiled_source(hash, translate));
+}
+
+bool PipelineCache::has_shader(const Sha256Hash &hash) {
+    std::lock_guard<std::mutex> guard(shaders_mutex);
+    return shaders.contains(hash);
+}
+
+std::vector<uint32_t> PipelineCache::load_precompiled_source(const Sha256Hash &hash, bool translate) {
     if (!fs::exists(state.shaders_path) || fs::is_empty(state.shaders_path))
-        return nullptr;
+        return {};
 
     if (!manifest_lists(state, shaders_mutex, hash))
-        return nullptr;
+        return {};
 
     Sha256Hash shader_hash;
     memcpy(shader_hash.data(), hash.data(), sizeof(Sha256Hash));
@@ -1189,6 +1198,10 @@ vk::ShaderModule PipelineCache::precompile_shader(const Sha256Hash &hash, bool s
                 state.shaders_path, state.shaders_log_path, fmt::format("vk{}", shader::CURRENT_VERSION), true);
     }
 
+    return source;
+}
+
+vk::ShaderModule PipelineCache::create_precompiled_module(const Sha256Hash &hash, const std::vector<uint32_t> &source) {
     if (source.empty())
         return nullptr;
 

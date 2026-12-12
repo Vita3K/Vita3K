@@ -35,7 +35,7 @@ namespace renderer::gl {
 // Returns a null object when the program is not usable yet. When that happens, is_compiling
 // tells whether it is still being linked (retry later) or whether it failed for good.
 SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmRecordState &state, const FeatureState &features, const MemState &mem, bool shader_cache, bool spirv, bool maskupdate, bool *is_compiling = nullptr);
-void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &hashes, bool spirv, const std::function<void(int)> &on_progress);
+void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &hashes, bool spirv, const GLState::PrecompileProgress &on_progress);
 
 // Uniforms.
 bool set_uniform_buffer(GLContext &context, const ShaderProgram *program, const bool vertex_shader, const int block_num, const int size, const uint8_t *data);

@@ -140,6 +140,10 @@ public:
 
     // translate: generate the shader from its record when it is not in the cache
     vk::ShaderModule precompile_shader(const Sha256Hash &hash, bool search_first = true, bool translate = true);
+    // the two steps of precompile_shader: get the SPIR-V of a listed shader, then make its module
+    std::vector<uint32_t> load_precompiled_source(const Sha256Hash &hash, bool translate);
+    vk::ShaderModule create_precompiled_module(const Sha256Hash &hash, const std::vector<uint32_t> &source);
+    bool has_shader(const Sha256Hash &hash);
 
     void set_async_compilation(bool enable);
 };

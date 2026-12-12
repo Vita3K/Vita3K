@@ -145,6 +145,13 @@ struct State {
     // lets the batch loop hand over to the render loop, which runs the tasks
     std::atomic<bool> render_tasks_pending{ false };
 
+    // Precompiling first loads the shaders (from the cache or translated again), then compiles them
+    enum class PrecompileStage {
+        Loading,
+        Compiling,
+    };
+    using PrecompileProgress = std::function<void(PrecompileStage stage, int done, int total)>;
+
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
     int precompile_progress = 0;
@@ -243,14 +250,15 @@ struct State {
     virtual std::string_view get_gpu_name() = 0;
 
     virtual void precompile_shader(const ShadersHash &hash, const Config &cfg) = 0;
-    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const std::function<void(int)> &on_progress) {
+    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
+        const int total = static_cast<int>(hashes.size());
         int done = 0;
         for (const ShadersHash &hash : hashes) {
             if (render_abort.load(std::memory_order_relaxed))
                 break;
             precompile_shader(hash, cfg);
             if (on_progress)
-                on_progress(++done);
+                on_progress(PrecompileStage::Compiling, ++done, total);
         }
     }
     virtual void preclose_action() = 0;

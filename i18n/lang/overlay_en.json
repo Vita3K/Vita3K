@@ -151,6 +151,10 @@
     "message": "Exit",
     "description": "Pause overlay exit button."
   },
+  "overlay.loading_shaders": {
+    "message": "Please wait, loading shaders...",
+    "description": "Overlay hint shown while the cached shaders are read or translated, before they compile."
+  },
   "overlay.compiling_shaders": {
     "message": "Please wait, compiling shaders...",
     "description": "Overlay hint shown while shaders compile."
