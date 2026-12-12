@@ -109,7 +109,7 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc_first_fit(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
+    halt_instruction = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
     if (!halt_instruction)
         return false;
     const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
@@ -336,7 +336,7 @@ void KernelState::deinit(MemState &mem) {
     codec_blocks.clear();
 
     if (halt_instruction)
-        free(mem, std::exchange(halt_instruction, 0));
+        deallocate(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
     client_vtable = Ptr<void>(0);

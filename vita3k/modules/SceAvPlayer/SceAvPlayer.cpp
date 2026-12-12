@@ -215,7 +215,7 @@ static Ptr<uint8_t> get_buffer(const PlayerPtr &player, MediaType media_type,
         buffer_size = size;
         for (uint32_t a = 0; a < PlayerInfoState::RING_BUFFER_COUNT; a++) {
             if (buffers[a])
-                free(mem, buffers[a]);
+                deallocate(mem, buffers[a]);
             std::string alloc_name = fmt::format("AvPlayer {} Media Ring {}",
                 media_type == MediaType::VIDEO ? "Video" : "Audio", a);
 
@@ -260,7 +260,7 @@ EXPORT(int32_t, sceAvPlayerAddSource, SceUID player_handle, Ptr<const char> path
         const std::optional<uint32_t> file_size = thread->call_guest(player_info->file_manager.file_size.address(), { player_info->file_manager.user_data });
         // A call the thread's or the app's end cut short reads nothing
         if (!file_size) {
-            free(emuenv.mem, buf);
+            deallocate(emuenv.mem, buf);
             return -1;
         }
         auto remaining = *file_size;
@@ -273,7 +273,7 @@ EXPORT(int32_t, sceAvPlayerAddSource, SceUID player_handle, Ptr<const char> path
             offset += buf_size;
             remaining -= buf_size;
         }
-        free(emuenv.mem, buf);
+        deallocate(emuenv.mem, buf);
         temp_file.close();
         thread->call_guest(player_info->file_manager.close_file.address(), { player_info->file_manager.user_data });
         if (fs::file_size(temp_file_path) != *file_size) {

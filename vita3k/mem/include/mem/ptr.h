@@ -131,7 +131,7 @@ Ptr<T> alloc(MemState &mem, const char *name) {
 }
 
 template <class T>
-void free(MemState &mem, const Ptr<T> &ptr) {
+void deallocate(MemState &mem, const Ptr<T> &ptr) {
     ptr.get(mem)->~T();
-    free(mem, ptr.address());
+    deallocate(mem, ptr.address());
 }

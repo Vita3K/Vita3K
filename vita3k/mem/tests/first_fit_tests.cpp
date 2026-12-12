@@ -33,10 +33,10 @@ struct FirstFitTest : testing::Test {
 };
 
 TEST_F(FirstFitTest, takes_the_lowest_aligned_hole) {
-    EXPECT_EQ(alloc_first_fit(mem, START, RANGE, KiB(4), 0, "a"), START);
-    EXPECT_EQ(alloc_first_fit(mem, START, RANGE, KiB(64), KiB(64), "b"), START + KiB(64));
+    EXPECT_EQ(allocate(mem, START, RANGE, KiB(4), 0, "a"), START);
+    EXPECT_EQ(allocate(mem, START, RANGE, KiB(64), KiB(64), "b"), START + KiB(64));
     // The hole left below the aligned block comes first
-    EXPECT_EQ(alloc_first_fit(mem, START, RANGE, KiB(4), 0, "c"), START + KiB(4));
+    EXPECT_EQ(allocate(mem, START, RANGE, KiB(4), 0, "c"), START + KiB(4));
 }
 
 TEST_F(FirstFitTest, aligns_the_address_and_not_the_offset) {
@@ -46,7 +46,7 @@ TEST_F(FirstFitTest, aligns_the_address_and_not_the_offset) {
 
 TEST_F(FirstFitTest, rounds_to_whole_pages) {
     // A start inside a page counts from the next page, and a size takes whole pages
-    EXPECT_EQ(alloc_first_fit(mem, START + 1, RANGE - 1, 0x1800, 0, "a"), START + KiB(4));
+    EXPECT_EQ(allocate(mem, START + 1, RANGE - 1, 0x1800, 0, "a"), START + KiB(4));
     EXPECT_EQ(find_free(mem, START, RANGE, KiB(4), 0), START);
     EXPECT_EQ(find_free(mem, START + KiB(4), RANGE - KiB(4), KiB(4), 0), START + KiB(12));
 }
@@ -62,9 +62,9 @@ TEST_F(FirstFitTest, stays_in_the_range) {
 }
 
 TEST_F(FirstFitTest, frees_its_range) {
-    const Address a = alloc_first_fit(mem, START, RANGE, KiB(8), 0, "a");
+    const Address a = allocate(mem, START, RANGE, KiB(8), 0, "a");
     ASSERT_EQ(a, START);
-    free(mem, a);
+    deallocate(mem, a);
     EXPECT_EQ(find_free(mem, START, RANGE, KiB(8), 0), START);
 }
 
