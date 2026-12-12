@@ -11,7 +11,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseIntArray;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.ViewGroup;
 import android.view.View;
@@ -56,6 +59,7 @@ import org.libsdl.app.VitaTextEdit;
 import org.libsdl.app.SDLSurface;
 import org.vita3k.emulator.data.AppStorage;
 import org.vita3k.emulator.data.NativeImeState;
+import org.vita3k.emulator.data.TouchSwitchBinding;
 import org.vita3k.emulator.overlay.InputOverlay;
 import org.vita3k.emulator.overlay.OverlayLayout;
 import org.vita3k.emulator.overlay.OverlayStore;
@@ -91,6 +95,8 @@ public class Emulator extends SDLActivity
     private SettingsViewModel pauseSettingsViewModel;
     private SettingsViewModel pauseGlobalSettingsViewModel;
     private InputManager inputManager;
+    private final SparseIntArray pressedTouchSwitchKeys = new SparseIntArray();
+    private Toast touchSwitchToast;
     private boolean nativeKeyboardRequested;
     private boolean imeDismissedByUser;
     private boolean imeVisible;
@@ -123,6 +129,10 @@ public class Emulator extends SDLActivity
     public void setCurrentGameId(String gameId){
         runOnUiThread(() -> {
             currentGameId = gameId != null ? gameId : "";
+            cancelTouchSwitchToast();
+            final InputOverlay overlay = getmOverlay();
+            if (overlay != null)
+                overlay.resetTouchscreenIndicator();
             refreshControllerOverlayScope();
             if (sessionViewModel != null) {
                 String runningAppTitle = "";
@@ -254,6 +264,8 @@ public class Emulator extends SDLActivity
 
     @Override
     protected void onPause() {
+        pressedTouchSwitchKeys.clear();
+        cancelTouchSwitchToast();
         suspendForBackgroundIfNeeded();
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE);
         super.onPause();
@@ -299,6 +311,9 @@ public class Emulator extends SDLActivity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handleTouchSwitchKey(event))
+            return true;
+
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && nativeKeyboardRequested) {
             if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0) {
                 dismissImeFromKeyboard(mTextEdit);
@@ -324,6 +339,134 @@ public class Emulator extends SDLActivity
         }
 
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean handleTouchSwitchKey(KeyEvent event) {
+        if (!TouchSwitchBinding.INSTANCE.accepts(event))
+            return false;
+
+        final int deviceId = event.getDeviceId();
+        final int keyCode = event.getKeyCode();
+        final boolean tracked = pressedTouchSwitchKeys.get(deviceId, KeyEvent.KEYCODE_UNKNOWN) == keyCode;
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            if (tracked)
+                pressedTouchSwitchKeys.delete(deviceId);
+            return tracked;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN)
+            return false;
+        if (event.getRepeatCount() != 0)
+            return tracked;
+
+        if (tracked)
+            pressedTouchSwitchKeys.delete(deviceId);
+        if (keyCode != TouchSwitchBinding.INSTANCE.load(this) || !canUseTouchSwitch())
+            return false;
+
+        final InputOverlay overlay = getmOverlay();
+        final boolean rear = overlay.toggleTouchscreen();
+        cancelTouchSwitchToast();
+        if ((overlay.getOverlayMask() & InputOverlay.OVERLAY_MASK_TOUCH_SCREEN_SWITCH) == 0) {
+            final int message = rear ? R.string.emulation_touch_panel_rear_active : R.string.emulation_touchscreen_front_active;
+            touchSwitchToast = Toast.makeText(this, message, Toast.LENGTH_SHORT);
+            touchSwitchToast.show();
+        }
+        pressedTouchSwitchKeys.put(deviceId, keyCode);
+        return true;
+    }
+
+    private void cancelTouchSwitchToast() {
+        if (touchSwitchToast != null) {
+            touchSwitchToast.cancel();
+            touchSwitchToast = null;
+        }
+    }
+
+    private boolean canUseTouchSwitch() {
+        if (getmOverlay() == null || sessionViewModel == null || nativeKeyboardRequested || isFinishing())
+            return false;
+
+        final var uiState = sessionViewModel.getUiState();
+        return !uiState.getShowMenu() && !uiState.isEditingControls() && !uiState.getShowExitConfirmation()
+                && NativeLib.INSTANCE.isAppRunning();
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.getActionMasked() != MotionEvent.ACTION_MOVE)
+            return super.dispatchGenericMotionEvent(event);
+
+        final int binding = TouchSwitchBinding.INSTANCE.load(this);
+        if ((binding != KeyEvent.KEYCODE_BUTTON_L2 && binding != KeyEvent.KEYCODE_BUTTON_R2) || !canUseTouchSwitch())
+            return super.dispatchGenericMotionEvent(event);
+
+        final InputDevice device = event.getDevice();
+        // Filter both before key-down and after key-up; Android can deliver the axis first or last.
+        // Controllers that expose only an axis still need that axis for normal gameplay.
+        if (device == null || (!device.hasKeys(binding)[0]
+                && pressedTouchSwitchKeys.get(event.getDeviceId(), KeyEvent.KEYCODE_UNKNOWN) != binding))
+            return super.dispatchGenericMotionEvent(event);
+
+        final boolean left = binding == KeyEvent.KEYCODE_BUTTON_L2;
+        final int triggerAxis = left ? MotionEvent.AXIS_LTRIGGER : MotionEvent.AXIS_RTRIGGER;
+        final int aliasAxis = left ? MotionEvent.AXIS_BRAKE : MotionEvent.AXIS_GAS;
+        InputDevice.MotionRange trigger = null;
+        InputDevice.MotionRange alias = null;
+        for (InputDevice.MotionRange range : device.getMotionRanges()) {
+            // SDL uses the first joystick-class range reported for each axis.
+            if ((range.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) == 0)
+                continue;
+            if (trigger == null && range.getAxis() == triggerAxis)
+                trigger = range;
+            else if (alias == null && range.getAxis() == aliasAxis)
+                alias = range;
+        }
+        if (trigger == null && alias == null)
+            return super.dispatchGenericMotionEvent(event);
+
+        final MotionEvent filtered = neutralizeTrigger(event, trigger, alias);
+        try {
+            return super.dispatchGenericMotionEvent(filtered);
+        } finally {
+            filtered.recycle();
+        }
+    }
+
+    private static MotionEvent neutralizeTrigger(MotionEvent event,
+            InputDevice.MotionRange trigger, InputDevice.MotionRange alias) {
+        final int pointers = event.getPointerCount();
+        final int historySize = event.getHistorySize();
+        final MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[pointers];
+        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[pointers];
+        for (int i = 0; i < pointers; i++) {
+            properties[i] = new MotionEvent.PointerProperties();
+            event.getPointerProperties(i, properties[i]);
+            coords[i] = new MotionEvent.PointerCoords();
+        }
+
+        MotionEvent filtered = null;
+        for (int sample = 0; sample <= historySize; sample++) {
+            final boolean current = sample == historySize;
+            for (int i = 0; i < pointers; i++) {
+                if (current)
+                    event.getPointerCoords(i, coords[i]);
+                else
+                    event.getHistoricalPointerCoords(i, sample, coords[i]);
+                if (trigger != null)
+                    coords[i].setAxisValue(trigger.getAxis(), trigger.getMin());
+                if (alias != null)
+                    coords[i].setAxisValue(alias.getAxis(), alias.getMin());
+            }
+            final long time = current ? event.getEventTime() : event.getHistoricalEventTime(sample);
+            if (filtered == null) {
+                filtered = MotionEvent.obtain(event.getDownTime(), time, event.getAction(), pointers, properties, coords,
+                        event.getMetaState(), event.getButtonState(), event.getXPrecision(), event.getYPrecision(),
+                        event.getDeviceId(), event.getEdgeFlags(), event.getSource(), event.getFlags());
+            } else {
+                filtered.addBatch(time, coords, event.getMetaState());
+            }
+        }
+        return filtered;
     }
 
     @Keep
@@ -1308,6 +1451,7 @@ public class Emulator extends SDLActivity
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
+        pressedTouchSwitchKeys.delete(deviceId);
         updateControllerConnectionState();
     }
 

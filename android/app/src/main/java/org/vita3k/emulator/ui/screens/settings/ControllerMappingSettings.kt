@@ -30,6 +30,7 @@ import org.vita3k.emulator.ConnectedGamepad
 import org.vita3k.emulator.ControllerFamily
 import org.vita3k.emulator.R
 import org.vita3k.emulator.data.EmulatorConfig
+import org.vita3k.emulator.data.TouchSwitchBinding
 import org.vita3k.emulator.ui.theme.ApplyDialogDim
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -74,7 +75,8 @@ private data class ManualBindingOption(
 
 private enum class CaptureMode {
     Button,
-    Axis
+    Axis,
+    HardwareButton
 }
 
 private val buttonBindingRows = listOf(
@@ -118,6 +120,8 @@ internal fun ControllerMappingSections(
     val controllerFamily = connectedGamepads.firstOrNull()?.family ?: ControllerFamily.Standard
     var pendingButtonBinding by remember { mutableStateOf<ButtonBindingRow?>(null) }
     var pendingAxisBinding by remember { mutableStateOf<AxisBindingRow?>(null) }
+    var captureTouchSwitch by remember { mutableStateOf(false) }
+    val touchSwitchTitle = stringResource(R.string.settings_controls_bind_touch_switch)
 
     SettingsSectionCard(
         title = stringResource(R.string.settings_controls_connected_title),
@@ -157,6 +161,23 @@ internal fun ControllerMappingSections(
                 onShowHelp = onShowHelp
             )
         }
+        SettingsActionRow(
+            title = touchSwitchTitle,
+            value = if (cfg.touchSwitchKeyCode == TouchSwitchBinding.UNASSIGNED) {
+                stringResource(R.string.settings_controls_bind_unassigned)
+            } else {
+                val sdlButton = keyCodeToSdlButton(cfg.touchSwitchKeyCode)
+                if (sdlButton != null) buttonLabel(controllerFamily, sdlButton)
+                else KeyEvent.keyCodeToString(cfg.touchSwitchKeyCode).removePrefix("KEYCODE_").replace('_', ' ')
+            },
+            onClick = { captureTouchSwitch = true },
+            help = SettingsHelpEntry(
+                title = touchSwitchTitle,
+                body = stringResource(R.string.settings_controls_bind_touch_switch_desc),
+                scope = SettingsScope.Global
+            ),
+            onShowHelp = onShowHelp
+        )
     }
 
     SettingsSectionCard(
@@ -220,6 +241,22 @@ internal fun ControllerMappingSections(
                 scope = SettingsScope.Global
             ),
             onShowHelp = onShowHelp
+        )
+    }
+
+    if (captureTouchSwitch) {
+        BindingCaptureDialog(
+            title = touchSwitchTitle,
+            prompt = stringResource(R.string.settings_controls_capture_touch_switch_prompt),
+            options = emptyList(),
+            selectedValue = cfg.touchSwitchKeyCode,
+            captureMode = CaptureMode.HardwareButton,
+            connectedGamepads = connectedGamepads,
+            onDismiss = { captureTouchSwitch = false },
+            onSelected = { keyCode ->
+                onUpdate { touchSwitchKeyCode = keyCode }
+                captureTouchSwitch = false
+            }
         )
     }
 
@@ -305,22 +342,29 @@ private fun BindingCaptureDialog(
                 }
                 CaptureInputSurface(
                     captureMode = captureMode,
-                    enabled = connectedGamepads.isNotEmpty(),
+                    enabled = captureMode == CaptureMode.HardwareButton || connectedGamepads.isNotEmpty(),
                     onCaptured = onSelected
                 )
-                SettingsScrollableChoiceSelector(
-                    title = stringResource(R.string.settings_controls_manual_selection),
-                    options = options.map { it.label },
-                    selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0),
-                    onSelected = { index -> onSelected(options[index].value) },
-                    summary = options.firstOrNull { it.value == selectedValue }?.label,
-                    help = null,
-                    onShowHelp = {}
-                )
+                if (options.isNotEmpty()) {
+                    SettingsScrollableChoiceSelector(
+                        title = stringResource(R.string.settings_controls_manual_selection),
+                        options = options.map { it.label },
+                        selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0),
+                        onSelected = { index -> onSelected(options[index].value) },
+                        summary = options.firstOrNull { it.value == selectedValue }?.label,
+                        help = null,
+                        onShowHelp = {}
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
+                    if (captureMode == CaptureMode.HardwareButton && selectedValue != TouchSwitchBinding.UNASSIGNED) {
+                        TextButton(onClick = { onSelected(TouchSwitchBinding.UNASSIGNED) }) {
+                            Text(stringResource(R.string.settings_controls_bind_clear))
+                        }
+                    }
                     TextButton(onClick = onDismiss) {
                         Text(stringResource(R.string.action_cancel))
                     }
@@ -397,6 +441,13 @@ private class GamepadCaptureView(context: Context) : View(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (captureMode == CaptureMode.HardwareButton &&
+            event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            TouchSwitchBinding.accepts(event)
+        ) {
+            onCaptured(event.keyCode)
+            return true
+        }
         if (captureMode != CaptureMode.Button) {
             return super.dispatchKeyEvent(event)
         }

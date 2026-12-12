@@ -20,6 +20,7 @@ import org.vita3k.emulator.data.EmulatorConfig
 import org.vita3k.emulator.data.RestartRequiredSetting
 import org.vita3k.emulator.data.SettingsRepository
 import org.vita3k.emulator.data.SettingsSnapshot
+import org.vita3k.emulator.data.TouchSwitchBinding
 import org.vita3k.emulator.data.UiLanguages
 
 data class SettingsOperationResult(
@@ -150,6 +151,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val configSnapshot = config.copy()
         val routeTitleId = titleId
         val saveTitleId = routeTitleId?.takeIf { forceCustomConfig || hasCustomConfig }
+        val saveTouchSwitchBinding = routeTitleId == null &&
+            configSnapshot.touchSwitchKeyCode != originalConfig.touchSwitchKeyCode
         saving = true
         viewModelScope.launch {
             var saveSucceeded = false
@@ -157,6 +160,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val saveResult = withContext(Dispatchers.IO) {
                     SettingsRepository.save(routeTitleId, saveTitleId, configSnapshot)
+                }
+                if (saveTouchSwitchBinding) {
+                    TouchSwitchBinding.save(getApplication(), configSnapshot.touchSwitchKeyCode)
                 }
                 hasCustomConfig = saveResult.hasCustomConfig
                 restartRequiredSettings = saveResult.restartRequiredSettings
@@ -602,9 +608,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         this.titleId = titleId
         currentStoragePath = snapshot.emulatorStoragePath
         hasCustomConfig = snapshot.hasCustomConfig
-        originalConfig = snapshot.config.copy()
+        originalConfig = snapshot.config.copy().apply {
+            if (titleId == null) {
+                touchSwitchKeyCode = TouchSwitchBinding.load(getApplication())
+            }
+        }
         originalModulesList = snapshot.modulesList
-        config = snapshot.config.copy()
+        config = originalConfig.copy()
         modulesList = snapshot.modulesList
         installedCustomDrivers = snapshot.installedCustomDrivers
         showCustomDriverOptions = snapshot.showCustomDriverOptions
