@@ -15,7 +15,10 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
@@ -285,6 +288,52 @@ void transfer_fill(State &state, uint32_t fillColor, const SceGxmTransferImage *
 
 void sync_surface_data(State &state, Context *ctx, const SceGxmNotification vertex_notification, const SceGxmNotification fragment_notification) {
     renderer::add_command(ctx, renderer::CommandOpcode::SyncSurfaceData, nullptr, vertex_notification, fragment_notification);
+}
+
+static thread_local bool renderer_thread = false;
+
+void mark_renderer_thread() {
+    renderer_thread = true;
+}
+
+bool is_renderer_thread() {
+    return renderer_thread;
+}
+
+static thread_local int cpu_read_sync_suppressed = 0;
+
+NoCpuReadSync::NoCpuReadSync() {
+    ++cpu_read_sync_suppressed;
+}
+
+NoCpuReadSync::~NoCpuReadSync() {
+    --cpu_read_sync_suppressed;
+}
+
+void sync_surface_for_cpu_read(State &state, Address address) {
+    if (is_renderer_thread() || cpu_read_sync_suppressed > 0 || state.current_backend != Backend::Vulkan
+        || !state.features.enable_memory_mapping || state.disable_surface_sync || state.render_abort.load(std::memory_order_relaxed))
+        return;
+
+    // The command and the callback it pushes share the promise, so it outlives this call when it stops
+    // waiting because of an abort. The command owns the holder, which only exists to pass the pointer, once
+    // it is submitted: its handler frees it, or destroy_command_payload if it is never handled.
+    auto promise = std::make_shared<std::promise<void>>();
+    std::future<void> done = promise->get_future();
+    auto *holder = new std::shared_ptr<std::promise<void>>(promise);
+    const int result = renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder);
+    if (result < 0) {
+        // Only a command that wasn't submitted still belongs to this call
+        if (result == CommandErrorArgumentsTooLarge)
+            delete holder;
+        return;
+    }
+
+    // The command only starts the sync, which ends when the wait thread gets to the callback it pushed
+    while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (state.render_abort.load(std::memory_order_relaxed))
+            return;
+    }
 }
 
 bool create_context(State &state, std::unique_ptr<Context> &context) {

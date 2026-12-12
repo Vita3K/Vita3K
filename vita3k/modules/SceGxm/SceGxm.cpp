@@ -3303,6 +3303,9 @@ EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     const std::uint32_t target_value = notification->value;
 
     const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+    // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
+    // page of a synced surface, can't wait for the renderer to sync that surface
+    const renderer::NoCpuReadSync no_sync;
     std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
     if (*value != target_value) {
         emuenv.renderer->notification_ready.wait(lock, [&]() { return *value == target_value || emuenv.display.abort.load(); });
