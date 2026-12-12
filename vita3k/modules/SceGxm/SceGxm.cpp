@@ -1564,7 +1564,7 @@ static int destroy_gxm_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *re
     }
 
     emuenv.gxm.render_targets.erase(tracked_render_target);
-    free(emuenv.mem, Ptr<SceGxmRenderTarget>(render_target_addr));
+    deallocate(emuenv.mem, Ptr<SceGxmRenderTarget>(render_target_addr));
     return 0;
 }
 
@@ -2365,7 +2365,7 @@ EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Pt
     } else if (!(target = alloc<SceGxmRenderTarget>(emuenv.mem, __FUNCTION__))) {
         error = SCE_GXM_ERROR_OUT_OF_MEMORY;
     } else if (!renderer::create_render_target(*emuenv.renderer, target.get(emuenv.mem)->renderer, params)) {
-        free(emuenv.mem, target);
+        deallocate(emuenv.mem, target);
         error = SCE_GXM_ERROR_DRIVER;
     }
     if (error) {
@@ -3244,7 +3244,7 @@ static int display_queue_create(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
     if (!queue.callback_data)
         return SCE_GXM_ERROR_OUT_OF_MEMORY;
     if (const int err = display_queue_init(emuenv, thread_id, max_pending_count, entry_count, callback, callback_data_size)) {
-        free(emuenv.mem, queue.callback_data);
+        deallocate(emuenv.mem, queue.callback_data);
         return err;
     }
     return 0;
@@ -3264,7 +3264,7 @@ static int display_queue_destroy(EmuEnvState &emuenv, SceUID thread_id) {
     }
     emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
     emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
-    free(emuenv.mem, queue.callback_data);
+    deallocate(emuenv.mem, queue.callback_data);
     queue.thread = 0;
     return SCE_KERNEL_OK;
 }
@@ -5414,7 +5414,7 @@ EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
         emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem));
     }
     renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer);
-    free(emuenv.mem, syncObject);
+    deallocate(emuenv.mem, syncObject);
 
     return 0;
 }

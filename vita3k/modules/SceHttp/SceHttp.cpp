@@ -601,7 +601,7 @@ EXPORT(SceInt, sceHttpDeleteRequest, SceInt reqId) {
 
     delete[] it->second.res.responseRaw;
     for (auto pointer : it->second.guestPointers) {
-        free(emuenv.mem, pointer.address());
+        deallocate(emuenv.mem, pointer.address());
     }
     emuenv.http.requests.erase(it);
 
@@ -1393,7 +1393,7 @@ EXPORT(SceInt, sceHttpTerm) {
     emuenv.http.requests.clear();
 
     for (auto &pointer : emuenv.http.guestPointers) {
-        free(emuenv.mem, pointer.address());
+        deallocate(emuenv.mem, pointer.address());
     }
 
     return 0;

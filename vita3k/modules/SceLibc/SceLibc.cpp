@@ -524,7 +524,7 @@ EXPORT(int, fread) {
 
 EXPORT(void, free, Address mem) {
     TRACY_FUNC(free, mem);
-    free(emuenv.mem, mem);
+    deallocate(emuenv.mem, mem);
 }
 
 EXPORT(int, freopen) {

@@ -74,15 +74,20 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
 void notify_write_access(uint8_t *address) noexcept;
-// Allocates size bytes at address, or returns 0 when any of their pages is taken
-Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
 // The lowest address in the range_size bytes from base of size free bytes that is a multiple of
 // alignment, a power of two, and of a page, or 0
 Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment);
-// Allocates size bytes at the address find_free gives, or returns 0
-Address alloc_first_fit(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
-// Makes the size bytes at address, which an allocation holds, read as unmapped until it is freed
-void unmap(MemState &state, Address address, uint32_t size);
-void free(MemState &state, Address address);
+// Allocates size bytes at the address find_free gives, or returns 0. They start mapped to the guest.
+Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
+// Allocates size bytes at address, or returns 0 when any of their pages is taken
+Address allocate_at(MemState &state, Address address, uint32_t size, const char *name);
+// Gives back the allocation at address
+void deallocate(MemState &state, Address address);
+// Takes the size bytes at address, which an allocation holds, away from the guest. They read as
+// unmapped and keep their contents, and no protection that starts or ends meanwhile gives the host
+// access to them. A protection of them stays, and holds again once they are mapped again.
+void unmap_from_guest(MemState &state, Address address, uint32_t size);
+// Gives the guest back what unmap_from_guest took
+void map_to_guest(MemState &state, Address address, uint32_t size);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);

@@ -222,7 +222,7 @@ static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, Me
             free_units++;
         if (free_units < count)
             continue;
-        const Address base = try_alloc_at(mem, GAME_CDRAM_VBASE + first * MEMBLOCK_CDRAM_UNIT, size, name);
+        const Address base = allocate_at(mem, GAME_CDRAM_VBASE + first * MEMBLOCK_CDRAM_UNIT, size, name);
         if (!base)
             return std::unexpected(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
         set_cdram_units(state, base, size, true);
@@ -248,9 +248,9 @@ static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState
     if (fixed_base) {
         const Address offset = fixed_base - partition.base;
         const bool in_partition = offset < partition.size && size <= partition.size - offset;
-        base = in_partition ? try_alloc_at(mem, fixed_base, size, name) : 0;
+        base = in_partition ? allocate_at(mem, fixed_base, size, name) : 0;
     } else
-        base = alloc_first_fit(mem, partition.base, partition.size, size, alignment, name);
+        base = allocate(mem, partition.base, partition.size, size, alignment, name);
     if (!base)
         return std::unexpected(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
     return base;
@@ -266,7 +266,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     if (!base)
         return std::unexpected(base.error());
     if (extra_low)
-        unmap(mem, *base, extra_low);
+        unmap_from_guest(mem, *base, extra_low);
     return list_block(state, name, info.type, part, *base, size, extra_low);
 }
 
@@ -282,7 +282,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *na
     const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
     size = align(size, MEMBLOCK_UNIT);
     const std::lock_guard<std::mutex> guard(state.mutex);
-    const Address base = alloc_first_fit(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
+    const Address base = allocate(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
     return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
@@ -301,7 +301,7 @@ static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &b
     if (it == state.blocks.end() || it->second != block)
         return;
     state.blocks.erase(it);
-    free(mem, block->vbase);
+    deallocate(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
     state.part_used[static_cast<size_t>(block->part)] -= block->mapped_size();

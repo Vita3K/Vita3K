@@ -39,7 +39,7 @@ struct GuestCopyTest : testing::Test {
         block = alloc(mem, 2 * PAGE_SIZE, "block");
         const Address after = alloc(mem, PAGE_SIZE, "after");
         ASSERT_EQ(after, block + 2 * PAGE_SIZE);
-        free(mem, after);
+        deallocate(mem, after);
         end = block + 2 * PAGE_SIZE;
     }
 
@@ -97,6 +97,65 @@ TEST_F(GuestCopyTest, copy_to_guest_writes_up_to_the_unmapped_page) {
     EXPECT_EQ(host(end - 1)[0], 0x66);
     EXPECT_TRUE(copy_to_guest(mem, block + PAGE_SIZE - 4, data, 8));
     EXPECT_EQ(host(block + PAGE_SIZE + 3)[0], 0x66);
+}
+
+TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, size, "pages", size);
+    const uint32_t value = 0x12345678;
+    ASSERT_TRUE(copy_to_guest(mem, pages, &value, sizeof(value)));
+
+    unmap_from_guest(mem, pages, size);
+    EXPECT_FALSE(is_valid_addr_len(mem, pages, size));
+    EXPECT_FALSE(copy_to_guest(mem, pages, &value, sizeof(value)));
+
+    map_to_guest(mem, pages, size);
+    uint32_t read = 0;
+    EXPECT_TRUE(copy_from_guest(mem, &read, pages, sizeof(read)));
+    EXPECT_EQ(read, value);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address tracked = pages + size;
+    bool called = false;
+    ASSERT_TRUE(add_protect(mem, tracked, size, MemPerm::ReadOnly, [&called](Address, bool write) {
+        called = write;
+        return true;
+    }));
+
+    unmap_from_guest(mem, pages, 2 * size);
+    EXPECT_FALSE(called);
+
+    map_to_guest(mem, pages, 2 * size);
+    // The page with no protection is open again
+    *host(pages) = 1;
+    EXPECT_FALSE(called);
+    EXPECT_TRUE(is_protecting(mem, tracked));
+    // A store to the tracked page faults and runs the callback
+    *host(tracked) = 1;
+    EXPECT_TRUE(called);
+    EXPECT_FALSE(is_protecting(mem, tracked));
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, the_end_of_a_protection_keeps_unmapped_pages_closed) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [](Address, bool) { return true; }));
+    unmap_from_guest(mem, pages + size, size);
+
+    // A write to the first page ends the protection of both
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages)));
+    EXPECT_FALSE(is_protecting(mem, pages + size));
+    EXPECT_DEATH_IF_SUPPORTED(*host(pages + size) = 1, "");
+
+    // A new protection of the first page doesn't open the second either
+    ASSERT_TRUE(add_protect(mem, pages, size, MemPerm::ReadOnly, [](Address, bool) { return true; }));
+    EXPECT_DEATH_IF_SUPPORTED(*host(pages + size) = 1, "");
+    deallocate(mem, pages);
 }
 
 TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preserving_byte) {

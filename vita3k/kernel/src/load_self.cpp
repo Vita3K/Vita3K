@@ -356,7 +356,7 @@ static void publish_library(KernelState &kernel, MemState &mem, const sce_module
         kernel.export_nids[nid] = address;
         relocate_var_imports(kernel, mem, nid, address);
         if (const auto it = kernel.var_stubs.find(nid); it != kernel.var_stubs.end()) {
-            free(mem, it->second);
+            deallocate(mem, it->second);
             kernel.var_stubs.erase(it);
         }
     }
@@ -683,7 +683,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
 
     auto free_all_segments = [](MemState &mem, SegmentInfosForReloc &segs_info) {
         for (auto &[_, segment] : segs_info) {
-            free(mem, segment.addr);
+            deallocate(mem, segment.addr);
         }
     };
 
@@ -720,7 +720,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 Address segment_address = 0;
                 auto alloc_name = fmt::format("{}:seg{}", self_path, seg_index);
 
-                segment_address = try_alloc_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
+                segment_address = allocate_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
 
                 if (!segment_address) {
                     if (isRelocatable) { // Try allocating somewhere else
@@ -927,7 +927,7 @@ int unload_self(KernelState &kernel, MemState &mem, KernelModule &module) {
             continue;
 
         kernel.invalidate_jit_cache(segment.vaddr.address(), segment.memsz);
-        free(mem, module.info.segments[i].vaddr.address());
+        deallocate(mem, module.info.segments[i].vaddr.address());
     }
 
     {
