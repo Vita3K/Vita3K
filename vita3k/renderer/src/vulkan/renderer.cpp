@@ -1200,7 +1200,11 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             screen_renderer.swapchain_image_idx);
     }
 
-    if (frame.base) {
+    // a frame larger than the device can create as an image can't be shown, it is left black
+    const uint32_t max_image_dimension = physical_device_properties.limits.maxImageDimension2D;
+    const bool frame_too_large = frame.base && (static_cast<uint32_t>(frame.image_size.x) > max_image_dimension || static_cast<uint32_t>(frame.image_size.y) > max_image_dimension);
+
+    if (frame.base && !frame_too_large) {
         // Check if the surface exists
         Viewport viewport;
         viewport.width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
@@ -1255,7 +1259,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
         screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
         screen_renderer.render(surface_handle, layout, viewport);
-    } else if (has_overlays) {
+    } else if (has_overlays || frame_too_large) {
         screen_renderer.begin_default_render_pass();
     }
 

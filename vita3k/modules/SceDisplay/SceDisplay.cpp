@@ -108,14 +108,15 @@ EXPORT(int, _sceDisplayGetResolutionInfoInternal) {
     return UNIMPLEMENTED();
 }
 
-// Tells if the main display shows framebuffers of this size. The 1280 wide sizes are the ones the
-// high resolution titles get, and the 1088 high ones need PS TV mode.
-// With the Stretch the Display Area option every size is accepted, up to a limit, so that a patch can make an app
+// Tells if a frame of this size can be sent to the display. By default these are the sizes the main display
+// shows: the 1280 wide sizes are the ones the high resolution titles get, and the 1088 high ones need PS TV mode.
+// With the Stretch the Display Area option the other sizes are accepted too, so that a patch can make an app
 // send a frame with another aspect ratio, for example a 1280x544 one for a 21:9 screen.
 static bool is_display_resolution(EmuEnvState &emuenv, SceUInt32 width, SceUInt32 height) {
     if (emuenv.cfg.current_config.stretch_the_display_area) {
         // Only empty and too large frames are refused. The limit keeps the size calculations below in 32 bits
-        // and the frame within what the renderers can create as an image.
+        // and the frame within what the renderers can handle. The Vulkan renderer leaves a frame larger than the
+        // device image limit black.
         constexpr SceUInt32 MAX_STRETCH_DIMENSION = 8192;
         return width != 0 && height != 0 && width <= MAX_STRETCH_DIMENSION && height <= MAX_STRETCH_DIMENSION;
     }
