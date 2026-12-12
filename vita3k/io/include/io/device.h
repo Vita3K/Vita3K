@@ -21,6 +21,7 @@
 
 #include <util/fs.h>
 
+#include <optional>
 #include <string>
 
 namespace device {
@@ -33,12 +34,77 @@ namespace device {
 VitaIoDevice get_device(const std::string &path);
 
 /**
+ * \brief Get the partition a Vita device names, if it names one.
+ * \param dev The input Vita device.
+ * \return The matching partition. Otherwise, std::nullopt.
+ */
+std::optional<VitaPartition> get_partition(const VitaIoDevice dev);
+
+/**
+ * \brief Get the drive a Vita device names, if it names one.
+ * \param dev The input Vita device.
+ * \return The matching drive. Otherwise, std::nullopt.
+ */
+std::optional<VitaDrive> get_drive(const VitaIoDevice dev);
+
+/**
+ * \brief Get the block device that backs a Vita device.
+ * \param dev The input Vita device.
+ * \return The backing block device. Otherwise, VitaBlockDevice::_INVALID.
+ */
+VitaBlockDevice get_block_device(const VitaIoDevice dev);
+
+/**
+ * \brief Get the Vita device that names a partition.
+ * \param partition The input partition.
+ * \return The matching Vita device. Otherwise, VitaIoDevice::_INVALID.
+ */
+VitaIoDevice get_device(const VitaPartition partition);
+
+/**
+ * \brief Get the Vita device that names a drive.
+ * \param drive The input drive.
+ * \return The matching Vita device. Otherwise, VitaIoDevice::_INVALID.
+ */
+VitaIoDevice get_device(const VitaDrive drive);
+
+/**
+ * \brief Tell if a Vita device names a partition.
+ * \param dev The input Vita device.
+ * \return True if the device names a partition.
+ */
+bool is_partition(const VitaIoDevice dev);
+
+/**
+ * \brief Tell if a Vita device names a drive.
+ * \param dev The input Vita device.
+ * \return True if the device names a drive.
+ */
+bool is_drive(const VitaIoDevice dev);
+
+/**
  * \brief Get a valid Vita device as a string.
  * \param dev The input Vita device needed.
  * \param with_colon Output the string appended with a colon (default: false)
  * \return A string version of the Vita device.
  */
 std::string get_device_string(const VitaIoDevice dev, const bool with_colon = false);
+
+/**
+ * \brief Get a valid partition as a string.
+ * \param partition The input partition needed.
+ * \param with_colon Output the string appended with a colon (default: false)
+ * \return A string version of the partition.
+ */
+std::string get_device_string(const VitaPartition partition, const bool with_colon = false);
+
+/**
+ * \brief Get a valid drive as a string.
+ * \param drive The input drive needed.
+ * \param with_colon Output the string appended with a colon (default: false)
+ * \return A string version of the drive.
+ */
+std::string get_device_string(const VitaDrive drive, const bool with_colon = false);
 
 /**
  * \brief Construct a normalized path (optionally with an extension) to be outputted onto the Vita.

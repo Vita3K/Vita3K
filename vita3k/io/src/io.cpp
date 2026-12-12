@@ -303,25 +303,6 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
         break;
     }
 
-    case VitaIoDevice::host0:
-    case VitaIoDevice::gro0:
-    case VitaIoDevice::grw0:
-    case VitaIoDevice::imc0:
-    case VitaIoDevice::os0:
-    case VitaIoDevice::pd0:
-    case VitaIoDevice::sa0:
-    case VitaIoDevice::sd0:
-    case VitaIoDevice::tm0:
-    case VitaIoDevice::ud0:
-    case VitaIoDevice::uma0:
-    case VitaIoDevice::ur0:
-    case VitaIoDevice::ux0:
-    case VitaIoDevice::vd0:
-    case VitaIoDevice::vs0:
-    case VitaIoDevice::xmc0: {
-        relative_path = device::remove_device_from_path(relative_path, device);
-        break;
-    }
     case VitaIoDevice::tty0:
     case VitaIoDevice::tty1:
     case VitaIoDevice::tty2:
@@ -329,8 +310,12 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
         return std::string{};
     }
     default: {
-        LOG_CRITICAL_IF(relative_path.contains(':'), "Unknown device with path {} used. Report this to the developers!", relative_path);
-        return std::string{};
+        if (!device::is_partition(device) && !device::is_drive(device)) {
+            LOG_CRITICAL_IF(relative_path.contains(':'), "Unknown device with path {} used. Report this to the developers!", relative_path);
+            return std::string{};
+        }
+        relative_path = device::remove_device_from_path(relative_path, device);
+        break;
     }
     }
 
@@ -664,25 +649,7 @@ static bool is_read_only_mount(const VitaIoDevice device) {
 
 // Tells if creating or removing directly in the device root is refused
 static bool has_read_only_root(const VitaIoDevice device) {
-    switch (device) {
-    case VitaIoDevice::gro0:
-    case VitaIoDevice::grw0:
-    case VitaIoDevice::imc0:
-    case VitaIoDevice::os0:
-    case VitaIoDevice::pd0:
-    case VitaIoDevice::sa0:
-    case VitaIoDevice::tm0:
-    case VitaIoDevice::ud0:
-    case VitaIoDevice::uma0:
-    case VitaIoDevice::ur0:
-    case VitaIoDevice::ux0:
-    case VitaIoDevice::vd0:
-    case VitaIoDevice::vs0:
-    case VitaIoDevice::xmc0:
-        return true;
-    default:
-        return false;
-    }
+    return device::is_partition(device) || device == VitaIoDevice::uma0;
 }
 
 // The separators translate_path accepts in a guest path

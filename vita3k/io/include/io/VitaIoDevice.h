@@ -58,6 +58,7 @@ BOOST_DESCRIBE_ENUM(VitaIoDevice,
     app0,
     cache0,
     host0,
+    gro0,
     grw0,
     imc0,
     music0,
@@ -81,4 +82,83 @@ BOOST_DESCRIBE_ENUM(VitaIoDevice,
     video0,
     vs0,
     xmc0,
+    _INVALID)
+
+enum class VitaPartition : int {
+    os0 = 0,
+    vs0,
+    vd0,
+    tm0,
+    ur0,
+    ud0,
+    sa0,
+    pd0,
+    ux0,
+    imc0,
+    xmc0,
+    gro0,
+    grw0,
+    _INVALID = -1
+};
+
+BOOST_DESCRIBE_ENUM(VitaPartition,
+    os0,
+    vs0,
+    vd0,
+    tm0,
+    ur0,
+    ud0,
+    sa0,
+    pd0,
+    ux0,
+    imc0,
+    xmc0,
+    gro0,
+    grw0,
+    _INVALID)
+
+enum class VitaDrive : int {
+    addcont0 = 0,
+    app0,
+    cache0,
+    host0,
+    music0,
+    photo0,
+    savedata0,
+    savedata1,
+    sd0,
+    uma0,
+    video0,
+    _INVALID = -1
+};
+
+BOOST_DESCRIBE_ENUM(VitaDrive,
+    addcont0,
+    app0,
+    cache0,
+    host0,
+    music0,
+    photo0,
+    savedata0,
+    savedata1,
+    sd0,
+    uma0,
+    video0,
+    _INVALID)
+
+enum class VitaBlockDevice : int {
+    internal_flash = 0,
+    memory_card,
+    game_card,
+    usb,
+    sd,
+    _INVALID = -1
+};
+
+BOOST_DESCRIBE_ENUM(VitaBlockDevice,
+    internal_flash,
+    memory_card,
+    game_card,
+    usb,
+    sd,
     _INVALID)
