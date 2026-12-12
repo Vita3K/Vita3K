@@ -161,6 +161,14 @@ struct State {
     overlay::display_manager *overlay_manager = nullptr;
     bool show_compile_shaders = true;
 
+    // front touchscreen pointer driven by the gamepad right stick, written by the touch module
+    // (positions are normalized 0..1 on the touchscreen) and drawn as an overlay
+    std::atomic<bool> stick_cursor_visible{ false };
+    std::atomic<bool> stick_cursor_pressed{ false };
+    std::atomic<bool> stick_cursor_rear{ false };
+    std::atomic<float> stick_cursor_x{ 0.5f };
+    std::atomic<float> stick_cursor_y{ 0.5f };
+
     uint32_t m_shaders_compiled_count = 0;
     std::chrono::steady_clock::time_point m_shaders_compiled_time{};
 
