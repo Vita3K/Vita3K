@@ -96,6 +96,7 @@ public class Emulator extends SDLActivity
     private SettingsViewModel pauseGlobalSettingsViewModel;
     private InputManager inputManager;
     private final SparseIntArray pressedTouchSwitchKeys = new SparseIntArray();
+    private Toast touchSwitchToast;
     private boolean nativeKeyboardRequested;
     private boolean imeDismissedByUser;
     private boolean imeVisible;
@@ -128,6 +129,7 @@ public class Emulator extends SDLActivity
     public void setCurrentGameId(String gameId){
         runOnUiThread(() -> {
             currentGameId = gameId != null ? gameId : "";
+            cancelTouchSwitchToast();
             final InputOverlay overlay = getmOverlay();
             if (overlay != null)
                 overlay.resetTouchscreenIndicator();
@@ -263,6 +265,7 @@ public class Emulator extends SDLActivity
     @Override
     protected void onPause() {
         pressedTouchSwitchKeys.clear();
+        cancelTouchSwitchToast();
         suspendForBackgroundIfNeeded();
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE);
         super.onPause();
@@ -360,9 +363,23 @@ public class Emulator extends SDLActivity
         if (keyCode != TouchSwitchBinding.INSTANCE.load(this) || !canUseTouchSwitch())
             return false;
 
-        getmOverlay().toggleTouchscreen();
+        final InputOverlay overlay = getmOverlay();
+        final boolean rear = overlay.toggleTouchscreen();
+        cancelTouchSwitchToast();
+        if ((overlay.getOverlayMask() & InputOverlay.OVERLAY_MASK_TOUCH_SCREEN_SWITCH) == 0) {
+            final int message = rear ? R.string.emulation_touch_panel_rear_active : R.string.emulation_touchscreen_front_active;
+            touchSwitchToast = Toast.makeText(this, message, Toast.LENGTH_SHORT);
+            touchSwitchToast.show();
+        }
         pressedTouchSwitchKeys.put(deviceId, keyCode);
         return true;
+    }
+
+    private void cancelTouchSwitchToast() {
+        if (touchSwitchToast != null) {
+            touchSwitchToast.cancel();
+            touchSwitchToast = null;
+        }
     }
 
     private boolean canUseTouchSwitch() {

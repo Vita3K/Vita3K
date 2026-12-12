@@ -642,11 +642,13 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
               ControlId.axis_right_y, layout, layoutBounds, mScale, mOpacity));
   }
 
-  public void toggleTouchscreen()
+  public boolean toggleTouchscreen()
   {
     mTouchSwitchButton.setPressedState(true);
-    setTouchState(mTouchSwitchButton.getPressed());
+    final boolean rear = mTouchSwitchButton.getPressed();
+    setTouchState(rear);
     invalidate();
+    return rear;
   }
 
   public void resetTouchscreenIndicator()

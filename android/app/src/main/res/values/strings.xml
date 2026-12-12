@@ -220,6 +220,8 @@
     <string name="emulation_controls_l2r2">Show L2 / R2</string>
     <string name="emulation_controls_l3r3">Show L3 / R3</string>
     <string name="emulation_controls_touch_switch">Touchscreen Switch</string>
+    <string name="emulation_touchscreen_front_active">Front touchscreen active</string>
+    <string name="emulation_touch_panel_rear_active">Rear touch panel active</string>
     <string name="emulation_controls_hide_toggle">Hide Toggle</string>
     <string name="emulation_controls_scale">Overlay Scale</string>
     <string name="emulation_controls_opacity">Overlay Opacity</string>
