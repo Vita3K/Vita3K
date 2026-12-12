@@ -690,30 +690,17 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
         report(Stage::Loading, i + 1, load_total);
     }
 
-    // Compiling: wait for the driver, then link the programs
-    report(Stage::Compiling, done, total);
-    for (auto &pending : pending_shaders) {
-        if (renderer.render_abort.load(std::memory_order_relaxed))
-            return;
-        // keeps the overlay and the render tasks going, the count only moves once programs are linked
-        report(Stage::Compiling, done, total);
+    // Compiling: link the programs. Counted in programs, the link also waits for the shaders, whose
+    // compilation is checked once the links are done so that it does not hold them back
+    const int compile_total = static_cast<int>(missing.size());
+    int compiled = 0;
+    report(Stage::Compiling, 0, compile_total);
 
-        GLint is_compiled = GL_FALSE;
-        glGetShaderiv(pending.obj->get(), GL_COMPILE_STATUS, &is_compiled);
-        if (!is_compiled) {
-            GLint log_length = 0;
-            glGetShaderiv(pending.obj->get(), GL_INFO_LOG_LENGTH, &log_length);
-            if (log_length > 1) {
-                std::vector<GLchar> log(log_length);
-                glGetShaderInfoLog(pending.obj->get(), log_length, nullptr, log.data());
-                LOG_ERROR("{}", log.data());
-            }
-            continue;
-        }
+    for (auto &pending : pending_shaders) {
         if (pending.type == GL_FRAGMENT_SHADER)
-            renderer.fragment_shader_cache.emplace(pending.hash, std::move(pending.obj));
+            renderer.fragment_shader_cache.emplace(pending.hash, pending.obj);
         else
-            renderer.vertex_shader_cache.emplace(pending.hash, std::move(pending.obj));
+            renderer.vertex_shader_cache.emplace(pending.hash, pending.obj);
     }
 
     // Kick off all program links before querying link status
@@ -725,6 +712,30 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
     };
     std::vector<PendingLink> pending_links;
     pending_links.reserve(missing.size());
+    // AMD does the work of the link in glLinkProgram itself: the links issued so far are counted as
+    // each new one is issued, otherwise the count would only move once they all are
+    std::vector<bool> link_finished;
+    link_finished.reserve(missing.size());
+    size_t links_finished = 0;
+    const auto poll_links = [&]() {
+        size_t newly = 0;
+        if (renderer.support_parallel_shader_compile) {
+            for (size_t i = 0; i < pending_links.size(); i++) {
+                if (link_finished[i])
+                    continue;
+                GLint completed = GL_FALSE;
+                glGetProgramiv(pending_links[i].program->get(), GL_COMPLETION_STATUS_ARB, &completed);
+                if (completed != GL_FALSE) {
+                    link_finished[i] = true;
+                    newly++;
+                }
+            }
+        }
+        links_finished += newly;
+        compiled += static_cast<int>(newly);
+        report(Stage::Compiling, compiled, compile_total);
+        return newly;
+    };
 
     for (const ShadersHash &hash : missing) {
         if (renderer.render_abort.load(std::memory_order_relaxed))
@@ -733,19 +744,19 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
         const ProgramHashes program_hashes = get_program_hashes(hash);
         // built from GLSL when they are first drawn, see compile_program
         if (renderer.spirv_cube_shaders.contains(std::get<0>(program_hashes)) || renderer.spirv_cube_shaders.contains(std::get<1>(program_hashes))) {
-            report(Stage::Compiling, ++done, total);
+            report(Stage::Compiling, ++compiled, compile_total);
             continue;
         }
         const auto frag_it = renderer.fragment_shader_cache.find(std::get<0>(program_hashes));
         const auto vert_it = renderer.vertex_shader_cache.find(std::get<1>(program_hashes));
         if (frag_it == renderer.fragment_shader_cache.end() || vert_it == renderer.vertex_shader_cache.end()) {
-            report(Stage::Compiling, ++done, total);
+            report(Stage::Compiling, ++compiled, compile_total);
             continue;
         }
 
         SharedGLObject program = std::make_shared<GLObject>();
         if (!program->init(glCreateProgram(), glDeleteProgram)) {
-            report(Stage::Compiling, ++done, total);
+            report(Stage::Compiling, ++compiled, compile_total);
             continue;
         }
 
@@ -753,7 +764,15 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
         glAttachShader(program->get(), vert_it->second->get());
         glLinkProgram(program->get());
         pending_links.push_back({ hash, std::move(program), frag_it->second, vert_it->second });
-        report(Stage::Compiling, done, total);
+        link_finished.push_back(false);
+        poll_links();
+    }
+
+    while (renderer.support_parallel_shader_compile && links_finished < pending_links.size()) {
+        if (renderer.render_abort.load(std::memory_order_relaxed))
+            return;
+        if (poll_links() == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     for (auto &pending : pending_links) {
@@ -776,8 +795,27 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
                 LOG_ERROR("{}\n", log.data());
             }
         }
-        report(Stage::Compiling, ++done, total);
+        if (!renderer.support_parallel_shader_compile)
+            report(Stage::Compiling, ++compiled, compile_total);
     }
+
+    // drop the shaders that failed, they are compiled again when drawn
+    for (auto &pending : pending_shaders) {
+        GLint is_compiled = GL_FALSE;
+        glGetShaderiv(pending.obj->get(), GL_COMPILE_STATUS, &is_compiled);
+        if (is_compiled)
+            continue;
+        GLint log_length = 0;
+        glGetShaderiv(pending.obj->get(), GL_INFO_LOG_LENGTH, &log_length);
+        if (log_length > 1) {
+            std::vector<GLchar> log(log_length);
+            glGetShaderInfoLog(pending.obj->get(), log_length, nullptr, log.data());
+            LOG_ERROR("{}", log.data());
+        }
+        ShaderCache &cache = pending.type == GL_FRAGMENT_SHADER ? renderer.fragment_shader_cache : renderer.vertex_shader_cache;
+        cache.erase(pending.hash);
+    }
+    report(Stage::Compiling, compile_total, compile_total);
 }
 
 static SharedGLObject get_or_compile_shader(const SceGxmProgram *program, const FeatureState &features, const Sha256Hash &hash,
