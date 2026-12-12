@@ -37,6 +37,40 @@
 #include <vector>
 
 namespace renderer::gl {
+// AMD reads every sampler of a SPIR-V program from the 2D texture bound to its unit, so the programs
+// that sample cube maps are built from GLSL there
+static bool uses_cube_sampler(const SceGxmProgram &program) {
+    const auto parameters = program.program_parameters();
+    for (uint32_t i = 0; i < program.parameter_count; i++) {
+        if (parameters[i].category == SCE_GXM_PARAMETER_CATEGORY_SAMPLER && parameters[i].is_sampler_cube())
+            return true;
+    }
+    return false;
+}
+
+static bool spirv_declares_cube_image(const std::vector<uint32_t> &code) {
+    constexpr uint32_t OP_TYPE_IMAGE = 25;
+    constexpr uint32_t DIM_CUBE = 3;
+    // the instructions start after the 5 words of the header
+    for (size_t i = 5; i < code.size();) {
+        const uint32_t word_count = code[i] >> 16;
+        if (word_count == 0)
+            break;
+        if ((code[i] & 0xFFFF) == OP_TYPE_IMAGE && i + 3 < code.size() && code[i + 3] == DIM_CUBE)
+            return true;
+        i += word_count;
+    }
+    return false;
+}
+
+// The shaders of a program built from GLSL in place of SPIR-V, kept apart from the SPIR-V shaders
+// of the other programs that use the same gxp
+static Sha256Hash get_glsl_fallback_hash(Sha256Hash hash) {
+    hash[0] ^= 0x5C;
+    hash[31] ^= 0xC5;
+    return hash;
+}
+
 const Sha256Hash &GLShaderStatics::get_hash(const Sha256Hash &base_hash, bool depth_replacement) {
     if (!depth_replacement)
         return base_hash;
@@ -640,6 +674,8 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
             glShaderSource(shader->get(), 1, &src_ptr, &src_len);
             glCompileShader(shader->get());
         }
+        if (use_spirv && renderer.spirv_samplers_read_2d && spirv_declares_cube_image(spirv_code))
+            renderer.spirv_cube_shaders.insert(hash);
         pending_shaders.push_back({ hash, std::move(shader), type });
     };
 
@@ -695,6 +731,11 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
             return;
 
         const ProgramHashes program_hashes = get_program_hashes(hash);
+        // built from GLSL when they are first drawn, see compile_program
+        if (renderer.spirv_cube_shaders.contains(std::get<0>(program_hashes)) || renderer.spirv_cube_shaders.contains(std::get<1>(program_hashes))) {
+            report(Stage::Compiling, ++done, total);
+            continue;
+        }
         const auto frag_it = renderer.fragment_shader_cache.find(std::get<0>(program_hashes));
         const auto vert_it = renderer.vertex_shader_cache.find(std::get<1>(program_hashes));
         if (frag_it == renderer.fragment_shader_cache.end() || vert_it == renderer.vertex_shader_cache.end()) {
@@ -810,8 +851,16 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     GLVertexProgram &vertex_program = *reinterpret_cast<GLVertexProgram *>(
         vertex_program_gxm.renderer_data.get());
 
-    const Sha256Hash &fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
-    const Sha256Hash &vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
+    const bool glsl_fallback = use_spirv && renderer.spirv_samplers_read_2d
+        && (uses_cube_sampler(*fragment_program_gxm.program.get(mem)) || uses_cube_sampler(*vertex_program_gxm.program.get(mem)));
+    const bool program_spirv = use_spirv && !glsl_fallback;
+
+    Sha256Hash fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    Sha256Hash vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
+    if (glsl_fallback) {
+        fragment_hash = get_glsl_fallback_hash(fragment_hash);
+        vertex_hash = get_glsl_fallback_hash(vertex_hash);
+    }
     const ProgramHashes hashes(fragment_hash, vertex_hash);
     // the manifest is shared with the vulkan renderer, so it lists the gxp programs and the variant
     const ShadersHash manifest_entry{ fragment_program.hash, vertex_program.hash,
@@ -856,9 +905,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         bool vert_translating = false;
 
         auto frag_source = get_translated_source(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on, fragment_features, renderer.shader_version,
-            fragment_hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, use_spirv, maskupdate, frag_translating);
+            fragment_hash, GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, program_spirv, maskupdate, frag_translating);
         auto vert_source = get_translated_source(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on, features, renderer.shader_version,
-            vertex_hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, use_spirv, false, vert_translating);
+            vertex_hash, GL_VERTEX_SHADER, context.shader_hints, shader_cache, program_spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
             if (is_compiling)
@@ -874,9 +923,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         add_to_manifest(renderer, manifest_entry);
 
         const uint64_t id = renderer.next_worker_job++;
-        renderer.worker_programs[id] = { hashes, frag_source, vert_source, use_spirv };
+        renderer.worker_programs[id] = { hashes, frag_source, vert_source, program_spirv };
         renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Compiling };
-        compile_worker->submit({ id, std::move(frag_source), std::move(vert_source), use_spirv });
+        compile_worker->submit({ id, std::move(frag_source), std::move(vert_source), program_spirv });
 
         if (is_compiling)
             *is_compiling = true;
@@ -891,11 +940,11 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
 
         fragment_shader = get_or_translate_shader(renderer, fragment_program_gxm.program.get(mem), &fragment_program_gxm.compile_threads_on, fragment_features, renderer.shader_version,
             fragment_hash, renderer.fragment_shader_cache, GL_FRAGMENT_SHADER, context.shader_hints,
-            shader_cache, spirv, maskupdate, frag_translating);
+            shader_cache, program_spirv, maskupdate, frag_translating);
 
         vertex_shader = get_or_translate_shader(renderer, vertex_program_gxm.program.get(mem), &vertex_program_gxm.compile_threads_on, features, renderer.shader_version,
             vertex_hash, renderer.vertex_shader_cache, GL_VERTEX_SHADER, context.shader_hints,
-            shader_cache, spirv, false, vert_translating);
+            shader_cache, program_spirv, false, vert_translating);
 
         if (frag_translating || vert_translating) {
             // Deliberately not cached as Compiling: the next draw has to run the lookup above
@@ -906,14 +955,14 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
             return SharedGLObject();
         }
     } else {
-        wait_for_translation(renderer, fragment_hash, use_spirv);
-        wait_for_translation(renderer, vertex_hash, use_spirv);
+        wait_for_translation(renderer, fragment_hash, program_spirv);
+        wait_for_translation(renderer, vertex_hash, program_spirv);
 
         fragment_shader = get_or_compile_shader(fragment_program_gxm.program.get(mem), fragment_features, fragment_hash, renderer.fragment_shader_cache,
-            GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
+            GL_FRAGMENT_SHADER, context.shader_hints, shader_cache, program_spirv, maskupdate, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
 
         vertex_shader = get_or_compile_shader(vertex_program_gxm.program.get(mem), features, vertex_hash, renderer.vertex_shader_cache,
-            GL_VERTEX_SHADER, context.shader_hints, shader_cache, spirv, false, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
+            GL_VERTEX_SHADER, context.shader_hints, shader_cache, program_spirv, false, renderer.shaders_path, renderer.shaders_log_path, renderer.shader_version, renderer.shaders_count_compiled, defer_check);
     }
 
     if (!fragment_shader) {

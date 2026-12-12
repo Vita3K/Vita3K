@@ -51,6 +51,8 @@
 
 namespace renderer::gl {
 
+static bool is_amd_driver();
+
 GLContext::GLContext()
     : vertex_stream_ring_buffer(GL_ARRAY_BUFFER, MiB(128))
     , index_stream_ring_buffer(GL_ELEMENT_ARRAY_BUFFER, MiB(64))
@@ -303,6 +305,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
         gl_state.features.spirv_shader = false;
     }
+    gl_state.spirv_samplers_read_2d = gl_state.features.spirv_shader && is_amd_driver();
 
     return gl_state.init();
 }
