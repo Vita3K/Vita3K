@@ -150,7 +150,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     if (vert_hash != context.last_draw_vertex_program_hash || frag_hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth) {
         // Need to recompile!
         bool is_compiling = false;
-        SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
+        SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache && !renderer.generated_shaders_stale, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
 
         if (!program) {
             // Drop the draw. The last draw hashes are left untouched on purpose, so the next

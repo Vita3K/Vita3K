@@ -51,6 +51,8 @@
 
 namespace renderer::gl {
 
+static bool is_amd_driver();
+
 GLContext::GLContext()
     : vertex_stream_ring_buffer(GL_ARRAY_BUFFER, MiB(128))
     , index_stream_ring_buffer(GL_ELEMENT_ARRAY_BUFFER, MiB(64))
@@ -303,6 +305,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
         gl_state.features.spirv_shader = false;
     }
+    gl_state.spirv_samplers_read_2d = gl_state.features.spirv_shader && is_amd_driver();
 
     return gl_state.init();
 }
@@ -1255,12 +1258,12 @@ std::string_view GLState::get_gpu_name() {
     return gl_renderer;
 }
 
-void GLState::precompile_shader(const ShadersHash &hash) {
-    pre_compile_program(*this, hash);
+void GLState::precompile_shader(const ShadersHash &hash, const Config &cfg) {
+    pre_compile_programs(*this, { hash }, cfg.spirv_shader, nullptr);
 }
 
-void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const std::function<void(int)> &on_progress) {
-    pre_compile_programs(*this, hashes, on_progress);
+void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
+    pre_compile_programs(*this, hashes, cfg.spirv_shader, on_progress);
 }
 
 void GLState::preclose_action() {
