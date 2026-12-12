@@ -81,8 +81,11 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
                 std::optional<float> trigger_acceleration;
 #ifdef __ANDROID__
                 if (emuenv.cfg.android_trigger_tilt) {
-                    const float sensitivity = std::clamp(emuenv.cfg.android_trigger_tilt_sensitivity, 10, 100) / 100.0f;
-                    trigger_acceleration = ctrl_get_trigger_balance(emuenv) * sensitivity;
+                    trigger_acceleration = ctrl_get_trigger_balance(emuenv);
+                    if (trigger_acceleration) {
+                        const float sensitivity = std::clamp(emuenv.cfg.android_trigger_tilt_sensitivity, 10, 100) / 100.0f;
+                        *trigger_acceleration *= sensitivity;
+                    }
                 }
 #endif
                 refresh_motion(emuenv.motion, emuenv.ctrl, trigger_acceleration);

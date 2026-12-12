@@ -524,7 +524,7 @@
     <string name="settings_controls_touch_switch">Show Touchscreen Switch</string>
     <string name="settings_controls_touch_switch_desc">Show the button that switches between front and rear touch input.</string>
     <string name="settings_controls_trigger_tilt">Tilt with L2 / R2</string>
-    <string name="settings_controls_trigger_tilt_desc">Use L2 (LT) to tilt left and R2 (RT) to tilt right. Release both to return to neutral. This replaces physical motion input while enabled, even if Disable Motion Controls is on. The triggers still send their normal game inputs.</string>
+    <string name="settings_controls_trigger_tilt_desc">Use a physical controller’s L2 (LT) to tilt left and R2 (RT) to tilt right. Release both to return to neutral. While a controller with triggers is connected, this replaces physical motion input even if Disable Motion Controls is on. The triggers still send their normal game inputs.</string>
     <string name="settings_controls_trigger_tilt_sensitivity">Trigger Tilt Sensitivity</string>
     <string name="settings_controls_trigger_tilt_sensitivity_desc">Set the maximum sideways acceleration at full trigger pressure. 100% reaches ±1.0 g, while 10% reaches ±0.1 g. Lower values give gentler steering.</string>
     <string name="settings_controls_trigger_tilt_percent">%1$d%%</string>

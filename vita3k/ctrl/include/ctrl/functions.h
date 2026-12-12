@@ -23,13 +23,14 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 
 std::array<ControllerBinding, 15> get_controller_bindings_ext(EmuEnvState &emuenv);
 SceCtrlExternalInputMode get_type_of_controller(CtrlState &state, int port);
 // Reads the pad the way sceCtrlPeekBufferPositive does, without a guest call.
 SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port);
 #ifdef __ANDROID__
-float ctrl_get_trigger_balance(EmuEnvState &emuenv);
+std::optional<float> ctrl_get_trigger_balance(EmuEnvState &emuenv);
 #endif
 int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext);
 void refresh_controllers(CtrlState &state, EmuEnvState &emuenv);

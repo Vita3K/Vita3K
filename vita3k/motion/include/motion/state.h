@@ -46,7 +46,6 @@ struct TriggerTiltState {
     Util::Vec3f angular_velocity;
     float angle = 0.0f;
     float angle_rate = 0.0f;
-    float yaw = 0.0f;
     uint64_t timestamp = 0;
 };
 
@@ -54,6 +53,7 @@ struct MotionState {
     std::mutex mutex;
     MotionInput motion_data;
     std::optional<TriggerTiltState> trigger_tilt;
+    float trigger_tilt_yaw = 0.0f;
     uint32_t last_counter = 0;
     uint64_t last_gyro_timestamp = 0;
     uint64_t last_accel_timestamp = 0;

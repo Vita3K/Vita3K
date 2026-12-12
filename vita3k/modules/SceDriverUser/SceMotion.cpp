@@ -209,8 +209,7 @@ EXPORT(int, sceMotionReset) {
     std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
     emuenv.motion.motion_data.ResetQuaternion();
     emuenv.motion.motion_data.ResetRotations();
-    if (emuenv.motion.trigger_tilt)
-        emuenv.motion.trigger_tilt->yaw = 0.0f;
+    emuenv.motion.trigger_tilt_yaw = 0.0f;
     return SCE_MOTION_OK;
 }
 
@@ -222,8 +221,8 @@ EXPORT(int, sceMotionResetExt) {
 EXPORT(int, sceMotionRotateYaw, const float radians) {
     TRACY_FUNC(sceMotionRotateYaw, radians);
     const std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
-    if (auto &tilt = emuenv.motion.trigger_tilt)
-        tilt->yaw = std::remainder(tilt->yaw + radians, 2.0f * std::numbers::pi_v<float>);
+    auto &yaw = emuenv.motion.trigger_tilt_yaw;
+    yaw = std::remainder(yaw + radians, 2.0f * std::numbers::pi_v<float>);
     emuenv.motion.motion_data.RotateYaw(radians);
     return SCE_MOTION_OK;
 }

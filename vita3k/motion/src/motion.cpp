@@ -110,10 +110,6 @@ void MotionState::stop_sensor_sampling() {
 }
 
 void MotionState::start_sensor_sampling() {
-    is_sampling = true;
-    if (!has_device_motion_support)
-        return;
-
     const auto open_sensor = [](SDL_SensorPtr &sensor, uint32_t sensor_id, const char *name) {
         if (sensor_id == 0) {
             LOG_ERROR("No {} sensor ID available to open.", name);
@@ -130,12 +126,17 @@ void MotionState::start_sensor_sampling() {
         return true;
     };
 
-    if (!open_sensor(device_accel, device_accel_id, "accelerometer") || !open_sensor(device_gyro, device_gyro_id, "gyroscope"))
+    if (has_device_motion_support
+        && (!open_sensor(device_accel, device_accel_id, "accelerometer") || !open_sensor(device_gyro, device_gyro_id, "gyroscope"))) {
         clear_device_motion_support();
+    }
+    // Sampling can continue with a controller or synthetic tilt even without device sensors.
+    is_sampling = true;
 }
 
 void MotionState::reset_runtime() {
     stop_sensor_sampling();
+    trigger_tilt_yaw = 0.0f;
     motion_data.ResetQuaternion();
     motion_data.ResetRotations();
     last_counter = 0;
@@ -169,7 +170,7 @@ SceFVector3 get_gyroscope(const MotionState &state) {
 Util::Quaternion<SceFloat> get_orientation(const MotionState &state) {
     if (state.trigger_tilt) {
         const auto &tilt = *state.trigger_tilt;
-        return Util::MakeQuaternion({ 0.0f, 0.0f, 1.0f }, tilt.yaw) * tilt.pose;
+        return Util::MakeQuaternion({ 0.0f, 0.0f, 1.0f }, state.trigger_tilt_yaw) * tilt.pose;
     }
     auto quat = state.motion_data.GetOrientation();
     return {
