@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -1876,6 +1877,50 @@ void VKState::precompile_shader(const ShadersHash &hash, const Config &) {
 
     programs_count_pre_compiled++;
     LOG_INFO("Program Compiled {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
+}
+
+void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &, const PrecompileProgress &on_progress) {
+    const auto report = [&](PrecompileStage stage, int done, int total) {
+        if (on_progress)
+            on_progress(stage, done, total);
+    };
+
+    // the shaders of these programs, each one once
+    std::vector<Sha256Hash> to_load;
+    {
+        const Sha256Hash empty_hash{};
+        std::set<Sha256Hash> listed;
+        for (const ShadersHash &hash : hashes) {
+            for (const Sha256Hash &shader : { hash.vert, hash.frag }) {
+                if (shader != empty_hash && !pipeline_cache.has_shader(shader) && listed.insert(shader).second)
+                    to_load.push_back(shader);
+            }
+        }
+    }
+
+    // Loading: read the shaders, or translate them again
+    const int total = static_cast<int>(to_load.size());
+    std::vector<std::vector<uint32_t>> sources(to_load.size());
+    report(PrecompileStage::Loading, 0, total);
+    for (int i = 0; i < total; i++) {
+        if (render_abort.load(std::memory_order_relaxed))
+            return;
+        sources[i] = pipeline_cache.load_precompiled_source(to_load[i], true);
+        report(PrecompileStage::Loading, i + 1, total);
+    }
+
+    // Compiling: make the shader modules, the pipelines come from the pipeline cache once used
+    report(PrecompileStage::Compiling, 0, total);
+    for (int i = 0; i < total; i++) {
+        if (render_abort.load(std::memory_order_relaxed))
+            return;
+        pipeline_cache.create_precompiled_module(to_load[i], sources[i]);
+        sources[i] = {};
+        report(PrecompileStage::Compiling, i + 1, total);
+    }
+
+    programs_count_pre_compiled += static_cast<uint32_t>(hashes.size());
+    LOG_INFO("Programs compiled: {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
 }
 
 void VKState::preclose_action() {

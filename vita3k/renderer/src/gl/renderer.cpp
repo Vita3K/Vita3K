@@ -1259,7 +1259,7 @@ void GLState::precompile_shader(const ShadersHash &hash, const Config &cfg) {
     pre_compile_programs(*this, { hash }, cfg.spirv_shader, nullptr);
 }
 
-void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const std::function<void(int)> &on_progress) {
+void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
     pre_compile_programs(*this, hashes, cfg.spirv_shader, on_progress);
 }
 
