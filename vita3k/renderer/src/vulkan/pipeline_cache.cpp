@@ -488,6 +488,8 @@ static const vk::SpecializationInfo srgb_info_false = {
 };
 
 static bool manifest_lists(VKState &state, std::mutex &shaders_mutex, const Sha256Hash &hash) {
+    if (state.generated_shaders_stale)
+        return false;
     std::lock_guard<std::mutex> guard(shaders_mutex);
     return std::ranges::any_of(state.shaders_cache_hashs, [&hash](const ShadersHash &entry) {
         return entry.vert == hash || entry.frag == hash;
@@ -954,9 +956,17 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         // The manifest is shared with the OpenGL renderer, which links programs, so the pair is listed
         // and not each shader. The fragment program is listed even when it is disabled for this pipeline.
         const ShadersHash program{ fragment_program.hash, vertex_program.hash };
-        std::lock_guard<std::mutex> guard(shaders_mutex);
-        if (std::ranges::find(state.shaders_cache_hashs, program) == state.shaders_cache_hashs.end())
-            state.shaders_cache_hashs.push_back(program);
+        bool listed_now = false;
+        {
+            std::lock_guard<std::mutex> guard(shaders_mutex);
+            if (std::ranges::find(state.shaders_cache_hashs, program) == state.shaders_cache_hashs.end()) {
+                state.shaders_cache_hashs.push_back(program);
+                listed_now = true;
+            }
+        }
+        // a disabled fragment program is not translated here, but OpenGL needs its record to link the pair
+        if (listed_now && is_fragment_disabled)
+            save_untranslated_shader_record(state.shaders_path, *gxm_fragment_shader, hints, maskupdate);
     }
     const vk::PipelineShaderStageCreateInfo shader_stages[] = { vertex_shader, fragment_shader };
     // Depth-only draws still need the mask test before depth/stencil updates.

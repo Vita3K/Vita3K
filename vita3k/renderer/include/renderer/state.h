@@ -121,6 +121,9 @@ struct State {
     std::vector<ShadersHash> shaders_cache_hashs;
     // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
     std::array<uint32_t, 2> shaders_cache_features{ ~0u, ~0u };
+    // the generated shaders of this backend were made with other features and could not be removed:
+    // they are not read, and the manifest keeps their features so that they are removed next time
+    bool generated_shaders_stale = false;
     std::string shader_version;
 
     int last_scene_id = 0;

@@ -90,17 +90,24 @@ static bool is_generated_by(Backend backend, const std::string &file_name) {
     return dash != std::string::npos && std::all_of(file_name.begin() + version.size(), file_name.begin() + dash, [](char c) { return c >= 'a' && c <= 'z'; });
 }
 
-// Removes the generated files: all of them, or the ones of a backend
-static void remove_generated_shaders(const fs::path &shader_cache_path, std::optional<Backend> backend) {
+// Removes the generated files: all of them, or the ones of a backend. Returns false if one was left.
+static bool remove_generated_shaders(const fs::path &shader_cache_path, std::optional<Backend> backend) {
     std::error_code ec;
+    bool removed = true;
     for (const auto &entry : fs::directory_iterator(shader_cache_path, ec)) {
         const std::string name = fs_utils::path_to_utf8(entry.path().filename());
         if (name == MANIFEST_NAME || is_record(name))
             continue;
         if (backend && !is_generated_by(*backend, name))
             continue;
-        fs::remove_all(entry.path(), ec);
+        std::error_code remove_ec;
+        fs::remove_all(entry.path(), remove_ec);
+        if (remove_ec) {
+            LOG_ERROR("Could not remove the shader {}: {}", fs_utils::path_to_utf8(entry.path()), remove_ec.message());
+            removed = false;
+        }
     }
+    return removed;
 }
 
 static void reset_shaders_cache(State &renderer) {
@@ -113,6 +120,7 @@ static void reset_shaders_cache(State &renderer) {
 bool get_shaders_cache_hashs(State &renderer) {
     renderer.shaders_cache_hashs.clear();
     renderer.shaders_cache_features = { NO_FEATURES, NO_FEATURES };
+    renderer.generated_shaders_stale = false;
 
     // Caches of the previous layout have a manifest for each backend and no record
     if (fs::exists(renderer.shaders_path / "hashs-gl.dat") || fs::exists(renderer.shaders_path / "hashs-vk.dat")) {
@@ -159,12 +167,19 @@ bool get_shaders_cache_hashs(State &renderer) {
     const size_t backend = static_cast<size_t>(renderer.current_backend);
     const uint32_t features_mask = renderer.get_features_mask();
     if (header.features[backend] != features_mask) {
+        bool removed = true;
         if (header.features[backend] != NO_FEATURES) {
             LOG_WARN("Incompatible GPU features enabled, regenerating the shaders");
-            remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
+            removed = remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
         }
-        header.features[backend] = features_mask;
-        changed = true;
+        if (removed) {
+            header.features[backend] = features_mask;
+            changed = true;
+        } else {
+            // the shaders left have the same names as the ones generated with the current features
+            LOG_ERROR("The shaders made with other GPU features could not all be removed, the shader cache is not used");
+            renderer.generated_shaders_stale = true;
+        }
     }
     renderer.shaders_cache_features = header.features;
 
@@ -176,7 +191,7 @@ bool get_shaders_cache_hashs(State &renderer) {
         dynamic_cast<vulkan::VKState &>(renderer).pipeline_cache.read_pipeline_cache();
     }
 
-    return !renderer.shaders_cache_hashs.empty();
+    return !renderer.generated_shaders_stale && !renderer.shaders_cache_hashs.empty();
 }
 
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs) {
@@ -194,7 +209,8 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
         .reserved = 0,
         .count = shaders_cache_hashs.size(),
     };
-    header.features[static_cast<size_t>(renderer.current_backend)] = renderer.get_features_mask();
+    if (!renderer.generated_shaders_stale)
+        header.features[static_cast<size_t>(renderer.current_backend)] = renderer.get_features_mask();
     manifest.write(reinterpret_cast<const char *>(&header), sizeof(header));
 
     for (const auto &hash : shaders_cache_hashs) {
@@ -204,11 +220,12 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
     }
 }
 
-// Written once, by whichever backend translates the shader first. Workers of the same backend can
-// translate two variants of a shader at the same time, so the file is written aside and then moved.
+// Written once, by whichever backend translates the shader first, and again if it cannot be read.
+// Workers of the same backend can translate two variants of a shader at the same time, so the file
+// is written aside and then moved.
 static void save_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate) {
     const fs::path path = get_record_path(shader_cache_path, hash);
-    if (fs::exists(path))
+    if (fs::exists(path) && load_shader_record(shader_cache_path, hash))
         return;
 
     std::string data;
@@ -290,6 +307,11 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
 static Sha256Hash get_shader_hash(const SceGxmProgram &program) {
     const Sha256Hash hash_bytes = sha256(&program, program.size);
     return hash_bytes;
+}
+
+void save_untranslated_shader_record(const fs::path &shader_cache_path, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate) {
+    fs::create_directories(shader_cache_path);
+    save_shader_record(shader_cache_path, get_shader_hash(program), program, hints, maskupdate);
 }
 
 template <typename R>
