@@ -1384,6 +1384,48 @@ void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
 
 } // namespace gxm
 
+// Registers the block the app has this UID for with the GPU driver, like libgxm does for its driver
+// block. The driver takes a lock ref on it, so the app's free of it gives BLOCK_IN_USE. False for a
+// UID with no block, a block of a type the driver doesn't take, one the app mapped with
+// sceGxmMapMemory and one registered already.
+static bool register_memblock(EmuEnvState &emuenv, SceUID uid) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    auto &blocks = emuenv.gxm.gpu_mem_blocks;
+    if (std::ranges::contains(blocks, uid, &GpuMemBlock::inputUid))
+        return false;
+    auto lock = lock_block(emuenv.kernel, uid);
+    if (!lock)
+        return false;
+    const MemBlockRef &block = lock->block();
+    switch (block->type) {
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RX_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
+        break;
+    default:
+        return false;
+    }
+    // A mapping can start below the block and run into it
+    const uint64_t begin = block->mapped_base();
+    const uint64_t end = begin + block->mapped_size();
+    for (const auto &[base, mapped] : emuenv.gxm.memory_mapped_regions) {
+        if (base >= end)
+            break;
+        if (base + static_cast<uint64_t>(mapped.size) > begin)
+            return false;
+    }
+    blocks.emplace_back(uid, std::move(*lock));
+    return true;
+}
+
+// Unregisters a block from the GPU driver, which gives its lock ref back
+static void unregister_memblock(EmuEnvState &emuenv, SceUID uid) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    std::erase_if(emuenv.gxm.gpu_mem_blocks, [uid](const GpuMemBlock &block) { return block.inputUid == uid; });
+}
+
 struct SceGxmRenderTarget {
     std::unique_ptr<renderer::RenderTarget> renderer;
     std::uint16_t width;
@@ -3094,7 +3136,7 @@ static constexpr Address NOTIFICATION_WORDS_OFFSET = NOTIFICATION_RESERVED_WORDS
 // Takes what libgxm takes at initialize: its 1 MiB driver block with the notification region in it,
 // the GPU driver's page table pool, and the parameter buffer, which no lookup finds. Takes nothing when
 // one of them doesn't fit.
-static int take_memory(EmuEnvState &emuenv, SceSize parameter_buffer_size) {
+static int take_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_buffer_size) {
     SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
     const auto driver_block = alloc_block(emuenv.mem, sysmem, "SceGxmDriver", *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE), MiB(1), 0, 0, 0);
     if (!driver_block)
@@ -3110,6 +3152,12 @@ static int take_memory(EmuEnvState &emuenv, SceSize parameter_buffer_size) {
     }
     open_block(emuenv.kernel, sysmem, *driver_block);
     emuenv.gxm.driver_block_uid = (*driver_block)->uid;
+    if (!register_memblock(emuenv, emuenv.gxm.driver_block_uid)) {
+        free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, std::exchange(emuenv.gxm.driver_block_uid, 0), thread_id);
+        uncharge_part(sysmem, PhyMemPart::GameCdram, parameter_buffer_size);
+        uncharge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem));
+        return SCE_GXM_ERROR_DRIVER;
+    }
     const Address region = (*driver_block)->vbase + NOTIFICATION_REGION_OFFSET;
     {
         // Under the lock the renderer writes notifications with
@@ -3124,6 +3172,9 @@ static int take_memory(EmuEnvState &emuenv, SceSize parameter_buffer_size) {
 static void give_back_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_buffer_size) {
     SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
     emuenv.gxm.notification_region = Ptr<uint32_t>(0);
+    unregister_memblock(emuenv, emuenv.gxm.driver_block_uid);
+    // After the app's free of the driver block its UID is gone: this frees nothing and the block
+    // stays
     free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, std::exchange(emuenv.gxm.driver_block_uid, 0), thread_id);
     uncharge_part(sysmem, PhyMemPart::GameCdram, parameter_buffer_size);
     uncharge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem));
@@ -3153,7 +3204,7 @@ EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     // Set before the display queue thread starts, so a second initialize meanwhile is refused
     emuenv.gxm.initialized = true;
     emuenv.gxm.params = *params;
-    if (const int error = take_memory(emuenv, params->parameterBufferSize)) {
+    if (const int error = take_memory(emuenv, thread_id, params->parameterBufferSize)) {
         emuenv.gxm.initialized = false;
         return RET_ERROR(error);
     }
