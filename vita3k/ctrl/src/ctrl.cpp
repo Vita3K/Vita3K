@@ -367,6 +367,31 @@ SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port) {
     return buttons;
 }
 
+#ifdef __ANDROID__
+float ctrl_get_trigger_balance(EmuEnvState &emuenv) {
+    auto &state = emuenv.ctrl;
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    if (state.overlay_input_intercepted.load(std::memory_order_relaxed) || emuenv.drop_inputs)
+        return 0.0f;
+
+    int16_t left = 0;
+    int16_t right = 0;
+    for (const auto &[_, controller] : state.controllers) {
+        SDL_Gamepad *gamepad = controller.controller.get();
+        if (SDL_IsJoystickVirtual(SDL_GetGamepadID(gamepad)))
+            continue;
+        left = std::max(left, SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        right = std::max(right, SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    }
+
+    // Remove a small resting dead zone without reducing the full range.
+    const auto normalize = [](int16_t value) {
+        return std::clamp((value / static_cast<float>(SDL_MAX_SINT16) - 0.04f) / 0.96f, 0.0f, 1.0f);
+    };
+    return normalize(right) - normalize(left);
+}
+#endif
+
 int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
     if (port > 1 && !emuenv.cfg.current_config.pstv_mode) {
         const char *export_name = "sceCtrl*Buffer*";

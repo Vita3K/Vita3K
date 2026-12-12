@@ -100,7 +100,11 @@ void MotionState::refresh_device_motion_support() {
 }
 
 void MotionState::stop_sensor_sampling() {
-    is_sampling = false;
+    {
+        const std::lock_guard<std::mutex> guard(mutex);
+        is_sampling = false;
+        trigger_tilt.reset();
+    }
     device_accel.reset();
     device_gyro.reset();
 }
@@ -142,7 +146,8 @@ void MotionState::reset_runtime() {
 }
 
 SceFVector3 get_acceleration(const MotionState &state) {
-    Util::Vec3f accelerometer = state.motion_data.GetAcceleration();
+    const auto &input = state.trigger_tilt ? state.trigger_tilt->motion_data : state.motion_data;
+    const Util::Vec3f accelerometer = input.GetAcceleration();
     return {
         accelerometer.x,
         accelerometer.y,
@@ -151,7 +156,9 @@ SceFVector3 get_acceleration(const MotionState &state) {
 }
 
 SceFVector3 get_gyroscope(const MotionState &state) {
-    Util::Vec3f gyroscope = state.motion_data.GetGyroscope() * 2.f * std::numbers::pi_v<float>;
+    const Util::Vec3f gyroscope = state.trigger_tilt
+        ? state.trigger_tilt->angular_velocity
+        : state.motion_data.GetGyroscope() * 2.f * std::numbers::pi_v<float>;
     return {
         gyroscope.x,
         gyroscope.y,
@@ -160,6 +167,10 @@ SceFVector3 get_gyroscope(const MotionState &state) {
 }
 
 Util::Quaternion<SceFloat> get_orientation(const MotionState &state) {
+    if (state.trigger_tilt) {
+        const auto &tilt = *state.trigger_tilt;
+        return Util::MakeQuaternion({ 0.0f, 0.0f, 1.0f }, tilt.yaw) * tilt.pose;
+    }
     auto quat = state.motion_data.GetOrientation();
     return {
         { -quat.xyz[1], -quat.w, quat.xyz[0] },
@@ -196,11 +207,17 @@ SceFloat get_angle_threshold(const MotionState &state) {
 }
 
 void set_angle_threshold(MotionState &state, SceFloat setValue) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
     state.motion_data.SetAngleThreshold(setValue);
 }
 
 SceFVector3 get_basic_orientation(const MotionState &state) {
-    return state.motion_data.GetBasicOrientation();
+    const auto &input = state.trigger_tilt ? state.trigger_tilt->motion_data : state.motion_data;
+    return input.GetBasicOrientation();
+}
+
+uint64_t get_motion_timestamp(const MotionState &state) {
+    return state.trigger_tilt ? state.trigger_tilt->timestamp : state.last_accel_timestamp;
 }
 
 constexpr uint64_t to_microseconds(uint64_t ns) {
@@ -245,6 +262,10 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
 
     auto sensor_data = get_processed_sensor_data();
 
+    const std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
+    if (!emuenv.motion.is_sampling)
+        return;
+
     if (sensor_type == SDL_SENSOR_ACCEL) {
         sensor_data /= -SDL_STANDARD_GRAVITY;
         emuenv.motion.motion_data.SetAcceleration(sensor_data);
@@ -264,19 +285,52 @@ void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const SDL_Gam
     handle_motion_event<SDL_GamepadSensorEvent>(emuenv, sensor_type, sensor);
 }
 
-void refresh_motion(MotionState &state, CtrlState &ctrl_state) {
+static void refresh_trigger_tilt(TriggerTiltState &tilt, float acceleration_x, float angle_threshold) {
+    using namespace std::chrono;
+    const uint64_t now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    const float dt = tilt.timestamp
+        ? std::min(static_cast<float>(now - tilt.timestamp) / 1'000'000.0f, 0.1f)
+        : 1.0f / 60.0f;
+    tilt.timestamp = now;
+
+    // Scale the gravity component rather than the angle, so full pressure at 10% gives 0.1 g.
+    const float target = std::asin(std::clamp(acceleration_x, -1.0f, 1.0f));
+    constexpr float response = 24.0f;
+    const float error = tilt.angle - target;
+    const float slope = tilt.angle_rate + error * response;
+    const float decay = std::exp(-response * dt);
+    tilt.angle = target + (error + slope * dt) * decay;
+    tilt.angle_rate = (tilt.angle_rate - slope * response * dt) * decay;
+
+    const auto neutral_pitch = Util::MakeQuaternion({ 1.0f, 0.0f, 0.0f }, std::numbers::pi_v<float> / 4.0f);
+    tilt.pose = Util::MakeQuaternion({ 0.0f, 1.0f, 0.0f }, tilt.angle) * neutral_pitch;
+    tilt.angular_velocity = Util::QuaternionRotate(neutral_pitch.Inverse(), Util::Vec3f{ 0.0f, tilt.angle_rate, 0.0f });
+    tilt.motion_data.SetAcceleration(Util::QuaternionRotate(tilt.pose.Inverse(), Util::Vec3f{ 0.0f, 0.0f, -1.0f }));
+    tilt.motion_data.SetAngleThreshold(angle_threshold);
+    tilt.motion_data.UpdateBasicOrientation();
+}
+
+void refresh_motion(MotionState &state, const CtrlState &ctrl_state, std::optional<float> trigger_acceleration) {
+    const std::lock_guard<std::mutex> guard(state.mutex);
     if (!state.is_sampling)
         return;
 
-    if (!ctrl_state.has_motion_support && !state.has_device_motion_support)
-        return;
+    if (trigger_acceleration) {
+        if (!state.trigger_tilt)
+            state.trigger_tilt.emplace();
+        refresh_trigger_tilt(*state.trigger_tilt, *trigger_acceleration, state.motion_data.GetAngleThreshold());
+    } else {
+        state.trigger_tilt.reset();
+    }
 
-    state.motion_data.UpdateOrientation(state.last_updated_accel_timestamp - state.last_accel_timestamp);
-    state.motion_data.UpdateBasicOrientation();
-    state.motion_data.UpdateRotation(state.last_updated_gyro_timestamp - state.last_gyro_timestamp);
-
-    state.last_accel_timestamp = state.last_updated_accel_timestamp;
-    state.last_gyro_timestamp = state.last_updated_gyro_timestamp;
-
-    state.last_counter++;
+    const bool has_sensors = ctrl_state.has_motion_support || state.has_device_motion_support;
+    if (has_sensors) {
+        state.motion_data.UpdateOrientation(state.last_updated_accel_timestamp - state.last_accel_timestamp);
+        state.motion_data.UpdateBasicOrientation();
+        state.motion_data.UpdateRotation(state.last_updated_gyro_timestamp - state.last_gyro_timestamp);
+        state.last_accel_timestamp = state.last_updated_accel_timestamp;
+        state.last_gyro_timestamp = state.last_updated_gyro_timestamp;
+    }
+    if (has_sensors || state.trigger_tilt)
+        ++state.last_counter;
 }
