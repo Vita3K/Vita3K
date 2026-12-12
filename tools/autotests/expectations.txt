@@ -321,6 +321,7 @@ gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the
 gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
 gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_display_queue_finish_wait   pass
+gxm_driver_block_free           pass
 gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
@@ -345,8 +346,8 @@ gxm_map_uninitialized           fail     # the map calls don't check that libgxm
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
-gxm_render_target_block_access  fail     # a render target's driver memory stays the app's: its info call, find, map and free work
-gxm_render_target_memory        crash    # render target sizes and driver memory blocks, a width of 0 aborts
+gxm_render_target_block_access  fail     # a render target's driver memory stays mapped for the app: its info call, find, map and a CPU read of it work
+gxm_render_target_memory        fail     # a render target's driver memory stays mapped for the app: it maps with sceGxmMapMemory, and a second render target in it gives DRIVER
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
