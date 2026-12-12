@@ -57,6 +57,8 @@ bool get_shaders_cache_hashs(State &renderer);
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs);
 // Returns nullptr when the shader has no valid record
 std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash);
+// Saves the record of a shader that is listed but not translated, so that the other backend can translate it
+void save_untranslated_shader_record(const fs::path &shader_cache_path, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate);
 std::string load_glsl_shader(const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache);
 std::vector<uint32_t> load_spirv_shader(const SceGxmProgram &program, const FeatureState &features, bool is_vulkan, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache);
 std::string pre_load_shader_glsl(const fs::path &shader_path);

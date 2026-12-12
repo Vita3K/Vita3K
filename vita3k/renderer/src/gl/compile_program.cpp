@@ -713,23 +713,26 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
     std::vector<PendingLink> pending_links;
     pending_links.reserve(missing.size());
     // AMD does the work of the link in glLinkProgram itself: the links issued so far are counted as
-    // each new one is issued, otherwise the count would only move once they all are
+    // each new one is issued, otherwise the count would only move once they all are.
+    // Without parallel compilation, each link is waited for before the next one is issued.
     std::vector<bool> link_finished;
     link_finished.reserve(missing.size());
     size_t links_finished = 0;
     const auto poll_links = [&]() {
         size_t newly = 0;
-        if (renderer.support_parallel_shader_compile) {
-            for (size_t i = 0; i < pending_links.size(); i++) {
-                if (link_finished[i])
-                    continue;
-                GLint completed = GL_FALSE;
+        for (size_t i = 0; i < pending_links.size(); i++) {
+            if (link_finished[i])
+                continue;
+            GLint completed = GL_TRUE;
+            // the link status waits for the link to finish
+            if (renderer.support_parallel_shader_compile)
                 glGetProgramiv(pending_links[i].program->get(), GL_COMPLETION_STATUS_ARB, &completed);
-                if (completed != GL_FALSE) {
-                    link_finished[i] = true;
-                    newly++;
-                }
-            }
+            else
+                glGetProgramiv(pending_links[i].program->get(), GL_LINK_STATUS, &completed);
+            if (renderer.support_parallel_shader_compile && completed == GL_FALSE)
+                continue;
+            link_finished[i] = true;
+            newly++;
         }
         links_finished += newly;
         compiled += static_cast<int>(newly);
@@ -768,7 +771,7 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
         poll_links();
     }
 
-    while (renderer.support_parallel_shader_compile && links_finished < pending_links.size()) {
+    while (links_finished < pending_links.size()) {
         if (renderer.render_abort.load(std::memory_order_relaxed))
             return;
         if (poll_links() == 0)
@@ -795,8 +798,6 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
                 LOG_ERROR("{}\n", log.data());
             }
         }
-        if (!renderer.support_parallel_shader_compile)
-            report(Stage::Compiling, ++compiled, compile_total);
     }
 
     // drop the shaders that failed, they are compiled again when drawn

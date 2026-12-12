@@ -318,7 +318,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                     progress_overlay->set_progress(stage == Stage::Loading ? overlay::shader_precompile_progress::stage::loading : overlay::shader_precompile_progress::stage::compiling, done, stage_total);
                     state.render_frame(display, gxm, mem);
                     state.swap_window();
-                    last_overlay_update = now;
+                    // after the swap: with v-sync it waits for the next retrace, which must not count as work
+                    last_overlay_update = std::chrono::steady_clock::now();
                 }
             });
         }
