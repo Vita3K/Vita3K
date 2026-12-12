@@ -170,7 +170,10 @@ SceFVector3 get_gyroscope(const MotionState &state) {
 Util::Quaternion<SceFloat> get_orientation(const MotionState &state) {
     if (state.trigger_tilt) {
         const auto &tilt = *state.trigger_tilt;
-        return Util::MakeQuaternion({ 0.0f, 0.0f, 1.0f }, state.trigger_tilt_yaw) * tilt.pose;
+        // The trigger model uses -Z gravity; the guest quaternion uses -Y gravity.
+        const auto guest_frame = Util::MakeQuaternion({ 1.0f, 0.0f, 0.0f }, -std::numbers::pi_v<float> / 2.0f);
+        const auto yaw = Util::MakeQuaternion({ 0.0f, 1.0f, 0.0f }, state.trigger_tilt_yaw);
+        return yaw * guest_frame * tilt.pose;
     }
     auto quat = state.motion_data.GetOrientation();
     return {
