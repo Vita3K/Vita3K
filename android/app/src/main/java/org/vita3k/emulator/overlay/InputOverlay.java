@@ -647,6 +647,8 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
     mTouchSwitchButton.setPressedState(true);
     final boolean rear = mTouchSwitchButton.getPressed();
     setTouchState(rear);
+    if (!mShowingOverlay && (mOverlayMask & OVERLAY_MASK_TOUCH_SCREEN_SWITCH) != 0)
+      resetHideTimer();
     invalidate();
     return rear;
   }
