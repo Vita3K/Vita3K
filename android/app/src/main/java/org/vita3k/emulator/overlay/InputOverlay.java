@@ -15,6 +15,7 @@ import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.util.DisplayMetrics;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
@@ -62,6 +63,7 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
   private InputOverlayDrawableJoystick mJoystickBeingConfigured;
   private float mScale = 1.0f;
   private int mOpacity = 100;
+  private boolean mHapticsEnabled = true;
   private OverlayLayout mLayout;
 
   // last Time the screen was touched
@@ -291,6 +293,7 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
             button.setPressedState(true);
             button.setTrackId(event.getPointerId(pointerIndex));
             concerned = true;
+            performPressHaptic();
 
             if (legacyId == ButtonType.BUTTON_TOUCH_SWITCH)
               setTouchState(button.getPressed());
@@ -333,6 +336,7 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
             {
               dpad.setTrackId(event.getPointerId(pointerIndex));
               concerned = true;
+              performPressHaptic();
             }
           case MotionEvent.ACTION_MOVE:
             if (dpad.getTrackId() == event.getPointerId(pointerIndex))
@@ -653,6 +657,15 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
   public void resetButtonPlacement()
   {
     setLayout(OverlayStore.defaultLayout(getContext()), true);
+  }
+
+  public void setHapticFeedbackEnabled(boolean enabled){
+    mHapticsEnabled = enabled;
+  }
+
+  private void performPressHaptic(){
+    if (mHapticsEnabled)
+      performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
   }
 
   public void setScale(float scale){
