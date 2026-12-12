@@ -89,23 +89,25 @@ void yuv420_texture_to_rgb(YUVConversionCache &cache, uint8_t *dst, const uint8_
 void yuv422_texture_to_rgba(uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t height, SceGxmTextureFormat fmt) {
     const auto mode = static_cast<SceGxmTextureSwizzleYUV422Mode>(fmt & SCE_GXM_TEXTURE_SWIZZLE_MASK);
     const bool bt709 = mode >= SCE_GXM_TEXTURE_SWIZZLE_YUYV_CSC1;
-    // byte offsets of Y0, Y1, U and V in each 4-byte pair
+    // Byte offsets of Y0, Y1, U and V in each 4-byte pair. Like the other GXM formats
+    // (e.g. U8U8U8U8_ABGR is R, G, B, A in memory), the swizzle names the components from the
+    // most significant byte of the little-endian 32-bit pair, so YUYV is V, Y0, U, Y1 in memory.
     int y0, y1, u, v;
     switch (mode) {
     case SCE_GXM_TEXTURE_SWIZZLE_YUYV_CSC0:
     case SCE_GXM_TEXTURE_SWIZZLE_YUYV_CSC1:
-        y0 = 0, u = 1, y1 = 2, v = 3;
+        v = 0, y0 = 1, u = 2, y1 = 3;
         break;
     case SCE_GXM_TEXTURE_SWIZZLE_YVYU_CSC0:
     case SCE_GXM_TEXTURE_SWIZZLE_YVYU_CSC1:
-        y0 = 0, v = 1, y1 = 2, u = 3;
+        u = 0, y0 = 1, v = 2, y1 = 3;
         break;
     case SCE_GXM_TEXTURE_SWIZZLE_UYVY_CSC0:
     case SCE_GXM_TEXTURE_SWIZZLE_UYVY_CSC1:
-        u = 0, y0 = 1, v = 2, y1 = 3;
+        y0 = 0, v = 1, y1 = 2, u = 3;
         break;
     default: // VYUY
-        v = 0, y0 = 1, u = 2, y1 = 3;
+        y0 = 0, u = 1, y1 = 2, v = 3;
         break;
     }
     // 16.16 fixed point coefficients: Y scale, V->R, U->G, V->G, U->B
