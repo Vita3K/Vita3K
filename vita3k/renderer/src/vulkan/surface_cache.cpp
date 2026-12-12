@@ -1506,6 +1506,7 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
 
     // we found something
     if (!*surface.need_surface_sync) {
+        LOG_TRACE("Surface sync: transfer reads surface {} ({}x{}), forcing a synchronous readback", log_hex(source_address), surface.original_width, surface.original_height);
         // first send the command to sync the surface with the GPU
         *surface.need_surface_sync = true;
 
@@ -1626,6 +1627,10 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
         image_to_copy = blit_image.image;
         image_layout = vk::ImageLayout::eTransferSrcOptimal;
     }
+
+    LOG_TRACE("Surface sync: reading back surface {} ({}x{}, format {}, stride {}, res multiplier {})", log_hex(last_written_surface->data.address()),
+        last_written_surface->original_width, last_written_surface->original_height, vk::to_string(last_written_surface->texture.format),
+        last_written_surface->stride_bytes, state.res_multiplier);
 
     vk::Buffer buffer;
     uint32_t offset;
