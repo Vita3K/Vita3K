@@ -1254,7 +1254,11 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             screen_renderer.swapchain_image_idx);
     }
 
-    if (frame.base) {
+    // a frame larger than the device can create as an image can't be shown, it is left black
+    const uint32_t max_image_dimension = physical_device_properties.limits.maxImageDimension2D;
+    const bool frame_too_large = frame.base && (static_cast<uint32_t>(frame.image_size.x) > max_image_dimension || static_cast<uint32_t>(frame.image_size.y) > max_image_dimension);
+
+    if (frame.base && !frame_too_large) {
         // Check if the surface exists
         Viewport viewport;
         viewport.width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
@@ -1264,7 +1268,10 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         vk::ImageView surface_handle = surface_cache.sourcing_color_surface_for_presentation(
             frame.base, frame.pitch, viewport);
 
-        if (!surface_handle) {
+        // the frame is uploaded through the staging buffer, a frame that doesn't fit in it is left black
+        const bool fits_in_staging = static_cast<uint64_t>(frame.pitch) * static_cast<uint64_t>(frame.image_size.y) * 4 <= ScreenRenderer::STAGING_SIZE;
+
+        if (!surface_handle && fits_in_staging) {
             vkutil::Image &vita_surface = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
             if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
                 // re-create the image
@@ -1273,12 +1280,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
             }
 
-            // copy surface to staging buffer, a frame larger than the display takes shows black
+            // copy surface to staging buffer
             const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            if (texture_data_size <= ScreenRenderer::STAGING_SIZE)
-                memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
-            else
-                std::memset(screen_renderer.vita_surface_staging_info.pMappedData, 0, ScreenRenderer::STAGING_SIZE);
+            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;
@@ -1307,9 +1311,13 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             layout = vk::ImageLayout::eShaderReadOnlyOptimal;
         }
 
-        screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
-        screen_renderer.render(surface_handle, layout, viewport);
-    } else if (has_overlays) {
+        if (surface_handle) {
+            screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
+            screen_renderer.render(surface_handle, layout, viewport);
+        } else {
+            screen_renderer.begin_default_render_pass();
+        }
+    } else if (has_overlays || frame_too_large) {
         screen_renderer.begin_default_render_pass();
     }
 

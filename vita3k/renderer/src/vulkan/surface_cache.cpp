@@ -1846,13 +1846,26 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
         return {};
 
     const uint32_t real_height = std::min(height, info.height - line_delta);
+    // the frame can be wider than the surface, only copy what the surface has
+    const uint32_t copy_width = std::min(width, static_cast<uint32_t>(info.width));
 
-    std::vector<uint32_t> frame(width * height, 0);
+    // a stretched frame can be huge once multiplied by the resolution, don't take a screenshot of it
+    constexpr size_t MAX_DUMP_BYTES = 1ull << 30;
+    const size_t pixel_count = static_cast<size_t>(width) * height;
+    const size_t byte_count = pixel_count * 4;
+    if (byte_count > MAX_DUMP_BYTES)
+        return {};
+
+    std::vector<uint32_t> frame(pixel_count, 0);
 
     // we need a temporary buffer and command buffer for this
     // this is a raii buffer, it will be destroyed at the end of this function
-    vkutil::Buffer temp_buff(width * height * 4);
+    vkutil::Buffer temp_buff(byte_count);
     temp_buff.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_mapped_alloc);
+    if (!temp_buff.mapped_data)
+        return {};
+    // the parts the copy doesn't write must not be left uninitialized
+    memset(temp_buff.mapped_data, 0, byte_count);
     vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(state.device, state.general_command_pool);
 
     // layout is general, we can directly copy from it
@@ -1862,7 +1875,7 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
         .bufferImageHeight = height,
         .imageSubresource = vkutil::color_subresource_layer,
         .imageOffset = { 0, static_cast<int>(line_delta), 0 },
-        .imageExtent = { width, real_height, 1 }
+        .imageExtent = { copy_width, real_height, 1 }
     };
     cmd_buffer.copyImageToBuffer(info.texture.image, vk::ImageLayout::eGeneral, temp_buff.buffer, image_copy);
 
@@ -1872,7 +1885,7 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
         vkutil::end_single_time_command(state.device, state.general_queue, state.general_command_pool, cmd_buffer);
     }
 
-    memcpy(frame.data(), temp_buff.mapped_data, frame.size() * 4);
+    memcpy(frame.data(), temp_buff.mapped_data, byte_count);
 
     return frame;
 }
