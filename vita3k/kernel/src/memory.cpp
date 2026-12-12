@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 
 // The rows of the types an app may name, and of USER_RX for the blocks for code
 static constexpr MemBlockTypeInfo TYPE_INFOS[] = {
@@ -306,6 +307,27 @@ static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &b
     state.part_used[static_cast<size_t>(block->part)] -= block->mapped_size();
 }
 
+MemBlockLock::~MemBlockLock() {
+    // Moved from
+    if (!ref)
+        return;
+    const std::lock_guard<std::mutex> guard(ref->mutex);
+    assert(ref->lock_ref);
+    ref->lock_ref--;
+}
+
+std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid) {
+    auto block = find_block(kernel, uid);
+    if (!block)
+        return std::unexpected(block.error());
+    const std::lock_guard<std::mutex> guard((*block)->mutex);
+    // A free since the find took the UID
+    if ((*block)->uid != uid)
+        return std::unexpected(SCE_KERNEL_ERROR_INVALID_UID);
+    (*block)->lock_ref++;
+    return MemBlockLock(std::move(*block));
+}
+
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     const std::lock_guard<std::mutex> guard(state.mutex);
     unlist_block(mem, state, block);
@@ -329,10 +351,15 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
     if (!block)
         return block.error();
     {
+        const std::lock_guard<std::mutex> block_guard((*block)->mutex);
         const std::lock_guard<std::mutex> guard(state.mutex);
         // Another thread freed it first
         if (!kernel.objects.remove<MemBlock>(uid, thread_id))
             return SCE_KERNEL_ERROR_INVALID_UID;
+        // The app's UID goes even when a lock ref keeps the block
+        (*block)->uid = 0;
+        if ((*block)->lock_ref)
+            return SCE_KERNEL_ERROR_BLOCK_IN_USE;
         unlist_block(mem, state, *block);
     }
     // A thread that ran code from the block doesn't keep it
