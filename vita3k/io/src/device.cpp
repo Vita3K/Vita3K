@@ -78,8 +78,185 @@ VitaIoDevice get_device(const std::string &path) {
         return VitaIoDevice::_INVALID;
 }
 
+std::optional<VitaPartition> get_partition(const VitaIoDevice dev) {
+    switch (dev) {
+    case VitaIoDevice::os0:
+        return VitaPartition::os0;
+    case VitaIoDevice::vs0:
+        return VitaPartition::vs0;
+    case VitaIoDevice::vd0:
+        return VitaPartition::vd0;
+    case VitaIoDevice::tm0:
+        return VitaPartition::tm0;
+    case VitaIoDevice::ur0:
+        return VitaPartition::ur0;
+    case VitaIoDevice::ud0:
+        return VitaPartition::ud0;
+    case VitaIoDevice::sa0:
+        return VitaPartition::sa0;
+    case VitaIoDevice::pd0:
+        return VitaPartition::pd0;
+    case VitaIoDevice::ux0:
+        return VitaPartition::ux0;
+    case VitaIoDevice::imc0:
+        return VitaPartition::imc0;
+    case VitaIoDevice::xmc0:
+        return VitaPartition::xmc0;
+    case VitaIoDevice::gro0:
+        return VitaPartition::gro0;
+    case VitaIoDevice::grw0:
+        return VitaPartition::grw0;
+    default:
+        return std::nullopt;
+    }
+}
+
+std::optional<VitaDrive> get_drive(const VitaIoDevice dev) {
+    switch (dev) {
+    case VitaIoDevice::addcont0:
+        return VitaDrive::addcont0;
+    case VitaIoDevice::app0:
+        return VitaDrive::app0;
+    case VitaIoDevice::cache0:
+        return VitaDrive::cache0;
+    case VitaIoDevice::host0:
+        return VitaDrive::host0;
+    case VitaIoDevice::music0:
+        return VitaDrive::music0;
+    case VitaIoDevice::photo0:
+        return VitaDrive::photo0;
+    case VitaIoDevice::savedata0:
+        return VitaDrive::savedata0;
+    case VitaIoDevice::savedata1:
+        return VitaDrive::savedata1;
+    case VitaIoDevice::sd0:
+        return VitaDrive::sd0;
+    case VitaIoDevice::uma0:
+        return VitaDrive::uma0;
+    case VitaIoDevice::video0:
+        return VitaDrive::video0;
+    default:
+        return std::nullopt;
+    }
+}
+
+VitaBlockDevice get_block_device(const VitaIoDevice dev) {
+    switch (dev) {
+    case VitaIoDevice::os0:
+    case VitaIoDevice::vs0:
+    case VitaIoDevice::vd0:
+    case VitaIoDevice::tm0:
+    case VitaIoDevice::ur0:
+    case VitaIoDevice::ud0:
+    case VitaIoDevice::sa0:
+    case VitaIoDevice::pd0:
+    case VitaIoDevice::imc0:
+        return VitaBlockDevice::internal_flash;
+    case VitaIoDevice::ux0:
+    case VitaIoDevice::xmc0:
+    case VitaIoDevice::addcont0:
+    case VitaIoDevice::app0:
+    case VitaIoDevice::cache0:
+    case VitaIoDevice::music0:
+    case VitaIoDevice::photo0:
+    case VitaIoDevice::savedata0:
+    case VitaIoDevice::savedata1:
+    case VitaIoDevice::video0:
+        return VitaBlockDevice::memory_card;
+    case VitaIoDevice::gro0:
+    case VitaIoDevice::grw0:
+        return VitaBlockDevice::game_card;
+    case VitaIoDevice::uma0:
+        return VitaBlockDevice::usb;
+    case VitaIoDevice::sd0:
+        return VitaBlockDevice::sd;
+    default:
+        return VitaBlockDevice::_INVALID;
+    }
+}
+
+VitaIoDevice get_device(const VitaPartition partition) {
+    switch (partition) {
+    case VitaPartition::os0:
+        return VitaIoDevice::os0;
+    case VitaPartition::vs0:
+        return VitaIoDevice::vs0;
+    case VitaPartition::vd0:
+        return VitaIoDevice::vd0;
+    case VitaPartition::tm0:
+        return VitaIoDevice::tm0;
+    case VitaPartition::ur0:
+        return VitaIoDevice::ur0;
+    case VitaPartition::ud0:
+        return VitaIoDevice::ud0;
+    case VitaPartition::sa0:
+        return VitaIoDevice::sa0;
+    case VitaPartition::pd0:
+        return VitaIoDevice::pd0;
+    case VitaPartition::ux0:
+        return VitaIoDevice::ux0;
+    case VitaPartition::imc0:
+        return VitaIoDevice::imc0;
+    case VitaPartition::xmc0:
+        return VitaIoDevice::xmc0;
+    case VitaPartition::gro0:
+        return VitaIoDevice::gro0;
+    case VitaPartition::grw0:
+        return VitaIoDevice::grw0;
+    case VitaPartition::_INVALID:
+        return VitaIoDevice::_INVALID;
+    }
+    return VitaIoDevice::_INVALID;
+}
+
+VitaIoDevice get_device(const VitaDrive drive) {
+    switch (drive) {
+    case VitaDrive::addcont0:
+        return VitaIoDevice::addcont0;
+    case VitaDrive::app0:
+        return VitaIoDevice::app0;
+    case VitaDrive::cache0:
+        return VitaIoDevice::cache0;
+    case VitaDrive::host0:
+        return VitaIoDevice::host0;
+    case VitaDrive::music0:
+        return VitaIoDevice::music0;
+    case VitaDrive::photo0:
+        return VitaIoDevice::photo0;
+    case VitaDrive::savedata0:
+        return VitaIoDevice::savedata0;
+    case VitaDrive::savedata1:
+        return VitaIoDevice::savedata1;
+    case VitaDrive::sd0:
+        return VitaIoDevice::sd0;
+    case VitaDrive::uma0:
+        return VitaIoDevice::uma0;
+    case VitaDrive::video0:
+        return VitaIoDevice::video0;
+    case VitaDrive::_INVALID:
+        return VitaIoDevice::_INVALID;
+    }
+    return VitaIoDevice::_INVALID;
+}
+
+bool is_partition(const VitaIoDevice dev) {
+    return get_partition(dev).has_value();
+}
+
+bool is_drive(const VitaIoDevice dev) {
+    return get_drive(dev).has_value();
+}
+
 std::string get_device_string(const VitaIoDevice dev, const bool with_colon) {
     return with_colon ? std::string(boost::describe::enum_to_string(dev, "")).append(":") : boost::describe::enum_to_string(dev, "");
+}
+
+std::string get_device_string(const VitaPartition partition, const bool with_colon) {
+    return with_colon ? std::string(boost::describe::enum_to_string(partition, "")).append(":") : boost::describe::enum_to_string(partition, "");
+}
+
+std::string get_device_string(const VitaDrive drive, const bool with_colon) {
+    return with_colon ? std::string(boost::describe::enum_to_string(drive, "")).append(":") : boost::describe::enum_to_string(drive, "");
 }
 
 std::string remove_duplicate_device(const std::string &path, VitaIoDevice &device) {
