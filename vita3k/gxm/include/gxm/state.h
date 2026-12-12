@@ -88,6 +88,8 @@ struct GpuMemBlock {
     SceUID inputUid;
     // The driver's lock ref on it
     MemBlockLock referenced;
+    // Whether the driver took it away from the app, and maps it for the app again when it goes
+    SceUInt32 restoreMapping;
 };
 
 struct GxmState {
@@ -98,6 +100,8 @@ struct GxmState {
 
     // The 1 MiB "SceGxmDriver" block libgxm takes at initialize, and the notification region in it
     SceUID driver_block_uid = 0;
+    // The "SceGxmParamBuffer" block libgxm takes at initialize
+    SceUID parameter_buffer_uid = 0;
     // The blocks registered with the GPU driver, under its lock
     std::mutex gpu_mem_blocks_mutex;
     std::vector<GpuMemBlock> gpu_mem_blocks;
@@ -125,6 +129,7 @@ struct GxmState {
         display_queue.thread = 0;
         params = {};
         driver_block_uid = 0;
+        parameter_buffer_uid = 0;
         gpu_mem_blocks.clear();
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
