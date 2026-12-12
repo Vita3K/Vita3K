@@ -1726,6 +1726,8 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
         return {};
 
     const uint32_t real_height = std::min(height, info.height - line_delta);
+    // the frame can be wider than the surface, only copy what the surface has
+    const uint32_t copy_width = std::min(width, static_cast<uint32_t>(info.width));
 
     std::vector<uint32_t> frame(width * height, 0);
 
@@ -1733,6 +1735,8 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
     // this is a raii buffer, it will be destroyed at the end of this function
     vkutil::Buffer temp_buff(width * height * 4);
     temp_buff.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_mapped_alloc);
+    // the parts the copy doesn't write must not be left uninitialized
+    memset(temp_buff.mapped_data, 0, width * height * 4);
     vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(state.device, state.general_command_pool);
 
     // layout is general, we can directly copy from it
@@ -1742,7 +1746,7 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
         .bufferImageHeight = height,
         .imageSubresource = vkutil::color_subresource_layer,
         .imageOffset = { 0, static_cast<int>(line_delta), 0 },
-        .imageExtent = { width, real_height, 1 }
+        .imageExtent = { copy_width, real_height, 1 }
     };
     cmd_buffer.copyImageToBuffer(info.texture.image, vk::ImageLayout::eGeneral, temp_buff.buffer, image_copy);
 
