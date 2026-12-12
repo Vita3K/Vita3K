@@ -23,6 +23,7 @@
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
+#include <atomic>
 #include <optional>
 #include <set>
 
@@ -134,7 +135,7 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // only for double buffer, do we need to sync the two views?
     bool need_buffer_sync = false;
 
-    std::shared_ptr<bool> dirty = std::make_shared<bool>(false);
+    std::shared_ptr<std::atomic<bool>> dirty = std::make_shared<std::atomic<bool>>(false);
 
     ColorSurfaceCacheInfo() = default;
     ~ColorSurfaceCacheInfo();

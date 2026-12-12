@@ -868,15 +868,9 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         }
     }
     if (upload) {
-        if (export_textures && !importing_texture)
-            export_select(gxm_texture);
-
-        if (importing_texture)
-            import_upload_texture();
-        else
-            upload_texture(gxm_texture, mem);
-
         if (!info->use_hash) {
+            // Clear the flag and write-protect the pages before the guest data is read: a store after
+            // the read then always faults and sets the flag again, so it cannot be lost.
             info->dirty = false;
             add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
                 if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
@@ -886,6 +880,14 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
                 return true;
             });
         }
+
+        if (export_textures && !importing_texture)
+            export_select(gxm_texture);
+
+        if (importing_texture)
+            import_upload_texture();
+        else
+            upload_texture(gxm_texture, mem);
 
         upload_done();
         if (export_textures && !importing_texture)
