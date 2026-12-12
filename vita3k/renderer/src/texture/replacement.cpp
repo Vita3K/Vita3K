@@ -584,8 +584,8 @@ void TextureCache::import_upload_texture() {
                 upload_texture_impl(current_info->format, width, height, mip, mip_data, is_cube + face, align(width, block_width));
 
                 // on to the next mip
-                width /= 2;
-                height /= 2;
+                width = std::max(width / 2, 1U);
+                height = std::max(height / 2, 1U);
             }
         }
     } else {

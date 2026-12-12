@@ -1593,6 +1593,23 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     }
 }
 
+// OpenGL counts the samples with queries (not on GLES, which only has boolean ones),
+// Vulkan needs the mapped memory to write the results
+static bool renders_visibility(const renderer::State &renderer) {
+#ifdef __ANDROID__
+    return renderer.features.enable_memory_mapping;
+#else
+    return renderer.features.enable_memory_mapping || renderer.current_backend == renderer::Backend::OpenGL;
+#endif
+}
+
+// back face visibility is not emulated, report everything as visible rather than nothing
+static void fill_back_visibility(const renderer::State &renderer, const MemState &mem, GxmContextState &state) {
+    if (state.back_visibility_used && !renderer.features.enable_memory_mapping && state.visibility_buffer)
+        memset(state.visibility_buffer.get(mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * state.visibility_stride);
+    state.back_visibility_used = state.back_visibility_enable;
+}
+
 static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context, const bool sync_viewport_and_clip) {
     if (sync_viewport_and_clip) {
         renderer::set_region_clip(state, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
@@ -1623,7 +1640,7 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_stencil_ref(state, context->renderer.get(), true, context->state.front_stencil.ref);
     renderer::set_stencil_ref(state, context->renderer.get(), false, context->state.back_stencil.ref);
 
-    if (state.features.enable_memory_mapping) {
+    if (renders_visibility(state)) {
         context->state.visibility_enable = false;
         context->state.visibility_index = 0;
         context->state.visibility_is_increment = true;
@@ -2437,17 +2454,18 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
             continue;
         }
 
+        const Address address = buffers[i].address();
         uint32_t bytes_to_copy = sizes.at(i) * 4;
         // The bytes left in the mapped region that holds the buffer
         uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
             // The region containing the address is the last one starting at or before it
-            auto ite = gxm.memory_mapped_regions.upper_bound(buffers[i].address());
+            auto ite = gxm.memory_mapped_regions.upper_bound(address);
             if (ite != gxm.memory_mapped_regions.begin()) {
                 --ite;
-                if ((ite->first + ite->second.size) > buffers[i].address()) {
+                if ((ite->first + ite->second.size) > address) {
                     // Bound the size
-                    region_left = ite->first + ite->second.size - buffers[i].address();
+                    region_left = ite->first + ite->second.size - address;
                     bytes_to_copy = std::min(region_left, bytes_to_copy);
                 }
             }
@@ -2458,13 +2476,19 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                     continue;
                 }
 
-                if (buffers[j].address() > buffers[i].address()) {
-                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - buffers[i].address(), bytes_to_copy);
+                if (buffers[j].address() > address) {
+                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - address, bytes_to_copy);
                 }
             }
         }
+
         // The copy is rounded up to whole vectors, but never past the end of the region
         bytes_to_copy = std::min(align(bytes_to_copy, 16), region_left);
+        // a buffer read through dynamic indices is declared bigger than what follows it in memory
+        while (bytes_to_copy && !is_valid_addr_len(mem, address, bytes_to_copy)) {
+            const Address last_page = (address + bytes_to_copy - 1) & ~Address(KiB(4) - 1);
+            bytes_to_copy = last_page > address ? last_page - address : 0;
+        }
         renderer::set_uniform_buffer(state, context->renderer.get(), !program.is_fragment(), i, bytes_to_copy, buffers[i]);
     }
 }
@@ -2788,6 +2812,8 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
 
     // Add command to end the scene
     renderer::sync_surface_data(*emuenv.renderer, context->renderer.get(), vertexNotification ? *vertexNotification : empty_notification, fragmentNotification ? *fragmentNotification : empty_notification);
+
+    fill_back_visibility(*emuenv.renderer, mem, context->state);
 
     if (context->state.fragment_sync_object) {
         SceGxmSyncObject *sync = context->state.fragment_sync_object.get(mem);
@@ -4080,6 +4106,8 @@ EXPORT(void, sceGxmSetBackStencilRef, SceGxmContext *context, uint8_t sref) {
 EXPORT(void, sceGxmSetBackVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestEnable, context, enable);
     UNIMPLEMENTED();
+    context->state.back_visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    context->state.back_visibility_used |= context->state.back_visibility_enable;
 }
 
 EXPORT(void, sceGxmSetBackVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
@@ -4337,37 +4365,28 @@ EXPORT(void, sceGxmSetFrontStencilRef, SceGxmContext *context, uint8_t sref) {
 EXPORT(void, sceGxmSetFrontVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestEnable, context, enable);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestIndex, context, index);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_index = index;
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestOp, context, op);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_is_increment = (op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetPrecomputedFragmentState, SceGxmContext *context, Ptr<SceGxmPrecomputedFragmentState> state) {
@@ -4687,11 +4706,15 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if (bufferBase.address() & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    if (emuenv.renderer->features.enable_memory_mapping) {
+    fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
+    immediateContext->state.visibility_buffer = bufferBase.cast<uint32_t>();
+    immediateContext->state.visibility_stride = stridePerCore;
+    if (renders_visibility(*emuenv.renderer)) {
         renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
     } else {
         STUBBED("Set all visible");
-        memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
+        if (bufferBase)
+            memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
     }
 
     return 0;

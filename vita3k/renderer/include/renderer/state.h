@@ -233,6 +233,10 @@ struct State {
     }
     virtual void complete_readbacks(MemState &mem, bool wait) {}
     virtual void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) {}
+    // signals the notifications once the pending readbacks complete, returns false if none is pending
+    virtual bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
+        return false;
+    }
 
     virtual uint32_t get_gpu_version() {
         return 0;

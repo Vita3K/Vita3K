@@ -161,9 +161,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     }
 
     SceGxmDepthStencilSurface *ds_surface_fin = &context.record.depth_stencil_surface;
-    // if the depth-stencil buffer is not backed by memory or we don't read nor write it to memory, use the transient attachment instead
-    if ((!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data)
-        || (!ds_surface_fin->force_load && !ds_surface_fin->force_store)) {
+    if (!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data) {
         ds_surface_fin = nullptr;
     }
 
@@ -187,6 +185,8 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
         // no memory backing the depth stencil
         force_load = false;
         force_store = false;
+    } else {
+        force_load = state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin);
     }
     if (context.state.features.support_shader_interlock || features.use_mask_bit)
         // Preserve depth/stencil when a mask update splits the scene.
@@ -200,6 +200,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
 
     Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, color_surface_fin, ds_surface_fin, context.current_render_pass, context.current_shader_interlock_pass, context.current_color_view, context.current_ds_view);
     context.current_framebuffer = framebuffer.standard;
+    context.current_framebuffer_extent = framebuffer.extent;
     context.current_shader_interlock_framebuffer = framebuffer.shader_interlock;
     context.current_color_base_image = framebuffer.base_image;
 
@@ -371,9 +372,13 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
             .extent = { render_target->macroblock_width, render_target->macroblock_height }
         };
     } else {
+        // the framebuffer is smaller than the render target when its surfaces are
+        const bool own_framebuffer = !maskupdate && current_framebuffer_extent.width;
         curr_renderpass_info.renderArea = vk::Rect2D{
             .offset = { 0, 0 },
-            .extent = { render_target->width, render_target->height }
+            .extent = {
+                own_framebuffer ? std::min<uint32_t>(render_target->width, current_framebuffer_extent.width) : render_target->width,
+                own_framebuffer ? std::min<uint32_t>(render_target->height, current_framebuffer_extent.height) : render_target->height }
         };
     }
 
@@ -638,6 +643,18 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     if (!is_recording) {
         LOG_ERROR("Stopping recording while not recording");
         return;
+    }
+
+    // a mask update pass cannot clear the depth stencil
+    if (is_first_scene_draw && initial_depth_stencil_clear && in_maskupdate_pass)
+        stop_render_pass();
+    if (is_first_scene_draw && initial_depth_stencil_clear && !in_renderpass) {
+        // a scene without draws has no macroblock selected, clear the whole target
+        const bool previous_ignore_macroblock = ignore_macroblock;
+        if (last_macroblock_x == static_cast<uint16_t>(~0))
+            ignore_macroblock = true;
+        start_render_pass(false);
+        ignore_macroblock = previous_ignore_macroblock;
     }
 
     if (in_renderpass)

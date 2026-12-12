@@ -61,6 +61,7 @@ struct Framebuffer {
     vk::Framebuffer shader_interlock;
     // base color image used by the framebuffer
     vkutil::Image *base_image;
+    vk::Extent2D extent;
 };
 
 struct CastedTexture {
@@ -165,6 +166,7 @@ struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
 
     // used when texture viewport is not enabled
     std::vector<DepthSurfaceView> read_surfaces;
+    bool has_stored_data = false;
 };
 
 // result when looking in the surface cache for a texture
@@ -301,5 +303,7 @@ public:
     void clear_surfaces_changed() {
         cpu_surfaces_changed.clear();
     }
+
+    bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);
 };
 } // namespace renderer::vulkan

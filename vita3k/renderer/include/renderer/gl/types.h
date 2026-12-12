@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // Our glad build does not expose GL_ARB_parallel_shader_compile / GL_KHR_parallel_shader_compile,
@@ -264,6 +265,20 @@ struct GLContext : public renderer::Context {
     bool last_depth_replacement = false;
     GLuint current_framebuffer{ 0 };
     GLuint current_color_attachment{ 0 };
+    GLuint current_ds_attachment{ 0 };
+
+    struct VisibilityQuery {
+        Ptr<uint32_t> slot;
+        bool increment;
+        GLuint query;
+    };
+    Ptr<uint32_t> visibility_buffer;
+    uint32_t visibility_size = 0;
+    int32_t visibility_index = -1;
+    bool visibility_enable = false;
+    uint32_t visibility_requested_index = 0;
+    bool visibility_increment = false;
+    std::vector<VisibilityQuery> visibility_queries;
     GLuint current_framebuffer_height{ 0 };
 
     uint64_t bound_vertex_program_id = 0;
@@ -307,11 +322,11 @@ struct GLContext : public renderer::Context {
     std::vector<size_t> self_sampling_indices;
     // fragment texture units that filter the self-sampled color attachment through its mips
     std::uint32_t self_sampling_mipmap_units = 0;
-    // indexed by the gamma mode of the texture
-    GLObjectArray<2> point_surface_samplers;
+    // by gamma mode and U/V wrap modes of the texture
+    std::map<std::tuple<bool, GLenum, GLenum>, GLuint> point_surface_samplers;
 
     explicit GLContext();
-    ~GLContext() override = default;
+    ~GLContext() override;
 };
 
 struct GLShaderStatics {
@@ -352,6 +367,9 @@ struct GLVertexProgram : public renderer::VertexProgram {
 struct GLRenderTarget : public renderer::RenderTarget {
     uint16_t width;
     uint16_t height;
+    // a 4x MSAA target can be drawn without downscale to surfaces twice as big
+    uint16_t mask_width;
+    uint16_t mask_height;
     GLObjectArray<1> maskbuffer;
     GLObjectArray<1> masktexture;
     GLObjectArray<2> attachments;

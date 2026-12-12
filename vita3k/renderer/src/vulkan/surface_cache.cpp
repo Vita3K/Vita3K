@@ -1096,6 +1096,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
 
     // update the lookup info
     ds_surface_queue.set_as_mru(cached_info);
+    cached_info->has_stored_data = depth_stencil->force_store;
     if (depth_stencil->depth_data)
         depth_address_lookup[depth_stencil->depth_data.address()] = cached_info;
     if (depth_stencil->stencil_data)
@@ -1468,7 +1469,7 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
         fb_interlock = state.device.createFramebuffer(fb_info);
     }
 
-    return (framebuffer_array[key] = { fb_standard, fb_interlock, color_result.base_image });
+    return (framebuffer_array[key] = { fb_standard, fb_interlock, color_result.base_image, { framebuffer_width, framebuffer_height } });
 }
 
 // the queue only refuses requests once aborted, the callback is then destroyed without being run
@@ -1875,6 +1876,24 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
     memcpy(frame.data(), temp_buff.mapped_data, frame.size() * 4);
 
     return frame;
+}
+
+bool VKSurfaceCache::begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface) {
+    const bool is_stencil_only = surface.depth_data.address() == 0;
+    DepthStencilSurfaceCacheInfo *cached_info = nullptr;
+    if (!is_stencil_only) {
+        auto it = depth_address_lookup.find(surface.depth_data.address());
+        if (it != depth_address_lookup.end())
+            cached_info = it->second;
+    } else {
+        auto it = stencil_address_lookup.find(surface.stencil_data.address());
+        if (it != stencil_address_lookup.end())
+            cached_info = it->second;
+    }
+    if (!cached_info)
+        return false;
+
+    return resolve_depth_stencil_load(cached_info->has_stored_data, surface);
 }
 
 } // namespace renderer::vulkan

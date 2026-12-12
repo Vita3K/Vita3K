@@ -87,8 +87,10 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     MemState &mem, const Config &config, int32_t base_vertex) {
     R_PROFILE(__func__);
 
-    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect
-    if (context.record.skip_color_output && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
+    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
+    // unless its samples are counted for the visibility buffer
+    const bool counts_visibility = !context.record.is_maskupdate && context.visibility_buffer && context.visibility_index >= 0;
+    if (context.record.skip_color_output && !counts_visibility && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
         drop_draw_data(context);
         return;
     }
@@ -157,6 +159,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             // draw using this pair goes through the cache lookup again and picks the program
             // up as soon as the driver is done with it.
             LOG_ERROR_IF(!is_compiling, "Fail to get program!");
+            if (counts_visibility)
+                context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
             drop_draw_data(context);
             return;
         }
@@ -330,8 +334,29 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const std::size_t upload_count = expand_to_triangles ? (count > 2 ? (count - 2) * 3 : 0) : count;
     const std::size_t index_buffer_size = index_size * upload_count;
 
+    const bool use_float_blend_fb = use_raw_image && !context.record.is_maskupdate
+        && !fragment_program_gxp.is_frag_color_used()
+        && static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->blend_enabled;
+    GLuint float_blend_fb = 0;
+    if (use_float_blend_fb) {
+        float_blend_fb = renderer.surface_cache.retrieve_float_blend_framebuffer_handle(context.current_color_attachment, context.current_ds_attachment);
+        if (float_blend_fb) {
+            glBindFramebuffer(GL_FRAMEBUFFER, float_blend_fb);
+            if (features.support_texture_barrier)
+                glTextureBarrier();
+            // earlier draws may have stored the color through an image
+            if (features.should_use_shader_interlock())
+                glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
+        }
+    }
+
     // Restore context for normal draws
     const auto restore_state = [&]() {
+        if (float_blend_fb) {
+            if (features.support_texture_barrier)
+                glTextureBarrier();
+            glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
+        }
         if (context.record.is_maskupdate) {
             sync_depth_data(renderer, context.record);
             sync_stencil_data(context.record, mem);
@@ -379,7 +404,13 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         if (features.should_use_shader_interlock())
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
         glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + std::countr_zero(used_mipmap_units)));
-        generate_surface_mipmaps(context.current_color_attachment, renderer.res_multiplier);
+        // the unit may sample the sRGB view sync_texture bound, which shares the mips of the storage
+        // and must average them decoded
+        GLint sampled_texture = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &sampled_texture);
+        const GLuint view = renderer.surface_cache.srgb_view_of(context.current_color_attachment);
+        generate_surface_mipmaps((view && static_cast<GLuint>(sampled_texture) == view) ? view : context.current_color_attachment, renderer.res_multiplier);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(sampled_texture));
     }
 
     // The shader reads the color attachment whenever it uses the fragment color, so writes from the previous draws
@@ -411,6 +442,21 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         }
     }
 
+    GLuint visibility_query = 0;
+    if (counts_visibility && both_side_fragment_program_disabled && fragment_program_gxp.is_discard_used()) {
+        // the disabled program still runs here, its discards must not hide the samples
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
+    } else if (counts_visibility) {
+        if (renderer.free_visibility_queries.empty()) {
+            glGenQueries(1, &visibility_query);
+        } else {
+            visibility_query = renderer.free_visibility_queries.back();
+            renderer.free_visibility_queries.pop_back();
+        }
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, visibility_query });
+        glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
+    }
+
     // Draw.
     if (order_primitives) {
         const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
@@ -426,10 +472,15 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
     }
 
+    if (visibility_query)
+        glEndQuery(GL_SAMPLES_PASSED);
+
     restore_state();
 
     context.last_draw_vertex_program_hash = vert_hash;
     context.last_draw_fragment_program_hash = frag_hash;
+    if (context.record.color_surface.gamma)
+        renderer.surface_cache.flush_srgb_attachment(context.current_color_attachment);
 
     context.vertex_stream_ring_buffer.draw_call_done();
     context.index_stream_ring_buffer.draw_call_done();

@@ -980,8 +980,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .pNext = state.support_unclamped_depth ? &depth_clip : nullptr,
         .polygonMode = translate_polygon_mode(record.front_polygon_mode),
         .cullMode = translate_cull_mode(record.cull_mode),
-        // front face is always counter clockwise
-        .frontFace = vk::FrontFace::eCounterClockwise,
+        .frontFace = vk::FrontFace::eClockwise,
         .depthBiasEnable = !maskupdate,
         .lineWidth = 1.0f
     };

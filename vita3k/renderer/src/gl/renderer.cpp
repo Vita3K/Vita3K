@@ -35,6 +35,8 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <mem/functions.h>
+#include <util/align.h>
 #include <util/log.h>
 
 #include <SDL3/SDL_cpuinfo.h>
@@ -43,9 +45,11 @@
 #include <Windows.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <future>
+#include <map>
 #include <mutex>
 #include <string_view>
 
@@ -61,6 +65,15 @@ GLContext::GLContext()
     std::memset(&previous_vert_info, 0, sizeof(shader::RenderVertUniformBlock));
     std::memset(&previous_frag_info, 0, sizeof(shader::RenderFragUniformBlock));
     bound_samplers.fill(0xFFFFFFFFu);
+}
+
+GLContext::~GLContext() {
+    for (const auto &query : visibility_queries) {
+        if (query.query)
+            glDeleteQueries(1, &query.query);
+    }
+    for (const auto &[mode, sampler] : point_surface_samplers)
+        glDeleteSamplers(1, &sampler);
 }
 
 static GLenum translate_blend_func(SceGxmBlendFunc src) {
@@ -222,7 +235,10 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         // Deliberately not part of FeatureState: this does not change the shaders we generate,
         // so it must not end up in get_features_mask() and invalidate the shader cache.
         { "GL_ARB_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
-        { "GL_KHR_parallel_shader_compile", &gl_state.support_parallel_shader_compile }
+        { "GL_KHR_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
+#ifndef __ANDROID__
+        { "GL_ARB_clip_control", &gl_state.features.support_zero_to_one_depth },
+#endif
     };
 
     for (int i = 0; i < total_extensions; i++) {
@@ -243,6 +259,14 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     LOG_INFO("OpenGL unnormalized depth: {}", gl_state.surface_cache.support_unclamped_depth ? "NV floating depth enabled" : "normalized fallback");
 #ifndef __ANDROID__
     gl_state.support_vertex_attrib_binding = glBindVertexBuffer && glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glVertexBindingDivisor;
+#endif
+
+#ifndef __ANDROID__
+    // Depth clamped to 0 must stay exactly 0, which the [-1,1] remap in the shader does not guarantee
+    if (gl_state.features.support_zero_to_one_depth && glClipControl)
+        glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+    else
+        gl_state.features.support_zero_to_one_depth = false;
 #endif
 
     if (gl_state.features.direct_fragcolor) {
@@ -303,6 +327,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
         gl_state.features.spirv_shader = false;
     }
+
+    // blending into the raw storage goes through a float view of it
+    gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor && glTextureView;
 
     return gl_state.init();
 }
@@ -375,7 +402,10 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
         glBindTexture(GL_TEXTURE_2D, render_target->masktexture[0]);
         // we need to make the masktexture format immutable, otherwise image load operations
         // won't work on mesa drivers
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, render_target->width, render_target->height);
+        const uint16_t mask_scale = (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) ? 2 : 1;
+        render_target->mask_width = render_target->width * mask_scale;
+        render_target->mask_height = render_target->height * mask_scale;
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, render_target->mask_width, render_target->mask_height);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glBindFramebuffer(GL_FRAMEBUFFER, render_target->maskbuffer[0]);
@@ -448,6 +478,9 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
     if (color_surface_fin->data.address() == 0) {
         color_surface_fin = nullptr;
+        // As with Vulkan, draw a multisampled scene without color surface at the render target size:
+        // its depth is stretched to one texel per sample when sampled
+        context.record.color_surface.downscale = context.render_target && context.render_target->multisample_mode;
     }
 
     SceGxmDepthStencilSurface *ds_surface_fin = &context.record.depth_stencil_surface;
@@ -456,11 +489,13 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     }
 
     GLuint current_color_attachment_handle = 0;
+    GLuint current_ds_attachment_handle = 0;
     std::uint16_t current_framebuffer_height = 0;
 
     context.current_framebuffer = state.surface_cache.retrieve_framebuffer_handle(
-        state, mem, color_surface_fin, ds_surface_fin, &current_color_attachment_handle, nullptr, &current_framebuffer_height);
+        state, mem, color_surface_fin, ds_surface_fin, &current_color_attachment_handle, &current_ds_attachment_handle, &current_framebuffer_height);
     context.current_color_attachment = current_color_attachment_handle;
+    context.current_ds_attachment = current_ds_attachment_handle;
     context.current_framebuffer_height = current_framebuffer_height;
     // with macroblock sync, each macroblock is written to memory before the next one is rendered
     const bool macroblock_sync = context.render_target && context.render_target->has_macroblock_sync;
@@ -471,13 +506,15 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
 
     if (state.surface_cache.support_srgb_decode) {
-        if (color_surface_fin && color_surface_fin->gamma)
+        if (color_surface_fin && color_surface_fin->gamma) {
             glEnable(GL_FRAMEBUFFER_SRGB);
-        else
+        } else {
             glDisable(GL_FRAMEBUFFER_SRGB);
+        }
     }
 
-    if (context.record.region_clip_mode != SCE_GXM_REGION_CLIP_NONE) {
+    const GLboolean scissor_enabled = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor_enabled) {
         glDisable(GL_SCISSOR_TEST);
     }
 
@@ -487,6 +524,8 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     context.state_cache.invalidate();
     // TODO: Take request to force load from given memory
     // Sync depth/stencil based on depth stencil surface.
+    if (ds_surface_fin && !state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin))
+        context.record.depth_stencil_surface.force_load = 0;
     sync_depth_stencil_data(state, context.record);
     sync_depth_func(context, context.record.front_depth_func, true);
     sync_depth_func(context, context.record.back_depth_func, false);
@@ -496,7 +535,7 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     sync_stencil_func(context, context.record, true);
     sync_stencil_func(context, context.record, false);
 
-    if (context.record.region_clip_mode != SCE_GXM_REGION_CLIP_NONE) {
+    if (scissor_enabled) {
         glEnable(GL_SCISSOR_TEST);
     }
 }
@@ -687,7 +726,7 @@ void lookup_and_get_surface_data(GLState &renderer, MemState &mem, SceGxmColorSu
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
 }
 
-void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, SceGxmColorSurface &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
+void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, SceGxmColorSurface &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification, bool watch_reads) {
     R_PROFILE(__func__);
 
     SceGxmColorFormat format = surface.colorFormat;
@@ -698,8 +737,8 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
     if (!surface.data || format_gl == GXM_COLOR_FORMAT_TO_GL_FORMAT.end()) {
         if (surface.data)
             LOG_ERROR("Color format not implemented: {}, report this to developer", fmt::underlying(format));
-        renderer.complete_readbacks(mem, true);
-        signal_notifications(renderer, mem, vertex_notification, fragment_notification);
+        if (!renderer.defer_notifications(vertex_notification, fragment_notification))
+            signal_notifications(renderer, mem, vertex_notification, fragment_notification);
         return;
     }
 
@@ -713,12 +752,22 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
 
     int multiplier = static_cast<int>(renderer.res_multiplier);
     GLint previous_read_framebuffer = 0;
-    if (multiplier > 1 && !read_raw) {
+    bool raw_downscaled = false;
+    if (multiplier > 1) {
         // shrink on the GPU so that only the guest-sized image is read back
-        const GLuint downscaled = renderer.get_downscale_framebuffer(width, height, color::translate_internal_format(base_format));
+        const GLenum internal_format = read_raw ? color::get_raw_store_internal_type(base_format) : color::translate_internal_format(base_format);
+        const GLuint downscaled = renderer.get_downscale_framebuffer(width, height, internal_format);
         GLint previous_draw_framebuffer = 0;
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+        if (read_raw) {
+            // the framebuffer of the scene may draw to a float view of the raw storage, blit the storage itself
+            if (!renderer.raw_readback_framebuffer)
+                glGenFramebuffers(1, &renderer.raw_readback_framebuffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.raw_readback_framebuffer);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context.current_color_attachment, 0);
+            raw_downscaled = true;
+        }
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, downscaled);
@@ -761,14 +810,28 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
         glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(size), nullptr, GL_STREAM_READ);
     }
 
-    if (read_raw) {
+    if (raw_downscaled) {
+        glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), color::get_raw_store_upload_format_type(base_format),
+            color::get_raw_store_upload_data_type(base_format), nullptr);
+    } else if (read_raw) {
         // we can't get the content of raw textures with glReadPixels
-        GLint last_texture = 0;
-
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
-        glBindTexture(GL_TEXTURE_2D, context.current_color_attachment);
-        glGetTexImage(GL_TEXTURE_2D, 0, color::get_raw_store_upload_format_type(base_format), color::get_raw_store_upload_data_type(base_format), nullptr);
-        glBindTexture(GL_TEXTURE_2D, last_texture);
+        const GLenum raw_format = color::get_raw_store_upload_format_type(base_format);
+        const GLenum raw_type = color::get_raw_store_upload_data_type(base_format);
+        if (renderer.features.support_get_texture_sub_image) {
+            // the cached texture can be bigger than the surface
+            glGetTextureSubImage(context.current_color_attachment, 0, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), 1,
+                raw_format, raw_type, static_cast<GLsizei>(size), nullptr);
+        } else {
+            // only the requested rectangle of the integer storage, OpenGL ES has no glGetTexImage
+            if (!renderer.raw_readback_framebuffer)
+                glGenFramebuffers(1, &renderer.raw_readback_framebuffer);
+            GLint last_read_framebuffer = 0;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &last_read_framebuffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.raw_readback_framebuffer);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context.current_color_attachment, 0);
+            glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), raw_format, raw_type, nullptr);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, last_read_framebuffer);
+        }
     } else {
         glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), format_gl->second.first, format_gl->second.second, nullptr);
     }
@@ -781,7 +844,75 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
 
     renderer.pending_readbacks.push_back({ buffer.pbo, buffer.capacity, size, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0), surface, width, height, multiplier, use_temp,
-        surface.data.address(), static_cast<Address>(surface.data.address() + guest_size), vertex_notification, fragment_notification });
+        surface.data.address(), static_cast<Address>(surface.data.address() + guest_size), vertex_notification, fragment_notification, {}, watch_reads });
+}
+
+static void watch_cpu_reads(GLState &renderer, MemState &mem, const SceGxmColorSurface &surface) {
+    const Address begin = surface.data.address();
+    const Address end = begin + static_cast<Address>(gxm::get_stride_in_bytes(surface.colorFormat, surface.strideInPixels) * surface.height);
+    // the partial pages at both ends are watched too, an access outside the surface only drops the watch
+    Address protect_begin = align_down(begin, mem.host_page_size);
+    const Address protect_end = align(end, mem.host_page_size);
+
+    const std::shared_ptr<CpuReadWatch> watch = renderer.cpu_read_watch;
+    {
+        const std::lock_guard<std::mutex> lock(watch->mutex);
+        const auto [it, inserted] = watch->watched.try_emplace(begin, CpuReadWatch::Range{ protect_end, end });
+        if (!inserted) {
+            CpuReadWatch::Range &range = it->second;
+            range.surface_end = end;
+            if (range.end < protect_end) {
+                // a surface that grew is also watched past its previous end
+                protect_begin = range.end;
+                range.end = protect_end;
+            } else if (++range.scenes < 3600) {
+                return;
+            } else {
+                // memory freed and allocated again is no longer protected
+                range.scenes = 0;
+            }
+        }
+    }
+
+    // the callback runs with the protect mutex held, so the watch mutex must not be held here
+    add_protect(mem, protect_begin, protect_end - protect_begin, MemPerm::None, [watch, begin, end](Address addr, bool write) {
+        const std::lock_guard<std::mutex> lock(watch->mutex);
+        // the surface may have shrunk since the pages were protected
+        Address surface_end = end;
+        if (const auto it = watch->watched.find(begin); it != watch->watched.end()) {
+            surface_end = it->second.surface_end;
+            watch->watched.erase(it);
+        }
+        if (!write && addr >= begin && addr < surface_end)
+            watch->read[begin] = 0;
+        else if (addr < begin || addr >= surface_end)
+            // the watch is gone until the next readback, the CPU may read the surface meanwhile
+            watch->unwatched.insert(begin);
+        return true;
+    });
+}
+
+// without surface sync, only the surfaces the CPU recently read are read back
+bool is_surface_read_by_cpu(GLState &renderer, MemState &mem, const SceGxmColorSurface &surface) {
+    const Address begin = surface.data.address();
+    if (!begin || surface.surfaceType != SCE_GXM_COLOR_SURFACE_LINEAR || !GXM_COLOR_FORMAT_TO_GL_FORMAT.contains(surface.colorFormat))
+        return false;
+
+    {
+        const std::lock_guard<std::mutex> lock(renderer.cpu_read_watch->mutex);
+        if (renderer.cpu_read_watch->unwatched.erase(begin))
+            return true;
+        // the memory may hold something else later, so stop once the CPU no longer reads the readbacks
+        const auto it = renderer.cpu_read_watch->read.find(begin);
+        if (it != renderer.cpu_read_watch->read.end()) {
+            if (it->second++ < 8)
+                return true;
+            renderer.cpu_read_watch->read.erase(it);
+        }
+    }
+
+    watch_cpu_reads(renderer, mem, surface);
+    return false;
 }
 
 // enough for a few full-screen surfaces at a high resolution multiplier
@@ -814,15 +945,45 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
     while (!pending_readbacks.empty()) {
         PendingReadback &readback = pending_readbacks.front();
 
-        GLenum result = glClientWaitSync(readback.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
-        if (result == GL_TIMEOUT_EXPIRED) {
-            if (!wait)
-                return;
-            do {
-                result = glClientWaitSync(readback.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
-            } while (result == GL_TIMEOUT_EXPIRED);
+        if (readback.fence) {
+            GLenum result = glClientWaitSync(readback.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+            if (result == GL_TIMEOUT_EXPIRED) {
+                if (!wait)
+                    return;
+                do {
+                    result = glClientWaitSync(readback.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
+                } while (result == GL_TIMEOUT_EXPIRED);
+            }
+            glDeleteSync(readback.fence);
         }
-        glDeleteSync(readback.fence);
+
+        if (!readback.visibility.empty()) {
+            // same results as the Vulkan reduction: samples are summed with INCREMENT, SET only writes 1 when visible
+            std::map<Address, uint32_t> results;
+            for (const auto &query : readback.visibility) {
+                // a draw dropped while its program was compiling is counted as visible
+                GLuint samples = 1;
+                if (query.query) {
+                    glGetQueryObjectuiv(query.query, GL_QUERY_RESULT, &samples);
+                    free_visibility_queries.push_back(query.query);
+                }
+                uint32_t &result = results[query.slot.address()];
+                if (query.increment)
+                    result += samples;
+                else if (samples != 0)
+                    result = 1;
+            }
+            for (const auto &[address, result] : results)
+                *Ptr<uint32_t>(address).get(mem) = result;
+        }
+
+        if (!readback.pbo) {
+            const SceGxmNotification vertex_notification = readback.vertex_notification;
+            const SceGxmNotification fragment_notification = readback.fragment_notification;
+            pending_readbacks.pop_front();
+            signal_notifications(*this, mem, vertex_notification, fragment_notification);
+            continue;
+        }
 
         SceGxmColorSurface &surface = readback.surface;
         uint32_t *pixels = surface.data.cast<uint32_t>().get(mem);
@@ -867,6 +1028,8 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
                 post_process_pixels_data(readback.multiplier, pixels, reinterpret_cast<uint8_t *>(pixels), readback.width, readback.height, surface.strideInPixels, surface);
             }
         }
+        if (readback.watch_reads && std::none_of(pending_readbacks.begin() + 1, pending_readbacks.end(), [&](const PendingReadback &next) { return next.watch_reads && next.begin == readback.begin; }))
+            watch_cpu_reads(*this, mem, surface);
         if (mapped)
             glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -883,6 +1046,40 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
 
         signal_notifications(*this, mem, vertex_notification, fragment_notification);
     }
+}
+
+bool GLState::defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
+    if (pending_readbacks.empty())
+        return false;
+
+    PendingReadback &last = pending_readbacks.back();
+    if (!last.vertex_notification.address && !last.fragment_notification.address) {
+        last.vertex_notification = vertex_notification;
+        last.fragment_notification = fragment_notification;
+    } else {
+        PendingReadback readback{};
+        readback.vertex_notification = vertex_notification;
+        readback.fragment_notification = fragment_notification;
+        pending_readbacks.push_back(std::move(readback));
+    }
+    return true;
+}
+
+void GLState::queue_visibility_results(GLContext &context) {
+    if (context.visibility_queries.empty())
+        return;
+
+    PendingReadback readback{};
+    readback.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    readback.visibility = std::move(context.visibility_queries);
+    context.visibility_queries.clear();
+    // a texture over the slots waits for the results
+    readback.begin = UINT32_MAX;
+    for (const auto &query : readback.visibility) {
+        readback.begin = std::min(readback.begin, query.slot.address());
+        readback.end = std::max<Address>(readback.end, query.slot.address() + sizeof(uint32_t));
+    }
+    pending_readbacks.push_back(std::move(readback));
 }
 
 void GLState::complete_readbacks_overlapping(MemState &mem, Address begin, Address end) {
@@ -1136,7 +1333,7 @@ void GLState::apply_async_compilation() {
     LOG_INFO("Asynchronous shader compilation is now {}", enable ? "enabled" : "disabled");
 }
 
-static bool is_amd_driver() {
+bool is_amd_driver() {
     const auto contains = [](const GLubyte *text, std::string_view part) {
         return text && std::string_view(reinterpret_cast<const char *>(text)).find(part) != std::string_view::npos;
     };
@@ -1302,10 +1499,19 @@ void GLState::cleanup() {
     surface_cache.cleanup();
 
     for (const PendingReadback &readback : pending_readbacks) {
-        glDeleteSync(readback.fence);
-        glDeleteBuffers(1, &readback.pbo);
+        if (readback.fence)
+            glDeleteSync(readback.fence);
+        if (readback.pbo)
+            glDeleteBuffers(1, &readback.pbo);
+        for (const auto &query : readback.visibility) {
+            if (query.query)
+                glDeleteQueries(1, &query.query);
+        }
     }
     pending_readbacks.clear();
+    if (!free_visibility_queries.empty())
+        glDeleteQueries(static_cast<GLsizei>(free_visibility_queries.size()), free_visibility_queries.data());
+    free_visibility_queries.clear();
     for (const ReadbackBuffer &buffer : free_readback_buffers)
         glDeleteBuffers(1, &buffer.pbo);
     free_readback_buffers.clear();
@@ -1314,6 +1520,10 @@ void GLState::cleanup() {
         glDeleteTextures(1, &target.texture);
     }
     downscale_targets.clear();
+    if (raw_readback_framebuffer) {
+        glDeleteFramebuffers(1, &raw_readback_framebuffer);
+        raw_readback_framebuffer = 0;
+    }
 
     screen_renderer.destroy();
 
