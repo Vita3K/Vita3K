@@ -321,6 +321,7 @@ gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the
 gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
 gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_display_queue_finish_wait   pass
+gxm_driver_block_free           fail     # an app free of the notification region's block goes through, so the block and its UID go while libgxm is initialized
 gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
