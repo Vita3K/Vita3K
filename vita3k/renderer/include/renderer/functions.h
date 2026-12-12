@@ -105,6 +105,16 @@ void signal_notifications(State &state, MemState &mem, const SceGxmNotification 
 void mark_renderer_thread();
 bool is_renderer_thread();
 
+// While one exists on a thread, a CPU read of the memory of a color surface doesn't wait for the surface to
+// be synced, it only has it synced after the next scene. For a thread that reads guest memory while it holds
+// a lock the renderer thread needs, like the one of a notification wait, which would wait for the renderer.
+struct NoCpuReadSync {
+    NoCpuReadSync();
+    ~NoCpuReadSync();
+    NoCpuReadSync(const NoCpuReadSync &) = delete;
+    NoCpuReadSync &operator=(const NoCpuReadSync &) = delete;
+};
+
 /**
  * Gets the color surface that starts at address up to date in guest memory, so a CPU read that is about
  * to happen sees what the GPU drew. Returns when it is done. Does nothing if there is no such surface

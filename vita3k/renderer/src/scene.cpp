@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <future>
+#include <memory>
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
@@ -143,7 +144,9 @@ COMMAND(handle_sync_surface_for_cpu_read) {
     TRACY_FUNC_COMMANDS(handle_sync_surface_for_cpu_read);
 
     const Address address = helper.pop<Address>();
-    std::promise<void> *promise = helper.pop<std::promise<void> *>();
+    // The callback keeps the promise alive, whatever happens to the thread that waits for it
+    const std::unique_ptr<std::shared_ptr<std::promise<void>>> holder(helper.pop<std::shared_ptr<std::promise<void>> *>());
+    const std::shared_ptr<std::promise<void>> promise = *holder;
 
     bool pending = false;
     if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {

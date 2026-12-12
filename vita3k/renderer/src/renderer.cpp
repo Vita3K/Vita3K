@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
@@ -299,15 +300,30 @@ bool is_renderer_thread() {
     return renderer_thread;
 }
 
+static thread_local int cpu_read_sync_suppressed = 0;
+
+NoCpuReadSync::NoCpuReadSync() {
+    ++cpu_read_sync_suppressed;
+}
+
+NoCpuReadSync::~NoCpuReadSync() {
+    --cpu_read_sync_suppressed;
+}
+
 void sync_surface_for_cpu_read(State &state, Address address) {
-    if (is_renderer_thread() || state.current_backend != Backend::Vulkan || !state.features.enable_memory_mapping
-        || state.disable_surface_sync || state.render_abort.load(std::memory_order_relaxed))
+    if (is_renderer_thread() || cpu_read_sync_suppressed > 0 || state.current_backend != Backend::Vulkan
+        || !state.features.enable_memory_mapping || state.disable_surface_sync || state.render_abort.load(std::memory_order_relaxed))
         return;
 
-    std::promise<void> promise;
-    std::future<void> done = promise.get_future();
-    if (renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, &promise) < 0)
+    // The command and the callback it pushes share the promise, so it outlives this call when it stops
+    // waiting because of an abort. The command takes the holder, which only exists to pass the pointer.
+    auto promise = std::make_shared<std::promise<void>>();
+    std::future<void> done = promise->get_future();
+    auto *holder = new std::shared_ptr<std::promise<void>>(promise);
+    if (renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder) < 0) {
+        delete holder;
         return;
+    }
 
     // The command only starts the sync, which ends when the wait thread gets to the callback it pushed
     while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
