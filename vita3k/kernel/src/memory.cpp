@@ -328,6 +328,32 @@ std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid
     return MemBlockLock(std::move(*block));
 }
 
+void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock) {
+    MemBlock &block = *lock.block();
+    {
+        const std::lock_guard<std::mutex> block_guard(block.mutex);
+        // The lookups by address check the pages and the blocks together
+        const std::lock_guard<std::mutex> guard(state.mutex);
+        if (!(block.attr & MEMBLOCK_ATTR_MAPPED))
+            return;
+        unmap_from_guest(mem, block.mapped_base(), block.mapped_size());
+        block.attr &= ~MEMBLOCK_ATTR_MAPPED;
+    }
+    // A thread that ran code from the block doesn't keep it
+    kernel.invalidate_jit_cache(block.mapped_base(), block.mapped_size());
+}
+
+void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
+    MemBlock &block = *lock.block();
+    const std::lock_guard<std::mutex> block_guard(block.mutex);
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    // A block the app freed stays unmapped
+    if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
+        return;
+    map_to_guest(mem, block.mapped_base(), block.mapped_size());
+    block.attr |= MEMBLOCK_ATTR_MAPPED;
+}
+
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     const std::lock_guard<std::mutex> guard(state.mutex);
     unlist_block(mem, state, block);

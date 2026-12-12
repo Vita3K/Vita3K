@@ -73,6 +73,10 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
 // Whole MiB sections
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
 
+// Attributes of a memory block
+// Its pages are mapped for the app
+constexpr SceUInt32 MEMBLOCK_ATTR_MAPPED = 0x00000040;
+
 // A row of the memory block type table
 struct MemBlockTypeInfo {
     SceKernelMemBlockType type;
@@ -154,8 +158,10 @@ public:
     const SceSize size;
     // The bytes at the start that have no pages, like the guard page below a thread's stack
     const SceSize extra_low;
-    // Guards the lock refs. The free holds it, so a lock ref is taken before the free or not at all.
+    // Guards the attributes and the lock refs. The free holds it, so a lock ref is taken before the
+    // free or not at all.
     std::mutex mutex;
+    SceUInt32 attr = MEMBLOCK_ATTR_MAPPED;
     // The lock refs kernel code holds on it, like the GPU driver's on a block registered with it.
     // The app's free of a block with one gives BLOCK_IN_USE.
     SceUInt16 lock_ref = 0;
@@ -232,6 +238,12 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *na
 void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
+// Takes the pages of a locked block away from the app. They keep their contents, and the find and the
+// info of an address in them give VA2PA_FAULT. Does nothing for a block that isn't mapped.
+void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock);
+// Gives the app back the pages of a locked block. Does nothing for a block that is mapped, or one
+// the app freed.
+void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock);
 // Frees a block the app has no UID for and its pages. Does nothing for a block freed already.
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block);
 // Frees the block the app has this UID for and its pages. The UID goes even when a lock ref keeps
