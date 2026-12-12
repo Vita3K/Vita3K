@@ -31,6 +31,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -98,6 +99,11 @@ struct GLState : public renderer::State {
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?
     bool support_mask_sampler = false;
+    // AMD reads every sampler of a SPIR-V program from the 2D texture of its unit, the programs with
+    // cube samplers are then built from GLSL
+    bool spirv_samplers_read_2d = false;
+    // the SPIR-V shaders loaded by the precompilation that sample cube maps
+    std::set<Sha256Hash> spirv_cube_shaders;
     bool support_vertex_attrib_binding = false;
     bool shaders_cache_hashs_dirty = false;
 
