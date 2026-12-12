@@ -345,11 +345,11 @@ gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is fr
 gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
-gxm_parameter_buffer_block      fail     # the parameter buffer takes no addresses, and sceGxmInitialize takes one of 0 bytes
+gxm_parameter_buffer_block      pass
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
-gxm_render_target_block_access  fail     # a render target's driver memory stays mapped for the app: its info call, find, map and a CPU read of it work
-gxm_render_target_block_free    fail     # a render target's driver memory stays mapped for the app: the find and the info call at its address work
-gxm_render_target_memory        fail     # a render target's driver memory stays mapped for the app: it maps with sceGxmMapMemory, and a second render target in it gives DRIVER
+gxm_render_target_block_access  fail     # a CPU read of memory that is not mapped does not stop the app
+gxm_render_target_block_free    pass
+gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
 gxm_surface_memory              fail     # surface data alignment checks
