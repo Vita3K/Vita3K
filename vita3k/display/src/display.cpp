@@ -18,6 +18,9 @@
 #include <display/functions.h>
 
 #include <cheat/functions.h>
+#ifdef __ANDROID__
+#include <config/state.h>
+#endif
 #include <ctrl/functions.h>
 #include <dialog/state.h>
 #include <display/state.h>
