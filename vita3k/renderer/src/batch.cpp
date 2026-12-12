@@ -307,8 +307,9 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                     current_stage = stage;
                     stage_start = now;
                 }
+                // the stages count shaders and links, this is in programs
                 if (stage == Stage::Compiling)
-                    state.precompile_progress = done;
+                    state.precompile_progress = stage_total > 0 ? static_cast<int>(static_cast<int64_t>(done) * total / stage_total) : total;
 
                 run_render_tasks(state);
                 // Show each stage from its start and once it ends, otherwise about once a frame:
