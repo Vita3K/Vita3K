@@ -65,6 +65,10 @@ void destroy_command_payload(Command &cmd) {
         delete read_payload<std::string *>(cmd, 0);
         break;
 
+    case CommandOpcode::SyncSurfaceForCpuRead:
+        delete read_payload<std::shared_ptr<std::promise<void>> *>(cmd, sizeof(Address));
+        break;
+
     case CommandOpcode::TransferCopy:
         delete[] read_payload<SceGxmTransferImage *>(cmd, 2 * sizeof(uint32_t) + sizeof(SceGxmTransferColorKeyMode));
         break;

@@ -316,12 +316,16 @@ void sync_surface_for_cpu_read(State &state, Address address) {
         return;
 
     // The command and the callback it pushes share the promise, so it outlives this call when it stops
-    // waiting because of an abort. The command takes the holder, which only exists to pass the pointer.
+    // waiting because of an abort. The command owns the holder, which only exists to pass the pointer, once
+    // it is submitted: its handler frees it, or destroy_command_payload if it is never handled.
     auto promise = std::make_shared<std::promise<void>>();
     std::future<void> done = promise->get_future();
     auto *holder = new std::shared_ptr<std::promise<void>>(promise);
-    if (renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder) < 0) {
-        delete holder;
+    const int result = renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder);
+    if (result < 0) {
+        // Only a command that wasn't submitted still belongs to this call
+        if (result == CommandErrorArgumentsTooLarge)
+            delete holder;
         return;
     }
 
