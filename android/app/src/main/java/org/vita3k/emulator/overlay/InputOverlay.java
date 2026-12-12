@@ -649,6 +649,13 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
     invalidate();
   }
 
+  public void resetTouchscreenIndicator()
+  {
+    // Native session teardown has already selected the front panel.
+    mTouchSwitchButton.setTouchSwitchState(false);
+    invalidate();
+  }
+
   public void refreshControls()
   {
     final boolean rearTouch = mTouchSwitchButton != null && mTouchSwitchButton.getPressed();
@@ -659,8 +666,7 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
 
     LayoutBounds layoutBounds = resolveLayoutBounds();
     addVitaOverlayControls(layoutBounds, mLayout);
-    if (rearTouch)
-      mTouchSwitchButton.setPressedState(true);
+    mTouchSwitchButton.setTouchSwitchState(rearTouch);
 
     invalidate();
   }

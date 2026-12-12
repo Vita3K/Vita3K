@@ -126,6 +126,9 @@ public class Emulator extends SDLActivity
     public void setCurrentGameId(String gameId){
         runOnUiThread(() -> {
             currentGameId = gameId != null ? gameId : "";
+            final InputOverlay overlay = getmOverlay();
+            if (overlay != null)
+                overlay.resetTouchscreenIndicator();
             refreshControllerOverlayScope();
             if (sessionViewModel != null) {
                 String runningAppTitle = "";
