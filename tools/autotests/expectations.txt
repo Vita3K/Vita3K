@@ -710,6 +710,7 @@ read_after_resize               pass
 read_only_create_write          pass
 read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
+readonly_block_out              fail     # a read only block takes the values that calls write
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused
 readonly_out_info               fail     # no write check on output parameters
 readonly_out_values             fail     # no write check on output parameters
