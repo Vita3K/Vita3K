@@ -168,7 +168,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)

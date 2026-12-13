@@ -56,7 +56,7 @@ public:
     static void wake_one(ThreadState &thread, Waitable *queue, SceInt32 result);
 
 protected:
-    Waitable(SceUInt32 attr, const char *name);
+    Waitable(SceUInt32 attr, std::string_view name);
 
     // Runs the pending callbacks of a wait with callbacks and returns why it must end, or 0.
     [[nodiscard]] SceInt32 run_wait_callbacks(std::unique_lock<std::mutex> &lock, ThreadState &thread, bool callbacks);
