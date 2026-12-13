@@ -231,6 +231,18 @@ static void finish_shader_stores(VKContext &context) {
     context.scene_timestamp++;
     context.pending_shader_stores = false;
 }
+
+// The bytes a mapped draw reads at addr, from the mapped allocation. With double buffer mapping it holds
+// the shader stores as well as what the guest wrote, which the guest's own copy lacks.
+static const uint8_t *mapped_bytes(VKContext &context, Address addr, uint32_t size) {
+    const auto it = context.state.mapped_memories.lower_bound(addr);
+    if (it == context.state.mapped_memories.end() || static_cast<uint64_t>(addr) + size > static_cast<uint64_t>(it->first) + it->second.size)
+        return nullptr;
+    const auto &buffer = std::get<vkutil::Buffer>(it->second.buffer_impl);
+    const uint32_t offset = addr - it->first;
+    context.state.allocator.invalidateAllocation(buffer.allocation, offset, size);
+    return static_cast<const uint8_t *>(buffer.mapped_data) + offset;
+}
 #endif
 
 static std::vector<uint8_t> repack_stream(const SceGxmVertexProgram &program, uint32_t stream_index, const uint8_t *src, uint32_t src_size, const std::vector<uint32_t> &offsets, uint32_t stride) {
@@ -620,7 +632,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const auto &vertex_program = *context.record.vertex_program.get(mem);
     if (context.state.features.enable_memory_mapping)
         copied_streams = copied_stream_mask(vertex_program);
-    if (context.pending_shader_stores && copied_streams)
+    // The CPU reads what a shader may have stored: the streams it repacks, and the indices of a fan
+    // it expands
+    if (context.pending_shader_stores && (copied_streams || (type == SCE_GXM_PRIMITIVE_TRIANGLE_FAN && count >= 3)))
         finish_shader_stores(context);
 #endif
     context.check_for_macroblock_change(true);
@@ -858,13 +872,20 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             max_index = trapped_buffer->extra + static_cast<uint32_t>(std::max(base_vertex, 0));
         }
 #ifdef __APPLE__
-        else if (copied_streams && count) {
-            // the streams copied to be repacked need the largest index the draw reads
+        // The indices as the GPU reads them, which the CPU expands or scans for the streams it copies
+        const uint8_t *index_bytes = nullptr;
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer && count)
+            index_bytes = mapped_bytes(context, indices.address(), static_cast<uint32_t>(count * index_size));
+        if (!index_bytes)
+            index_bytes = indices.cast<uint8_t>().get(mem);
+        if (copied_streams && count) {
+            // The streams copied to be repacked need the largest index this draw reads. The one double
+            // buffer mapping caches with the index buffer can be from a larger earlier draw.
             if (format == SCE_GXM_INDEX_FORMAT_U16) {
-                const uint16_t *data = indices.cast<uint16_t>().get(mem);
+                const auto *data = reinterpret_cast<const uint16_t *>(index_bytes);
                 max_index = *std::max_element(data, data + count);
             } else {
-                const uint32_t *data = indices.cast<uint32_t>().get(mem);
+                const auto *data = reinterpret_cast<const uint32_t *>(index_bytes);
                 max_index = *std::max_element(data, data + count);
             }
             max_index += static_cast<uint32_t>(std::max(base_vertex, 0));
@@ -875,8 +896,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             && !(vertex_program.program.get(mem)->program_flags & SCE_GXM_PROGRAM_FLAG_INDEX_USED)) {
             const auto first_index = [count](const auto *data) { return *std::min_element(data, data + count); };
             const uint32_t first = format == SCE_GXM_INDEX_FORMAT_U16
-                ? first_index(indices.cast<uint16_t>().get(mem))
-                : first_index(indices.cast<uint32_t>().get(mem));
+                ? first_index(reinterpret_cast<const uint16_t *>(index_bytes))
+                : first_index(reinterpret_cast<const uint32_t *>(index_bytes));
             if (first <= INT32_MAX && first <= UINT32_MAX - static_cast<uint32_t>(base_vertex)) {
                 min_index = first + static_cast<uint32_t>(base_vertex);
                 base_vertex = -static_cast<int32_t>(first);
@@ -886,11 +907,11 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             // the expanded fan is streamed through the index ring, the vertices are still read in place
             std::vector<uint8_t> expanded;
             if (format == SCE_GXM_INDEX_FORMAT_U16) {
-                const std::vector<uint16_t> list = triangle_fan_to_list(indices.cast<uint16_t>().get(mem), count);
+                const std::vector<uint16_t> list = triangle_fan_to_list(reinterpret_cast<const uint16_t *>(index_bytes), count);
                 expanded.assign(reinterpret_cast<const uint8_t *>(list.data()), reinterpret_cast<const uint8_t *>(list.data() + list.size()));
                 count = list.size();
             } else {
-                const std::vector<uint32_t> list = triangle_fan_to_list(indices.cast<uint32_t>().get(mem), count);
+                const std::vector<uint32_t> list = triangle_fan_to_list(reinterpret_cast<const uint32_t *>(index_bytes), count);
                 expanded.assign(reinterpret_cast<const uint8_t *>(list.data()), reinterpret_cast<const uint8_t *>(list.data() + list.size()));
                 count = list.size();
             }
