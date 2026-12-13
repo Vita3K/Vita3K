@@ -25,7 +25,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 
 struct AllocMemPage {
     uint32_t allocated : 4;
@@ -34,6 +33,14 @@ struct AllocMemPage {
 
 static_assert(sizeof(AllocMemPage) == 4);
 
+// The bits of a page's state
+// What the guest may do with the page, a MemPerm. None for a page that no allocation holds or that
+// isn't mapped to the guest.
+constexpr uint8_t PAGE_PERM_MASK = 0x3;
+// A protection holds the page back from the host, so an access to it faults
+constexpr uint8_t PAGE_PROTECTED = 0x4;
+
+using PageStates = std::unique_ptr<std::atomic<uint8_t>[]>;
 using PagePtr = uint8_t *;
 using Memory = std::unique_ptr<uint8_t[], std::function<void(uint8_t *)>>;
 using AllocPageTable = std::unique_ptr<AllocMemPage[]>;
@@ -73,11 +80,9 @@ struct MemState {
     Memory memory;
     AllocPageTable alloc_table;
     BitmapAllocator allocator;
-    // Pages an allocation holds that are not mapped to the guest, taken where they are unmapped
-    BitmapAllocator unmapped_pages;
+    // The state of each page, its PAGE_ bits
+    PageStates pages;
     ProtectSegmentTrees protect_tree;
-    std::mutex protected_pages_mutex;
-    std::set<Address> protected_pages;
 
     PageNameMap page_name_map;
 

@@ -112,6 +112,7 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     halt_instruction = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
     if (!halt_instruction)
         return false;
+    map_to_guest(mem, halt_instruction, 4, MemPerm::ReadWrite);
     const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;

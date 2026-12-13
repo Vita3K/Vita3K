@@ -265,8 +265,8 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base);
     if (!base)
         return std::unexpected(base.error());
-    if (extra_low)
-        unmap_from_guest(mem, *base, extra_low);
+    // The extra low bytes stay with no pages for the app
+    map_to_guest(mem, *base + extra_low, size - extra_low, MemPerm::ReadWrite);
     return list_block(state, name, info.type, part, *base, size, extra_low);
 }
 
@@ -275,6 +275,7 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     const auto base = place_block(state, mem, name, info, size, 0, fixed_base);
     if (!base)
         return std::unexpected(base.error());
+    map_to_guest(mem, *base, size, MemPerm::ReadWrite);
     return list_block(state, name, info.type, part_of(info), *base, size, 0);
 }
 
@@ -285,6 +286,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *na
     const Address base = allocate(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
+    map_to_guest(mem, base, size, MemPerm::ReadWrite);
     return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
 }
 
@@ -350,7 +352,7 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     // A block the app freed stays unmapped
     if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
         return;
-    map_to_guest(mem, block.mapped_base(), block.mapped_size());
+    map_to_guest(mem, block.mapped_base(), block.mapped_size(), MemPerm::ReadWrite);
     block.attr |= MEMBLOCK_ATTR_MAPPED;
 }
 

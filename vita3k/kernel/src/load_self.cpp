@@ -721,6 +721,8 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 auto alloc_name = fmt::format("{}:seg{}", self_path, seg_index);
 
                 segment_address = allocate_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
+                if (segment_address)
+                    map_to_guest(mem, segment_address, seg_header.p_memsz, MemPerm::ReadWrite);
 
                 if (!segment_address) {
                     if (isRelocatable) { // Try allocating somewhere else

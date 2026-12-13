@@ -109,10 +109,42 @@ TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
     EXPECT_FALSE(is_valid_addr_len(mem, pages, size));
     EXPECT_FALSE(copy_to_guest(mem, pages, &value, sizeof(value)));
 
-    map_to_guest(mem, pages, size);
+    map_to_guest(mem, pages, size, MemPerm::ReadWrite);
     uint32_t read = 0;
     EXPECT_TRUE(copy_from_guest(mem, &read, pages, sizeof(read)));
     EXPECT_EQ(read, value);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, allocation_is_not_mapped_until_asked) {
+    const Address pages = allocate(mem, block, 0 - block, PAGE_SIZE, 0, "pages");
+    ASSERT_NE(pages, 0U);
+    EXPECT_FALSE(is_valid_addr(mem, pages));
+    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadWrite);
+    EXPECT_TRUE(is_valid_addr_len(mem, pages, PAGE_SIZE));
+    deallocate(mem, pages);
+    EXPECT_FALSE(is_valid_addr(mem, pages));
+}
+
+TEST_F(GuestCopyTest, allocate_at_refuses_a_size_past_the_address_space) {
+    EXPECT_EQ(allocate_at(mem, 0x90000002, 0xFFFFFFFF, "wraps"), 0u);
+    EXPECT_EQ(allocate_at(mem, 0xFFFFF000, 2 * PAGE_SIZE, "past the end"), 0u);
+    const Address last = allocate_at(mem, 0xFFFFF000, PAGE_SIZE, "last page");
+    EXPECT_EQ(last, 0xFFFFF000u);
+    deallocate(mem, last);
+}
+
+TEST_F(GuestCopyTest, read_only_pages_take_no_copy_to_guest) {
+    const Address pages = allocate(mem, block, 0 - block, PAGE_SIZE, 0, "pages");
+    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadOnly);
+    EXPECT_TRUE(is_valid_addr_len(mem, pages, PAGE_SIZE));
+    EXPECT_FALSE(is_writable_addr_len(mem, pages, PAGE_SIZE));
+
+    const uint32_t value = 0x12345678;
+    EXPECT_FALSE(copy_to_guest(mem, pages, &value, sizeof(value)));
+    uint32_t read = 1;
+    EXPECT_TRUE(copy_from_guest(mem, &read, pages, sizeof(read)));
+    EXPECT_EQ(read, 0U);
     deallocate(mem, pages);
 }
 
@@ -129,7 +161,7 @@ TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
     unmap_from_guest(mem, pages, 2 * size);
     EXPECT_FALSE(called);
 
-    map_to_guest(mem, pages, 2 * size);
+    map_to_guest(mem, pages, 2 * size, MemPerm::ReadWrite);
     // The page with no protection is open again
     *host(pages) = 1;
     EXPECT_FALSE(called);
