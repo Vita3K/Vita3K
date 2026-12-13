@@ -129,7 +129,7 @@ public:
         }
     }
 
-    // Logs and returns true if guest code may not access addr
+    // Logs, stops the guest code with a fault and returns true if it may not access addr
     bool invalid_access(const char *access, Dynarmic::A32::VAddr addr) {
         MemState &mem = cpu.mem;
         if (addr >= mem.host_page_size && is_valid_addr(mem, addr))
@@ -146,6 +146,7 @@ public:
         } else {
             LOG_ERROR("Invalid {} at 0x{:x} by thread {} (pc 0x{:x})", access, addr, cpu.thread_id, pc);
         }
+        cpu.jit->HaltExecution(HALT_FAULT);
         return true;
     }
 
@@ -327,10 +328,11 @@ GuestExit DynarmicCPU::run(RunMode mode) {
         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
     }
     // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
-    if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+    // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
+    if (Dynarmic::Has(reason, HALT_IMPORT))
+        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };
