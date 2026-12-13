@@ -72,6 +72,12 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 // Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser.
 // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
+// Copies like copy_from_guest for a thread that isn't the guest's, like a debugger. Nothing frees or
+// unmaps the pages meanwhile, and the copy takes no fault.
+bool read_guest(MemState &state, void *dst, Address src, uint32_t size);
+// Copies like copy_to_guest for a thread that isn't the guest's. It also writes the pages the guest may
+// only read, like a debugger does.
+bool write_guest(MemState &state, Address dst, const void *src, uint32_t size);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
 void notify_write_access(uint8_t *address) noexcept;
 // The lowest address in the range_size bytes from base of size free bytes that is a multiple of

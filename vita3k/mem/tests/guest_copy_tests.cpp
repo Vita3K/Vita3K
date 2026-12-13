@@ -173,6 +173,75 @@ TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, write_guest_ends_a_protection_like_a_store) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    bool written = false;
+    ASSERT_TRUE(add_protect(mem, pages, size, MemPerm::ReadOnly, [&written](Address, bool write) {
+        written = write;
+        return true;
+    }));
+
+    // A read goes through a protection that only holds stores back
+    uint32_t value = 1;
+    EXPECT_TRUE(read_guest(mem, &value, pages + size - 2, sizeof(value)));
+    EXPECT_EQ(value, 0u);
+    EXPECT_TRUE(is_protecting(mem, pages));
+
+    value = 0x12345678;
+    EXPECT_TRUE(write_guest(mem, pages + size - 2, &value, sizeof(value)));
+    EXPECT_TRUE(written);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    value = 0;
+    EXPECT_TRUE(read_guest(mem, &value, pages + size - 2, sizeof(value)));
+    EXPECT_EQ(value, 0x12345678u);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, read_guest_ends_a_protection_with_no_access_like_a_load) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, size, "pages", size);
+    int loads = 0;
+    int resolved = 0;
+    const ProtectCallback callback = [&loads](Address, bool write) {
+        loads += !write;
+        return true;
+    };
+    // The resolve callback runs with no lock held, so it may call into mem
+    const ProtectResolveCallback resolve = [&](Address, bool) {
+        resolved += !is_protecting(mem, pages);
+    };
+    ASSERT_TRUE(add_protect(mem, pages, size, MemPerm::None, callback, resolve));
+
+    uint32_t value = 1;
+    EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
+    EXPECT_EQ(value, 0u);
+    EXPECT_EQ(loads, 1);
+    EXPECT_EQ(resolved, 1);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, read_guest_and_write_guest_refuse_what_is_not_mapped_to_the_guest) {
+    const Address pages = allocate(mem, 0x90000000, 0x100000, 2 * PAGE_SIZE, 0, "pages");
+    ASSERT_NE(pages, 0u);
+    uint32_t value = 0;
+    EXPECT_FALSE(read_guest(mem, &value, pages, sizeof(value)));
+    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadOnly);
+    EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
+    // A host tool writes what the guest may only read
+    value = 0x12345678;
+    EXPECT_TRUE(write_guest(mem, pages, &value, sizeof(value)));
+    value = 0;
+    EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
+    EXPECT_EQ(value, 0x12345678u);
+    // Not across the end of what is mapped, and not the null pages
+    EXPECT_FALSE(read_guest(mem, &value, pages + PAGE_SIZE - 2, sizeof(value)));
+    EXPECT_FALSE(write_guest(mem, pages + PAGE_SIZE - 2, &value, sizeof(value)));
+    EXPECT_FALSE(read_guest(mem, &value, 0x20, sizeof(value)));
+    deallocate(mem, pages);
+}
+
 TEST_F(GuestCopyTest, remove_protect_keeps_the_parts_outside_the_range) {
     const uint32_t size = mem.host_page_size;
     const Address pages = alloc_aligned(mem, 3 * size, "pages", size);

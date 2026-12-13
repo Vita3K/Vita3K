@@ -845,6 +845,16 @@ TEST_F(CheatTest, float_search_tolerates_rounding) {
     EXPECT_NE(std::ranges::find(search.results(), at(0x30)), search.results().end());
 }
 
+TEST(MemorySearchTest, search_finds_nothing_with_no_memory) {
+    MemState no_memory;
+    cheat::MemorySearch search;
+    search.new_search(no_memory, cheat::SearchType::u32, 0);
+    EXPECT_TRUE(search.results().empty());
+    uint32_t value = 0;
+    EXPECT_FALSE(read_guest(no_memory, &value, 0x81000000, sizeof(value)));
+    EXPECT_FALSE(write_guest(no_memory, 0x81000000, &value, sizeof(value)));
+}
+
 TEST_F(CheatTest, search_skips_the_pages_unmapped_from_the_guest) {
     const Address block = alloc(mem, scratch_size, "unmapped");
     ASSERT_NE(block, 0u);
