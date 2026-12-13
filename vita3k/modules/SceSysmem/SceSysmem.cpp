@@ -207,8 +207,8 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
 
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     TRACY_FUNC(sceKernelGetFreeMemorySize, out);
-    // An info that isn't all mapped is refused as an argument
-    if (!is_valid_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
+    // An info the app can't write all of is refused as an argument
+    if (!is_writable_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
@@ -235,9 +235,8 @@ EXPORT(int, sceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep) {
     if (!block)
         return RET_ERROR(block.error());
     const Ptr<void> base((*block)->vbase);
-    if (!is_valid_addr_len(emuenv.mem, basep.address(), sizeof(base)))
+    if (!copy_to_guest(emuenv.mem, basep.address(), &base, sizeof(base)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    copy_to_guest(emuenv.mem, basep.address(), &base, sizeof(base));
     return SCE_KERNEL_OK;
 }
 

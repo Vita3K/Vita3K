@@ -40,9 +40,8 @@ EXPORT(SceUID, _sceKernelLoadModule, char *path, int flags, SceKernelLMOption *o
 static int write_status(EmuEnvState &emuenv, const char *export_name, Ptr<SceInt32> out, SceInt32 status, int result) {
     if (!out)
         return result;
-    if (!is_valid_addr_len(emuenv.mem, out.address(), sizeof(SceInt32)))
+    if (!copy_to_guest(emuenv.mem, out.address(), &status, sizeof(status)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    *out.get(emuenv.mem) = status;
     return result;
 }
 
