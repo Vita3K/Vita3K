@@ -57,8 +57,6 @@ void AudioState::deinit() {
         in_port.running = false;
         in_port.len_bytes = 0;
     }
-
-    next_port_id = 1;
 }
 
 void AudioState::set_backend(const std::string &adapter_name) {
@@ -90,7 +88,8 @@ AudioOutPortPtr AudioState::open_port(int nb_channels, int freq, int nb_sample) 
     if (!adapter)
         return nullptr;
     AudioOutPortPtr port = adapter->open_port(nb_channels, freq, nb_sample);
-    set_volume(*port, port->volume);
+    if (port)
+        set_volume(*port, port->volume);
     return port;
 }
 

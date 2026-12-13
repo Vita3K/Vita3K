@@ -36,8 +36,8 @@ async_queue_order               fail     # async io calls are stubs, so no read 
 atomics                         pass
 audioin_open                    fail     # audio input ports use other ids, the open checks of type, grain and rate and the input errors differ
 audioin_state                   fail     # the adopt calls without a port and the mic gain calls are not implemented
-audioout                        crash    # audio port size, rate and format checks, a NULL volume pointer
-audioout_release_ids            fail     # a release of an id that was never opened or is past the port ids gives 0x80260003
+audioout                        pass
+audioout_release_ids            pass
 cache_mount                     fail     # sceAppUtilCacheMount's init and mount checks, cache0: before a mount
 call_with_change_stack          fail     # a call that switches to a new stack doesn't run the function or return its value
 callback                        pass
