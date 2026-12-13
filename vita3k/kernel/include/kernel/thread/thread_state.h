@@ -107,7 +107,7 @@ private:
     friend class Ref<ThreadState>;
 
     // A dormant thread with no stack or TLS yet, which runs on cpu
-    ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
+    ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUStatePtr cpu, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
 
 public:
     // The thread's place in the queue of the object it waits on

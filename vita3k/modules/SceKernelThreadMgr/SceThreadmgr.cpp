@@ -131,7 +131,7 @@ EXPORT(int, __sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const 
     if (!is_valid_addr_len(emuenv.mem, workarea.address(), sizeof(SceKernelLwMutexWork)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
-    const auto mutex = Ref<LwMutex>::make(attr, name, init_count, workarea);
+    const auto mutex = Ref<LwMutex>::make(attr, uid_name(name), init_count, workarea);
     const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
     // The whole work area is written, with the creator as the owner of a count above 0
     const SceKernelLwMutexWork work = { .owner = init_count ? static_cast<std::uint32_t>(thread_id) : 0, .waitCount = 0, .lockCount = static_cast<std::uint32_t>(init_count), .attr = attr, .uid = uid, .unknown1 = {} };
@@ -253,7 +253,7 @@ EXPORT(SceUID, _sceKernelCreateCond, const char *pName, SceUInt32 attr, SceUID m
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
 
-    const auto condvar = Ref<HeavyCond>::make(attr, pName, mutex);
+    const auto condvar = Ref<HeavyCond>::make(attr, uid_name(pName), mutex);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
@@ -266,7 +266,7 @@ EXPORT(SceUID, _sceKernelCreateEventFlag, const char *pName, SceUInt32 attr, Sce
     if (const SceInt32 error = EventFlag::check_create(pName, attr, pOptParam.get(emuenv.mem)))
         return RET_ERROR(error);
 
-    const auto event = Ref<EventFlag>::make(attr, pName, initPattern);
+    const auto event = Ref<EventFlag>::make(attr, uid_name(pName), initPattern);
     return emuenv.kernel.objects.add(event, emuenv.kernel.get_next_uid());
 }
 
@@ -283,7 +283,7 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, const cha
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
 
-    const auto condvar = Ref<LwCond>::make(attr, name, mutex, workarea);
+    const auto condvar = Ref<LwCond>::make(attr, uid_name(name), mutex, workarea);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
     SceKernelLwCondWork *work = workarea.get(emuenv.mem);
@@ -341,7 +341,7 @@ EXPORT(int, _sceKernelCreateMutex, const char *name, SceUInt attr, int init_coun
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PRIORITY);
     }
 
-    const auto mutex = Ref<HeavyMutex>::make(attr, name, init_count, thread, ceiling);
+    const auto mutex = Ref<HeavyMutex>::make(attr, uid_name(name), init_count, thread, ceiling);
     return emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
 }
 
@@ -350,7 +350,7 @@ EXPORT(SceUID, _sceKernelCreateRWLock, const char *name, SceUInt32 attr, SceKern
     if (const SceInt32 error = RWLock::check_create(name, attr))
         return RET_ERROR(error);
 
-    const auto rwlock = Ref<RWLock>::make(attr, name);
+    const auto rwlock = Ref<RWLock>::make(attr, uid_name(name));
     return emuenv.kernel.objects.add(rwlock, emuenv.kernel.get_next_uid());
 }
 
@@ -363,7 +363,7 @@ EXPORT(int, _sceKernelCreateSema, const char *name, SceUInt attr, int initVal, P
     if (const SceInt32 error = Semaphore::check_create(name, attr, initVal, max_val, option.get(emuenv.mem)))
         return RET_ERROR(error);
 
-    const auto semaphore = Ref<Semaphore>::make(attr, name, initVal, max_val);
+    const auto semaphore = Ref<Semaphore>::make(attr, uid_name(name), initVal, max_val);
     return emuenv.kernel.objects.add(semaphore, emuenv.kernel.get_next_uid());
 }
 
@@ -379,7 +379,7 @@ EXPORT(SceUID, _sceKernelCreateSimpleEvent, const char *name, SceUInt32 attr, Sc
     if (const SceInt32 error = SimpleEvent::check_create(name, attr, init_pattern, pOptParam.get(emuenv.mem)))
         return RET_ERROR(error);
 
-    const auto event = Ref<SimpleEvent>::make(attr, name, init_pattern, thread_id);
+    const auto event = Ref<SimpleEvent>::make(attr, uid_name(name), init_pattern, thread_id);
     return emuenv.kernel.objects.add(event, emuenv.kernel.get_next_uid());
 }
 
@@ -391,7 +391,7 @@ EXPORT(int, _sceKernelCreateTimer, const char *name, SceUInt32 attr, Ptr<const u
     if (const SceInt32 error = Timer::check_create(name, attr, opt_size))
         return RET_ERROR(error);
 
-    const auto timer = Ref<Timer>::make(emuenv.kernel.timers, attr, name, thread_id);
+    const auto timer = Ref<Timer>::make(emuenv.kernel.timers, attr, uid_name(name), thread_id);
     return emuenv.kernel.objects.add(timer, emuenv.kernel.get_next_uid());
 }
 
@@ -1853,7 +1853,7 @@ EXPORT(int, sceKernelCreateThreadForUser, const char *name, SceKernelThreadEntry
     if (init_priority == SCE_KERNEL_CURRENT_THREAD_PRIORITY)
         init_priority = emuenv.kernel.get_thread(thread_id)->get_priority();
 
-    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), init_priority, options->cpu_affinity_mask, options->stack_size, options->attr);
+    const auto thread = emuenv.kernel.create_thread(emuenv.mem, uid_name(name), entry.cast<void>(), init_priority, options->cpu_affinity_mask, options->stack_size, options->attr);
     if (!thread)
         return RET_ERROR(thread.error());
     return (*thread)->id;

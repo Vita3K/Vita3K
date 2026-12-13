@@ -180,7 +180,7 @@ SceKernelMemBlockInfo MemBlock::info() const {
 
 // Lists a block over pages the caller took, charged to part but for its extra low bytes, with the
 // state's mutex held
-static MemBlockRef list_block(SysmemState &state, const char *name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size, SceSize extra_low) {
+static MemBlockRef list_block(SysmemState &state, std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size, SceSize extra_low) {
     const MemBlockRef block = MemBlockRef::make(name, type, part, base, size, extra_low);
     state.blocks.emplace(base, block);
     state.part_used[static_cast<size_t>(part)] += block->mapped_size();
@@ -196,7 +196,7 @@ static void set_cdram_units(SysmemState &state, Address base, SceSize size, bool
 
 // Takes the GameCdram units of a CDRAM block at fixed_base, or else the first free run of them at a
 // physical multiple of alignment, and the range they are seen at
-static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, MemState &mem, const char *name, SceSize size, SceSize alignment, Address fixed_base) {
+static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, MemState &mem, std::string_view name, SceSize size, SceSize alignment, Address fixed_base) {
     // Only whole units can be taken
     if (size % MEMBLOCK_CDRAM_UNIT)
         return std::unexpected(SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM);
@@ -241,7 +241,7 @@ static MemPerm guest_perm(SceUInt32 type) {
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
 // partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
 // with the state's mutex held
-static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base) {
+static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base) {
     if (!size)
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const SceSize unit = unit_of(info);
@@ -263,7 +263,7 @@ static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState
     return base;
 }
 
-std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low) {
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low) {
     const PhyMemPart part = part_of(info);
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its size from its part, but for its extra low bytes
@@ -277,7 +277,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     return list_block(state, name, info.type, part, *base, size, extra_low);
 }
 
-std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base) {
+std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base) {
     const std::lock_guard<std::mutex> guard(state.mutex);
     const auto base = place_block(state, mem, name, info, size, 0, fixed_base);
     if (!base)
@@ -286,7 +286,7 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     return list_block(state, name, info.type, part_of(info), *base, size, 0);
 }
 
-MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *name, SceSize size) {
+MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size) {
     const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
     size = align(size, MEMBLOCK_UNIT);
     const std::lock_guard<std::mutex> guard(state.mutex);

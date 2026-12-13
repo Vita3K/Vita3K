@@ -91,10 +91,16 @@ public:
     char name[SCE_UID_NAMELEN + 1] = {};
 
 protected:
-    explicit KernelObject(const char *name) {
-        std::ranges::copy(std::string_view(name, strnlen(name, SCE_UID_NAMELEN)), this->name);
+    explicit KernelObject(std::string_view name) {
+        std::ranges::copy(name.substr(0, SCE_UID_NAMELEN), this->name);
     }
 };
+
+// The name behind a pointer from the app, up to the SCE_UID_NAMELEN characters an object keeps of it,
+// so a name with no terminator isn't read past them
+inline std::string_view uid_name(const char *name) {
+    return { name, strnlen(name, SCE_UID_NAMELEN) };
+}
 
 // A reference to object as a T, or nothing if it is of another class or there is no object
 template <KernelObjectClass T>
@@ -152,10 +158,10 @@ public:
     }
 
     // Returns the openable object with this name, of any class, or null.
-    [[nodiscard]] Ref<KernelObject> find_openable(const char *name) const {
+    [[nodiscard]] Ref<KernelObject> find_openable(std::string_view name) const {
         const std::lock_guard<std::mutex> lock(mutex);
         for (const auto &[_, obj] : objects) {
-            if (obj->is_openable() && strncmp(obj->name, name, sizeof(obj->name)) == 0)
+            if (obj->is_openable() && name == obj->name)
                 return obj;
         }
         return nullptr;

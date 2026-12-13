@@ -84,7 +84,7 @@ EXPORT(int, ksceKernelCreateMutex, const char *name, SceUInt attr, int init_coun
         return RET_ERROR(error);
 
     // The ceilings of kernel mutexes aren't applied
-    const auto mutex = Ref<HeavyMutex>::make(attr, name, init_count, emuenv.kernel.get_thread(thread_id), SCE_KERNEL_LOWEST_PRIORITY_KERNEL);
+    const auto mutex = Ref<HeavyMutex>::make(attr, uid_name(name), init_count, emuenv.kernel.get_thread(thread_id), SCE_KERNEL_LOWEST_PRIORITY_KERNEL);
     return emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
 }
 
@@ -99,7 +99,7 @@ EXPORT(int, ksceKernelCreateSimpleEvent) {
 EXPORT(SceUID, ksceKernelCreateThread, const char *name, SceKernelThreadEntry entry, int initPriority, SceSize stackSize, SceUInt attr, int cpuAffinityMask, void *pOptParam) {
     if (stackSize == 0)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
-    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name, entry.cast<void>(), initPriority, cpuAffinityMask, stackSize, 0);
+    const auto thread = emuenv.kernel.create_thread(emuenv.mem, uid_name(name), entry.cast<void>(), initPriority, cpuAffinityMask, stackSize, 0);
     if (!thread)
         return RET_ERROR(thread.error());
     return (*thread)->id;

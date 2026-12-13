@@ -104,7 +104,7 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         return RET_ERROR(error);
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto block = alloc_block(emuenv.mem, *state, pName, *info, size, alignment, 0, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *info, size, alignment, 0, 0);
     if (!block)
         return RET_ERROR(block.error());
     open_block(emuenv.kernel, *state, *block);
@@ -125,7 +125,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     state->vm_space_used += size;
     lock.unlock();
 
-    const auto block = alloc_block(emuenv.mem, *state, pName, *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0);
     if (block)
         open_block(emuenv.kernel, *state, *block);
     lock.lock();
