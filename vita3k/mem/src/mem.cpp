@@ -174,12 +174,6 @@ bool is_valid_addr(const MemState &state, Address addr) {
     return addr && guest_may(state, page_num, page_num + 1, MemPerm::ReadOnly);
 }
 
-bool is_valid_addr_range(const MemState &state, Address start, Address end) {
-    const uint32_t start_page = start / STANDARD_PAGE_SIZE;
-    const uint32_t end_page = (end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE;
-    return guest_may(state, start_page, end_page, MemPerm::ReadOnly);
-}
-
 // Whether the guest may do access with all of the len bytes at addr
 static bool guest_may_len(const MemState &state, Address addr, uint32_t len, MemPerm access) {
     // An empty range reads nothing
@@ -784,13 +778,6 @@ void deallocate(MemState &state, Address address) {
 
 uint32_t mem_available(MemState &state) {
     return state.allocator.free_slot_count(0, state.allocator.max_offset) * STANDARD_PAGE_SIZE;
-}
-
-const char *mem_name(Address address, MemState &state) {
-    if (PAGE_NAME_TRACKING) {
-        return state.page_name_map.find(address / STANDARD_PAGE_SIZE)->second.c_str();
-    }
-    return "";
 }
 
 void deinit_mem(MemState &state) {
