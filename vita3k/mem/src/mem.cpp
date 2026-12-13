@@ -44,7 +44,6 @@ const char *guest_memory_pool_name = "Guest Memory";
 #endif
 
 constexpr size_t TOTAL_MEM_SIZE = GiB(4);
-constexpr bool LOG_PROTECT = false;
 #ifdef NDEBUG
 constexpr bool PAGE_NAME_TRACKING = false;
 #else
@@ -306,7 +305,7 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
     return addr;
 }
 
-static void align_to_page(MemState &state, Address &addr, Address &size) {
+static void align_to_page(Address &addr, uint32_t &size) {
     const Address end = align(addr + size, STANDARD_PAGE_SIZE);
     addr = align_down(addr, STANDARD_PAGE_SIZE);
     size = end - addr;
@@ -378,9 +377,6 @@ static bool set_host_access(MemState &state, uint8_t *base, Address addr, uint32
 }
 
 static void unprotect_inner(MemState &state, Address addr, uint32_t size) {
-    if (LOG_PROTECT) {
-        fmt::print("Unprotect: {} {}\n", log_hex(addr), size);
-    }
     if (set_host_access(state, host_base(state, addr), addr, size, MemPerm::ReadWrite))
         note_protected_pages(state, addr, size, false);
 }
@@ -434,9 +430,6 @@ static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) 
     // The guest has no memory there, so the fault is its own
     if (!is_valid_addr(state, vaddr))
         return false;
-    if (LOG_PROTECT) {
-        fmt::print("Access: {}\n", log_hex(vaddr));
-    }
 
     // Another thread's fault gave the page back already
     if (!(state.pages[vaddr / STANDARD_PAGE_SIZE].load() & PAGE_PROTECTED))
@@ -528,10 +521,21 @@ bool write_guest(MemState &state, Address dst, const void *src, uint32_t size) {
     }
 }
 
+// The access left when protections with a and b hold the same pages
+static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
+    if (a == MemPerm::None || b == MemPerm::None)
+        return MemPerm::None;
+    if (a == MemPerm::ReadOnly || b == MemPerm::ReadOnly)
+        return MemPerm::ReadOnly;
+    if (a == MemPerm::WriteOnly || b == MemPerm::WriteOnly)
+        return MemPerm::WriteOnly;
+    return MemPerm::ReadWrite;
+}
+
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
     const std::lock_guard<std::mutex> lock(state.mutex);
     ProtectSegmentInfo protect(size, perm);
-    align_to_page(state, addr, protect.size);
+    align_to_page(addr, protect.size);
 
     ProtectBlockInfo block;
     // All the pages it holds, which tell remove_protect the parts it reaches into
@@ -617,18 +621,10 @@ void remove_protect(MemState &state, Address addr, uint32_t size) {
     remove_protect_inner(state, addr, size);
 }
 
-bool is_protecting(MemState &state, Address addr, MemPerm *perm) {
+bool is_protecting(MemState &state, Address addr) {
     const std::lock_guard<std::mutex> lock(state.mutex);
-    auto ite = state.protect_tree.lower_bound(addr);
-
-    if (ite != state.protect_tree.end() && addr < ite->first + ite->second.size) {
-        if (perm)
-            *perm = ite->second.perm;
-
-        return true;
-    }
-
-    return false;
+    const auto it = state.protect_tree.lower_bound(addr);
+    return it != state.protect_tree.end() && addr < it->first + it->second.size;
 }
 
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr) {

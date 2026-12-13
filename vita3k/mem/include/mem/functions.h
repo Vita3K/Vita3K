@@ -43,16 +43,6 @@ enum struct MemPerm {
     ReadWrite = ReadOnly | WriteOnly
 };
 
-constexpr MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
-    if (a == MemPerm::None || b == MemPerm::None)
-        return MemPerm::None;
-    if (a == MemPerm::ReadOnly || b == MemPerm::ReadOnly)
-        return MemPerm::ReadOnly;
-    if (a == MemPerm::WriteOnly || b == MemPerm::WriteOnly)
-        return MemPerm::WriteOnly;
-    return MemPerm::ReadWrite;
-}
-
 bool init(MemState &state, const bool use_page_table);
 void deinit_mem(MemState &state);
 // Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
@@ -64,7 +54,8 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 void remove_protect(MemState &state, Address addr, uint32_t size);
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr);
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size);
-bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
+// Whether a protection holds the page at addr
+bool is_protecting(MemState &state, Address addr);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 // Whether the guest may write all of the len bytes at addr
