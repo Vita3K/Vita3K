@@ -164,9 +164,7 @@ static bool guest_may(const MemState &state, uint32_t start_page, uint32_t end_p
 // Sets what the guest may do with page_count pages from start_page on
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm) {
     for (uint32_t page = start_page; page < start_page + page_count; page++) {
-        uint8_t old = state.pages[page].load();
-        while (!state.pages[page].compare_exchange_weak(old, (old & ~PAGE_PERM_MASK) | static_cast<uint8_t>(perm))) {
-        }
+        state.pages[page].store((state.pages[page].load() & ~PAGE_PERM_MASK) | static_cast<uint8_t>(perm));
     }
 }
 
@@ -264,8 +262,6 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
     // No pages, from a size of 0 or one that wrapped when rounded up to pages, would reserve nothing
     if (page_count == 0)
         return 0;
-    // A protection change reads which pages are mapped and sets the access of their host pages
-    const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
     if (state.allocator.allocate_at(start_page, page_count) < 0)
         return 0;
     const uint32_t page_num = start_page;
@@ -336,10 +332,8 @@ static void note_protected_pages(MemState &state, Address addr, uint32_t size, b
     const uint32_t first = align_down(addr, state.host_page_size) / STANDARD_PAGE_SIZE;
     const auto end = static_cast<uint32_t>((static_cast<uint64_t>(align_down(addr + size - 1, state.host_page_size)) + state.host_page_size) / STANDARD_PAGE_SIZE);
     for (uint32_t page = first; page < end; page++) {
-        if (is_protected)
-            state.pages[page].fetch_or(PAGE_PROTECTED);
-        else
-            state.pages[page].fetch_and(static_cast<uint8_t>(~PAGE_PROTECTED));
+        const uint8_t bits = state.pages[page].load();
+        state.pages[page].store(is_protected ? (bits | PAGE_PROTECTED) : (bits & ~PAGE_PROTECTED));
     }
 }
 
@@ -428,7 +422,7 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
     const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(addr);
 
     Address vaddr = 0;
-    std::unique_lock<std::mutex> lock(state.protect_mutex);
+    std::unique_lock<std::mutex> lock(state.mutex);
     if (fault_addr < memory_addr || fault_addr >= memory_addr + TOTAL_MEM_SIZE) {
         if (state.use_page_table) {
             // this may come from an external mapping
@@ -501,8 +495,7 @@ bool read_guest(MemState &state, void *dst, Address src, uint32_t size) {
     while (true) {
         ProtectSegmentTrees::node_type ended;
         {
-            const std::lock_guard<std::mutex> lock(state.generation_mutex);
-            const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
+            const std::lock_guard<std::mutex> lock(state.mutex);
             // No memory before a game starts and after it ends
             if (!state.pages)
                 return false;
@@ -521,8 +514,7 @@ bool write_guest(MemState &state, Address dst, const void *src, uint32_t size) {
     while (true) {
         ProtectSegmentTrees::node_type ended;
         {
-            const std::lock_guard<std::mutex> lock(state.generation_mutex);
-            const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
+            const std::lock_guard<std::mutex> lock(state.mutex);
             // No memory before a game starts and after it ends
             if (!state.pages)
                 return false;
@@ -546,7 +538,7 @@ bool write_guest(MemState &state, Address dst, const void *src, uint32_t size) {
 }
 
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
-    const std::lock_guard<std::mutex> lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     ProtectSegmentInfo protect(size, perm);
     align_to_page(state, addr, protect.size);
 
@@ -630,12 +622,12 @@ static void remove_protect_inner(MemState &state, Address addr, uint32_t size) {
 }
 
 void remove_protect(MemState &state, Address addr, uint32_t size) {
-    const std::lock_guard<std::mutex> lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     remove_protect_inner(state, addr, size);
 }
 
 bool is_protecting(MemState &state, Address addr, MemPerm *perm) {
-    const std::lock_guard<std::mutex> lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     auto ite = state.protect_tree.lower_bound(addr);
 
     if (ite != state.protect_tree.end() && addr < ite->first + ite->second.size) {
@@ -662,6 +654,7 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
         mem.page_table[addr / KiB(4) + block] = page_table_entry;
     }
 
+    const std::lock_guard<std::mutex> lock(mem.mutex);
     // Close the original memory, only its host pages that are all in the mapping, so the memory next
     // to it stays open on a host with pages over 4 KiB
     const uint64_t closed_start = align(static_cast<uint64_t>(addr), static_cast<uint64_t>(mem.host_page_size));
@@ -673,15 +666,14 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
         mem.page_table[closed_start / KiB(4)] = page_table_entry;
     }
 
-    const std::unique_lock<std::mutex> lock(mem.protect_mutex);
     mem.external_mapping[addr_value] = { addr, size };
 }
 
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     uintptr_t addr_value = std::bit_cast<uintptr_t>(addr_ptr);
     MemExternalMapping mapping;
+    const std::lock_guard<std::mutex> lock(mem.mutex);
     if (mem.use_page_table) {
-        const std::unique_lock<std::mutex> lock(mem.protect_mutex);
         auto it = mem.external_mapping.find(addr_value);
         assert(it != mem.external_mapping.end());
 
@@ -692,17 +684,15 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         mapping.size = size;
     }
 
-    {
-        const std::unique_lock<std::mutex> lock(mem.protect_mutex);
-        // End the protections on this range. Their parts outside it stay.
-        remove_protect_inner(mem, mapping.address, mapping.size);
-    }
+    // End the protections on this range. Their parts outside it stay.
+    remove_protect_inner(mem, mapping.address, mapping.size);
 
     if (mem.use_page_table) {
         // unprotect the original memory range
         mem.page_table[mapping.address / KiB(4)] = mem.memory.get();
         unprotect_inner(mem, mapping.address, mapping.size);
-        // copy back and reset the page table
+        // Copy back and reset the page table. Both memories are open now, so the copy takes no fault,
+        // and with the lock held read_guest and write_guest don't see the pages half moved.
         for (int block = 0; block < mapping.size / KiB(4); block++) {
             // this is not thread write safe, but hopefully not other thread is busy copying while this happens
             memcpy(&mem.memory[mapping.address] + block * KiB(4), addr_ptr + block * KiB(4), KiB(4));
@@ -722,7 +712,7 @@ Address alloc(MemState &state, uint32_t size, const char *name, Address start_ad
 }
 
 Address allocate_at(MemState &state, Address address, uint32_t size, const char *name) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     const uint32_t wanted_page = address / STANDARD_PAGE_SIZE;
     // Not past the end of the address space
     const uint64_t end = static_cast<uint64_t>(address) + size;
@@ -746,7 +736,7 @@ Address find_free(const MemState &state, Address base, uint32_t range_size, uint
 }
 
 Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     const Address addr = find_free(state, base, range_size, size, alignment);
     if (!addr)
         return 0;
@@ -791,8 +781,7 @@ static std::pair<uint32_t, uint32_t> pages_of(Address address, uint32_t size) {
 }
 
 void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     const auto [first, count] = pages_of(address, size);
     assert(state.allocator.free_slot_count(first, first + count) == 0);
     // The host keeps a page the guest may only read writable, for the HLE code that fills it
@@ -819,9 +808,7 @@ void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm)
 }
 
 void unmap_from_guest(MemState &state, Address address, uint32_t size) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    // No protection starts on them meanwhile
-    const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     const auto [first, count] = pages_of(address, size);
     assert(state.allocator.free_slot_count(first, first + count) == 0);
     set_guest_perm(state, first, count, MemPerm::None);
@@ -829,9 +816,7 @@ void unmap_from_guest(MemState &state, Address address, uint32_t size) {
 }
 
 void deallocate(MemState &state, Address address) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
-    // A protection change reads which pages are mapped and sets the access of their host pages
-    const std::lock_guard<std::mutex> protect_lock(state.protect_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     const uint32_t page_num = address / STANDARD_PAGE_SIZE;
     assert(page_num >= 0);
 
@@ -888,12 +873,12 @@ void deallocate(MemState &state, Address address) {
 }
 
 uint32_t mem_available(MemState &state) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     return state.allocator.free_slot_count(0, state.allocator.max_offset) * STANDARD_PAGE_SIZE;
 }
 
 bool next_allocation(MemState &state, Address from, MemAllocation &allocation) {
-    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    const std::lock_guard<std::mutex> lock(state.mutex);
     // No memory before a game starts and after it ends
     if (!state.alloc_table)
         return false;
@@ -911,12 +896,8 @@ bool next_allocation(MemState &state, Address from, MemAllocation &allocation) {
 }
 
 void deinit_mem(MemState &state) {
-    const std::lock_guard<std::mutex> gen_lock(state.generation_mutex);
-
-    {
-        const std::lock_guard<std::mutex> prot_lock(state.protect_mutex);
-        state.protect_tree.clear();
-    }
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    state.protect_tree.clear();
 
     state.memory.reset();
     state.alloc_table.reset();

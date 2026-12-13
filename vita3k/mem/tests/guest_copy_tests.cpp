@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 constexpr uint32_t PAGE_SIZE = KiB(4);
 
@@ -441,4 +442,29 @@ TEST_F(SplitBackingTest, string_across_the_boundary) {
     char copy[0x20];
     EXPECT_EQ(strncpy_from_guest(mem, copy, second - 3, sizeof(copy)), 6);
     EXPECT_STREQ(copy, "abcdef");
+}
+
+TEST_F(SplitBackingTest, an_external_mapping_takes_the_memory_and_gives_it_back) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, size, "pages", size);
+    std::vector<uint8_t> storage(2 * size);
+    // The first host page boundary in it
+    uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    uint32_t value = 0x12345678;
+    ASSERT_TRUE(write_guest(mem, pages, &value, sizeof(value)));
+
+    // The mapping starts with what the pages had and takes what is written from then on
+    add_external_mapping(mem, pages, size, external);
+    EXPECT_EQ(std::memcmp(external, &value, sizeof(value)), 0);
+    value = 0x9ABCDEF0;
+    ASSERT_TRUE(write_guest(mem, pages, &value, sizeof(value)));
+    EXPECT_EQ(std::memcmp(external, &value, sizeof(value)), 0);
+
+    // The pages have it once the mapping is gone
+    remove_external_mapping(mem, external, size);
+    value = 0;
+    EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
+    EXPECT_EQ(value, 0x9ABCDEF0u);
+    EXPECT_EQ(std::memcmp(host(pages), &value, sizeof(value)), 0);
+    deallocate(mem, pages);
 }
