@@ -512,7 +512,10 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
 
     // Keep the retry page separate so a stricter overlapping block cannot fault it again.
     // On hosts with larger pages a write must open all guest pages sharing that host page.
-    const uint64_t first = align_down(vaddr, state.host_page_size);
+    // An external mapping can put a guest page anywhere in a host page, so the host page the access
+    // is retried on is found from the host address that faulted, not from the guest address.
+    const uint64_t host_offset = fault_addr & (state.host_page_size - 1);
+    const uint64_t first = vaddr >= host_offset ? vaddr - host_offset : 0;
     const uint64_t after = first + state.host_page_size;
     for (const auto &[start, block] : retained) {
         const uint64_t end = static_cast<uint64_t>(start) + block.size;

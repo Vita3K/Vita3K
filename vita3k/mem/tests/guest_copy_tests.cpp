@@ -26,6 +26,10 @@
 #include <cstdint>
 #include <cstring>
 
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+
 constexpr uint32_t PAGE_SIZE = KiB(4);
 
 // A two page block with the page after it unmapped
@@ -281,6 +285,38 @@ TEST_F(GuestCopyTest, allowed_read_keeps_a_write_trap) {
     EXPECT_FALSE(is_protecting(mem, page));
     deallocate(mem, page);
 }
+
+#ifndef _WIN32
+// An external mapping can place a guest page anywhere in a host page. A declined protection is kept
+// off the host page the access is retried on, which is found from the host address, so the retry
+// doesn't fault again.
+TEST(ExternalMappingTest, a_declined_protection_stays_off_the_retried_host_page) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t host_page = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * host_page, "pages", host_page);
+    auto *const other = static_cast<uint8_t *>(mmap(nullptr, 3 * host_page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    ASSERT_NE(other, MAP_FAILED);
+    // The mapping starts one guest page into a host page
+    uint8_t *const mapped = other + STANDARD_PAGE_SIZE;
+    add_external_mapping(mem, pages, 2 * host_page, mapped);
+    ASSERT_TRUE(add_protect(mem, pages, 2 * host_page, MemPerm::ReadOnly, [](Address, bool) { return false; }));
+
+    // The last guest page before the second guest host page, which starts a host page
+    const Address retried = pages + host_page - STANDARD_PAGE_SIZE;
+    ASSERT_TRUE(handle_access_violation(mem, mapped + (retried - pages), true));
+
+    EXPECT_FALSE(is_protecting(mem, retried));
+    EXPECT_FALSE(is_protecting(mem, retried + host_page - STANDARD_PAGE_SIZE));
+    if (host_page > STANDARD_PAGE_SIZE)
+        EXPECT_TRUE(is_protecting(mem, pages));
+    EXPECT_TRUE(is_protecting(mem, retried + host_page));
+
+    mprotect(other, 3 * host_page, PROT_READ | PROT_WRITE);
+    remove_external_mapping(mem, mapped, 2 * host_page);
+    munmap(other, 3 * host_page);
+}
+#endif
 
 // The same block in page table mode, with its second page backed by other host memory
 struct SplitBackingTest : testing::Test {
