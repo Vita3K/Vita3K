@@ -155,10 +155,11 @@ void MemorySearch::new_search(MemState &mem, SearchType type, uint32_t value) {
             continue;
 
         for (uint32_t page = std::max(block, first_page); page < block_end; ++page) {
-            if (mem.allocator.free_slot_count(page, page + 1) != 0)
+            const uint32_t base = page * page_size;
+            // A page taken away from the guest has no host access
+            if (!is_valid_addr(mem, base))
                 continue;
 
-            const uint32_t base = page * page_size;
             const uint8_t *data = Ptr<uint8_t>(base).get(mem);
             for (uint32_t offset = 0; offset < page_size; offset += size) {
                 if (!matches(load(data + offset, size), value, type))
