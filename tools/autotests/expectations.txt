@@ -375,7 +375,7 @@ ime_open_no_memory              pass
 ime_set_caret_geometry_events   pass
 info                            pass
 info_fields                     pass
-info_size_before_uid            fail     # the info calls look up the UID before they check the size word
+info_size_before_uid            pass
 info_sizes                      pass
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
@@ -401,7 +401,7 @@ lw_deleted_work_contended       pass
 lw_hand_built_work_areas        pass
 lw_hand_built_work_edits        fail     # a count edit in a hand built work area isn't read back by info or unlock
 lw_info_by_id_uid               fail     # the uid the lightweight condition variable info by UID reports
-lw_info_size_limits             fail     # the info of a deleted lightweight mutex by UID gives 0x80028181 for a size word of 0x41
+lw_info_size_limits             pass
 lw_mixed_ops_stress             pass
 lw_mutex                        pass
 lw_mutex_callback_words         skip     # with no scheduler the callback and the lock hand over run in host order, so which comes first is a race
@@ -412,7 +412,7 @@ lw_mutex_errors                 pass
 lw_mutex_object_limit           fail     # no object limit on lightweight mutexes, Vita3K makes 4096 where the Vita stops at 2028
 lw_mutex_queue_delete_words     pass
 lw_mutex_semantics              pass
-lw_mutex_user_paths             fail     # the lightweight mutex user paths: try lock checks, an unlock after a delete, bad UID words, the info size check
+lw_mutex_user_paths             pass
 lw_openable_attr_rejected       pass
 lw_raw_release_then_lock        pass
 lw_raw_take_cond_wait           pass
@@ -670,7 +670,7 @@ opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
 out_past_block_end              pass
-out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
+out_past_block_info_sizes       pass
 out_past_block_pipe_wrap        pass
 out_past_block_values           pass
 outside_mask_rerun              fail     # threads ignore their core
