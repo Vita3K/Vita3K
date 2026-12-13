@@ -242,6 +242,30 @@ TEST_F(GuestCopyTest, read_guest_and_write_guest_refuse_what_is_not_mapped_to_th
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, next_allocation_walks_the_allocations_in_address_order) {
+    // Nothing in a memory state with no memory, like the one of no running game
+    MemState no_memory;
+    MemAllocation none;
+    EXPECT_FALSE(next_allocation(no_memory, 0, none));
+
+    const Address first = allocate_at(mem, 0x90000000, 2 * PAGE_SIZE, "first");
+    const Address second = allocate_at(mem, 0x90004000, PAGE_SIZE, "second");
+    ASSERT_NE(first, 0u);
+    ASSERT_NE(second, 0u);
+
+    MemAllocation allocation;
+    ASSERT_TRUE(next_allocation(mem, first, allocation));
+    EXPECT_EQ(allocation.address, first);
+    EXPECT_EQ(allocation.size, 2 * PAGE_SIZE);
+    // Past its start the next one comes
+    ASSERT_TRUE(next_allocation(mem, first + 1, allocation));
+    EXPECT_EQ(allocation.address, second);
+    EXPECT_EQ(allocation.size, PAGE_SIZE);
+    EXPECT_FALSE(next_allocation(mem, second + PAGE_SIZE, allocation));
+    deallocate(mem, second);
+    deallocate(mem, first);
+}
+
 TEST_F(GuestCopyTest, remove_protect_keeps_the_parts_outside_the_range) {
     const uint32_t size = mem.host_page_size;
     const Address pages = alloc_aligned(mem, 3 * size, "pages", size);

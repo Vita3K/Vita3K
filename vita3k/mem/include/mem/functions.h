@@ -20,8 +20,16 @@
 #include <mem/util.h>
 
 #include <functional>
+#include <string>
 
 struct MemState;
+
+// An allocation, with the name it was made with when names are kept
+struct MemAllocation {
+    Address address = 0;
+    uint32_t size = 0;
+    std::string name;
+};
 
 using AccessViolationHandler = std::function<bool(uint8_t *addr, bool write)>;
 
@@ -97,4 +105,7 @@ void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm)
 // their contents, and no protection that starts or ends meanwhile gives the host access to them. A
 // protection of them stays.
 void unmap_from_guest(MemState &state, Address address, uint32_t size);
+// The bytes no allocation holds
 uint32_t mem_available(MemState &state);
+// Gives the first allocation at or above from, false when there is none
+bool next_allocation(MemState &state, Address from, MemAllocation &allocation);

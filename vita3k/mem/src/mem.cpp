@@ -302,7 +302,7 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
 #ifdef TRACY_ENABLE
     if (TracyIsConnected) {
         TracyAllocN(reinterpret_cast<void *>(static_cast<uintptr_t>(addr)), size, guest_memory_pool_name);
-        const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
+        const uint32_t total_allocated = (state.allocator.max_offset - state.allocator.free_slot_count(0, state.allocator.max_offset)) * STANDARD_PAGE_SIZE;
         TracyPlotConfig("Game Memory: Total Allocated", tracy::PlotFormatType::Memory, true, true, 0);
         TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
     }
@@ -851,7 +851,7 @@ void deallocate(MemState &state, Address address) {
 #ifdef TRACY_ENABLE
     if (TracyIsConnected) {
         TracyFreeN(reinterpret_cast<void *>(static_cast<uintptr_t>(page_num) * STANDARD_PAGE_SIZE), guest_memory_pool_name);
-        const uint32_t total_allocated = (state.allocator.max_offset * STANDARD_PAGE_SIZE) - mem_available(state);
+        const uint32_t total_allocated = (state.allocator.max_offset - state.allocator.free_slot_count(0, state.allocator.max_offset)) * STANDARD_PAGE_SIZE;
         TracyPlotConfig("Game Memory: Total Allocated", tracy::PlotFormatType::Memory, true, true, 0);
         TracyPlot("Game Memory: Total Allocated", static_cast<int64_t>(total_allocated));
     }
@@ -888,7 +888,26 @@ void deallocate(MemState &state, Address address) {
 }
 
 uint32_t mem_available(MemState &state) {
+    const std::lock_guard<std::mutex> lock(state.generation_mutex);
     return state.allocator.free_slot_count(0, state.allocator.max_offset) * STANDARD_PAGE_SIZE;
+}
+
+bool next_allocation(MemState &state, Address from, MemAllocation &allocation) {
+    const std::lock_guard<std::mutex> lock(state.generation_mutex);
+    // No memory before a game starts and after it ends
+    if (!state.alloc_table)
+        return false;
+    const auto page_count = static_cast<uint32_t>(TOTAL_MEM_SIZE / STANDARD_PAGE_SIZE);
+    for (uint32_t page = from / STANDARD_PAGE_SIZE + (from % STANDARD_PAGE_SIZE != 0); page < page_count; page++) {
+        if (!state.alloc_table[page].allocated)
+            continue;
+        allocation.address = page * STANDARD_PAGE_SIZE;
+        allocation.size = state.alloc_table[page].size * STANDARD_PAGE_SIZE;
+        const auto name = state.page_name_map.find(page);
+        allocation.name = name == state.page_name_map.end() ? std::string() : name->second;
+        return true;
+    }
+    return false;
 }
 
 void deinit_mem(MemState &state) {
