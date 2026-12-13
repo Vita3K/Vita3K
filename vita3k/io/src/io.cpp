@@ -1137,7 +1137,8 @@ static uint8_t *host_buffer(const MemState &mem, Address buf, SceSize size, std:
 
 int read_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name) {
     std::vector<uint8_t> copy;
-    uint8_t *const data = host_buffer(mem, buf, size, copy);
+    // A buffer the app may not write counts as not mapped
+    uint8_t *const data = is_writable_addr_len(mem, buf, size) ? host_buffer(mem, buf, size, copy) : nullptr;
     const int result = read_file(data, io, fd, size, export_name);
     if (!copy.empty() && result > 0)
         copy_to_guest(mem, buf, copy.data(), result);
@@ -1154,7 +1155,8 @@ int write_guest_buffer(const IOState &io, const MemState &mem, SceUID fd, Addres
 
 SceSSize pread_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name) {
     std::vector<uint8_t> copy;
-    uint8_t *const data = host_buffer(mem, buf, size, copy);
+    // A buffer the app may not write counts as not mapped
+    uint8_t *const data = is_writable_addr_len(mem, buf, size) ? host_buffer(mem, buf, size, copy) : nullptr;
     const SceSSize result = pread_file(io, fd, data, size, offset, export_name);
     if (!copy.empty() && result > 0)
         copy_to_guest(mem, buf, copy.data(), static_cast<uint32_t>(result));
@@ -1231,7 +1233,7 @@ int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address in
         return error;
     if (cmd == SCE_IO_IOCTL_CLEAR_INTERNAL)
         return ioctl_file(io, fd, cmd, nullptr, nullptr, outlen, export_name);
-    if ((indata && !is_valid_addr_len(mem, indata, inlen)) || (outdata && !is_valid_addr_len(mem, outdata, outlen)))
+    if ((indata && !is_valid_addr_len(mem, indata, inlen)) || (outdata && !is_writable_addr_len(mem, outdata, outlen)))
         return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
     // The buffer cache settings take 0x1C bytes, an input or output shorter than that and not mapped counts as none.
     // They are copied, so a buffer over pages with separate host memory is read and written right.
@@ -1293,7 +1295,7 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
             info.end = 0;
         }
         if (outdata) {
-            if (!is_valid_addr_len(mem, outdata, outlen))
+            if (!is_writable_addr_len(mem, outdata, outlen))
                 return RET_ERROR(SCE_IO_ERROR_INVALID_MEMORY_ACCESS);
             copy_to_guest(mem, outdata, &info, outlen);
         }

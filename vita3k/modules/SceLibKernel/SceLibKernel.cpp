@@ -1422,9 +1422,9 @@ EXPORT(int, sceKernelGetSystemInfo) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelGetSystemTime) {
-    TRACY_FUNC(sceKernelGetSystemTime);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelGetSystemTime, Ptr<SceKernelSysClock> time) {
+    TRACY_FUNC(sceKernelGetSystemTime, time);
+    return CALL_EXPORT(_sceKernelGetSystemTime, time);
 }
 
 EXPORT(Ptr<Ptr<void>>, sceKernelGetTLSAddr, int key) {

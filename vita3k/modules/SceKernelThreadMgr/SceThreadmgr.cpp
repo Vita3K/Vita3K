@@ -103,13 +103,10 @@ SceInt32 wait_event_flag(EmuEnvState &emuenv, const char *export_name, SceUID th
     return result;
 }
 
-// Writes a syscall output back to the guest, false when it isn't mapped
+// Writes a syscall output back to the guest, false when the app can't write it
 template <typename T>
 static bool copy_out(const MemState &mem, Ptr<T> out, const T &value) {
-    if (!is_valid_addr_len(mem, out.address(), sizeof(T)))
-        return false;
-    *out.get(mem) = value;
-    return true;
+    return copy_to_guest(mem, out.address(), &value, sizeof(T));
 }
 
 // Tells if a create's option pointer is set but its struct can't be read.
@@ -231,11 +228,8 @@ EXPORT(int, _sceKernelCancelSema, SceUID semaId, SceInt32 setCount, Ptr<SceUInt3
     SceUInt32 count = 0;
     const SemaphoreRef semaphore = emuenv.kernel.objects.find<Semaphore>(semaId);
     const int result = semaphore ? semaphore->cancel(setCount, &count) : RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_SEMA_ID);
-    if (pNumWaitThreads) {
-        if (!is_valid_addr_len(emuenv.mem, pNumWaitThreads.address(), sizeof(count)))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        copy_to_guest(emuenv.mem, pNumWaitThreads.address(), &count, sizeof(count));
-    }
+    if (pNumWaitThreads && !copy_to_guest(emuenv.mem, pNumWaitThreads.address(), &count, sizeof(count)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return result;
 }
 
@@ -728,9 +722,12 @@ EXPORT(int, _sceKernelGetSystemInfo) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceKernelGetSystemTime) {
-    TRACY_FUNC(_sceKernelGetSystemTime);
-    return UNIMPLEMENTED();
+EXPORT(int, _sceKernelGetSystemTime, Ptr<SceKernelSysClock> time) {
+    TRACY_FUNC(_sceKernelGetSystemTime, time);
+    const SceKernelSysClock now = get_current_time();
+    if (!copy_to_guest(emuenv.mem, time.address(), &now, sizeof(now)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return SCE_KERNEL_OK;
 }
 
 // Returns the error for copying in the bytes a ForVM register block's first word gives, or 0
@@ -834,9 +831,8 @@ EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatu
     // A thread that never started has no exit status yet
     if (info.exitStatus == static_cast<SceInt32>(SCE_KERNEL_ERROR_DORMANT))
         return SCE_KERNEL_ERROR_DORMANT;
-    if (!is_valid_addr_len(emuenv.mem, pExitStatus.address(), sizeof(info.exitStatus)))
+    if (!copy_to_guest(emuenv.mem, pExitStatus.address(), &info.exitStatus, sizeof(info.exitStatus)))
         return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-    copy_to_guest(emuenv.mem, pExitStatus.address(), &info.exitStatus, sizeof(info.exitStatus));
     return 0;
 }
 
@@ -1064,11 +1060,8 @@ EXPORT(int, _sceKernelPollEventFlag, SceUID event_id, unsigned int flags, unsign
     unsigned int bits = 0;
     const EventFlagRef event = emuenv.kernel.objects.find<EventFlag>(event_id);
     const int result = event ? event->poll(thread_id, flags, wait, &bits) : RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVF_ID);
-    if (outBits) {
-        if (!is_valid_addr_len(emuenv.mem, outBits.address(), sizeof(bits)))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        copy_to_guest(emuenv.mem, outBits.address(), &bits, sizeof(bits));
-    }
+    if (outBits && !copy_to_guest(emuenv.mem, outBits.address(), &bits, sizeof(bits)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return result;
 }
 

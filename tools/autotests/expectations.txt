@@ -669,10 +669,10 @@ opened_outlives_delete          fail     # a delete ends an object that is still
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
 opened_waiters                  fail     # a delete ends an object that is still open
-out_past_block_end              fail     # a value that runs past the end of a block is refused before any byte is written
+out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
-out_past_block_values           fail     # outputs written past the end of a block are not partly written, the changed byte counts are 0
+out_past_block_values           pass
 outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass
 owner_end_more                  pass
