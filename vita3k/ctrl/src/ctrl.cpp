@@ -23,6 +23,7 @@
 #include <display/functions.h>
 #include <display/state.h>
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <touch/functions.h>
 #include <util/log.h>
 
@@ -367,45 +368,54 @@ SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port) {
     return buttons;
 }
 
-int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
-    if (port > 1 && !emuenv.cfg.current_config.pstv_mode) {
-        const char *export_name = "sceCtrl*Buffer*";
-        return RET_ERROR(SCE_CTRL_ERROR_NO_DEVICE);
-    }
-
-    memset(pData, 0, sizeof(SceCtrlData2) * count);
-
+int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, Ptr<SceCtrlData2> data, int count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
+    const char *export_name = "sceCtrl*Buffer*";
     CtrlState &state = emuenv.ctrl;
+    if (port < 0 || port > SCE_CTRL_MAX_WIRELESS_NUM || count < 1 || count > CtrlState::max_samples)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
+    if (!data || !is_writable_addr_len(emuenv.mem, data.address(), count * sizeof(SceCtrlData2)))
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
 
-    int nb_returned_data = 1;
-    if (is_peek) {
-        nb_returned_data = count;
-    } else {
-        const uint64_t current_vcount = emuenv.display.vblank_count.load();
-        if (current_vcount <= state.last_vcount[port]) {
-            // sceCtrlRead is blocking, wait for the next vsync for the buffer to be updated
-            auto thread = emuenv.kernel.get_thread(thread_id);
-
-            wait_until_vblank(emuenv, *thread, state.last_vcount[port] + 1, false);
+    // Unpaired ports can be polled. Only the primary port receives input in handheld mode.
+    auto &display = emuenv.display;
+    std::array<SceCtrlData2, CtrlState::max_samples> samples;
+    int returned = count;
+    {
+        std::unique_lock lock(display.display_info_mutex);
+        auto &last = state.last_vcount[port];
+        while (!is_peek && display.vblank_count.load() <= last) {
+            const uint64_t target = last + 1;
+            lock.unlock();
+            const auto thread = emuenv.kernel.get_thread(thread_id);
+            if (!thread)
+                return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+            const int result = wait_until_vblank(emuenv, *thread, target, false);
+            if (result < 0)
+                return result;
+            lock.lock();
         }
-        uint64_t vblank_count = emuenv.display.vblank_count.load();
-        nb_returned_data = static_cast<int>(std::min<uint64_t>(count, vblank_count - state.last_vcount[port]));
-        state.last_vcount[port] = vblank_count;
+
+        const uint64_t current = display.vblank_count.load();
+        if (!is_peek) {
+            returned = static_cast<int>(std::min<uint64_t>(count, current - last));
+            last = current;
+        }
+
+        // Return the oldest requested sample first. Slots before the first vblank stay zero.
+        for (int i = 0; i < returned; ++i) {
+            const auto age = static_cast<uint64_t>(returned - i);
+            samples[i].timeStamp = current >= age ? state.sample_times[(current - age) % state.sample_times.size()] : 0;
+        }
     }
 
-    std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
-    uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
-    pData->timeStamp = timestamp;
-    retrieve_ctrl_data(emuenv, port, is_v2, negative, from_ext, pData->buttons, pData->lx, pData->ly, pData->rx, pData->ry);
-
-    // the pad is read when the app asks for it and keeps no history, so a higher vblank rate only adds copies of the same state
-    // update the timestamp, 1 vsync earlier for each copy (16 667 us at the native vblank rate)
-    const uint64_t vblank_rate = std::max(1, emuenv.display.active_vblank_rate.load());
-    const uint64_t vblank_period_us = (1000000ULL + vblank_rate / 2) / vblank_rate;
-    for (int i = 1; i < nb_returned_data; i++) {
-        memcpy(&pData[i], &pData[0], sizeof(SceCtrlData2));
-        pData[i].timeStamp -= i * vblank_period_us;
+    // Input is still polled on demand. Repeat the current state for earlier samples.
+    SceCtrlData2 pad{};
+    retrieve_ctrl_data(emuenv, port, is_v2, negative, from_ext, pad.buttons, pad.lx, pad.ly, pad.rx, pad.ry);
+    for (int i = 0; i < returned; ++i) {
+        pad.timeStamp = samples[i].timeStamp;
+        samples[i] = pad;
     }
-
-    return nb_returned_data;
+    if (!copy_to_guest(emuenv.mem, data.address(), samples.data(), returned * sizeof(SceCtrlData2)))
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
+    return returned;
 }

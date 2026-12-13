@@ -215,7 +215,7 @@ create_check_orders             crash    # a bad attr is checked before an unkno
 create_modes                    pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
-ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
+ctrl_args_modes_samples         pass
 delay                           pass
 delay_cb_early_return           pass
 delay_cb_one_yields             pass
