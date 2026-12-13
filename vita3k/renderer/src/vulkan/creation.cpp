@@ -68,6 +68,11 @@ VKContext::VKContext(VKState &state, MemState &mem)
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
+#ifdef __APPLE__
+        // the streams Metal cannot read in place are still copied, to be repacked, and triangle fans expanded
+        vertex_stream_ring_buffer.create();
+        index_stream_ring_buffer.create();
+#endif
     } else {
         // these are not needed when using memory mapping
         vertex_stream_ring_buffer.create();

@@ -705,7 +705,18 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
         }
 
         assert(nb_components < 4);
-        if (nb_components > 0) {
+        if (nb_components > 0 && is_buffer_store) {
+            // store the last components one by one through a 4-byte stride array: SPIRV-Cross turns a store to
+            // a scalar in a 16-byte stride array into a cast Metal rejects, so MoltenVK fails to build the pipeline
+            const spv::Id buffer_container = make_or_get_buffer_ptr(b, utils, 1, 4, true);
+            for (uint32_t component_idx = 0; component_idx < nb_components; component_idx++) {
+                const spv::Id component_addr = add_uvec2_uint(b, buffer_address, b.makeUintConstant(buffer_idx_vec4 * 16 + component_idx * 4));
+                const spv::Id buffer_address_f32 = b.createUnaryOp(spv::OpBitcast, buffer_container, component_addr);
+                const spv::Id accessed = utils::create_access_chain(b, spv::StorageClassPhysicalStorageBuffer, buffer_address_f32, { zero, zero });
+                const spv::Id data = load(b, params, utils, features, dest, 1 << component_idx, dest_offset);
+                b.createStore(data, accessed, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
+            }
+        } else if (nb_components > 0) {
             // do one last load for the at most 3 last components
             const spv::Id buffer_container = make_or_get_buffer_ptr(b, utils, nb_components, 16, is_buffer_store);
             const spv::Id buffer_address_vec = b.createUnaryOp(spv::OpBitcast, buffer_container, buffer_address);
