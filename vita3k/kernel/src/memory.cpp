@@ -233,6 +233,13 @@ static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, Me
 
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
 // partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
+// What the app may do with the pages of a block of the type. Only a type with read access alone is
+// read only, so a block for code keeps the write access the VM domain calls give.
+static MemPerm guest_perm(SceUInt32 type) {
+    const SceUInt32 access = (type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
+    return access == SCE_KERNEL_MEMORY_ACCESS_R ? MemPerm::ReadOnly : MemPerm::ReadWrite;
+}
+
 // with the state's mutex held
 static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base) {
     if (!size)
@@ -266,7 +273,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     if (!base)
         return std::unexpected(base.error());
     // The extra low bytes stay with no pages for the app
-    map_to_guest(mem, *base + extra_low, size - extra_low, MemPerm::ReadWrite);
+    map_to_guest(mem, *base + extra_low, size - extra_low, guest_perm(info.type));
     return list_block(state, name, info.type, part, *base, size, extra_low);
 }
 
@@ -275,7 +282,7 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     const auto base = place_block(state, mem, name, info, size, 0, fixed_base);
     if (!base)
         return std::unexpected(base.error());
-    map_to_guest(mem, *base, size, MemPerm::ReadWrite);
+    map_to_guest(mem, *base, size, guest_perm(info.type));
     return list_block(state, name, info.type, part_of(info), *base, size, 0);
 }
 
@@ -286,7 +293,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *na
     const Address base = allocate(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
     if (!base)
         return nullptr;
-    map_to_guest(mem, base, size, MemPerm::ReadWrite);
+    map_to_guest(mem, base, size, MemPerm::ReadOnly);
     return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
 }
 
@@ -352,7 +359,7 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     // A block the app freed stays unmapped
     if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
         return;
-    map_to_guest(mem, block.mapped_base(), block.mapped_size(), MemPerm::ReadWrite);
+    map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type));
     block.attr |= MEMBLOCK_ATTR_MAPPED;
 }
 
