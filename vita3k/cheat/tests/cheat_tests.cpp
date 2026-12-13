@@ -852,3 +852,16 @@ TEST_F(CheatTest, float_search_tolerates_rounding) {
     search.new_search(mem, cheat::SearchType::f32, *cheat::parse_search_value("3.14159", cheat::SearchType::f32));
     EXPECT_NE(std::ranges::find(search.results(), at(0x30)), search.results().end());
 }
+
+TEST_F(CheatTest, search_skips_the_pages_unmapped_from_the_guest) {
+    const Address block = alloc(mem, scratch_size, "unmapped");
+    ASSERT_NE(block, 0u);
+    *Ptr<uint32_t>(block).get(mem) = 0x13572468;
+    unmap_from_guest(mem, block, scratch_size);
+    write32(0x10, 0x13572468);
+
+    cheat::MemorySearch search;
+    search.new_search(mem, cheat::SearchType::u32, 0x13572468);
+    ASSERT_EQ(search.results().size(), 1u);
+    EXPECT_EQ(search.results()[0], at(0x10));
+}
