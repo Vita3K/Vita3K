@@ -231,8 +231,6 @@ static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, Me
     return std::unexpected(fixed_base ? SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM);
 }
 
-// Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
-// partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
 // What the app may do with the pages of a block of the type. Only a type with read access alone is
 // read only, so a block for code keeps the write access the VM domain calls give.
 static MemPerm guest_perm(SceUInt32 type) {
@@ -240,6 +238,8 @@ static MemPerm guest_perm(SceUInt32 type) {
     return access == SCE_KERNEL_MEMORY_ACCESS_R ? MemPerm::ReadOnly : MemPerm::ReadWrite;
 }
 
+// Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
+// partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
 // with the state's mutex held
 static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState &mem, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base) {
     if (!size)
