@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 
 struct TouchState {
-    SceTouchSamplingState touch_mode[2] = { SCE_TOUCH_SAMPLING_STATE_STOP, SCE_TOUCH_SAMPLING_STATE_STOP };
+    mutable std::mutex samples_mutex;
+    std::atomic<SceTouchSamplingState> touch_mode[2] = { SCE_TOUCH_SAMPLING_STATE_STOP, SCE_TOUCH_SAMPLING_STATE_STOP };
 
     float mouse_x = 0;
     float mouse_y = 0;
@@ -20,7 +22,8 @@ struct TouchState {
     int touch_buffer_idx = 0;
     bool is_touchpad = false;
     SDL_TouchFingerEvent finger_buffer[8] = {};
-    SDL_GamepadTouchpadEvent touchpad_buffer[8] = {};
+    SDL_GamepadTouchpadEvent touchpad_buffer[SCE_TOUCH_MAX_REPORT] = {};
+    uint8_t touchpad_ids[SCE_TOUCH_MAX_REPORT] = {};
     uint8_t finger_count = 0;
     uint8_t touchpad_finger_count = 0;
     bool is_touched[2] = { false, false };
@@ -30,7 +33,7 @@ struct TouchState {
     // how many times the panel was sampled, and how many of those each port has already returned
     std::atomic<uint64_t> sample_count{ 0 };
     uint64_t last_sample_count[2] = { 0, 0 };
-    bool force_touch_enabled[2] = { false, false };
+    std::atomic<bool> force_touch_enabled[2] = { false, false };
     bool pinch_modifier_enabled = false;
     float pinch_velocity = 0.f;
     bool old_pinch_behavior = false;

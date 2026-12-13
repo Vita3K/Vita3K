@@ -32,6 +32,7 @@
 #include <mutex>
 
 void set_rear_touchscreen(TouchState &state, bool is_back) {
+    const std::lock_guard lock(state.samples_mutex);
     state.touchscreen_port = static_cast<SceTouchPortType>(is_back);
 }
 
@@ -114,7 +115,7 @@ static SceTouchData recover_touchpad_events(const EmuEnvState &emuenv) {
     memset(&touch_data, 0, sizeof(touch_data));
 
     for (uint8_t i = 0; i < touch.touchpad_finger_count; i++) {
-        touch_data.report[i].id = static_cast<uint8_t>(touch.touchpad_buffer[i].which);
+        touch_data.report[i].id = touch.touchpad_ids[i];
         touch_data.report[i].force = touch.force_touch_enabled[touch.touchscreen_port] ? 128 : 0;
 
         touch_data.report[i].x = static_cast<uint16_t>(touch.touchpad_buffer[i].x * 1920);
@@ -132,8 +133,8 @@ static SceTouchData recover_touchpad_events(const EmuEnvState &emuenv) {
 
 void touch_vsync_update(EmuEnvState &emuenv) {
     auto &touch = emuenv.touch;
-    std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
-    uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
+    const std::lock_guard lock(touch.samples_mutex);
+    const uint64_t timestamp = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
 
     // disable mouse support on android because the touchscreen is considered as a mouse, and this creates a mess
 #ifdef __ANDROID__
@@ -215,10 +216,6 @@ void touch_vsync_update(EmuEnvState &emuenv) {
                         }
                     }
                 }
-
-                if (!emuenv.touch.touch_mode[port]) {
-                    data->reportNum = 0;
-                }
             } else {
                 touch.is_touched[port] = false;
             }
@@ -227,6 +224,10 @@ void touch_vsync_update(EmuEnvState &emuenv) {
 
     touch.touch_buffer_idx++;
     touch.touch_buffer_idx %= MAX_TOUCH_BUFFER_SAVED;
+    for (int port = 0; port < SCE_TOUCH_PORT_MAX_NUM; ++port) {
+        if (touch.touch_mode[port] == SCE_TOUCH_SAMPLING_STATE_STOP)
+            touch.touch_buffers[touch.touch_buffer_idx][port].reportNum = 0;
+    }
     touch.sample_count++;
 }
 
@@ -248,6 +249,7 @@ void pinch_automove(TouchState &state, float velocity) {
 }
 
 int handle_touch_event(TouchState &state, SDL_TouchFingerEvent &finger) {
+    const std::lock_guard lock(state.samples_mutex);
     switch (finger.type) {
     case SDL_EVENT_FINGER_DOWN: {
         if (state.finger_count >= 8)
@@ -294,34 +296,36 @@ int handle_touch_event(TouchState &state, SDL_TouchFingerEvent &finger) {
 }
 
 int handle_touchpad_event(TouchState &state, SDL_GamepadTouchpadEvent &touchpad) {
+    const std::lock_guard lock(state.samples_mutex);
+    // Finger numbers are local to a touchpad. Keep the SDL device id separate from
+    // the id reported to the guest so another controller cannot move this contact.
+    auto &count = state.touchpad_finger_count;
+    auto *events = state.touchpad_buffer;
+    const auto same_contact = [&](const SDL_GamepadTouchpadEvent &event) {
+        return event.which == touchpad.which && event.touchpad == touchpad.touchpad && event.finger == touchpad.finger;
+    };
+    const auto index = std::find_if(events, events + count, same_contact) - events;
     switch (touchpad.type) {
     case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
-        if (state.touchpad_finger_count >= 8) // best we can do is clean everything
-            state.touchpad_finger_count = 0;
-
-        state.touchpad_buffer[state.touchpad_finger_count] = touchpad;
-        state.touchpad_buffer[state.touchpad_finger_count].which = state.next_touch_id;
-        state.next_touch_id = (state.next_touch_id + 1) % 128;
-        state.touchpad_finger_count++;
+        if (index == count) {
+            if (count == SCE_TOUCH_MAX_REPORT)
+                return 0;
+            state.touchpad_ids[count++] = state.next_touch_id;
+            state.next_touch_id = (state.next_touch_id + 1) % 128;
+        }
+        events[index] = touchpad;
         break;
     case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-        for (uint32_t i = 0; i < state.touchpad_finger_count; i++) {
-            if (touchpad.finger == state.touchpad_buffer[i].finger) {
-                if (i < (state.touchpad_finger_count - 1))
-                    state.touchpad_buffer[i] = state.touchpad_buffer[i + 1];
-            }
+        if (index != count) {
+            std::move(events + index + 1, events + count, events + index);
+            auto *ids = state.touchpad_ids;
+            std::move(ids + index + 1, ids + count, ids + index);
+            --count;
         }
-        if (state.touchpad_finger_count > 0)
-            state.touchpad_finger_count--;
         break;
     case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
-        for (int i = 0; i < state.touchpad_finger_count; i++) {
-            if (touchpad.finger == state.touchpad_buffer[i].finger) {
-                const auto touch_id = state.touchpad_buffer[i].which;
-                state.touchpad_buffer[i] = touchpad;
-                state.touchpad_buffer[i].which = touch_id;
-            }
-        }
+        if (index != count)
+            events[index] = touchpad;
         break;
     default:
         break;
@@ -333,6 +337,7 @@ int handle_touchpad_event(TouchState &state, SDL_GamepadTouchpadEvent &touchpad)
 }
 
 std::vector<SceFVector2> get_touchpad_fingers_pos(const TouchState &state, SceTouchPortType &port) {
+    const std::lock_guard lock(state.samples_mutex);
     if (!state.is_touchpad)
         return {};
 
@@ -348,6 +353,7 @@ std::vector<SceFVector2> get_touchpad_fingers_pos(const TouchState &state, SceTo
 }
 
 int toggle_touchscreen(TouchState &state) {
+    const std::lock_guard lock(state.samples_mutex);
     if (state.touchscreen_port == SCE_TOUCH_PORT_FRONT) {
         state.touchscreen_port = SCE_TOUCH_PORT_BACK;
     } else {
@@ -357,28 +363,27 @@ int toggle_touchscreen(TouchState &state) {
 }
 
 int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port, SceTouchData *pData, SceUInt32 nBufs, bool is_peek) {
-    memset(pData, 0, sizeof(SceTouchData) * nBufs);
-    // vitasdk says sceTouchGet/Peek should return 1 thru nBufs or < 0 on error
-    if (emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed))
-        return 1;
-
+    auto &touch = emuenv.touch;
     const int port_idx = static_cast<int>(port);
-
-    int nb_returned_data = 1;
-    if (is_peek) {
-        if (emuenv.touch.touch_mode[port])
-            nb_returned_data = nBufs;
-        else
-            nb_returned_data = 1;
-    } else {
-        const uint64_t current_vcount = emuenv.display.vblank_count.load();
-        if (current_vcount <= emuenv.touch.last_vcount[port_idx]) {
-            // sceTouchRead is blocking, wait for the next vsync for the buffer to be updated
-            auto thread = emuenv.kernel.get_thread(thread_id);
-
-            wait_until_vblank(emuenv, *thread, emuenv.touch.last_vcount[port_idx] + 1, false);
+    if (emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed)) {
+        pData[0] = {};
+        return 1;
+    }
+    std::unique_lock lock(touch.samples_mutex);
+    int nb_returned_data = nBufs;
+    if (!is_peek) {
+        while (emuenv.display.vblank_count.load() <= touch.last_vcount[port_idx]) {
+            const auto target = touch.last_vcount[port_idx] + 1;
+            lock.unlock();
+            const auto thread = emuenv.kernel.get_thread(thread_id);
+            if (!thread)
+                return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+            const int result = wait_until_vblank(emuenv, *thread, target, false);
+            if (result < 0)
+                return result;
+            lock.lock();
         }
-        emuenv.touch.last_vcount[port_idx] = emuenv.display.vblank_count.load();
+        touch.last_vcount[port_idx] = emuenv.display.vblank_count.load();
         // the panel is sampled at 60 Hz, so above that a vblank can come without a new sample
         // the read still only waits for a vblank, so an app that reads the panel every frame is not held to 60 FPS
         // return what was sampled since the last read, clamped to 1 and not 0
@@ -388,6 +393,8 @@ int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port
         emuenv.touch.last_sample_count[port_idx] = sample_count;
     }
 
+    const bool suppress = touch.touch_mode[port] == SCE_TOUCH_SAMPLING_STATE_STOP
+        || emuenv.drop_inputs || emuenv.ctrl.overlay_input_intercepted.load(std::memory_order_relaxed);
     int corr_buffer_idx;
     if (is_peek) {
         corr_buffer_idx = emuenv.touch.touch_buffer_idx;
@@ -397,7 +404,10 @@ int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port
     }
     for (int32_t i = 0; i < nb_returned_data; i++) {
         pData[i] = emuenv.touch.touch_buffers[corr_buffer_idx][port_idx];
-        if (emuenv.touch.force_touch_enabled[port_idx]) {
+        if (suppress) {
+            pData[i].reportNum = 0;
+            std::memset(pData[i].report, 0, sizeof(pData[i].report));
+        } else if (emuenv.touch.force_touch_enabled[port_idx]) {
             for (int32_t j = 0; j < pData[i].reportNum; j++) {
                 pData[i].report[j].force = 128;
             }

@@ -1068,7 +1068,7 @@ tls_slot5                       pass
 tls_slot_reads                  pass
 tls_stack_guard                 pass
 tls_start_slots                 pass
-touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
+touch_args_panel_state          pass
 uid                             pass
 uid_class                       pass
 uid_class_kinds                 fail     # sceKernelCloseMemBlock does nothing, so a closed block keeps its UID
