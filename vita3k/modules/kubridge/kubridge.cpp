@@ -79,7 +79,7 @@ static MemPerm ku_prot_to_memperm(uint32_t prot) {
 
 // kuKernelMemProtect — change memory protection on a range.
 // Uses add_protect for restrictive permissions (so fault handler can catch access),
-// and unprotect_inner to restore access.
+// and remove_protect to restore access.
 EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
     TRACY_FUNC(kuKernelMemProtect, addr, len, prot);
     if (!addr || len == 0)
@@ -97,7 +97,7 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
         });
     } else {
         // ReadWrite or more permissive — just unprotect
-        unprotect_inner(emuenv.mem, addr.address(), len);
+        remove_protect(emuenv.mem, addr.address(), len);
     }
 
     LOG_DEBUG("kuKernelMemProtect: addr={} len={} prot=0x{:02X} -> perm={}",
@@ -152,7 +152,7 @@ EXPORT(int, kuKernelMemCommit, Ptr<void> addr, SceSize len, uint32_t prot, Ptr<K
             return abort_aware_fault_callback(fault_addr, write, va, len);
         });
     } else {
-        unprotect_inner(emuenv.mem, va, len);
+        remove_protect(emuenv.mem, va, len);
     }
 
     LOG_DEBUG("kuKernelMemCommit: addr={} len={} prot=0x{:02X} -> perm={}",

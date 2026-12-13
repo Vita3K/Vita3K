@@ -173,6 +173,98 @@ TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, remove_protect_keeps_the_parts_outside_the_range) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    int calls = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        calls++;
+        return true;
+    }));
+
+    remove_protect(mem, pages + size, size);
+    EXPECT_TRUE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + size));
+    EXPECT_TRUE(is_protecting(mem, pages + 2 * size));
+    // The middle page is open and its store runs no callback
+    *host(pages + size) = 1;
+    EXPECT_EQ(calls, 0);
+
+    // A store to each part left faults and ends only that part
+    *host(pages) = 1;
+    EXPECT_EQ(calls, 1);
+    EXPECT_TRUE(is_protecting(mem, pages + 2 * size));
+    *host(pages + 2 * size) = 1;
+    EXPECT_EQ(calls, 2);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, remove_protect_keeps_each_callback_once_in_each_part) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    int calls = 0;
+    // Protect all of it and open the middle again and again, like an app that toggles a page
+    constexpr int cycles = 10;
+    for (int cycle = 0; cycle < cycles; cycle++) {
+        ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+            calls++;
+            return true;
+        }));
+        remove_protect(mem, pages + size, size);
+    }
+
+    // Each protection is in the first part once
+    *host(pages) = 1;
+    EXPECT_EQ(calls, cycles);
+    *host(pages + 2 * size) = 1;
+    EXPECT_EQ(calls, 2 * cycles);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, remove_protect_keeps_a_protection_that_starts_inside_a_page) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    int calls = 0;
+    // The last byte of the first page and the first byte of the second one
+    ASSERT_TRUE(add_protect(mem, pages + size - 1, 2, MemPerm::ReadOnly, [&calls](Address, bool) {
+        calls++;
+        return true;
+    }));
+
+    remove_protect(mem, pages, size);
+    EXPECT_FALSE(is_protecting(mem, pages + size - 1));
+    EXPECT_TRUE(is_protecting(mem, pages + size));
+    *host(pages + size - 1) = 1;
+    EXPECT_EQ(calls, 0);
+    // The second page still has the callback
+    *host(pages + size) = 1;
+    EXPECT_EQ(calls, 1);
+    EXPECT_FALSE(is_protecting(mem, pages + size));
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, remove_external_mapping_keeps_the_protections_outside_it) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    int calls = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
+        calls++;
+        return true;
+    }));
+
+    remove_external_mapping(mem, reinterpret_cast<uint8_t *>(host(pages + size)), size);
+    EXPECT_TRUE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + size));
+    EXPECT_TRUE(is_protecting(mem, pages + 2 * size));
+    *host(pages + size) = 1;
+    EXPECT_EQ(calls, 0);
+    // The pages around the mapping still have the callback
+    *host(pages) = 1;
+    *host(pages + 2 * size) = 1;
+    EXPECT_EQ(calls, 2);
+    deallocate(mem, pages);
+}
+
 TEST_F(GuestCopyTest, the_end_of_a_protection_keeps_unmapped_pages_closed) {
     const uint32_t size = mem.host_page_size;
     const Address pages = alloc_aligned(mem, 2 * size, "pages", size);

@@ -58,6 +58,8 @@ static void register_access_violation_handler(const AccessViolationHandler &hand
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name);
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm);
 static void close_host_pages(MemState &state, Address address, uint32_t size);
+static void protect_inner(MemState &state, Address addr, uint32_t size, MemPerm perm);
+static void unprotect_inner(MemState &state, Address addr, uint32_t size);
 static void delete_memory(uint8_t *memory);
 
 #ifdef _WIN32
@@ -392,7 +394,7 @@ static bool set_host_access(MemState &state, Address addr, uint32_t size, MemPer
     return ok;
 }
 
-void unprotect_inner(MemState &state, Address addr, uint32_t size) {
+static void unprotect_inner(MemState &state, Address addr, uint32_t size) {
     if (LOG_PROTECT) {
         fmt::print("Unprotect: {} {}\n", log_hex(addr), size);
     }
@@ -400,7 +402,7 @@ void unprotect_inner(MemState &state, Address addr, uint32_t size) {
         note_protected_pages(state, addr, size, false);
 }
 
-void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm) {
+static void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm) {
     note_protected_pages(state, addr, size, true);
     set_host_access(state, addr, size, perm);
 }
@@ -477,7 +479,8 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
     align_to_page(state, addr, protect.size);
 
     ProtectBlockInfo block;
-    block.size = size;
+    // All the pages it holds, which tell remove_protect the parts it reaches into
+    block.size = protect.size;
     block.callback = callback;
     block.resolve = resolve;
 
@@ -511,6 +514,52 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 
     state.protect_tree.emplace(addr, std::move(protect));
     return true;
+}
+
+// remove_protect with the lock held
+static void remove_protect_inner(MemState &state, Address addr, uint32_t size) {
+    if (size == 0)
+        return;
+    // A protection holds whole host pages, so the range goes out to them
+    const Address begin = align_down(addr, state.host_page_size);
+    const uint64_t end = align(static_cast<uint64_t>(addr) + size, static_cast<uint64_t>(state.host_page_size));
+
+    // The tree goes from the highest protection down
+    auto it = state.protect_tree.lower_bound(static_cast<Address>(end - 1));
+    while (it != state.protect_tree.end() && static_cast<uint64_t>(it->first) + it->second.size > begin) {
+        const Address protect_start = it->first;
+        const uint64_t protect_end = static_cast<uint64_t>(protect_start) + it->second.size;
+        const ProtectSegmentInfo protect = std::move(it->second);
+        it = state.protect_tree.erase(it);
+
+        // Only its part in the range opens, so the parts that stay are protected all along
+        const Address open_start = std::max(protect_start, begin);
+        unprotect_inner(state, open_start, static_cast<uint32_t>(std::min(protect_end, end) - open_start));
+        // The parts of it outside the range stay, each with the blocks that reach into it
+        const auto keep = [&](uint64_t part_start, uint64_t part_end) {
+            if (part_start >= part_end)
+                return;
+            ProtectSegmentInfo part(static_cast<uint32_t>(part_end - part_start), protect.perm);
+            for (const auto &[block_addr, block] : protect.blocks) {
+                // Only what it holds of this part, so one that reaches into both parts isn't whole in each
+                const uint64_t block_start = std::max<uint64_t>(block_addr, part_start);
+                const uint64_t block_end = std::min(static_cast<uint64_t>(block_addr) + block.size, part_end);
+                if (block_start >= block_end)
+                    continue;
+                ProtectBlockInfo kept = block;
+                kept.size = static_cast<uint32_t>(block_end - block_start);
+                part.blocks.emplace(static_cast<Address>(block_start), std::move(kept));
+            }
+            state.protect_tree.emplace(static_cast<Address>(part_start), std::move(part));
+        };
+        keep(protect_start, begin);
+        keep(end, protect_end);
+    }
+}
+
+void remove_protect(MemState &state, Address addr, uint32_t size) {
+    const std::lock_guard<std::mutex> lock(state.protect_mutex);
+    remove_protect_inner(state, addr, size);
 }
 
 bool is_protecting(MemState &state, Address addr, MemPerm *perm) {
@@ -565,26 +614,10 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         mapping.size = size;
     }
 
-    // remove all protections on this range
-    unprotect_inner(mem, mapping.address, mapping.size);
     {
         const std::unique_lock<std::mutex> lock(mem.protect_mutex);
-        auto prot_it = mem.protect_tree.lower_bound(mapping.address);
-        if (prot_it->first + prot_it->second.size <= mapping.address) {
-            if (prot_it == mem.protect_tree.begin())
-                prot_it = mem.protect_tree.end();
-            else
-                --prot_it;
-        }
-
-        while (prot_it != mem.protect_tree.end() && prot_it->first < mapping.address + mapping.size) {
-            if (prot_it == mem.protect_tree.begin()) {
-                mem.protect_tree.erase(prot_it);
-                break;
-            }
-
-            mem.protect_tree.erase(prot_it--);
-        }
+        // End the protections on this range. Their parts outside it stay.
+        remove_protect_inner(mem, mapping.address, mapping.size);
     }
 
     if (mem.use_page_table) {
