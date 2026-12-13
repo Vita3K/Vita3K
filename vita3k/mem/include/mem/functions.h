@@ -19,7 +19,6 @@
 
 #include <mem/util.h>
 
-#include <functional>
 #include <string>
 
 struct MemState;
@@ -30,8 +29,6 @@ struct MemAllocation {
     uint32_t size = 0;
     std::string name;
 };
-
-using AccessViolationHandler = std::function<bool(uint8_t *addr, bool write)>;
 
 constexpr Address user_main_memory_start = 0x80000000U;
 // The size of a guest page
@@ -87,7 +84,8 @@ bool read_guest(MemState &state, void *dst, Address src, uint32_t size);
 // Copies like copy_to_guest for a thread that isn't the guest's. It also writes the pages the guest may
 // only read, like a debugger does.
 bool write_guest(MemState &state, Address dst, const void *src, uint32_t size);
-bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
+// Ends the protection of the host address like a write to it that faults does. For memory the host
+// OS is about to write, which takes no fault.
 void notify_write_access(uint8_t *address) noexcept;
 // Allocates size bytes at the lowest address in the range_size bytes from base where they are free
 // that is a multiple of alignment, a power of two, and of a page, or returns 0. They hold zeros and

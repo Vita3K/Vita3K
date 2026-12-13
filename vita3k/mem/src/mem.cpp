@@ -23,6 +23,7 @@
 #include <util/log.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <mutex>
@@ -50,9 +51,9 @@ constexpr bool PAGE_NAME_TRACKING = false;
 constexpr bool PAGE_NAME_TRACKING = true;
 #endif
 
-// TODO: support multiple handlers
-static AccessViolationHandler access_violation_handler;
-static void register_access_violation_handler(const AccessViolationHandler &handler);
+// The memory whose faults the handler takes, the one of the last init
+static std::atomic<MemState *> fault_state = nullptr;
+static void install_fault_handler();
 
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name);
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm);
@@ -118,10 +119,8 @@ bool init(MemState &state, const bool use_page_table) {
     state.allocator.set_maximum(table_length);
     state.pages = std::make_unique<std::atomic<uint8_t>[]>(table_length);
 
-    const auto handler = [&state](uint8_t *addr, bool write) noexcept {
-        return handle_access_violation(state, addr, write);
-    };
-    register_access_violation_handler(handler);
+    fault_state = &state;
+    install_fault_handler();
 
     // The null pages are an allocation under a protection with no segment. The checks of a guest
     // address refuse them, and an access to them from host code is logged and goes on.
@@ -405,7 +404,8 @@ static void run_resolves(const ProtectSegmentTrees::node_type &ended, Address va
     }
 }
 
-bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept {
+// Takes the fault of an access to the host address addr. Returns whether the access can go again.
+static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept {
     const uintptr_t memory_addr = reinterpret_cast<uintptr_t>(state.memory.get());
     const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(addr);
 
@@ -457,8 +457,8 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
 }
 
 void notify_write_access(uint8_t *address) noexcept {
-    if (access_violation_handler)
-        static_cast<void>(access_violation_handler(address, true));
+    if (MemState *const state = fault_state)
+        static_cast<void>(handle_access_violation(*state, address, true));
 }
 
 // The first protection an access to the size guest bytes at addr faults on, or the tree's end when it
@@ -885,6 +885,9 @@ bool next_allocation(MemState &state, Address from, MemAllocation &allocation) {
 }
 
 void deinit_mem(MemState &state) {
+    // Only when no later init took the handler
+    MemState *served = &state;
+    fault_state.compare_exchange_strong(served, nullptr);
     const std::lock_guard<std::mutex> lock(state.mutex);
     state.protect_tree.clear();
 
@@ -909,8 +912,9 @@ static LONG WINAPI exception_handler(PEXCEPTION_POINTERS pExp) noexcept {
     const bool is_writing = pExp->ExceptionRecord->ExceptionInformation[0] == 1;
     const bool is_executing = pExp->ExceptionRecord->ExceptionInformation[0] == 8;
 
-    if (pExp->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && !is_executing) {
-        if (access_violation_handler(ptr, is_writing)) {
+    MemState *const state = fault_state;
+    if (state && pExp->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && !is_executing) {
+        if (handle_access_violation(*state, ptr, is_writing)) {
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
@@ -918,8 +922,7 @@ static LONG WINAPI exception_handler(PEXCEPTION_POINTERS pExp) noexcept {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-static void register_access_violation_handler(const AccessViolationHandler &handler) {
-    access_violation_handler = handler;
+static void install_fault_handler() {
     if (!AddVectoredExceptionHandler(1, exception_handler)) {
         LOG_CRITICAL("Failed to register an exception handler");
     }
@@ -962,8 +965,9 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     const bool is_writing = err & 0x2;
 #endif
 
-    if (!is_executing) {
-        if (access_violation_handler(reinterpret_cast<uint8_t *>(info->si_addr), is_writing)) {
+    MemState *const state = fault_state;
+    if (state && !is_executing) {
+        if (handle_access_violation(*state, reinterpret_cast<uint8_t *>(info->si_addr), is_writing)) {
             return;
         }
     }
@@ -973,8 +977,7 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     return;
 }
 
-static void register_access_violation_handler(const AccessViolationHandler &handler) {
-    access_violation_handler = handler;
+static void install_fault_handler() {
     struct sigaction sa;
     sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
