@@ -57,7 +57,16 @@ struct KuKernelExceptionHandlerOpt {
 
 // Page fault callback, called from a signal handler. It notes the abort on this host thread's CPU and
 // halts it, so the thread runs the registered abort handler, if any.
-static bool abort_aware_fault_callback(Address fault_addr, bool write, Address range_start, uint32_t range_size) {
+static bool abort_aware_fault_callback(Address fault_addr, bool write, Address range_start, uint32_t range_size, MemPerm perm) {
+    // A protection merged with this one runs it for a fault in the other's pages too, and the Vita
+    // protects whole pages, so only a fault in this range's pages is its own
+    const Address pages_start = align_down(range_start, STANDARD_PAGE_SIZE);
+    const uint64_t pages_end = align(static_cast<uint64_t>(range_start) + range_size, STANDARD_PAGE_SIZE);
+    if (fault_addr < pages_start || fault_addr >= pages_end)
+        return false;
+    // A merge with a no access protection can make a read fault in a read only range, which allows it
+    if (perm == MemPerm::ReadOnly && !write)
+        return false;
     CPUState *cpu = get_current_cpu_state();
     if (cpu) {
         cpu->abort_fault_addr.store(fault_addr);
@@ -92,8 +101,8 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
         // If an exception handler is registered, the fault callback halts
         // the CPU and the thread then runs the ARM handler.
         const Address va = addr.address();
-        add_protect(emuenv.mem, va, len, perm, [va, len](Address fault_addr, bool write) {
-            return abort_aware_fault_callback(fault_addr, write, va, len);
+        add_protect(emuenv.mem, va, len, perm, [va, len, perm](Address fault_addr, bool write) {
+            return abort_aware_fault_callback(fault_addr, write, va, len, perm);
         });
     } else {
         // ReadWrite or more permissive — just unprotect
@@ -148,8 +157,8 @@ EXPORT(int, kuKernelMemCommit, Ptr<void> addr, SceSize len, uint32_t prot, Ptr<K
     const Address va = addr.address();
 
     if (perm == MemPerm::None || perm == MemPerm::ReadOnly) {
-        add_protect(emuenv.mem, va, len, perm, [va, len](Address fault_addr, bool write) {
-            return abort_aware_fault_callback(fault_addr, write, va, len);
+        add_protect(emuenv.mem, va, len, perm, [va, len, perm](Address fault_addr, bool write) {
+            return abort_aware_fault_callback(fault_addr, write, va, len, perm);
         });
     } else {
         unprotect_inner(emuenv.mem, va, len);
@@ -170,7 +179,7 @@ EXPORT(int, kuKernelMemDecommit, Ptr<void> addr, SceSize len) {
 
     const Address va = addr.address();
     add_protect(emuenv.mem, va, len, MemPerm::None, [va, len](Address fault_addr, bool write) {
-        return abort_aware_fault_callback(fault_addr, write, va, len);
+        return abort_aware_fault_callback(fault_addr, write, va, len, MemPerm::None);
     });
 
     LOG_DEBUG("kuKernelMemDecommit: addr={} len={}", log_hex(va), len);

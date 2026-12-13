@@ -48,6 +48,7 @@ using PageTable = std::unique_ptr<PagePtr[]>;
 using PageNameMap = std::map<int, std::string>;
 
 struct ProtectBlockInfo {
+    MemPerm perm = MemPerm::None;
     uint32_t size = 0;
     ProtectCallback callback;
     ProtectResolveCallback resolve;

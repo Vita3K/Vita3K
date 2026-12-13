@@ -411,6 +411,48 @@ void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm p
     set_host_access(state, addr, size, perm);
 }
 
+static void add_protect_locked(MemState &state, Address addr, uint32_t size, MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
+    ProtectSegmentInfo protect(size, perm);
+    align_to_page(state, addr, protect.size);
+
+    ProtectBlockInfo block;
+    block.size = protect.size;
+    block.perm = perm;
+    block.callback = callback;
+    block.resolve = resolve;
+
+    protect.blocks.emplace(addr, std::move(block));
+
+    auto it = state.protect_tree.lower_bound(addr);
+    if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {
+        if (it == state.protect_tree.begin())
+            it = state.protect_tree.end();
+        else
+            --it;
+    }
+
+    // Up to the end of all merged so far, which a protection taken in can push past the new one's
+    while (it != state.protect_tree.end() && it->first < addr + protect.size) {
+        const Address start = std::min(it->first, addr);
+        protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
+        addr = start;
+        protect.blocks.merge(it->second.blocks); // transfer blocks to the new protect
+        protect.perm = most_restrictive_perm(protect.perm, it->second.perm);
+
+        if (it == state.protect_tree.begin()) {
+            state.protect_tree.erase(it);
+            break;
+        }
+
+        // protect tree is in reverse order, so decrease it
+        state.protect_tree.erase(it--);
+    }
+
+    protect_inner(state, addr, protect.size, protect.perm);
+
+    state.protect_tree.emplace(addr, std::move(protect));
+}
+
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept {
     const uintptr_t memory_addr = reinterpret_cast<uintptr_t>(state.memory.get());
     const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(addr);
@@ -455,14 +497,34 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
 
     ProtectSegmentInfo &info = it->second;
     std::vector<ProtectResolveCallback> resolves;
+    std::vector<std::pair<Address, ProtectBlockInfo>> retained;
     for (auto &[block_addr, block] : info.blocks) {
-        block.callback(vaddr, write);
+        if (!block.callback(vaddr, write)) {
+            retained.emplace_back(block_addr, std::move(block));
+            continue;
+        }
         if (block.resolve)
             resolves.push_back(std::move(block.resolve));
     }
 
     unprotect_inner(state, it->first, info.size);
     state.protect_tree.erase(it);
+
+    // Keep the retry page separate so a stricter overlapping block cannot fault it again.
+    // On hosts with larger pages a write must open all guest pages sharing that host page.
+    const uint64_t first = align_down(vaddr, state.host_page_size);
+    const uint64_t after = first + state.host_page_size;
+    for (const auto &[start, block] : retained) {
+        const uint64_t end = static_cast<uint64_t>(start) + block.size;
+        const auto restore = [&](uint64_t begin, uint64_t limit) {
+            if (begin < limit)
+                add_protect_locked(state, static_cast<Address>(begin), static_cast<uint32_t>(limit - begin), block.perm, block.callback, block.resolve);
+        };
+        restore(start, std::min(end, first));
+        if (!write && block.perm == MemPerm::ReadOnly)
+            restore(std::max<uint64_t>(start, first), std::min(end, after));
+        restore(std::max<uint64_t>(start, after), end);
+    }
 
     // The memory is accessible now, so what the resolve callbacks wait for can write to it
     lock.unlock();
@@ -479,43 +541,7 @@ void notify_write_access(uint8_t *address) noexcept {
 
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
     const std::lock_guard<std::mutex> lock(state.protect_mutex);
-    ProtectSegmentInfo protect(size, perm);
-    align_to_page(state, addr, protect.size);
-
-    ProtectBlockInfo block;
-    block.size = size;
-    block.callback = callback;
-    block.resolve = resolve;
-
-    protect.blocks.emplace(addr, std::move(block));
-
-    auto it = state.protect_tree.lower_bound(addr);
-    if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {
-        if (it == state.protect_tree.begin())
-            it = state.protect_tree.end();
-        else
-            --it;
-    }
-
-    while (it != state.protect_tree.end() && it->first < addr + size) {
-        const Address start = std::min(it->first, addr);
-        protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
-        addr = start;
-        protect.blocks.merge(it->second.blocks); // transfer blocks to the new protect
-        protect.perm = most_restrictive_perm(protect.perm, it->second.perm);
-
-        if (it == state.protect_tree.begin()) {
-            state.protect_tree.erase(it);
-            break;
-        }
-
-        // protect tree is in reverse order, so decrease it
-        state.protect_tree.erase(it--);
-    }
-
-    protect_inner(state, addr, protect.size, protect.perm);
-
-    state.protect_tree.emplace(addr, std::move(protect));
+    add_protect_locked(state, addr, size, perm, callback, resolve);
     return true;
 }
 
