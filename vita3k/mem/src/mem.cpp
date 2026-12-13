@@ -307,18 +307,6 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
     return addr;
 }
 
-Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr) {
-    if (alignment == 0)
-        return alloc(state, size, name, start_addr);
-    // An empty block keeps one page
-    const Address start = std::max(start_addr, STANDARD_PAGE_SIZE);
-    size = std::max(size, STANDARD_PAGE_SIZE);
-    const Address addr = allocate(state, start, 0 - start, size, alignment, name);
-    if (addr)
-        map_to_guest(state, addr, size, MemPerm::ReadWrite);
-    return addr;
-}
-
 static void align_to_page(MemState &state, Address &addr, Address &size) {
     const Address end = align(addr + size, STANDARD_PAGE_SIZE);
     addr = align_down(addr, STANDARD_PAGE_SIZE);
@@ -701,11 +689,10 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     }
 }
 
-// Allocates from start_addr up to the top of the address space. Page 0 is never free, so the
-// search starts past it at the earliest.
-Address alloc(MemState &state, uint32_t size, const char *name, Address start_addr) {
-    const Address start = std::max(start_addr, STANDARD_PAGE_SIZE);
-    const Address addr = allocate(state, start, 0 - start, size, 0, name);
+// Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
+// and maps them to the guest
+Address alloc(MemState &state, uint32_t size, const char *name, uint32_t alignment) {
+    const Address addr = allocate(state, user_main_memory_start, 0 - user_main_memory_start, size, alignment, name);
     if (addr)
         map_to_guest(state, addr, size, MemPerm::ReadWrite);
     return addr;
@@ -723,7 +710,9 @@ Address allocate_at(MemState &state, Address address, uint32_t size, const char 
     return addr ? address : 0;
 }
 
-Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment) {
+// The lowest address in the range_size bytes from base of size free bytes that is a multiple of
+// alignment, a power of two, and of a page, or 0
+static Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment) {
     const auto page_count = static_cast<uint32_t>(align(static_cast<uint64_t>(size), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE);
     // Only whole pages inside the range count, and the alignment is at least one page
     const uint64_t first_page = align(static_cast<uint64_t>(base), STANDARD_PAGE_SIZE) / STANDARD_PAGE_SIZE;
