@@ -63,11 +63,13 @@ bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_range(const MemState &state, Address start, Address end);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
+// Whether the guest may write all of the len bytes at addr
+bool is_writable_addr_len(const MemState &state, Address addr, uint32_t len);
 // The bytes from addr, at most size, that are one run of host memory, so one host pointer covers them
 uint32_t host_run_len(const MemState &state, Address addr, uint32_t size);
 // Copies size guest bytes to dst, false and nothing copied when any of them isn't mapped
 bool copy_from_guest(const MemState &state, void *dst, Address src, uint32_t size);
-// Copies size bytes to the guest up to the first unmapped page, false when it stops there
+// Copies size bytes to the guest up to the first page it may not write, false when it stops there
 bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t size);
 // Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser.
 // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
@@ -77,17 +79,19 @@ void notify_write_access(uint8_t *address) noexcept;
 // The lowest address in the range_size bytes from base of size free bytes that is a multiple of
 // alignment, a power of two, and of a page, or 0
 Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment);
-// Allocates size bytes at the address find_free gives, or returns 0. They start mapped to the guest.
+// Allocates size bytes at the address find_free gives, or returns 0. They hold zeros and are not
+// mapped to the guest.
 Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address allocate_at(MemState &state, Address address, uint32_t size, const char *name);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
-// Takes the size bytes at address, which an allocation holds, away from the guest. They read as
-// unmapped and keep their contents, and no protection that starts or ends meanwhile gives the host
-// access to them. A protection of them stays, and holds again once they are mapped again.
+// Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
+// may do with them. The protections of them hold again.
+void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm);
+// Takes the pages of the size bytes at address away from the guest. They read as unmapped and keep
+// their contents, and no protection that starts or ends meanwhile gives the host access to them. A
+// protection of them stays.
 void unmap_from_guest(MemState &state, Address address, uint32_t size);
-// Gives the guest back what unmap_from_guest took
-void map_to_guest(MemState &state, Address address, uint32_t size);
 uint32_t mem_available(MemState &state);
 const char *mem_name(Address address, MemState &state);
