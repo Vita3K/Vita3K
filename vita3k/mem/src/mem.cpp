@@ -170,8 +170,12 @@ static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_c
 }
 
 bool is_valid_addr(const MemState &state, Address addr) {
+    // The null pages are reserved, not guest memory. They span a whole host page, so 16 KiB on
+    // a host with 16 KiB pages, where checking for address 0 alone took 0x1000 to 0x3FFF.
+    if (addr < state.host_page_size)
+        return false;
     const uint32_t page_num = addr / STANDARD_PAGE_SIZE;
-    return addr && guest_may(state, page_num, page_num + 1, MemPerm::ReadOnly);
+    return guest_may(state, page_num, page_num + 1, MemPerm::ReadOnly);
 }
 
 bool is_valid_addr_range(const MemState &state, Address start, Address end) {
@@ -434,8 +438,11 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
         vaddr = static_cast<Address>(fault_addr - memory_addr);
     }
 
-    // The guest has no memory there, so the fault is its own
-    if (!is_valid_addr(state, vaddr))
+    // The guest has no memory there, so the fault is its own. The page map is checked, not
+    // is_valid_addr, so an access to the null pages from host code is still logged and goes on, but
+    // for one to address 0.
+    const uint32_t page_num = vaddr / STANDARD_PAGE_SIZE;
+    if (!vaddr || !guest_may(state, page_num, page_num + 1, MemPerm::ReadOnly))
         return false;
     if (LOG_PROTECT) {
         fmt::print("Access: {}\n", log_hex(vaddr));
