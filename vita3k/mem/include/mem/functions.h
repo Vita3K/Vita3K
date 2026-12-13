@@ -20,6 +20,7 @@
 #include <mem/util.h>
 
 #include <string>
+#include <string_view>
 
 struct MemState;
 
@@ -47,7 +48,7 @@ bool init(MemState &state, const bool use_page_table);
 void deinit_mem(MemState &state);
 // Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
 // and maps them to the guest. Returns 0 when they don't fit and for a size of 0.
-Address alloc(MemState &state, uint32_t size, const char *name, uint32_t alignment = 0);
+Address alloc(MemState &state, uint32_t size, std::string_view name, uint32_t alignment = 0);
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve = {});
 // Ends the protections of the host pages that hold the size bytes at addr without running their
 // callbacks. The parts of them outside those pages stay.
@@ -81,9 +82,9 @@ void notify_write_access(uint8_t *address) noexcept;
 // Allocates size bytes at the lowest address in the range_size bytes from base where they are free
 // that is a multiple of alignment, a power of two, and of a page, or returns 0. They hold zeros and
 // are not mapped to the guest.
-Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
+Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
-Address allocate_at(MemState &state, Address address, uint32_t size, const char *name);
+Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
 // Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
