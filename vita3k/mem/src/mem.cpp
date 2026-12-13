@@ -352,22 +352,25 @@ static bool is_closed_host_page(const MemState &state, uint64_t address) {
     return true;
 }
 
-// Sets the access the host has to the host pages that hold the size bytes at addr. A host page with
-// no page mapped to the guest is left alone, so it stays with no access all along.
-static bool set_host_access(MemState &state, Address addr, uint32_t size, MemPerm perm) {
-    uint8_t *const addr_ptr = state.use_page_table ? state.page_table[addr / KiB(4)] : state.memory.get();
-    // The host pages of the memory behind the address, which an external mapping places anywhere
-    uint8_t *const target = &addr_ptr[addr];
+// The base of the host memory behind the guest address, which an external mapping places anywhere
+static uint8_t *host_base(const MemState &state, Address addr) {
+    return state.use_page_table ? state.page_table[addr / KiB(4)] : state.memory.get();
+}
+
+// Sets the access the host has to the host pages that hold the size bytes at addr of the memory at
+// base. A host page with no page mapped to the guest is left alone, so it stays with no access all along.
+static bool set_host_access(MemState &state, uint8_t *base, Address addr, uint32_t size, MemPerm perm) {
+    uint8_t *const target = &base[addr];
     const auto begin = reinterpret_cast<uint8_t *>(align_down(reinterpret_cast<uintptr_t>(target), state.host_page_size));
     const auto end = reinterpret_cast<uint8_t *>(align(reinterpret_cast<uintptr_t>(target + size), state.host_page_size));
     const size_t host_page = state.host_page_size;
     bool ok = true;
     // One call for each run of host pages between the ones left alone
     for (uint8_t *page = begin; page < end; page += host_page) {
-        if (is_closed_host_page(state, page - addr_ptr))
+        if (is_closed_host_page(state, page - base))
             continue;
         uint8_t *const run_start = page;
-        while (page + host_page < end && !is_closed_host_page(state, page + host_page - addr_ptr))
+        while (page + host_page < end && !is_closed_host_page(state, page + host_page - base))
             page += host_page;
         ok &= set_host_access(run_start, page + host_page - run_start, perm);
     }
@@ -378,13 +381,13 @@ static void unprotect_inner(MemState &state, Address addr, uint32_t size) {
     if (LOG_PROTECT) {
         fmt::print("Unprotect: {} {}\n", log_hex(addr), size);
     }
-    if (set_host_access(state, addr, size, MemPerm::ReadWrite))
+    if (set_host_access(state, host_base(state, addr), addr, size, MemPerm::ReadWrite))
         note_protected_pages(state, addr, size, false);
 }
 
 static void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm) {
     note_protected_pages(state, addr, size, true);
-    set_host_access(state, addr, size, perm);
+    set_host_access(state, host_base(state, addr), addr, size, perm);
 }
 
 // Ends the protection at it the way an access to vaddr that faults does. Returns it for run_resolves.
@@ -648,10 +651,8 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
     const uint64_t closed_start = align(static_cast<uint64_t>(addr), static_cast<uint64_t>(mem.host_page_size));
     const uint64_t closed_end = align_down(static_cast<uint64_t>(addr) + size, static_cast<uint64_t>(mem.host_page_size));
     if (closed_start < closed_end) {
-        // set the first page table entry to the original value to be able to call protect_inner
-        mem.page_table[closed_start / KiB(4)] = mem.memory.get();
-        protect_inner(mem, static_cast<Address>(closed_start), static_cast<uint32_t>(closed_end - closed_start), MemPerm::None);
-        mem.page_table[closed_start / KiB(4)] = page_table_entry;
+        note_protected_pages(mem, static_cast<Address>(closed_start), static_cast<uint32_t>(closed_end - closed_start), true);
+        set_host_access(mem, mem.memory.get(), static_cast<Address>(closed_start), static_cast<uint32_t>(closed_end - closed_start), MemPerm::None);
     }
 
     mem.external_mapping[addr_value] = { addr, size };
@@ -676,9 +677,9 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     remove_protect_inner(mem, mapping.address, mapping.size);
 
     if (mem.use_page_table) {
-        // unprotect the original memory range
-        mem.page_table[mapping.address / KiB(4)] = mem.memory.get();
-        unprotect_inner(mem, mapping.address, mapping.size);
+        // Open the original memory, which the pages don't point at yet
+        if (set_host_access(mem, mem.memory.get(), mapping.address, mapping.size, MemPerm::ReadWrite))
+            note_protected_pages(mem, mapping.address, mapping.size, false);
         // Copy back and reset the page table. Both memories are open now, so the copy takes no fault,
         // and with the lock held read_guest and write_guest don't see the pages half moved.
         for (int block = 0; block < mapping.size / KiB(4); block++) {
