@@ -27,6 +27,7 @@
 #include <cassert>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #ifdef TRACY_ENABLE
@@ -54,7 +55,7 @@ constexpr bool PAGE_NAME_TRACKING = true;
 static std::atomic<MemState *> fault_state = nullptr;
 static void install_fault_handler();
 
-static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name);
+static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, std::string_view name);
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm);
 static void close_host_pages(MemState &state, Address address, uint32_t size);
 static void protect_inner(MemState &state, Address addr, uint32_t size, MemPerm perm);
@@ -256,7 +257,7 @@ int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t m
 
 // Takes page_count pages from start_page on, which must be free, filled with zeros and not mapped
 // to the guest
-static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name) {
+static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, std::string_view name) {
     // No pages, from a size of 0 or one that wrapped when rounded up to pages, would reserve nothing
     if (page_count == 0)
         return 0;
@@ -688,14 +689,14 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
 
 // Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
 // and maps them to the guest
-Address alloc(MemState &state, uint32_t size, const char *name, uint32_t alignment) {
+Address alloc(MemState &state, uint32_t size, std::string_view name, uint32_t alignment) {
     const Address addr = allocate(state, user_main_memory_start, 0 - user_main_memory_start, size, alignment, name);
     if (addr)
         map_to_guest(state, addr, size, MemPerm::ReadWrite);
     return addr;
 }
 
-Address allocate_at(MemState &state, Address address, uint32_t size, const char *name) {
+Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name) {
     const std::lock_guard<std::mutex> lock(state.mutex);
     const uint32_t wanted_page = address / STANDARD_PAGE_SIZE;
     // Not past the end of the address space
@@ -721,7 +722,7 @@ static Address find_free(const MemState &state, Address base, uint32_t range_siz
     return page_num < 0 ? 0 : static_cast<Address>(page_num) * STANDARD_PAGE_SIZE;
 }
 
-Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name) {
+Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name) {
     const std::lock_guard<std::mutex> lock(state.mutex);
     const Address addr = find_free(state, base, range_size, size, alignment);
     if (!addr)
