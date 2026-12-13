@@ -326,22 +326,22 @@ gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
 gxm_initialize_twice            pass
-gxm_map_alias_close             crash    # an opened block is its original, the unmap of a freed block's range crashes
-gxm_map_alias_pages             crash    # an opened block is its original, the unmap of a freed block's range crashes
+gxm_map_alias_close             fail     # an opened block is its original, ending a mapped opened block works instead of BLOCK_IN_USE
+gxm_map_alias_pages             fail     # an opened block is its original, a mapped block is freed at once instead of BLOCK_IN_USE
 gxm_map_app_memory              fail     # the app's code maps
 gxm_map_attrib_bits             fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses 0x100 alone, READ with 0x8 or 0x10, and 0x102
 gxm_map_attrib_more_bits        fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses READ with 0x4, 0x20, 0x40 or 0x80 and WRITE with 0x8 or 0x10
-gxm_map_block_types             crash    # read only and device blocks and blocks for code map, the unmap of a freed block crashes
+gxm_map_block_types             fail     # read only and device blocks and blocks for code map
 gxm_map_enclose                 fail     # a map over others gives INVALID_POINTER instead of DRIVER
 gxm_map_many                    fail     # a map over others gives INVALID_POINTER instead of DRIVER
 gxm_map_memory                  fail     # attribute, alignment and overlap checks, a map before sceGxmInitialize
 gxm_map_no_block                pass
 gxm_map_opened                  fail     # an opened block is its original, so the two don't map at once
-gxm_map_original_free           crash    # an opened block is its original, the unmap of a freed block's range crashes
-gxm_map_pin_count               crash    # a block freed while GPU mapped isn't kept by a pin count, its find gives another error and a later access faults the host
+gxm_map_original_free           fail     # an opened block is its original, a mapped original is freed at once instead of BLOCK_IN_USE
+gxm_map_pin_count               fail     # a block freed while GPU mapped isn't kept by a pin count, its find gives another error
 gxm_map_size_zero               fail     # unmaps by an address inside a mapping, size 0 maps
 gxm_map_size_zero_order         fail     # sceGxmMapMemory keeps one mapping per base, a second map at the same base fails, and unmaps go in another order
-gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is freed, and the unmap crashes
+gxm_map_thread_stack_delete     fail     # a deleted thread's mapped stack is freed at once, its lookups give another error
 gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
 gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host

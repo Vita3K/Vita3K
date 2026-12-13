@@ -6266,9 +6266,14 @@ EXPORT(int, sceGxmUnmapMemory, Ptr<void> base) {
     // this memory range may contain trapped region, so untrap everything to make sure
     // we don't run into issues later
     // TODO: call a mem function to invalidate the range instead
-    uint8_t *addr_start = base.cast<uint8_t>().get(emuenv.mem);
-    for (volatile uint8_t *addr = addr_start; addr < addr_start + ite->second.size; addr += emuenv.mem.host_page_size) {
+    // The block under the mapping may be freed already. Its memory is closed then, and touching it
+    // would be an access to no guest memory, so only the pages still mapped are touched. Each guest
+    // page is checked, since one host page can hold pages still mapped and freed ones.
+    for (uint64_t page = aligned_base; page < static_cast<uint64_t>(aligned_base) + ite->second.size; page += KiB(4)) {
+        if (!is_valid_addr(emuenv.mem, static_cast<Address>(page)))
+            continue;
         // this should cause a read and a write
+        volatile uint8_t *addr = Ptr<uint8_t>(static_cast<Address>(page)).get(emuenv.mem);
         *addr = *addr;
     }
 

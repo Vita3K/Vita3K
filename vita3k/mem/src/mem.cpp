@@ -576,7 +576,8 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     {
         const std::unique_lock<std::mutex> lock(mem.protect_mutex);
         auto prot_it = mem.protect_tree.lower_bound(mapping.address);
-        if (prot_it->first + prot_it->second.size <= mapping.address) {
+        // No protection starts at or before the range when it is end()
+        if (prot_it == mem.protect_tree.end() || prot_it->first + prot_it->second.size <= mapping.address) {
             if (prot_it == mem.protect_tree.begin())
                 prot_it = mem.protect_tree.end();
             else
@@ -599,8 +600,12 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         unprotect_inner(mem, mapping.address, mapping.size);
         // copy back and reset the page table
         for (int block = 0; block < mapping.size / KiB(4); block++) {
-            // this is not thread write safe, but hopefully not other thread is busy copying while this happens
-            memcpy(&mem.memory[mapping.address] + block * KiB(4), addr_ptr + block * KiB(4), KiB(4));
+            // The memory under the mapping may be freed already, its host pages closed then, so
+            // nothing is copied back to them
+            const Address block_addr = mapping.address + block * KiB(4);
+            if (!is_closed_host_page(mem, align_down(block_addr, mem.host_page_size)))
+                // this is not thread write safe, but hopefully not other thread is busy copying while this happens
+                memcpy(&mem.memory[block_addr], addr_ptr + block * KiB(4), KiB(4));
             mem.page_table[mapping.address / KiB(4) + block] = mem.memory.get();
         }
     }

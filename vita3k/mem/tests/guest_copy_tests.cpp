@@ -26,6 +26,10 @@
 #include <cstdint>
 #include <cstring>
 
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+
 constexpr uint32_t PAGE_SIZE = KiB(4);
 
 // A two page block with the page after it unmapped
@@ -257,3 +261,49 @@ TEST_F(SplitBackingTest, string_across_the_boundary) {
     EXPECT_EQ(strncpy_from_guest(mem, copy, second - 3, sizeof(copy)), 6);
     EXPECT_STREQ(copy, "abcdef");
 }
+
+#ifndef _WIN32
+// Removing an external mapping copies its memory back, but not to the pages freed under it, which
+// stay closed, and before this copying to them faulted
+TEST(ExternalMappingTest, removal_skips_the_pages_freed_under_it) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    auto *const other = static_cast<uint8_t *>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    ASSERT_NE(other, MAP_FAILED);
+    add_external_mapping(mem, pages, 2 * size, other);
+    other[size] = 0x5A;
+
+    // The first host page is freed while mapped. Its table entry points at the other memory, so
+    // that is what gets closed, and it is opened again for the copy back.
+    unmap_from_guest(mem, pages, size);
+    mprotect(other, 2 * size, PROT_READ | PROT_WRITE);
+    remove_external_mapping(mem, other, 2 * size);
+
+    EXPECT_FALSE(is_valid_addr(mem, pages));
+    uint8_t read = 0;
+    EXPECT_TRUE(copy_from_guest(mem, &read, pages + size, sizeof(read)));
+    EXPECT_EQ(read, 0x5A);
+    munmap(other, 2 * size);
+}
+// Removing an external mapping drops the protections in its range and keeps the others
+TEST(ExternalMappingTest, removal_keeps_the_protections_outside_it) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t size = mem.host_page_size;
+    const Address below = alloc_aligned(mem, size, "below", size);
+    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    auto *const other = static_cast<uint8_t *>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    ASSERT_NE(other, MAP_FAILED);
+    add_protect(mem, below, size, MemPerm::ReadOnly, [](Address, bool) { return true; });
+    add_external_mapping(mem, pages, 2 * size, other);
+    add_protect(mem, pages + size, size, MemPerm::ReadOnly, [](Address, bool) { return true; });
+
+    remove_external_mapping(mem, other, 2 * size);
+
+    EXPECT_EQ(mem.protect_tree.count(below), 1u);
+    EXPECT_EQ(mem.protect_tree.count(pages + size), 0u);
+    munmap(other, 2 * size);
+}
+#endif
