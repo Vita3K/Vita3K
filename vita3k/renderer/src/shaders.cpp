@@ -41,6 +41,9 @@ namespace renderer {
 bool FragmentProgram::depends_on_surface(const SceGxmProgram &program) {
     if (program.get_type() != SceGxmProgramType::Fragment)
         return false;
+    // Framebuffer fetch can require a typed storage image even for F32 outputs.
+    if (program.is_frag_color_used())
+        return true;
     const auto type = program.get_fragment_output_type();
     return type == SCE_GXM_PARAMETER_TYPE_U32 || type == SCE_GXM_PARAMETER_TYPE_S32
         || (type == SCE_GXM_PARAMETER_TYPE_F16 && program.get_fragment_output_component_count() > 2);
