@@ -1665,12 +1665,14 @@ Semaphore::Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt
     , max(max_val)
     , val(init_val) {}
 
-SceInt32 Semaphore::check_create(const char *name, SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt) {
+SceInt32 Semaphore::check_create(const char *name, SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt, bool legacy) {
     if (const SceInt32 error = check_name(name, attr))
         return error;
-    if (attr & ~(SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
+    // The legacy entry point accepts the suspend attribute and a zero-capacity semaphore.
+    const SceUInt32 allowed = SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | (legacy ? SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS : 0);
+    if (attr & ~allowed)
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
-    if (init_val < 0 || max_val <= 0 || init_val > max_val)
+    if (init_val < 0 || init_val > max_val || (!legacy && max_val == 0))
         return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
     if (opt && opt->size > sizeof(*opt))
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;

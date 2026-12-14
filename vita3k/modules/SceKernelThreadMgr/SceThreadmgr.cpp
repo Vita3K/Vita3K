@@ -354,22 +354,32 @@ EXPORT(SceUID, _sceKernelCreateRWLock, const char *name, SceUInt32 attr, SceKern
     return emuenv.kernel.objects.add(rwlock, emuenv.kernel.get_next_uid());
 }
 
-EXPORT(int, _sceKernelCreateSema, const char *name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
-    TRACY_FUNC(_sceKernelCreateSema, name, attr, initVal, opt);
-    const SceInt32 max_val = opt.get(emuenv.mem)->maxVal;
-    const Ptr<SceKernelSemaOptParam> option = opt.get(emuenv.mem)->option;
-    if (is_unreadable(emuenv.mem, option))
+SceUID create_semaphore(EmuEnvState &emuenv, const char *export_name, const char *name, SceUInt attr, int initial, int maximum, Ptr<SceKernelSemaOptParam> option, bool legacy) {
+    SceKernelSemaOptParam param{};
+    if (option && !copy_from_guest(emuenv.mem, &param, option.address(), sizeof(param)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (const SceInt32 error = Semaphore::check_create(name, attr, initVal, max_val, option.get(emuenv.mem)))
+    if (const SceInt32 error = Semaphore::check_create(name, attr, initial, maximum, option ? &param : nullptr, legacy))
         return RET_ERROR(error);
 
-    const auto semaphore = Ref<Semaphore>::make(attr, name, initVal, max_val);
+    const auto semaphore = Ref<Semaphore>::make(attr, name, initial, maximum);
     return emuenv.kernel.objects.add(semaphore, emuenv.kernel.get_next_uid());
+}
+
+static SceUID create_semaphore_syscall(EmuEnvState &emuenv, const char *export_name, const char *name, SceUInt attr, int initial, Ptr<SceKernelCreateSema_opt> opt, bool legacy) {
+    SceKernelCreateSema_opt block{};
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return create_semaphore(emuenv, export_name, name, attr, initial, block.maxVal, block.option, legacy);
+}
+
+EXPORT(int, _sceKernelCreateSema, const char *name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
+    TRACY_FUNC(_sceKernelCreateSema, name, attr, initVal, opt);
+    return create_semaphore_syscall(emuenv, export_name, name, attr, initVal, opt, false);
 }
 
 EXPORT(int, _sceKernelCreateSema_16XX, const char *name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
     TRACY_FUNC(_sceKernelCreateSema_16XX, name, attr, initVal, opt);
-    return CALL_EXPORT(_sceKernelCreateSema, name, attr, initVal, opt);
+    return create_semaphore_syscall(emuenv, export_name, name, attr, initVal, opt, true);
 }
 
 EXPORT(SceUID, _sceKernelCreateSimpleEvent, const char *name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam) {

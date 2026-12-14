@@ -1240,26 +1240,12 @@ EXPORT(SceUID, sceKernelCreateRWLock, const char *name, SceUInt32 attr, SceKerne
 
 EXPORT(SceUID, sceKernelCreateSema, const char *name, SceUInt attr, int initVal, int maxVal, Ptr<SceKernelSemaOptParam> option) {
     TRACY_FUNC(sceKernelCreateSema, name, attr, initVal, maxVal, option);
-    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-
-    Ptr<SceKernelCreateSema_opt> options = Ptr<SceKernelCreateSema_opt>(thread->cpu->stack_alloc(sizeof(SceKernelCreateSema_opt)));
-    options.get(emuenv.mem)->maxVal = maxVal;
-    options.get(emuenv.mem)->option = option;
-    int res = CALL_EXPORT(_sceKernelCreateSema, name, attr, initVal, options);
-    thread->cpu->stack_free(sizeof(SceKernelCreateSema_opt));
-    return res;
+    return create_semaphore(emuenv, export_name, name, attr, initVal, maxVal, option, false);
 }
 
 EXPORT(int, sceKernelCreateSema_16XX, const char *name, SceUInt attr, int initVal, int maxVal, Ptr<SceKernelSemaOptParam> option) {
     TRACY_FUNC(sceKernelCreateSema_16XX, name, attr, initVal, maxVal, option);
-    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-
-    Ptr<SceKernelCreateSema_opt> options = Ptr<SceKernelCreateSema_opt>(thread->cpu->stack_alloc(sizeof(SceKernelCreateSema_opt)));
-    options.get(emuenv.mem)->maxVal = maxVal;
-    options.get(emuenv.mem)->option = option;
-    int res = CALL_EXPORT(_sceKernelCreateSema, name, attr, initVal, options);
-    thread->cpu->stack_free(sizeof(SceKernelCreateSema_opt));
-    return res;
+    return create_semaphore(emuenv, export_name, name, attr, initVal, maxVal, option, true);
 }
 
 EXPORT(SceUID, sceKernelCreateSimpleEvent, const char *name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam) {
