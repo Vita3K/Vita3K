@@ -542,6 +542,17 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     return true;
 }
 
+static TrappedBuffer *access_index_buffer(VKContext &context, Address address, uint32_t size, MemState &mem) {
+#ifdef __APPLE__
+    // A small upload would overwrite shader-written indices before the mapped
+    // scan or ordered mask expansion sees them. Reuse clean traps like vertex streams.
+    const bool always_trap = context.state.has_shader_store;
+#else
+    constexpr bool always_trap = false;
+#endif
+    return context.state.buffer_trapping.access_buffer(address, size, mem, always_trap);
+}
+
 struct OrderedMaskIndices {
     vk::Buffer buffer;
     uint32_t offset;
@@ -585,7 +596,7 @@ static OrderedMaskIndices prepare_ordered_mask_indices(VKContext &context, SceGx
     }
 
     if (context.state.mapping_method == MappingMethod::DoubleBuffer)
-        context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+        access_index_buffer(context, indices.address(), count * index_size, mem);
     const auto [source, source_offset] = context.state.get_matching_mapping(indices);
     for (auto &copy : copies)
         copy.srcOffset += source_offset;
@@ -857,10 +868,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (use_memory_mapping) {
         auto [buffer, offset] = context.state.get_matching_mapping(indices);
         if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
-#ifdef __APPLE__
-            context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
-#else
-            TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+            [[maybe_unused]] TrappedBuffer *trapped_buffer = access_index_buffer(context, indices.address(), count * index_size, mem);
+#ifndef __APPLE__
             if (trapped_buffer->extra == ~0) {
                 // store the max element in extra
                 if (format == SCE_GXM_INDEX_FORMAT_U16) {
