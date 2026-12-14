@@ -495,17 +495,54 @@ static spv::Function *make_f16_pack_func(spv::Builder &b, const SpirvUtilFunctio
         decorations, &f16_pack_func_block);
     b.setupFunctionDebugInfo(f16_pack_func, "pack2xF16", { type_f32_v2 }, { "to_pack" });
 
-    f16_pack_func->addParamPrecision(0, spv::DecorationRelaxedPrecision);
     spv::Id extracted = f16_pack_func->getParamId(0);
+
+    // A Vita packs a finite value too large for a half to the largest half (65504) instead of
+    // infinity, though a value that rounds up to 65536 still gives infinity, and packs a NaN to
+    // 0x7FFF with its sign. Other values round to the nearest half. The checks use the bits of the
+    // value, so that no fast math can drop them.
+    const spv::Id type_ui32_v2 = b.makeVectorType(type_ui32, 2);
+    const spv::Id type_bool_v2 = b.makeVectorType(b.makeBoolType(), 2);
+    const auto uvec2_constant = [&](std::uint32_t value) {
+        const spv::Id scalar = b.makeUintConstant(value);
+        return b.makeCompositeConstant(type_ui32_v2, { scalar, scalar });
+    };
+    const spv::Id bits = b.createUnaryOp(spv::OpBitcast, type_ui32_v2, extracted);
+    const spv::Id magnitude = b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, bits, uvec2_constant(0x7FFFFFFF));
+    const spv::Id infinity = uvec2_constant(0x7F800000);
+    const spv::Id too_large = b.createBinOp(spv::OpLogicalAnd, type_bool_v2,
+        b.createBinOp(spv::OpUGreaterThanEqual, type_bool_v2, magnitude, uvec2_constant(0x47800000)), // 65536.0f
+        b.createBinOp(spv::OpULessThan, type_bool_v2, magnitude, infinity));
+    const spv::Id is_nan = b.createBinOp(spv::OpUGreaterThan, type_bool_v2, magnitude, infinity);
+    // The largest half as a float, with the sign of the value
+    const spv::Id largest = b.createUnaryOp(spv::OpBitcast, type_f32_v2,
+        b.createBinOp(spv::OpBitwiseOr, type_ui32_v2,
+            b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, bits, uvec2_constant(0x80000000)), uvec2_constant(0x477FE000)));
+    extracted = b.createTriOp(spv::OpSelect, type_f32_v2, too_large, largest, extracted);
 
     if (features.use_f16_conversion) {
         b.addCapability(spv::CapabilityFloat16);
         const spv::Id type_f16_v2 = b.makeVectorType(b.makeFloatType(16), 2);
         extracted = b.createUnaryOp(spv::OpFConvert, type_f16_v2, extracted);
+        extracted = b.createUnaryOp(spv::OpBitcast, type_ui32, extracted);
     } else {
         // use packHalf2x16
         extracted = b.createBuiltinCall(type_ui32, utils.std_builtins, GLSLstd450PackHalf2x16, { extracted });
     }
+
+    // Each half of the result, with 0x7FFF and the sign for a NaN
+    const spv::Id halves = b.createBinOp(spv::OpShiftRightLogical, type_ui32_v2,
+        b.createCompositeConstruct(type_ui32_v2, { extracted, extracted }),
+        b.makeCompositeConstant(type_ui32_v2, { b.makeUintConstant(0), b.makeUintConstant(16) }));
+    const spv::Id nan_halves = b.createBinOp(spv::OpBitwiseOr, type_ui32_v2,
+        b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2,
+            b.createBinOp(spv::OpShiftRightLogical, type_ui32_v2, bits, uvec2_constant(16)), uvec2_constant(0x8000)),
+        uvec2_constant(0x7FFF));
+    const spv::Id fixed_halves = b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2,
+        b.createTriOp(spv::OpSelect, type_ui32_v2, is_nan, nan_halves, halves), uvec2_constant(0xFFFF));
+    extracted = b.createBinOp(spv::OpBitwiseOr, type_ui32,
+        b.createCompositeExtract(fixed_halves, type_ui32, 0),
+        b.createBinOp(spv::OpShiftLeftLogical, type_ui32, b.createCompositeExtract(fixed_halves, type_ui32, 1), b.makeUintConstant(16)));
     extracted = b.createUnaryOp(spv::OpBitcast, type_f32, extracted);
 
     b.makeReturn(false, extracted);
