@@ -175,7 +175,9 @@ struct BufferTrapping {
     VKState &state;
 
     BufferTrapping(VKState &state);
-    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = false);
+    // A clean trap reuses every byte and the cached maximum index. A write to
+    // just the first or last partial page must invalidate both.
+    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = true);
     void remove_range(Address start, Address end);
 };
 
