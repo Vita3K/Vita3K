@@ -527,7 +527,7 @@ module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
 module_states                   pass
-module_text_padding             fail     # the app's code isn't a memory block
+module_text_padding             pass
 module_thread_param_affinity    pass
 module_thread_params            pass
 motion_sampling_state           pass
