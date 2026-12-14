@@ -455,7 +455,7 @@ TEST(ExternalMappingTest, removal_skips_the_pages_freed_under_it) {
     MemState mem;
     ASSERT_TRUE(init(mem, true));
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     auto *const other = static_cast<uint8_t *>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
     ASSERT_NE(other, MAP_FAILED);
     add_external_mapping(mem, pages, 2 * size, other);
@@ -478,8 +478,8 @@ TEST(ExternalMappingTest, removal_keeps_the_protections_outside_it) {
     MemState mem;
     ASSERT_TRUE(init(mem, true));
     const uint32_t size = mem.host_page_size;
-    const Address below = alloc_aligned(mem, size, "below", size);
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address below = alloc(mem, size, "below", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     auto *const other = static_cast<uint8_t *>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
     ASSERT_NE(other, MAP_FAILED);
     add_protect(mem, below, size, MemPerm::ReadOnly, [](Address, bool) { return true; });
