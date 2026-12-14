@@ -517,7 +517,7 @@ memblock_uncache_budget         pass
 memblock_uncache_big            pass
 memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
-misc_edges                      fail     # two openable objects with the same name
+misc_edges                      pass
 module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
@@ -644,7 +644,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_lookup                     fail     # opening gives the object's own UID, openable names aren't unique, a condition variable takes the openable attribute
+name_lookup                     fail     # opening gives the object's own UID
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -657,7 +657,7 @@ object_limits                   fail     # no limit on the number of objects
 open                            pass
 open_close_kinds                fail     # an open returns the creating UID, close does nothing
 open_flag_checks                pass
-open_name_rules                 fail     # a second openable semaphore takes a live openable name, an opened block has the address of its original
+open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_name_limit_each_kind   pass
 opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
