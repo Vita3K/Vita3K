@@ -1998,18 +1998,24 @@ static void refresh_mapping(MappedMemory &mapping, MemState &mem, Address addr, 
             return true;
         });
 
-        // The GPU may have written other bytes on the same page. Compare against the
-        // previous guest image, never against the live GPU buffer.
+        // Shader stores operate on 32-bit words. Upload a changed guest word as a
+        // unit, including bytes that match its old CPU value. Sample once so a
+        // concurrent write cannot advance the snapshot past the uploaded value.
         auto *snapshot = mapping.guest_snapshot.data() + offset;
         if (first) {
-            memcpy(gpu + offset, guest + offset, length);
+            memcpy(snapshot, guest + offset, length);
+            memcpy(gpu + offset, snapshot, length);
         } else {
-            for (uint32_t i = 0; i < length; ++i) {
-                if (snapshot[i] != guest[offset + i])
-                    gpu[offset + i] = guest[offset + i];
+            for (uint32_t i = 0; i < length; i += sizeof(uint32_t)) {
+                uint32_t word = 0;
+                const uint32_t bytes = std::min<uint32_t>(sizeof(word), length - i);
+                memcpy(&word, guest + offset + i, bytes);
+                if (memcmp(snapshot + i, &word, bytes) != 0) {
+                    memcpy(gpu + offset + i, &word, bytes);
+                    memcpy(snapshot + i, &word, bytes);
+                }
             }
         }
-        memcpy(snapshot, guest + offset, length);
     }
 }
 
