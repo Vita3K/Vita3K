@@ -306,9 +306,9 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
     return addr;
 }
 
-static void align_to_page(Address &addr, uint32_t &size) {
-    const Address end = align(addr + size, STANDARD_PAGE_SIZE);
-    addr = align_down(addr, STANDARD_PAGE_SIZE);
+static void align_to_page(Address &addr, uint32_t &size, uint32_t page_size) {
+    const Address end = align(addr + size, page_size);
+    addr = align_down(addr, page_size);
     size = end - addr;
 }
 
@@ -400,7 +400,7 @@ static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
 
 static void add_protect_locked(MemState &state, Address addr, uint32_t size, MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
     ProtectSegmentInfo protect(size, perm);
-    align_to_page(addr, protect.size);
+    align_to_page(addr, protect.size, STANDARD_PAGE_SIZE);
 
     ProtectBlockInfo block;
     block.size = protect.size;
@@ -409,6 +409,12 @@ static void add_protect_locked(MemState &state, Address addr, uint32_t size, Mem
     block.resolve = resolve;
 
     protect.blocks.emplace(addr, std::move(block));
+
+    // Opening any part of a host page opens every block on it. Merge the whole
+    // page, keeping each callback's guest range. External mappings can have
+    // different page offsets, so guest alignment only works for linear memory.
+    if (!state.use_page_table && state.host_page_size > STANDARD_PAGE_SIZE)
+        align_to_page(addr, protect.size, state.host_page_size);
 
     auto it = state.protect_tree.lower_bound(addr);
     if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {

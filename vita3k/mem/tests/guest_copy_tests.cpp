@@ -434,6 +434,36 @@ TEST_F(GuestCopyTest, a_protection_merges_every_protection_it_overlaps) {
     deallocate(mem, pages);
 }
 
+// On a host with large pages, an access to the untracked part of the page
+// also opens the tracked bytes. Both dirty callbacks must run before that.
+TEST_F(GuestCopyTest, a_neighboring_store_invalidates_every_trap_on_the_host_page) {
+    const uint32_t size = mem.host_page_size;
+    if (size < 3 * PAGE_SIZE)
+        GTEST_SKIP();
+    const Address pages = alloc(mem, 2 * size, "streams", size);
+    ASSERT_NE(pages, 0u);
+    int first = 0, second = 0, next = 0;
+    const auto track = [&](Address addr, int &calls) {
+        return add_protect(mem, addr, PAGE_SIZE, MemPerm::ReadOnly, [&calls](Address, bool) {
+            ++calls;
+            return true;
+        });
+    };
+    ASSERT_TRUE(track(pages, first));
+    ASSERT_TRUE(track(pages + 2 * PAGE_SIZE, second));
+    ASSERT_TRUE(track(pages + size, next));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + PAGE_SIZE)));
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 1);
+    EXPECT_EQ(next, 0);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + 2 * PAGE_SIZE));
+    EXPECT_TRUE(is_protecting(mem, pages + size));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + size)));
+    EXPECT_EQ(next, 1);
+    deallocate(mem, pages);
+}
+
 TEST_F(GuestCopyTest, unrelated_write_keeps_a_declined_protection) {
     const uint32_t size = mem.host_page_size;
     const Address pages = alloc(mem, 2 * size, "pages", size);
