@@ -1838,9 +1838,10 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
     {
         std::lock_guard lock(dir->mutex);
         do {
+            errno = 0;
             const auto d = dir->get_dir_ptr();
             if (!d)
-                return 0;
+                return errno == 0 ? 0 : IO_ERROR(SCE_ERROR_ERRNO_EIO);
             d_name_utf8 = get_file_in_dir(d);
         } while (d_name_utf8 == "." || d_name_utf8 == "..");
     }
