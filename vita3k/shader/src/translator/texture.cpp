@@ -284,6 +284,13 @@ void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentT
             store_op.type = texture_query.component_type;
         }
 
+        if (texture_query.zero) {
+            store_op.type = DataType::F32;
+            store_op.num = texture_query.dest_offset;
+            store(store_op, utils::make_uniform_vector_from_type(m_b, type_f32_v[4], 0.0f), (1U << std::min<int>(texture_query.register_count, 4)) - 1);
+            continue;
+        }
+
         bool proj = (texture_query.prod_pos >= 0);
         shader::usse::Coord coord_inst = texture_query.coord;
 

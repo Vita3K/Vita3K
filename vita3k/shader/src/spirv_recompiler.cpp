@@ -577,8 +577,9 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 break;
             }
             case 1: {
-                // Maybe char?
-                LOG_WARN("Unsupported texture component: {}", component_type);
+                // The texel's bits, as for 0, but a Vita gives zeros for a format of more than 32 bits a texel
+                component_type_str = "raw32";
+                store_type = DataType::UNK;
                 break;
             }
             case 2: {
@@ -647,6 +648,8 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             const SceGxmTextureFormat texture_format = translation_state.is_fragment ? translation_state.hints->fragment_textures[sampler_resource_index] : translation_state.hints->vertex_textures[sampler_resource_index];
             tex_query_info.component_type = get_texture_component_type(texture_format);
             tex_query_info.component_count = get_texture_component_count(texture_format);
+            tex_query_info.register_count = ((descriptor->size >> 6) & 3) + 1;
+            tex_query_info.zero = component_type == 1 && gxm::bits_per_pixel(gxm::get_base_format(texture_format)) > 32;
 
             // Size of this extra pa occupied
             // Force this to be PRIVATE
