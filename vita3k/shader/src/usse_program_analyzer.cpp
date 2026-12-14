@@ -441,16 +441,23 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                     // Some ifs may be trying to jump to parent's merge point. It's also means there's no more content
                     // further in this block.
                     if (branch_from_result->second.pred == 0) {
-                        // Execution changed direction, follow it
+                        // Execution changed direction, follow it. The code before the branch is a node,
+                        // and the code from its destination starts a new one.
                         current_code->size = baddr - current_code->offset;
                         request.block_node->add_children(current_code_inst);
 
-                        baddr = branch_from_result->second.dest - 1;
+                        const USSEOffset follow_dest = branch_from_result->second.dest;
+                        if (follow_dest > request.end_offset) {
+                            current_code_inst = nullptr;
+                            break;
+                        }
 
-                        std::unique_ptr<USSEBaseNode> current_code_inst = std::make_unique<USSECodeNode>(request.block_node);
-                        USSECodeNode *current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
+                        baddr = follow_dest - 1;
 
-                        current_code->offset = baddr;
+                        current_code_inst = std::make_unique<USSECodeNode>(request.block_node);
+                        current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
+
+                        current_code->offset = follow_dest;
                     } else {
                         bool else_exist = false;
                         auto branch_from_else_result = branches_from.find(branch_from_result->second.dest - 1);
@@ -558,7 +565,8 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
 
                 std::uint8_t predicate_writed_to = 0;
                 if (does_write_to_predicate(inst, predicate_writed_to)) {
-                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition) || ((predicate_writed_to + 5) == current_code->condition);
+                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition) || ((predicate_writed_to + 5) == current_code->condition)
+                        || (predicate_writed_to == 2 && current_code->condition == static_cast<std::uint8_t>(ExtPredicate::NEGP2));
                 }
 
                 std::uint32_t offset_end = 0;
