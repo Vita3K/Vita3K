@@ -75,11 +75,22 @@ struct DisplayQueue {
     Address callback_data = 0;
 };
 
-// A range the app mapped for the GPU with sceGxmMapMemory
+// The heaps an app maps its memory into for the GPU: the one of sceGxmMapMemory and the two of the
+// USSE maps
+enum class GpuHeap : std::uint8_t {
+    Memory,
+    VertexUsse,
+    FragmentUsse,
+};
+
+// A range the app mapped for the GPU
 struct MemoryMapInfo {
     Address base;
     std::uint32_t size;
     std::uint32_t perm;
+    GpuHeap heap;
+    // Where a USSE mapping is in its heap, from the heap's base
+    std::uint32_t heap_offset;
     // The lock ref on the block that holds the range
     MemBlockLock referenced;
 };
@@ -107,8 +118,8 @@ struct GxmState {
     // The blocks registered for the GPU and the ranges mapped for it, under this mutex
     std::mutex gpu_mem_blocks_mutex;
     std::vector<GpuMemBlock> gpu_mem_blocks;
-    // In order of base. Mappings with a size never overlap, and those of size 0 stack at one base
-    // before the one with a size.
+    // The ones of a heap in order of base. Mappings of a heap that have a size never overlap, and
+    // those of size 0 stack at one base before the one with a size.
     std::vector<MemoryMapInfo> memory_mapped_regions;
     Ptr<uint32_t> notification_region;
     // Set by sceGxmInitialize and cleared by sceGxmTerminate
