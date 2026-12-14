@@ -428,6 +428,26 @@ static bool is_bad_name_char(const char c) {
     return static_cast<unsigned char>(c) < 0x20 || IO_NAME_BAD_CHARS.contains(c);
 }
 
+// Skips the "./" names in front of a device name, as in "./app0:/a", which Lua's require makes from
+// "./?.lua". The device name must be followed by a separator or end the path, else nothing is skipped.
+static const char *skip_dot_names(const char *path) {
+    const char *rest = path;
+    while (rest[0] == '.' && is_path_separator(rest[1])) {
+        rest++;
+        while (is_path_separator(*rest))
+            rest++;
+    }
+    const std::string_view text(rest);
+    const size_t colon = text.find(':');
+    if (rest == path || colon == std::string_view::npos || colon == 0)
+        return path;
+    if (std::ranges::any_of(text.substr(0, colon), is_path_separator))
+        return path;
+    if (colon + 1 < text.size() && !is_path_separator(text[colon + 1]))
+        return path;
+    return rest;
+}
+
 // Rewrites a path with a '/' after the device name and each run of separators as one '/'
 static std::string collapse_separators(const std::string_view text, const size_t colon) {
     std::string collapsed(text.substr(0, colon + 1));
@@ -749,7 +769,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    path = skip_spaces(path);
+    path = skip_dot_names(skip_spaces(path));
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)
         return IO_ERROR(error);
@@ -1370,7 +1390,7 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
         // A null path is refused by the lookup
         if (!file)
             return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-        file = skip_spaces(file);
+        file = skip_dot_names(skip_spaces(file));
         if (const int error = check_path_names(file, clean_file); error != 0)
             return IO_ERROR(error);
         file = clean_file.c_str();
