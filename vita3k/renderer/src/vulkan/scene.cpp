@@ -207,7 +207,7 @@ static uint32_t copied_stream_mask(const SceGxmVertexProgram &program) {
     return mask;
 }
 
-// CPU repacking needs host visibility of earlier shader stores. Submit only the recorded
+// CPU index scans and repacking need host visibility of earlier shader stores. Submit only the recorded
 // commands, leaving scene notifications, surface sync and the scene fence for end_scene.
 static void finish_shader_stores(VKContext &context) {
     if (context.in_renderpass)
@@ -632,9 +632,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const auto &vertex_program = *context.record.vertex_program.get(mem);
     if (context.state.features.enable_memory_mapping)
         copied_streams = copied_stream_mask(vertex_program);
-    // The CPU reads what a shader may have stored: the streams it repacks, and the indices of a fan
-    // it expands
-    if (context.pending_shader_stores && (copied_streams || (type == SCE_GXM_PRIMITIVE_TRIANGLE_FAN && count >= 3)))
+    // Double-buffer draws scan the GPU-visible indices to size vertex uploads,
+    // including draws whose vertex streams need no repacking.
+    if (context.pending_shader_stores && count)
         finish_shader_stores(context);
 #endif
     context.check_for_macroblock_change(true);
@@ -857,6 +857,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (use_memory_mapping) {
         auto [buffer, offset] = context.state.get_matching_mapping(indices);
         if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
+#ifdef __APPLE__
+            context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+#else
             TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
             if (trapped_buffer->extra == ~0) {
                 // store the max element in extra
@@ -870,6 +873,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             // the vertices are fetched at index + base_vertex
             max_index = trapped_buffer->extra + static_cast<uint32_t>(std::max(base_vertex, 0));
+#endif
         }
 #ifdef __APPLE__
         // The indices as the GPU reads them, which the CPU expands or scans for the streams it copies
@@ -878,9 +882,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             index_bytes = mapped_bytes(context, indices.address(), static_cast<uint32_t>(count * index_size));
         if (!index_bytes)
             index_bytes = indices.cast<uint8_t>().get(mem);
-        if (copied_streams && count) {
-            // The streams copied to be repacked need the largest index this draw reads. The one double
-            // buffer mapping caches with the index buffer can be from a larger earlier draw.
+        if (count && (copied_streams || context.state.mapping_method == MappingMethod::DoubleBuffer)) {
+            // A cached guest maximum can miss shader-written indices or include a longer draw.
             if (format == SCE_GXM_INDEX_FORMAT_U16) {
                 const auto *data = reinterpret_cast<const uint16_t *>(index_bytes);
                 max_index = *std::max_element(data, data + count);
