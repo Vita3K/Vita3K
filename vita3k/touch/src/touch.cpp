@@ -310,6 +310,10 @@ int handle_touchpad_event(TouchState &state, SDL_GamepadTouchpadEvent &touchpad)
         if (index == count) {
             if (count == SCE_TOUCH_MAX_REPORT)
                 return 0;
+            // A contact can stay down while the 7-bit counter wraps on another pad.
+            const auto *ids = state.touchpad_ids;
+            while (std::find(ids, ids + count, state.next_touch_id) != ids + count)
+                state.next_touch_id = (state.next_touch_id + 1) % 128;
             state.touchpad_ids[count++] = state.next_touch_id;
             state.next_touch_id = (state.next_touch_id + 1) % 128;
         }
