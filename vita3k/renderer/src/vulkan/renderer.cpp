@@ -1699,8 +1699,10 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
 
 std::tuple<uintptr_t, uint32_t, uint32_t> VKState::get_matching_device_address(const Address address) {
     auto mapped_memory = mapped_memories.lower_bound(address);
+    // A uniform base may be one past the mapping. Only negative offsets can
+    // then pass the shader bounds check. A mapping starting here takes priority.
     if (mapped_memory == mapped_memories.end()
-        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size <= address) {
+        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size < address) {
         LOG_ERROR("Could not find matching mapped buffer for uniform buffer at {}", log_hex(address));
         return { 0, 0, 0 };
     }

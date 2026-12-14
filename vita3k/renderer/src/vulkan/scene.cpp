@@ -41,7 +41,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
     const uint32_t data_size_upload = std::min<uint32_t>(size, program->uniform_buffer_sizes.at(block_num) * 4);
     if (context.state.features.enable_memory_mapping) {
         auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
-        if (context.state.mapping_method == MappingMethod::DoubleBuffer && after) {
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer && (before || after)) {
             if (program->addressed_buffers & (1u << block_num)) {
                 // A register-relative load can reach either side of the binding. Track the mapping
                 // by page so an unrelated CPU write does not discard shader output.
