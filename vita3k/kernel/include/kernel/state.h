@@ -20,6 +20,7 @@
 #include <cpu/common.h>
 #include <kernel/callback.h>
 #include <kernel/debugger.h>
+#include <kernel/memory.h>
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
@@ -84,6 +85,8 @@ struct ExportLibrary {
 
 struct KernelModule {
     SceKernelModuleInfo info;
+    // The memory block of each segment, null for a segment the module doesn't have
+    std::array<MemBlockRef, MODULE_INFO_NUM_SEGMENTS> segment_blocks;
     ModuleState state;
     Ptr<const uint8_t> info_segment_address;
     uint32_t info_offset;
