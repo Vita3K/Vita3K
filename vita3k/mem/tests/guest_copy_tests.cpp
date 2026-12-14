@@ -406,7 +406,7 @@ TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preser
 // spanning protection was merged with hid it past the other's end, and a write there wasn't seen.
 TEST_F(GuestCopyTest, a_protection_merges_every_protection_it_overlaps) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 8 * size, "pages", size);
+    const Address pages = alloc(mem, 8 * size, "pages", size);
     bool first_called = false;
     bool spanning_called = false;
     bool last_called = false;
@@ -436,7 +436,7 @@ TEST_F(GuestCopyTest, a_protection_merges_every_protection_it_overlaps) {
 
 TEST_F(GuestCopyTest, unrelated_write_keeps_a_declined_protection) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     int hits = 0;
     ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [](Address, bool) { return true; }));
     ASSERT_TRUE(add_protect(mem, pages + size, size, MemPerm::ReadOnly, [&](Address addr, bool) {
@@ -456,7 +456,7 @@ TEST_F(GuestCopyTest, unrelated_write_keeps_a_declined_protection) {
 
 TEST_F(GuestCopyTest, allowed_read_keeps_a_write_trap) {
     const uint32_t size = mem.host_page_size;
-    const Address page = alloc_aligned(mem, size, "page", size);
+    const Address page = alloc(mem, size, "page", size);
     bool written = false;
     ASSERT_TRUE(add_protect(mem, page, size, MemPerm::None, [](Address, bool) { return true; }));
     ASSERT_TRUE(add_protect(mem, page, size, MemPerm::ReadOnly, [&](Address, bool write) {
@@ -464,7 +464,8 @@ TEST_F(GuestCopyTest, allowed_read_keeps_a_write_trap) {
         return write;
     }));
     auto *ptr = reinterpret_cast<uint8_t *>(host(page));
-    ASSERT_TRUE(handle_access_violation(mem, ptr, false));
+    uint8_t value = 0;
+    ASSERT_TRUE(read_guest(mem, &value, page, sizeof(value)));
     EXPECT_TRUE(is_protecting(mem, page));
     notify_write_access(ptr);
     EXPECT_TRUE(written);
@@ -480,7 +481,7 @@ TEST(ExternalMappingTest, a_declined_protection_stays_off_the_retried_host_page)
     MemState mem;
     ASSERT_TRUE(init(mem, true));
     const uint32_t host_page = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * host_page, "pages", host_page);
+    const Address pages = alloc(mem, 2 * host_page, "pages", host_page);
     auto *const other = static_cast<uint8_t *>(mmap(nullptr, 3 * host_page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
     ASSERT_NE(other, MAP_FAILED);
     // The mapping starts one guest page into a host page
@@ -490,7 +491,7 @@ TEST(ExternalMappingTest, a_declined_protection_stays_off_the_retried_host_page)
 
     // The last guest page before the second guest host page, which starts a host page
     const Address retried = pages + host_page - STANDARD_PAGE_SIZE;
-    ASSERT_TRUE(handle_access_violation(mem, mapped + (retried - pages), true));
+    notify_write_access(mapped + (retried - pages));
 
     EXPECT_FALSE(is_protecting(mem, retried));
     EXPECT_FALSE(is_protecting(mem, retried + host_page - STANDARD_PAGE_SIZE));
