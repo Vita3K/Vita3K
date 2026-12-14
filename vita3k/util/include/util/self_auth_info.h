@@ -20,6 +20,7 @@
 #include <util/types.h>
 
 #include <cstddef>
+#include <optional>
 
 union SceSelfAuthBits {
     SceUInt64 bits[4];
@@ -48,6 +49,17 @@ inline uint32_t get_self_access_level(const SceSelfAuthInfo &auth_info) {
 
 inline bool is_system_access_level(const uint32_t level) {
     return level == 0x40 || level == 0x80;
+}
+
+// The access level HENkaku gives a homebrew SELF, which has no capabilities of its own: an authority ID
+// of vita-make-fself's homebrew range gets the system level 0x40 when it is unsafe (bit 0), and a
+// system one, like SceShell's that VitaShell uses, gets it always. No value for any other ID.
+inline std::optional<uint32_t> get_homebrew_access_level(const uint64_t auth_id) {
+    if ((auth_id & ~3ULL) == 0x2F00000000000000ULL)
+        return (auth_id & 1) ? 0x40 : 0x20;
+    if ((auth_id >> 56) == 0x28)
+        return 0x40;
+    return std::nullopt;
 }
 
 static_assert(sizeof(SceSelfAuthBits) == 0x20);

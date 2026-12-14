@@ -335,18 +335,18 @@ gxm_map_block_types             pass
 gxm_map_enclose                 pass
 gxm_map_lock_count              pass
 gxm_map_many                    pass
-gxm_map_memory                  fail     # the USSE maps keep no records and check no size or alignment
+gxm_map_memory                  pass
 gxm_map_no_block                pass
 gxm_map_old_app_overlap         pass
 gxm_map_opened                  fail     # an opened block is its original, so the two don't map at once
 gxm_map_original_free           fail     # an opened block is its original, so the free of the original is the free of the mapped block
-gxm_map_pin_count               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
+gxm_map_pin_count               pass
 gxm_map_size_zero               pass
 gxm_map_size_zero_order         pass
 gxm_map_thread_stack_delete     pass
-gxm_map_uninitialized           fail     # the USSE map calls don't check that libgxm is initialized
-gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
-gxm_map_zombie_range            crash    # a USSE mapping doesn't keep its block, so the free of the block unmaps its memory and a later read of that range faults the host
+gxm_map_uninitialized           pass
+gxm_map_usse_free               pass
+gxm_map_zombie_range            pass
 gxm_parameter_buffer_block      pass
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_block_access  pass
@@ -361,14 +361,15 @@ gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
-gxm_unmap_kind_mix              fail     # the USSE unmaps keep no records, so one never removes a sceGxmMapMemory mapping at a shared base and always gives 0
-gxm_usse_map                    fail     # USSE map size, alignment and overlap checks
-gxm_usse_map_arg_order          fail     # the USSE map and unmap calls check no initialization, alignment or size, a NULL base gives INVALID_POINTER even before sceGxmInitialize
-gxm_usse_map_ranges             fail     # sceGxmMapVertexUsseMemory and the fragment one check no block under the range, any range or size maps
-gxm_usse_offset_bits            fail     # the USSE map offset is the host address of the base, not a heap offset with a kind byte, freed offsets are not reused
-gxm_usse_old_app_size           fail     # the USSE maps check no size, so a map over 8 MiB works
-gxm_usse_remap_offset           fail     # the USSE map offset is the base address, not a heap offset, so C equals A and never lands after B
-gxm_usse_terminate              fail     # the USSE unmaps keep no records, so after sceGxmTerminate they give 0 instead of DRIVER
+gxm_unmap_kind_mix              pass
+gxm_unmap_list_order            pass
+gxm_usse_map                    pass
+gxm_usse_map_arg_order          pass
+gxm_usse_map_ranges             pass
+gxm_usse_offset_bits            pass
+gxm_usse_old_app_size           pass
+gxm_usse_remap_offset           pass
+gxm_usse_terminate              pass
 gxm_wait_errors                 fail     # no notification region or display queue thread checks, a finish of a deferred context gives 0x805B0004
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race

@@ -32,6 +32,7 @@ struct FeatureState {
     bool use_texture_viewport = false; ///< Are we using texture viewports in the shader
     bool use_f16_conversion = false; ///< Vulkan: convert halves with OpFConvert, the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains
     bool discard_disabled_side = true; ///< OpenGL only: discard the fragments of a side whose fragment program is disabled
+    bool support_zero_to_one_depth = false; ///< Is the OpenGL clip space depth [0,1] like GXM (glClipControl)?
 
     bool is_programmable_blending_supported() const {
         return support_shader_interlock || support_texture_barrier || direct_fragcolor;
