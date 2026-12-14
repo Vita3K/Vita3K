@@ -637,6 +637,7 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
     uint8_t *page_table_entry = addr_ptr - addr;
     uint8_t *original_address = &mem.memory[addr];
     for (int block = 0; block < size / KiB(4); block++) {
+        // this is not thread write safe, but hopefully not other thread is busy copying while this happens
         memcpy(addr_ptr + block * KiB(4), original_address + block * KiB(4), KiB(4));
         mem.page_table[addr / KiB(4) + block] = page_table_entry;
     }
@@ -676,15 +677,14 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         // Open the original memory, which the pages don't point at yet
         if (set_host_access(mem, mem.memory.get(), mapping.address, mapping.size, MemPerm::ReadWrite))
             note_protected_pages(mem, mapping.address, mapping.size, false);
-        // Copy back and reset the page table. Both memories are open now, so the copy takes no fault,
-        // and with the lock held read_guest and write_guest don't see the pages half moved.
-        for (int block = 0; block < mapping.size / KiB(4); block++) {
-            // The memory under the mapping may be freed already, its host pages closed then, so
-            // nothing is copied back to them
-            const Address block_addr = mapping.address + block * KiB(4);
-            if (!is_closed_host_page(mem, align_down(block_addr, mem.host_page_size)))
-                memcpy(&mem.memory[block_addr], addr_ptr + block * KiB(4), KiB(4));
-            mem.page_table[mapping.address / KiB(4) + block] = mem.memory.get();
+        // Unmapped pages can still be closed. Restore every table entry, but
+        // only copy back pages still mapped to the guest.
+        for (uint32_t offset = 0; offset < mapping.size; offset += STANDARD_PAGE_SIZE) {
+            const Address address = mapping.address + offset;
+            const uint32_t page = address / STANDARD_PAGE_SIZE;
+            if (mem.pages[page].load() & PAGE_PERM_MASK)
+                memcpy(&mem.memory[address], addr_ptr + offset, STANDARD_PAGE_SIZE);
+            mem.page_table[page] = mem.memory.get();
         }
     }
 }

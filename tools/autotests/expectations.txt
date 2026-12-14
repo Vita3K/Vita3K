@@ -14,7 +14,7 @@ app0_names                      pass
 app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
 app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
 app_memory_ranges               fail     # the app's own memory isn't in memory blocks
-app_start_free                  fail     # the app's code, data, stack and TLS aren't memory blocks, and the reported free size isn't the Vita's
+app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
@@ -232,7 +232,7 @@ descriptor_access               pass
 devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
 directories                     pass
 display                         pass
-display_framebuf_blocks         fail     # a GXM map of a block for code isn't refused
+display_framebuf_blocks         pass
 display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
 display_framebuf_set_freed      pass
 display_setframebuf_cb_notify   pass
@@ -326,25 +326,27 @@ gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
 gxm_initialize_twice            pass
-gxm_map_alias_close             fail     # an opened block is its original, ending a mapped opened block works instead of BLOCK_IN_USE
-gxm_map_alias_pages             fail     # an opened block is its original, a mapped block is freed at once instead of BLOCK_IN_USE
-gxm_map_app_memory              fail     # the app's code maps
-gxm_map_attrib_bits             fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses 0x100 alone, READ with 0x8 or 0x10, and 0x102
-gxm_map_attrib_more_bits        fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses READ with 0x4, 0x20, 0x40 or 0x80 and WRITE with 0x8 or 0x10
-gxm_map_block_types             fail     # read only and device blocks and blocks for code map
-gxm_map_enclose                 fail     # a map over others gives INVALID_POINTER instead of DRIVER
-gxm_map_many                    fail     # a map over others gives INVALID_POINTER instead of DRIVER
-gxm_map_memory                  fail     # attribute, alignment and overlap checks, a map before sceGxmInitialize
+gxm_map_alias_close             fail     # an opened block is its original, so the close of the mapped opened block does nothing and the original doesn't map next to it
+gxm_map_alias_pages             fail     # an opened block is its original, so the free of the original is the free of the mapped block
+gxm_map_app_memory              pass
+gxm_map_attrib_bits             pass
+gxm_map_attrib_more_bits        pass
+gxm_map_block_types             pass
+gxm_map_enclose                 pass
+gxm_map_lock_count              pass
+gxm_map_many                    pass
+gxm_map_memory                  fail     # the USSE maps keep no records and check no size or alignment
 gxm_map_no_block                pass
+gxm_map_old_app_overlap         pass
 gxm_map_opened                  fail     # an opened block is its original, so the two don't map at once
-gxm_map_original_free           fail     # an opened block is its original, a mapped original is freed at once instead of BLOCK_IN_USE
-gxm_map_pin_count               fail     # a block freed while GPU mapped isn't kept by a pin count, its find gives another error
-gxm_map_size_zero               fail     # unmaps by an address inside a mapping, size 0 maps
-gxm_map_size_zero_order         fail     # sceGxmMapMemory keeps one mapping per base, a second map at the same base fails, and unmaps go in another order
-gxm_map_thread_stack_delete     fail     # a deleted thread's mapped stack is freed at once, its lookups give another error
-gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
+gxm_map_original_free           fail     # an opened block is its original, so the free of the original is the free of the mapped block
+gxm_map_pin_count               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
+gxm_map_size_zero               pass
+gxm_map_size_zero_order         pass
+gxm_map_thread_stack_delete     pass
+gxm_map_uninitialized           fail     # the USSE map calls don't check that libgxm is initialized
 gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
-gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
+gxm_map_zombie_range            crash    # a USSE mapping doesn't keep its block, so the free of the block unmaps its memory and a later read of that range faults the host
 gxm_parameter_buffer_block      pass
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_block_access  pass
@@ -364,6 +366,7 @@ gxm_usse_map                    fail     # USSE map size, alignment and overlap 
 gxm_usse_map_arg_order          fail     # the USSE map and unmap calls check no initialization, alignment or size, a NULL base gives INVALID_POINTER even before sceGxmInitialize
 gxm_usse_map_ranges             fail     # sceGxmMapVertexUsseMemory and the fragment one check no block under the range, any range or size maps
 gxm_usse_offset_bits            fail     # the USSE map offset is the host address of the base, not a heap offset with a kind byte, freed offsets are not reused
+gxm_usse_old_app_size           fail     # the USSE maps check no size, so a map over 8 MiB works
 gxm_usse_remap_offset           fail     # the USSE map offset is the base address, not a heap offset, so C equals A and never lands after B
 gxm_usse_terminate              fail     # the USSE unmaps keep no records, so after sceGxmTerminate they give 0 instead of DRIVER
 gxm_wait_errors                 fail     # no notification region or display queue thread checks, a finish of a deferred context gives 0x805B0004
@@ -452,7 +455,7 @@ memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the code isn't a block
+memblock_find_node_sizes        fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
 memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass

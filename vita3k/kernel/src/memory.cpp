@@ -337,6 +337,23 @@ std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid
     return MemBlockLock(std::move(*block));
 }
 
+std::optional<MemBlockLock> lock_block_at(SysmemState &state, Address addr) {
+    MemBlockRef block;
+    {
+        const std::lock_guard<std::mutex> guard(state.mutex);
+        block = state.find_containing(addr);
+    }
+    if (!block)
+        return std::nullopt;
+    const std::lock_guard<std::mutex> block_guard(block->mutex);
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    // A free since the find took the block
+    if (state.find_containing(addr) != block)
+        return std::nullopt;
+    block->lock_ref++;
+    return MemBlockLock(std::move(block));
+}
+
 void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     MemBlock &block = *lock.block();
     {
@@ -364,6 +381,9 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
 }
 
 void free_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
+    const std::lock_guard<std::mutex> block_guard(block->mutex);
+    if (block->lock_ref)
+        return;
     const std::lock_guard<std::mutex> guard(state.mutex);
     unlist_block(mem, state, block);
 }

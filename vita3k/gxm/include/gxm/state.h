@@ -23,7 +23,6 @@
 
 #include <array>
 #include <atomic>
-#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -76,10 +75,13 @@ struct DisplayQueue {
     Address callback_data = 0;
 };
 
+// A range the app mapped for the GPU with sceGxmMapMemory
 struct MemoryMapInfo {
-    Address offset;
+    Address base;
     std::uint32_t size;
     std::uint32_t perm;
+    // The lock ref on the block that holds the range
+    MemBlockLock referenced;
 };
 
 // A block registered with the GPU driver
@@ -102,9 +104,12 @@ struct GxmState {
     SceUID driver_block_uid = 0;
     // The "SceGxmParamBuffer" block libgxm takes at initialize
     SceUID parameter_buffer_uid = 0;
-    // The blocks registered with the GPU driver, under its lock
+    // The blocks registered for the GPU and the ranges mapped for it, under this mutex
     std::mutex gpu_mem_blocks_mutex;
     std::vector<GpuMemBlock> gpu_mem_blocks;
+    // In order of base. Mappings with a size never overlap, and those of size 0 stack at one base
+    // before the one with a size.
+    std::vector<MemoryMapInfo> memory_mapped_regions;
     Ptr<uint32_t> notification_region;
     // Set by sceGxmInitialize and cleared by sceGxmTerminate
     bool initialized = false;
@@ -112,7 +117,6 @@ struct GxmState {
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
-    std::map<Address, MemoryMapInfo> memory_mapped_regions;
     std::mutex callback_lock;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
     Address last_immediate_context = 0;
