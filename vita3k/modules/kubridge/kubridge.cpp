@@ -134,8 +134,7 @@ static void set_range_perm(EmuEnvState &emuenv, Address va, uint32_t len, MemPer
 
     if (perm == MemPerm::None || perm == MemPerm::ReadOnly)
         protect_range(emuenv, state, begin, static_cast<uint32_t>(end - begin), perm);
-    else
-        unprotect_inner(emuenv.mem, begin, static_cast<uint32_t>(end - begin));
+    // For ReadWrite the old callback now permits the next access. Leave unrelated renderer protections in place.
 
     // What the replaced ranges covered outside these pages keeps its permission
     for (const auto &[start, range] : replaced) {
@@ -159,7 +158,7 @@ static MemPerm ku_prot_to_memperm(uint32_t prot) {
 
 // kuKernelMemProtect — change memory protection on a range.
 // Uses add_protect for restrictive permissions (so fault handler can catch access),
-// and unprotect_inner to restore access.
+// and remove_protect to restore access.
 EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
     TRACY_FUNC(kuKernelMemProtect, addr, len, prot);
     if (!addr || len == 0)
