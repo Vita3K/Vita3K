@@ -441,7 +441,8 @@ static const char *skip_dot_names(const char *path) {
     const size_t colon = text.find(':');
     if (rest == path || colon == std::string_view::npos || colon == 0)
         return path;
-    if (std::ranges::any_of(text.substr(0, colon), is_path_separator))
+    // A prefixed device name is case-sensitive, even on a case-insensitive host.
+    if (std::ranges::any_of(text.substr(0, colon), [](char c) { return is_path_separator(c) || (c >= 'A' && c <= 'Z'); }))
         return path;
     if (colon + 1 < text.size() && !is_path_separator(text[colon + 1]))
         return path;
@@ -769,10 +770,15 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    path = skip_dot_names(skip_spaces(path));
+    const char *trimmed = skip_spaces(path);
+    path = skip_dot_names(trimmed);
+    const bool prefixed = path != trimmed;
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)
         return IO_ERROR(error);
+    // A prefixed ux0 root can be queried with getstat, but open returns ENODEV.
+    if (prefixed && clean_path == "ux0:/")
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     path = clean_path.c_str();
     auto device = device::get_device(path);
     auto device_for_icase = device;
