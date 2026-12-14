@@ -28,6 +28,7 @@
 #include <packages/sfo.h>
 
 #include <util/safe_time.h>
+#include <util/string_utils.h>
 #include <util/tracy.h>
 
 #ifdef _WIN32
@@ -37,8 +38,11 @@
 #endif
 
 #include <algorithm>
+#include <bitset>
+#include <charconv>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 TRACY_MODULE_NAME(SceAppUtil);
@@ -300,7 +304,34 @@ static void sdslot_load_existing(EmuEnvState &emuenv, std::vector<uint8_t> &buf,
 }
 
 static void sdslot_import_legacy(EmuEnvState &emuenv, std::vector<uint8_t> &buf, const char *export_name) {
+    // On the first save most apps have no legacy files. List the directory
+    // once instead of opening all 256 possible names and logging each miss.
+    std::bitset<SDSLOT_MAX_SLOTS> slots;
+    const auto dir = open_dir(emuenv.io, construct_savedata0_path("").c_str(), emuenv.vita_fs_path, export_name);
+    int result = dir;
+    if (dir >= 0) {
+        constexpr std::string_view prefix = "slotparam_";
+        constexpr std::string_view suffix = ".bin";
+        SceIoDirent entry{};
+        while ((result = read_dir(emuenv.io, dir, &entry, emuenv.vita_fs_path, export_name)) > 0) {
+            const auto name = string_utils::tolower(entry.d_name);
+            if (!name.starts_with(prefix) || !name.ends_with(suffix))
+                continue;
+            uint32_t id;
+            const auto end = name.data() + name.size() - suffix.size();
+            const auto [ptr, error] = std::from_chars(name.data() + prefix.size(), end, id);
+            if (error == std::errc{} && ptr == end && id < slots.size())
+                slots.set(id);
+        }
+        close_dir(emuenv.io, dir, export_name);
+    }
+    // A failed listing must not leave existing slots out of sdslot.dat.
+    if (result < 0)
+        slots.set();
+
     for (uint32_t i = 0; i < SDSLOT_MAX_SLOTS; i++) {
+        if (!slots.test(i))
+            continue;
         const auto fd = open_file(emuenv.io, construct_slotparam_path(i).c_str(), SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
         if (fd < 0)
             continue;
