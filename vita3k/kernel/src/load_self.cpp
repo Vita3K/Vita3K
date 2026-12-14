@@ -117,7 +117,7 @@ static Address var_stub(KernelState &kernel, MemState &mem, uint32_t nid) {
     constexpr uint32_t STUB_SYMVAL = 0xDEADBEEF;
     LOG_DEBUG("\tNID NOT FOUND {} ({}), setting to stub value {}", log_hex(nid), import_name(nid), log_hex(STUB_SYMVAL));
     const std::string alloc_name = fmt::format("Stub var import reloc symval, NID {} ({})", log_hex(nid), import_name(nid));
-    const Ptr<uint32_t> stub(alloc(mem, 4, alloc_name.c_str()));
+    const Ptr<uint32_t> stub(alloc(mem, 4, alloc_name));
     *stub.get(mem) = STUB_SYMVAL;
     kernel.var_stubs.emplace(nid, stub.address());
     return stub.address();
@@ -720,13 +720,13 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 Address segment_address = 0;
                 auto alloc_name = fmt::format("{}:seg{}", self_path, seg_index);
 
-                segment_address = allocate_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
+                segment_address = allocate_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name);
                 if (segment_address)
                     map_to_guest(mem, segment_address, seg_header.p_memsz, MemPerm::ReadWrite);
 
                 if (!segment_address) {
                     if (isRelocatable) { // Try allocating somewhere else
-                        segment_address = alloc(mem, seg_header.p_memsz, alloc_name.c_str());
+                        segment_address = alloc(mem, seg_header.p_memsz, alloc_name);
                     }
 
                     if (!segment_address) {

@@ -106,7 +106,7 @@ TEST_F(GuestCopyTest, copy_to_guest_writes_up_to_the_unmapped_page) {
 
 TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, size, "pages", size);
+    const Address pages = alloc(mem, size, "pages", size);
     const uint32_t value = 0x12345678;
     ASSERT_TRUE(copy_to_guest(mem, pages, &value, sizeof(value)));
 
@@ -155,7 +155,7 @@ TEST_F(GuestCopyTest, read_only_pages_take_no_copy_to_guest) {
 
 TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     const Address tracked = pages + size;
     bool called = false;
     ASSERT_TRUE(add_protect(mem, tracked, size, MemPerm::ReadOnly, [&called](Address, bool write) {
@@ -180,7 +180,7 @@ TEST_F(GuestCopyTest, a_protection_holds_again_after_a_remap) {
 
 TEST_F(GuestCopyTest, write_guest_ends_a_protection_like_a_store) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     bool written = false;
     ASSERT_TRUE(add_protect(mem, pages, size, MemPerm::ReadOnly, [&written](Address, bool write) {
         written = write;
@@ -205,7 +205,7 @@ TEST_F(GuestCopyTest, write_guest_ends_a_protection_like_a_store) {
 
 TEST_F(GuestCopyTest, read_guest_ends_a_protection_with_no_access_like_a_load) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, size, "pages", size);
+    const Address pages = alloc(mem, size, "pages", size);
     int loads = 0;
     int resolved = 0;
     const ProtectCallback callback = [&loads](Address, bool write) {
@@ -273,7 +273,7 @@ TEST_F(GuestCopyTest, next_allocation_walks_the_allocations_in_address_order) {
 
 TEST_F(GuestCopyTest, remove_protect_keeps_the_parts_outside_the_range) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    const Address pages = alloc(mem, 3 * size, "pages", size);
     int calls = 0;
     ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
         calls++;
@@ -299,7 +299,7 @@ TEST_F(GuestCopyTest, remove_protect_keeps_the_parts_outside_the_range) {
 
 TEST_F(GuestCopyTest, remove_protect_keeps_each_callback_once_in_each_part) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    const Address pages = alloc(mem, 3 * size, "pages", size);
     int calls = 0;
     // Protect all of it and open the middle again and again, like an app that toggles a page
     constexpr int cycles = 10;
@@ -321,7 +321,7 @@ TEST_F(GuestCopyTest, remove_protect_keeps_each_callback_once_in_each_part) {
 
 TEST_F(GuestCopyTest, remove_protect_keeps_a_protection_that_starts_inside_a_page) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     int calls = 0;
     // The last byte of the first page and the first byte of the second one
     ASSERT_TRUE(add_protect(mem, pages + size - 1, 2, MemPerm::ReadOnly, [&calls](Address, bool) {
@@ -343,7 +343,7 @@ TEST_F(GuestCopyTest, remove_protect_keeps_a_protection_that_starts_inside_a_pag
 
 TEST_F(GuestCopyTest, remove_external_mapping_keeps_the_protections_outside_it) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 3 * size, "pages", size);
+    const Address pages = alloc(mem, 3 * size, "pages", size);
     int calls = 0;
     ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&calls](Address, bool) {
         calls++;
@@ -365,7 +365,7 @@ TEST_F(GuestCopyTest, remove_external_mapping_keeps_the_protections_outside_it) 
 
 TEST_F(GuestCopyTest, the_end_of_a_protection_keeps_unmapped_pages_closed) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, 2 * size, "pages", size);
+    const Address pages = alloc(mem, 2 * size, "pages", size);
     ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [](Address, bool) { return true; }));
     unmap_from_guest(mem, pages + size, size);
 
@@ -496,7 +496,7 @@ TEST(ExternalMappingTest, removal_keeps_the_protections_outside_it) {
 
 TEST_F(SplitBackingTest, an_external_mapping_takes_the_memory_and_gives_it_back) {
     const uint32_t size = mem.host_page_size;
-    const Address pages = alloc_aligned(mem, size, "pages", size);
+    const Address pages = alloc(mem, size, "pages", size);
     std::vector<uint8_t> storage(2 * size);
     // The first host page boundary in it
     uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;

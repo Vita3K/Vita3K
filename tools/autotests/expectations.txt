@@ -743,10 +743,10 @@ restart_handler_sees_init       pass
 restart_keeps_create_priority   pass
 restart_keeps_stack_bounds      pass
 restart_resets_affinity         pass
-rtc                             crash    # RTC date range checks, a NULL tick
-rtc_format_limits               fail     # the RFC 3339 and RFC 2822 formatters leave the buffer unwritten and refuse no zone or field limit
-rtc_local_time                  fail     # the clocks of other time zones are not the current time shifted by the zone
-rtc_parse_forms                 fail     # the RFC 3339 parser takes and refuses other forms and gives other errors
+rtc                             pass
+rtc_format_limits               pass
+rtc_local_time                  pass
+rtc_parse_forms                 pass
 run_clocks_ready_time           fail     # run clocks don't grow while a thread runs, and M reports DORMANT after T ends
 running_mask_change_targets     fail     # a running thread moved off its core isn't moved to READY or STANDBY
 rwlock                          pass

@@ -109,10 +109,9 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
+    halt_instruction = alloc(mem, 4, "halt_instruction");
     if (!halt_instruction)
         return false;
-    map_to_guest(mem, halt_instruction, 4, MemPerm::ReadWrite);
     const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;
@@ -169,7 +168,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)

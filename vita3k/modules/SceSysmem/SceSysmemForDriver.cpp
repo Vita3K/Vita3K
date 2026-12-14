@@ -90,7 +90,7 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
         }
     }
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto block = alloc_block(emuenv.mem, *state, name, *info, size, alignment, fixed_base, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(name), *info, size, alignment, fixed_base, 0);
     if (!block)
         return RET_ERROR(block.error());
     open_block(emuenv.kernel, *state, *block);

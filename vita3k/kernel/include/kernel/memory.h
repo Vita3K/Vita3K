@@ -136,7 +136,7 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(const char *name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low)
+    MemBlock(std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low)
         : WithClass(name)
         , type(type)
         , part(part)
@@ -229,11 +229,11 @@ struct SysmemState {
 // Allocates a block of the row's type of size bytes at fixed_base, or else at the lowest address of
 // its partition that fits, the first extra_low of them with no pages. The app has no UID for it until
 // open_block. Gives the error that stopped it.
-std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low);
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
-std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, const char *name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base);
+std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base);
 // Allocates a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
-MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, const char *name, SceSize size);
+MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size);
 // Gives the app a UID for a block
 void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
