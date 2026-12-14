@@ -14,7 +14,7 @@ app0_names                      pass
 app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
 app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
 app_memory_ranges               fail     # the app's own memory isn't in memory blocks
-app_start_free                  fail     # the app's code, data, stack and TLS aren't memory blocks, and the reported free size isn't the Vita's
+app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
@@ -452,7 +452,7 @@ memblock_device_partition       pass
 memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the code isn't a block
+memblock_find_node_sizes        fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
 memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
