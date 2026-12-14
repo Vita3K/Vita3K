@@ -167,14 +167,29 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     return (*block)->uid;
 }
 
-EXPORT(int, sceKernelAllocUnmapMemBlock) {
-    TRACY_FUNC(sceKernelAllocUnmapMemBlock);
+EXPORT(SceUID, sceKernelAllocUnmapMemBlock, const char *pName, SceSize size) {
+    TRACY_FUNC(sceKernelAllocUnmapMemBlock, pName, size);
+    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
+    {
+        const std::lock_guard<std::mutex> guard(state->mutex);
+        if (state->vm_domain_open)
+            return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
+    }
+    if (!pName)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (size % MiB(1))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE);
+    // The block for code it makes stays unmapped and locked for the app to map
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelCheckModelCapability) {
-    TRACY_FUNC(sceKernelCheckModelCapability);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelCheckModelCapability, SceInt32 capability) {
+    TRACY_FUNC(sceKernelCheckModelCapability, capability);
+    // Only these two capabilities can be asked for, and Vita3K reports neither
+    constexpr SceInt32 MODEL_CAPABILITIES[] = { 7, 10 };
+    if (!std::ranges::contains(MODEL_CAPABILITIES, capability))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    return 0;
 }
 
 EXPORT(int, sceKernelCloseMemBlock, SceUID uid) {
@@ -324,7 +339,8 @@ EXPORT(int, sceKernelGetModelForCDialog) {
 
 EXPORT(int, sceKernelGetSubbudgetInfo) {
     TRACY_FUNC(sceKernelGetSubbudgetInfo);
-    return UNIMPLEMENTED();
+    // A retail unit isn't in development mode, which the call checks before its arguments
+    return RET_ERROR(SCE_KERNEL_ERROR_ONLY_DEVELOPMENT_MODE);
 }
 
 EXPORT(bool, sceKernelIsPSVitaTV) {

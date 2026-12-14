@@ -872,7 +872,7 @@ syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
 syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
-sysmem_model_budget_unmap_calls fail     # the model capability, subbudget and unmap block calls are stubs that return 0 with no argument checks
+sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
 sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
 sysmodule_ids                   pass
