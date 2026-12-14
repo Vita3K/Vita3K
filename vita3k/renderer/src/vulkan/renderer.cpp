@@ -1983,6 +1983,16 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
             LOG_WARN_ONCE("Buffer at address {} ({} bytes) runs past its mapped block, copying the {} bytes that are mapped", log_hex(addr), size, available);
             size = available;
         }
+
+        // A clean whole-mapping trap also covers its subranges. Uploading one again
+        // could overwrite a shader store. Keep index metadata local to this binding.
+        auto whole = trapped_buffers.find(mem_it->first);
+        if (whole != trapped_buffers.end() && !whole->second.dirty && whole->second.size == mem_it->second.size) {
+            temp_buffer.size = size;
+            temp_buffer.mapped_location = whole->second.mapped_location + (addr - mem_it->first);
+            temp_buffer.extra = ~0;
+            return &temp_buffer;
+        }
     }
 
     const bool is_buffer_small = (size < 3 * KiB(4));

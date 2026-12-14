@@ -181,11 +181,20 @@ bool is_buffer_fetch_or_store(const std::uint64_t inst, int &base, int &cursor, 
     return false;
 }
 
-int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes) {
+int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes, uint16_t &addressed_buffers) {
     memset(sizes.data(), 0, sizeof(UniformBufferSizes));
 
     int max_used_idx = 0;
     const auto program_input = shader::get_program_input(program);
+    addressed_buffers = 0;
+    for (const auto &input : program_input.inputs) {
+        const auto *source = std::get_if<UniformBufferInputSource>(&input.source);
+        if (!source || source->index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER)
+            continue;
+        const auto slot = source->index < SCE_GXM_MAX_UNIFORM_BUFFERS ? source->index + SCE_GXM_UNIFORM_BUFFER_OFFSET : SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX;
+        addressed_buffers |= 1u << slot;
+    }
+
     for (const auto &buffer : program_input.uniform_buffers) {
         if (buffer.index < SCE_GXM_REAL_MAX_UNIFORM_BUFFER && buffer.size > 0) {
             if (buffer.index < SCE_GXM_MAX_UNIFORM_BUFFERS) {

@@ -233,7 +233,7 @@ using AnalyzeReadFunction = std::function<std::uint64_t(USSEOffset)>;
 
 void get_attribute_informations(const SceGxmProgram &program, AttributeInformationMap &locmap);
 // return the max used buffer index + 1
-int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes);
+int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes, uint16_t &addressed_buffers);
 
 void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFunction &read_func);
 } // namespace shader::usse

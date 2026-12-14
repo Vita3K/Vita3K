@@ -40,12 +40,21 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
 
     const uint32_t data_size_upload = std::min<uint32_t>(size, program->uniform_buffer_sizes.at(block_num) * 4);
     if (context.state.features.enable_memory_mapping) {
-        if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
-            // we must always cover everything as some small part of the buffer may get changed only
-            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
+        auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer && after) {
+            if (program->addressed_buffers & (1u << block_num)) {
+                // A register-relative load can reach either side of the binding. Share one trap
+                // across bindings in this mapping so clean draws reuse the synchronized copy.
+                context.state.buffer_trapping.access_buffer(data.address() - before, before + after, mem, true, true);
+            } else {
+                // Synthesized register preloads only consume consecutive words from the binding.
+                before = 0;
+                after = std::min(after, data_size_upload);
+                if (after)
+                    context.state.buffer_trapping.access_buffer(data.address(), after, mem, false, true);
+            }
         }
 
-        const auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
         const auto set_buffer = [&](auto &ublock) {
             ublock.set_buffer_address(block_num, buffer_address);
             // the shader reaches only the memory mapped with the buffer, as it lies in the GPU buffer
