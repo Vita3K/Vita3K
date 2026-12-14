@@ -494,9 +494,9 @@ memblock_open_other_class       pass
 memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
-memblock_opt_effects            fail     # an opened block has the address of its original, and a PHYCONT block takes only its size
+memblock_opt_effects            fail     # an opened block has the address of its original
 memblock_opt_unused_fields      fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
+memblock_phycont_charge         pass
 memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
 memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007

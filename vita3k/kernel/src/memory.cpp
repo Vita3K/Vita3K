@@ -180,13 +180,20 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-// Lists a block over pages the caller took, charged to part but for its extra low bytes, with the
-// state's mutex held
-static MemBlockRef list_block(SysmemState &state, std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size, SceSize extra_low) {
-    const MemBlockRef block = MemBlockRef::make(name, type, part, base, size, extra_low);
-    state.blocks.emplace(base, block);
-    state.part_used[static_cast<size_t>(part)] += block->mapped_size();
-    return block;
+// The bytes a physically contiguous run of size bytes takes: the next power of two under 1 MiB, and
+// the next whole MiB from there
+static SceSize phycont_run_size(SceSize size) {
+    return size < MiB(1) ? std::bit_ceil(size) : align(size, MiB(1));
+}
+
+SceSize MemBlock::charged_size() const {
+    return attr & MEMBLOCK_ATTR_PHYCONT ? phycont_run_size(mapped_size()) : mapped_size();
+}
+
+// Lists a block over pages the caller took and charges it to its part, with the state's mutex held
+static void list_block(SysmemState &state, const MemBlockRef &block) {
+    state.blocks.emplace(block->vbase, block);
+    state.part_used[static_cast<size_t>(block->part)] += block->charged_size();
 }
 
 // Sets or clears the GameCdram units of the range at base
@@ -278,17 +285,22 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
         alignment = std::max(alignment, opt.roundupUnitSize);
     }
     const PhyMemPart part = part_of(info);
+    const bool phycont = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its size from its part, but for its extra low bytes
-    if (part != PhyMemPart::Other && size - extra_low > free_size(state, part))
+    const SceSize charge = phycont ? phycont_run_size(size - extra_low) : size - extra_low;
+    if (part != PhyMemPart::Other && charge > free_size(state, part))
         return std::unexpected(part == PhyMemPart::GameCdram ? SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE);
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base);
     if (!base)
         return std::unexpected(base.error());
     // The extra low bytes stay with no pages for the app
     map_to_guest(mem, *base + extra_low, size - extra_low, guest_perm(info.type));
-    const MemBlockRef block = list_block(state, name, info.type, part, *base, size, extra_low);
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low);
+    if (phycont)
+        block->attr |= MEMBLOCK_ATTR_PHYCONT;
     block->openable = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN;
+    list_block(state, block);
     return block;
 }
 
@@ -298,7 +310,9 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     if (!base)
         return std::unexpected(base.error());
     map_to_guest(mem, *base, size, guest_perm(info.type));
-    return list_block(state, name, info.type, part_of(info), *base, size, 0);
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0);
+    list_block(state, block);
+    return block;
 }
 
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size) {
@@ -309,9 +323,10 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     if (!base)
         return nullptr;
     map_to_guest(mem, base, size, MemPerm::ReadOnly);
-    const MemBlockRef block = list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
+    const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
     // An app opens it by its name
     block->openable = true;
+    list_block(state, block);
     return block;
 }
 
@@ -382,7 +397,7 @@ static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &b
     deallocate(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
-    state.part_used[static_cast<size_t>(block->part)] -= block->mapped_size();
+    state.part_used[static_cast<size_t>(block->part)] -= block->charged_size();
 }
 
 MemBlockLock::~MemBlockLock() {

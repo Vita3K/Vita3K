@@ -128,6 +128,8 @@ constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ALLOW_PARTIAL_OP = 0x04000000
 // Attributes of a memory block
 // Its pages are mapped for the app
 constexpr SceUInt32 MEMBLOCK_ATTR_MAPPED = 0x00000040;
+// Its pages are one physically contiguous run
+constexpr SceUInt32 MEMBLOCK_ATTR_PHYCONT = 0x00000100;
 
 // The flags of sceKernelOpenMemBlock: the opened block is read only, or has the access of its original
 constexpr SceUInt32 MEMBLOCK_OPEN_RO = 0x10;
@@ -205,6 +207,8 @@ public:
     SceSize mapped_size() const { return size - extra_low; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
+    // The bytes its pages take from its part, with its mutex held or before it is listed
+    SceSize charged_size() const;
     bool is_openable() const override { return openable; }
 
     const SceKernelMemBlockType type;
