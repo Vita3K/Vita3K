@@ -557,6 +557,21 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.shader_hints.masked_framebuffer_fetch = masked_fetch;
         context.refresh_pipeline = true;
     }
+    // Validate the entire index range before either the ordered mask copy or
+    // the regular index bind. A one-past base is only valid for uniforms.
+    if (context.state.features.enable_memory_mapping) {
+        const auto &mappings = context.state.mapped_memories;
+        const auto it = mappings.lower_bound(indices.address());
+        const uint32_t element_size = format == SCE_GXM_INDEX_FORMAT_U16 ? 2 : 4;
+        if (it == mappings.end() || !it->second.buffer || indices.address() - it->first >= it->second.size
+            || count > (it->second.size - (indices.address() - it->first)) / element_size) {
+            LOG_ERROR_ONCE("Skipping draw with unmapped index data at {}", log_hex(indices.address()));
+            context.vertex_uniform_storage_allocated = false;
+            context.fragment_uniform_storage_allocated = false;
+            return;
+        }
+    }
+
     std::optional<OrderedMaskIndices> ordered_indices;
     if (ordered_fetch && (type == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP || type == SCE_GXM_PRIMITIVE_TRIANGLE_FAN)) {
         ordered_indices = prepare_ordered_mask_indices(context, type, format, indices, count, mem);
