@@ -134,7 +134,7 @@ public:
     void requeue_multiple(ThreadState &thread, const MultipleEventWait *wait, SceUInt32 entry);
 
 protected:
-    Event(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+    Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -173,7 +173,7 @@ public:
 private:
     friend class Ref<SimpleEvent>;
 
-    SimpleEvent(SceUInt32 attr, const char *name, SceUInt32 init_pattern, SceUID creator);
+    SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator);
 
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
@@ -202,7 +202,7 @@ private:
     friend class Ref<Timer>;
     friend class TimerService;
 
-    Timer(TimerService &timers, SceUInt32 attr, const char *name, SceUID creator);
+    Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
 
 public:
     // The timer's place in the service's list while it is armed
@@ -294,7 +294,7 @@ public:
 private:
     friend class Ref<Semaphore>;
 
-    Semaphore(SceUInt32 attr, const char *name, SceInt32 init_val, SceInt32 max_val);
+    Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val);
 
 public:
     const SceInt32 init_val;
@@ -381,7 +381,7 @@ public:
     void release_if_owned_by(ThreadState &thread);
 
 protected:
-    Mutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
 
     // Makes thread the owner, and lists a heavy mutex in what it holds, which raises it to a ceiling.
     // The lock must be held, except while the mutex is created.
@@ -423,7 +423,7 @@ public:
 private:
     friend class Ref<LwMutex>;
 
-    LwMutex(SceUInt32 attr, const char *name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
+    LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
 
 public:
     const SceInt32 init_count;
@@ -452,7 +452,7 @@ public:
 private:
     friend class Ref<HeavyMutex>;
 
-    HeavyMutex(SceUInt32 attr, const char *name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+    HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
 
 public:
     // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
@@ -468,7 +468,7 @@ public:
 private:
     friend class Ref<RWLock>;
 
-    RWLock(SceUInt32 attr, const char *name);
+    RWLock(SceUInt32 attr, std::string_view name);
 
 public:
     // The lock's place in its write owner's list
@@ -522,7 +522,7 @@ public:
 private:
     friend class Ref<EventFlag>;
 
-    EventFlag(SceUInt32 attr, const char *name, SceUInt32 init_pattern);
+    EventFlag(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern);
 
 public:
     // The flag's place in its holder's list
@@ -617,7 +617,7 @@ protected:
     // The mutex's UID, which the mutex's delete sets to -1 under the lock
     SceUID mutex_id;
 
-    Condvar(SceUInt32 attr, const char *name, Ref<CondMutex> associated_mutex);
+    Condvar(SceUInt32 attr, std::string_view name, Ref<CondMutex> associated_mutex);
 
 private:
     friend class CondMutex;
@@ -635,7 +635,7 @@ public:
 private:
     friend class Ref<LwCond>;
 
-    LwCond(SceUInt32 attr, const char *name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
+    LwCond(SceUInt32 attr, std::string_view name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
 
 public:
     // Fills info with what the lightweight condition variable's info reports, or returns
@@ -717,7 +717,7 @@ public:
 private:
     friend class Ref<MsgPipe>;
 
-    MsgPipe(SceUInt32 attr, const char *name, SceSize buf_size, SceUID creator);
+    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator);
 
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size

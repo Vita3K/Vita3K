@@ -19,11 +19,17 @@
 
 #include <mem/util.h>
 
-#include <functional>
+#include <string>
+#include <string_view>
 
 struct MemState;
 
-using AccessViolationHandler = std::function<bool(uint8_t *addr, bool write)>;
+// An allocation, with the name it was made with when names are kept
+struct MemAllocation {
+    Address address = 0;
+    uint32_t size = 0;
+    std::string name;
+};
 
 constexpr Address user_main_memory_start = 0x80000000U;
 // The size of a guest page
@@ -38,30 +44,20 @@ enum struct MemPerm {
     ReadWrite = ReadOnly | WriteOnly
 };
 
-constexpr MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
-    if (a == MemPerm::None || b == MemPerm::None)
-        return MemPerm::None;
-    if (a == MemPerm::ReadOnly || b == MemPerm::ReadOnly)
-        return MemPerm::ReadOnly;
-    if (a == MemPerm::WriteOnly || b == MemPerm::WriteOnly)
-        return MemPerm::WriteOnly;
-    return MemPerm::ReadWrite;
-}
-
 bool init(MemState &state, const bool use_page_table);
 void deinit_mem(MemState &state);
-Address alloc(MemState &state, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
-Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr = user_main_memory_start);
-void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm);
-void unprotect_inner(MemState &state, Address addr, uint32_t size);
+// Allocates size bytes of the user address space at a multiple of alignment, where 0 is any page,
+// and maps them to the guest. Returns 0 when they don't fit and for a size of 0.
+Address alloc(MemState &state, uint32_t size, std::string_view name, uint32_t alignment = 0);
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve = {});
-void open_access_parent_protect_segment(MemState &state, Address addr);
-void close_access_parent_protect_segment(MemState &state, Address addr);
+// Ends the protections of the host pages that hold the size bytes at addr without running their
+// callbacks. The parts of them outside those pages stay.
+void remove_protect(MemState &state, Address addr, uint32_t size);
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr);
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size);
-bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
+// Whether a protection holds the page at addr
+bool is_protecting(MemState &state, Address addr);
 bool is_valid_addr(const MemState &state, Address addr);
-bool is_valid_addr_range(const MemState &state, Address start, Address end);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 // Whether the guest may write all of the len bytes at addr
 bool is_writable_addr_len(const MemState &state, Address addr, uint32_t len);
@@ -74,16 +70,21 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
 // Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser.
 // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
-bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
+// Copies like copy_from_guest for a thread that isn't the guest's, like a debugger. Nothing frees or
+// unmaps the pages meanwhile, and the copy takes no fault.
+bool read_guest(MemState &state, void *dst, Address src, uint32_t size);
+// Copies like copy_to_guest for a thread that isn't the guest's. It also writes the pages the guest may
+// only read, like a debugger does.
+bool write_guest(MemState &state, Address dst, const void *src, uint32_t size);
+// Ends the protection of the host address like a write to it that faults does. For memory the host
+// OS is about to write, which takes no fault.
 void notify_write_access(uint8_t *address) noexcept;
-// The lowest address in the range_size bytes from base of size free bytes that is a multiple of
-// alignment, a power of two, and of a page, or 0
-Address find_free(const MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment);
-// Allocates size bytes at the address find_free gives, or returns 0. They hold zeros and are not
-// mapped to the guest.
-Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, const char *name);
+// Allocates size bytes at the lowest address in the range_size bytes from base where they are free
+// that is a multiple of alignment, a power of two, and of a page, or returns 0. They hold zeros and
+// are not mapped to the guest.
+Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
-Address allocate_at(MemState &state, Address address, uint32_t size, const char *name);
+Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
 // Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
@@ -93,5 +94,7 @@ void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm)
 // their contents, and no protection that starts or ends meanwhile gives the host access to them. A
 // protection of them stays.
 void unmap_from_guest(MemState &state, Address address, uint32_t size);
+// The bytes no allocation holds
 uint32_t mem_available(MemState &state);
-const char *mem_name(Address address, MemState &state);
+// Gives the first allocation at or above from, false when there is none
+bool next_allocation(MemState &state, Address from, MemAllocation &allocation);

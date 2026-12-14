@@ -70,15 +70,6 @@ protected:
         return write_named(title_id + ".psv", contents);
     }
 
-    // Reads the null pages from host memory, lifting their guard for the read only: guest reads refuse them.
-    uint32_t read_null_page32(Address address) {
-        unprotect_inner(mem, 0, mem.host_page_size);
-        uint32_t value = 0;
-        memcpy(&value, mem.memory.get() + address, sizeof(value));
-        protect_inner(mem, 0, mem.host_page_size, MemPerm::None);
-        return value;
-    }
-
     void run(const std::string &contents, uint32_t buttons = 0) {
         write_file(title_id, contents);
         ASSERT_TRUE(cheat::load(state, directory, title_id));
@@ -410,8 +401,9 @@ TEST_F(CheatTest, pointer_write_through_a_null_pointer_is_skipped) {
                     "$0200 {:08X} 0000000B\n",
         at(0), at(4)));
 
-    // Writing there would have made the fault handler unprotect the null page and let the write through.
-    EXPECT_EQ(read_null_page32(0x20), 0u);
+    // A store there would have gone through the fault handler, which opens the null pages for it.
+    // They are still closed, so nothing was stored.
+    EXPECT_TRUE(mem.pages[0x20 / KiB(4)].load() & PAGE_PROTECTED);
     // The code after it still runs.
     EXPECT_EQ(read32(4), 0xBu);
 }
@@ -851,6 +843,16 @@ TEST_F(CheatTest, float_search_tolerates_rounding) {
     cheat::MemorySearch search;
     search.new_search(mem, cheat::SearchType::f32, *cheat::parse_search_value("3.14159", cheat::SearchType::f32));
     EXPECT_NE(std::ranges::find(search.results(), at(0x30)), search.results().end());
+}
+
+TEST(MemorySearchTest, search_finds_nothing_with_no_memory) {
+    MemState no_memory;
+    cheat::MemorySearch search;
+    search.new_search(no_memory, cheat::SearchType::u32, 0);
+    EXPECT_TRUE(search.results().empty());
+    uint32_t value = 0;
+    EXPECT_FALSE(read_guest(no_memory, &value, 0x81000000, sizeof(value)));
+    EXPECT_FALSE(write_guest(no_memory, 0x81000000, &value, sizeof(value)));
 }
 
 TEST_F(CheatTest, search_skips_the_pages_unmapped_from_the_guest) {

@@ -219,7 +219,7 @@ static Ptr<uint8_t> get_buffer(const PlayerPtr &player, MediaType media_type,
             std::string alloc_name = fmt::format("AvPlayer {} Media Ring {}",
                 media_type == MediaType::VIDEO ? "Video" : "Audio", a);
 
-            buffers[a] = alloc(mem, size, alloc_name.c_str());
+            buffers[a] = alloc(mem, size, alloc_name);
         }
     }
 
