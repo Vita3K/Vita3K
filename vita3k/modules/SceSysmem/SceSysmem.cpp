@@ -82,16 +82,31 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
     if (!pName)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     if (optp) {
-        constexpr SceSize OPT_SIZES[] = { 0x14, 0x38, 0x3C, 0x40 };
-        // An app can't choose an address, a physical address or a base block
-        constexpr SceUInt32 ALLOWED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN
+        // An app can't choose an address, a physical address or a base block. The option sizes that
+        // have the open restriction words take their attribute too.
+        constexpr SceUInt32 SMALL_OPT_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN
             | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
-        if (!std::ranges::contains(OPT_SIZES, optp->size))
+        constexpr SceUInt32 OPEN_OPT_ATTRS = SMALL_OPT_ATTRS | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20;
+        SceUInt32 allowed_attrs;
+        switch (optp->size) {
+        case 0x14:
+            allowed_attrs = SMALL_OPT_ATTRS;
+            break;
+        case 0x38:
+        case 0x3C:
+        case 0x40:
+            allowed_attrs = OPEN_OPT_ATTRS;
+            break;
+        default:
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT_SIZE);
-        // The last word of the largest option must be 0
-        if (optp->size == sizeof(SceKernelAllocMemBlockOpt) && optp->reserved[9] != 0)
+        }
+        // The last word of the largest option takes only its two clear bits
+        if (optp->size == sizeof(SceKernelAllocMemBlockOpt) && static_cast<SceUInt32>(optp->reserved[9]) > 3)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        if (optp->attr & ~ALLOWED_ATTRS)
+        if (optp->attr & ~allowed_attrs)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+        // The open restriction words are only for a block that can be opened
+        if ((optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) && !(optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
     const MemBlockTypeInfo *info;
