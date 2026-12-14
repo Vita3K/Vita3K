@@ -11,9 +11,9 @@ affinity_waiting_change         fail     # threads ignore their core, so a waite
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
 app0_names                      pass
-app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
-app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
-app_memory_ranges               fail     # the app's own memory isn't in memory blocks
+app_free_sizes                  fail     # libfiber doesn't load without firmware
+app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr holds
+app_memory_ranges               fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
@@ -472,10 +472,10 @@ memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
-memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages of their UIDs aren't charged
+memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
 memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
-memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
+memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
