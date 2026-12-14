@@ -354,20 +354,20 @@ static const QStringList alloc_blacklist = {
 void DebugWidget::refresh_allocations() {
     m_allocations_tree->clear();
 
-    const std::lock_guard<std::mutex> lock(emuenv.mem.generation_mutex);
-
-    for (const auto &[page_num, page_name] : emuenv.mem.page_name_map) {
-        if (alloc_blacklist.contains(QString::fromStdString(page_name)))
+    MemAllocation allocation;
+    for (uint64_t from = 0; from <= UINT32_MAX && next_allocation(emuenv.mem, static_cast<Address>(from), allocation); from = static_cast<uint64_t>(allocation.address) + allocation.size) {
+        const QString name = QString::fromStdString(allocation.name);
+        if (alloc_blacklist.contains(name))
             continue;
 
-        const auto &page = emuenv.mem.alloc_table[page_num];
-
+        const uint page_num = allocation.address / KiB(4);
+        const uint page_count = allocation.size / KiB(4);
         auto *item = new QTreeWidgetItem(m_allocations_tree);
         item->setText(0, QString::number(page_num));
-        item->setText(1, QString::fromStdString(page_name));
-        item->setText(2, QStringLiteral("0x%1 - 0x%2").arg(static_cast<uint>(page_num * KiB(4)), 8, 16, QLatin1Char('0')).arg(static_cast<uint>((page_num + page.size) * KiB(4)), 8, 16, QLatin1Char('0')).toUpper());
-        item->setText(3, QString::number(page.size * 4));
-        item->setText(4, QString::number(page.size));
+        item->setText(1, name);
+        item->setText(2, QStringLiteral("0x%1 - 0x%2").arg(allocation.address, 8, 16, QLatin1Char('0')).arg(static_cast<quint64>(allocation.address) + allocation.size, 8, 16, QLatin1Char('0')).toUpper());
+        item->setText(3, QString::number(page_count * 4));
+        item->setText(4, QString::number(page_count));
     }
 }
 
