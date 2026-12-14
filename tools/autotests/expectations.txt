@@ -461,8 +461,8 @@ memblock_find_ranges            fail     # an opened block has the address of it
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
-memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
-memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
+memblock_for_vm_free_minus_one  pass
+memblock_for_vm_free_minus_one_twice pass
 memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm_refree          pass
 memblock_for_vm_space           pass
