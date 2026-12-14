@@ -265,7 +265,10 @@ static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState
     return base;
 }
 
-std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low) {
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, const SceKernelAllocMemBlockOptKernel &opt) {
+    const Address fixed_base = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE ? opt.vbase.address() : 0;
+    const SceSize alignment = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? opt.alignment : 0;
+    const SceSize extra_low = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW ? opt.extraLow : 0;
     const PhyMemPart part = part_of(info);
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its size from its part, but for its extra low bytes
@@ -276,7 +279,9 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
         return std::unexpected(base.error());
     // The extra low bytes stay with no pages for the app
     map_to_guest(mem, *base + extra_low, size - extra_low, guest_perm(info.type));
-    return list_block(state, name, info.type, part, *base, size, extra_low);
+    const MemBlockRef block = list_block(state, name, info.type, part, *base, size, extra_low);
+    block->openable = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN;
+    return block;
 }
 
 std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base) {
@@ -296,19 +301,15 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     if (!base)
         return nullptr;
     map_to_guest(mem, base, size, MemPerm::ReadOnly);
-    return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
-}
-
-void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
-    // Under the state's mutex, so a lookup sees the block with its UID or without it
-    const std::lock_guard<std::mutex> guard(state.mutex);
-    kernel.objects.add(block, kernel.get_next_uid());
-}
-
-SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
-    // Under the state's mutex, so a lookup sees the block with its UID or without it
-    const std::lock_guard<std::mutex> guard(state.mutex);
+    const MemBlockRef block = list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
+    // An app opens it by its name
     block->openable = true;
+    return block;
+}
+
+SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
+    // Under the state's mutex, so a lookup sees the block with its UID or without it
+    const std::lock_guard<std::mutex> guard(state.mutex);
     const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
     return uid < 0 ? uid : 0;
 }

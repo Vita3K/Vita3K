@@ -99,21 +99,22 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         return RET_ERROR(error);
     if (const SceInt32 error = check_user_size(*info, size))
         return RET_ERROR(error);
-    const SceSize alignment = optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) ? optp->alignment : 0;
+    SceKernelAllocMemBlockOptKernel kernel_opt{};
+    if (optp) {
+        kernel_opt.attr = optp->attr;
+        kernel_opt.alignment = optp->alignment;
+    }
+    const SceSize alignment = kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? kernel_opt.alignment : 0;
     if (const SceInt32 error = check_user_alignment(*info, alignment))
         return RET_ERROR(error);
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *info, size, alignment, 0, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *info, size, kernel_opt);
     if (!block)
         return RET_ERROR(block.error());
-    if (optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN)) {
-        // A block refused for its name keeps its memory
-        if (const SceInt32 error = open_named_block(emuenv.kernel, *state, *block))
-            return RET_ERROR(error);
-    } else {
-        open_block(emuenv.kernel, *state, *block);
-    }
+    // A block refused for its name keeps its memory
+    if (const SceInt32 error = open_block(emuenv.kernel, *state, *block))
+        return RET_ERROR(error);
     return (*block)->uid;
 }
 
@@ -131,7 +132,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     state->vm_space_used += size;
     lock.unlock();
 
-    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, 0, 0, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, {});
     if (block)
         open_block(emuenv.kernel, *state, *block);
     lock.lock();
@@ -348,8 +349,7 @@ void init_app_memory(EmuEnvState &emuenv) {
             continue;
         }
         if (const MemBlockRef block = alloc_shared_block(emuenv.mem, *state, name, static_cast<SceSize>(data.size()))) {
-            // An app opens it by its name
-            open_named_block(emuenv.kernel, *state, block);
+            open_block(emuenv.kernel, *state, block);
             memcpy(Ptr<uint8_t>(block->vbase).get(emuenv.mem), data.data(), data.size());
         }
     }
