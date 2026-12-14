@@ -182,14 +182,13 @@ vk::PolygonMode translate_polygon_mode(SceGxmPolygonMode polygon_mode) {
     }
 }
 vk::CullModeFlags translate_cull_mode(SceGxmCullMode cull_mode) {
-    // In gxm, the font face is always counter clockwise
     switch (cull_mode) {
     case SCE_GXM_CULL_NONE:
         return vk::CullModeFlagBits::eNone;
     case SCE_GXM_CULL_CW:
-        return vk::CullModeFlagBits::eBack;
-    case SCE_GXM_CULL_CCW:
         return vk::CullModeFlagBits::eFront;
+    case SCE_GXM_CULL_CCW:
+        return vk::CullModeFlagBits::eBack;
     default:
         LOG_ERROR("Unknown cull mode {}", log_hex(cull_mode));
         return vk::CullModeFlagBits::eNone;
