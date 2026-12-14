@@ -622,6 +622,15 @@ void MainWindow::initialize() {
         apply_stylesheet();
     });
 
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this] (Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) {
+            m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, false);
+        }
+        else if (m_game_window && emuenv.cfg.pause_on_focus_loss) {
+            m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, true);
+        }
+    });
+
     init_discord();
 
     if (emuenv.cfg.run_app_path.has_value()) {
@@ -1424,6 +1433,7 @@ void MainWindow::on_stop_triggered() {
         return;
 
     m_app_session.set_pause_reason(app::AppSessionPauseReason::User, false);
+    m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, false);
 
     on_game_closed();
 }
