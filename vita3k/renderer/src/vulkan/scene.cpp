@@ -43,9 +43,9 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
         auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
         if (context.state.mapping_method == MappingMethod::DoubleBuffer && after) {
             if (program->addressed_buffers & (1u << block_num)) {
-                // A register-relative load can reach either side of the binding. Share one trap
-                // across bindings in this mapping so clean draws reuse the synchronized copy.
-                context.state.buffer_trapping.access_buffer(data.address() - before, before + after, mem, true, true);
+                // A register-relative load can reach either side of the binding. Track the mapping
+                // by page so an unrelated CPU write does not discard shader output.
+                context.state.buffer_trapping.access_mapping(data.address() - before, mem);
             } else {
                 // Synthesized register preloads only consume consecutive words from the binding.
                 before = 0;
