@@ -21,7 +21,8 @@ struct TouchState {
     SceTouchData touch_buffers[MAX_TOUCH_BUFFER_SAVED][2] = {};
     int touch_buffer_idx = 0;
     bool is_touchpad = false;
-    SDL_TouchFingerEvent finger_buffer[8] = {};
+    SDL_TouchFingerEvent finger_buffer[SCE_TOUCH_MAX_REPORT] = {};
+    uint8_t finger_ids[SCE_TOUCH_MAX_REPORT] = {};
     SDL_GamepadTouchpadEvent touchpad_buffer[SCE_TOUCH_MAX_REPORT] = {};
     uint8_t touchpad_ids[SCE_TOUCH_MAX_REPORT] = {};
     uint8_t finger_count = 0;
