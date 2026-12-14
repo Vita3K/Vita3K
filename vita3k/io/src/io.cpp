@@ -1839,9 +1839,19 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
         std::lock_guard lock(dir->mutex);
         do {
             errno = 0;
+#ifdef _WIN32
+            // The bundled dirent wrapper leaves FindNextFileW's error in GetLastError().
+            SetLastError(ERROR_SUCCESS);
+#endif
             const auto d = dir->get_dir_ptr();
-            if (!d)
+            if (!d) {
+#ifdef _WIN32
+                const auto error = GetLastError();
+                if (error != ERROR_SUCCESS && error != ERROR_NO_MORE_FILES)
+                    return IO_ERROR(SCE_ERROR_ERRNO_EIO);
+#endif
                 return errno == 0 ? 0 : IO_ERROR(SCE_ERROR_ERRNO_EIO);
+            }
             d_name_utf8 = get_file_in_dir(d);
         } while (d_name_utf8 == "." || d_name_utf8 == "..");
     }
