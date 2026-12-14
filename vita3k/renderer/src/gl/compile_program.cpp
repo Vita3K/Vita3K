@@ -894,9 +894,10 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         && (uses_cube_sampler(*fragment_program_gxm.program.get(mem)) || uses_cube_sampler(*vertex_program_gxm.program.get(mem)));
     const bool program_spirv = use_spirv && !glsl_fallback;
 
+    const auto fragment_variant = fragment_program.variant_hash(context.shader_hints);
     Sha256Hash fragment_hash = fragment_program.raw_queries.any()
-        ? get_depth_variant_hash(fragment_program.variant_hash(context.shader_hints), context.shader_hints.gl_depth_replacement)
-        : fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+        ? get_depth_variant_hash(fragment_variant, context.shader_hints.gl_depth_replacement)
+        : fragment_program.statics.get_hash(fragment_variant, context.shader_hints.gl_depth_replacement);
     Sha256Hash vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
     if (glsl_fallback) {
         fragment_hash = get_glsl_fallback_hash(fragment_hash);
@@ -904,7 +905,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     }
     const ProgramHashes hashes(fragment_hash, vertex_hash);
     // the manifest is shared with the vulkan renderer, so it lists the gxp programs and the variant
-    const ShadersHash manifest_entry{ fragment_program.hash, vertex_program.hash,
+    const ShadersHash manifest_entry{ fragment_variant, vertex_program.hash,
         context.shader_hints.gl_depth_replacement ? ShadersHash::GL_DEPTH_REPLACEMENT : 0u };
 
     // Draws with effects that cannot be dropped wait for their program instead of being skipped while

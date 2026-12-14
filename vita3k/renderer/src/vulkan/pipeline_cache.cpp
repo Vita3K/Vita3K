@@ -955,7 +955,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
     {
         // The manifest is shared with the OpenGL renderer, which links programs, so the pair is listed
         // and not each shader. The fragment program is listed even when it is disabled for this pipeline.
-        const ShadersHash program{ fragment_program.hash, vertex_program.hash };
+        const ShadersHash program{ record.fragment_program_hash, vertex_program.hash };
         bool listed_now = false;
         {
             std::lock_guard<std::mutex> guard(shaders_mutex);
