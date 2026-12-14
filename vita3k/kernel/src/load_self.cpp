@@ -327,12 +327,12 @@ static void relocate_var_imports(KernelState &kernel, MemState &mem, uint32_t ni
         // A variable's address can be written into instructions (MOVW/MOVT), which the JIT may already
         // have translated, so the translation of every word the relocation writes is dropped
         if (!seg.empty()) {
-            std::vector<Address> patched;
-            if (!relocate(var_binding_info.entries, var_binding_info.size, seg, mem, true, address, &patched)) {
+            const auto invalidate = [&kernel](Address word) {
+                kernel.invalidate_jit_cache(word, sizeof(uint32_t));
+            };
+            if (!relocate(var_binding_info.entries, var_binding_info.size, seg, mem, true, address, invalidate)) {
                 LOG_ERROR("Failed to relocate late binding info");
             }
-            for (const Address word : patched)
-                kernel.invalidate_jit_cache(word, sizeof(uint32_t));
         }
     }
 }
