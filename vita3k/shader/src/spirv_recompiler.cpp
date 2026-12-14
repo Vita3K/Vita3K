@@ -1961,9 +1961,27 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
                 b.createStore(o_val, out_var);
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0 || vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1) {
+                // A Vita keeps a vertex color as 8 bits a component, whatever precision the fragment
+                // program reads it in: a value is clamped to 0..1 and rounded to the nearest of 0..255.
+                // A value with its sign bit set gives 0 and any other at least 1 gives 1, NaN and
+                // infinity included, so the clamp goes by the bits of the value. Read back, n becomes
+                // n * 257 / 65536, as a 16 bit fraction with the byte repeated, and 255 becomes 1.
+                const int comp_count = b.getNumTypeComponents(out_type);
+                const spv::Id uint_type = utils::make_vector_or_scalar_type(b, b.makeUintType(32), comp_count);
+                const spv::Id bool_type = utils::make_vector_or_scalar_type(b, b.makeBoolType(), comp_count);
                 const spv::Id zero = utils::make_uniform_vector_from_type(b, out_type, 0.0f);
                 const spv::Id one = utils::make_uniform_vector_from_type(b, out_type, 1.0f);
-                o_val = b.createBuiltinCall(out_type, utils.std_builtins, GLSLstd450FClamp, { o_val, zero, one });
+                const spv::Id bits = b.createUnaryOp(spv::OpBitcast, uint_type, o_val);
+                const spv::Id negative = b.createBinOp(spv::OpUGreaterThanEqual, bool_type, bits, utils::make_uniform_vector_from_type(b, uint_type, 0x80000000u));
+                const spv::Id at_least_one = b.createBinOp(spv::OpUGreaterThanEqual, bool_type, bits, utils::make_uniform_vector_from_type(b, uint_type, 0x3F800000u));
+                o_val = b.createTriOp(spv::OpSelect, out_type, at_least_one, one, o_val);
+                o_val = b.createTriOp(spv::OpSelect, out_type, negative, zero, o_val);
+                const spv::Id scale = utils::make_uniform_vector_from_type(b, out_type, 255.0f);
+                const spv::Id rounding = utils::make_uniform_vector_from_type(b, out_type, 0.5f);
+                const spv::Id byte = b.createBuiltinCall(out_type, utils.std_builtins, GLSLstd450Floor, { b.createBinOp(spv::OpFAdd, out_type, b.createBinOp(spv::OpFMul, out_type, o_val, scale), rounding) });
+                const spv::Id fraction = b.createBinOp(spv::OpFMul, out_type, byte, utils::make_uniform_vector_from_type(b, out_type, 257.0f / 65536.0f));
+                const spv::Id is_full = b.createBinOp(spv::OpFOrdEqual, bool_type, byte, scale);
+                o_val = b.createTriOp(spv::OpSelect, out_type, is_full, one, fraction);
                 b.createStore(o_val, out_var);
             } else {
                 b.createStore(o_val, out_var);
