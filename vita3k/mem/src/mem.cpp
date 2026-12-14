@@ -387,6 +387,17 @@ static void protect_inner(MemState &state, Address addr, uint32_t size, const Me
     set_host_access(state, host_base(state, addr), addr, size, perm);
 }
 
+// The access left when protections with a and b hold the same pages
+static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
+    if (a == MemPerm::None || b == MemPerm::None)
+        return MemPerm::None;
+    if (a == MemPerm::ReadOnly || b == MemPerm::ReadOnly)
+        return MemPerm::ReadOnly;
+    if (a == MemPerm::WriteOnly || b == MemPerm::WriteOnly)
+        return MemPerm::WriteOnly;
+    return MemPerm::ReadWrite;
+}
+
 static void add_protect_locked(MemState &state, Address addr, uint32_t size, MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
     ProtectSegmentInfo protect(size, perm);
     align_to_page(addr, protect.size);
@@ -591,17 +602,6 @@ bool write_guest(MemState &state, Address dst, const void *src, uint32_t size) {
         }
         run_resolves(ended, std::max(ended.key(), dst), true);
     }
-}
-
-// The access left when protections with a and b hold the same pages
-static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
-    if (a == MemPerm::None || b == MemPerm::None)
-        return MemPerm::None;
-    if (a == MemPerm::ReadOnly || b == MemPerm::ReadOnly)
-        return MemPerm::ReadOnly;
-    if (a == MemPerm::WriteOnly || b == MemPerm::WriteOnly)
-        return MemPerm::WriteOnly;
-    return MemPerm::ReadWrite;
 }
 
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
