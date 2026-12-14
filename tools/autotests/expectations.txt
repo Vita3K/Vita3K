@@ -362,6 +362,7 @@ gxm_texture_data_alignment      fail     # the texture data alignment mask is al
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
 gxm_unmap_kind_mix              fail     # the USSE unmaps keep no records, so one never removes a sceGxmMapMemory mapping at a shared base and always gives 0
+gxm_unmap_list_order            fail     # the USSE unmaps keep no records, so an unmap with nothing left at the base gives 0 instead of DRIVER
 gxm_usse_map                    fail     # USSE map size, alignment and overlap checks
 gxm_usse_map_arg_order          fail     # the USSE map and unmap calls check no initialization, alignment or size, a NULL base gives INVALID_POINTER even before sceGxmInitialize
 gxm_usse_map_ranges             fail     # sceGxmMapVertexUsseMemory and the fragment one check no block under the range, any range or size maps
