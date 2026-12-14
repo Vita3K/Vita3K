@@ -45,12 +45,16 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
             context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
         }
 
-        const uintptr_t buffer_address = context.state.get_matching_device_address(data.address());
-        if (vertex_shader) {
-            context.curr_vert_ublock.set_buffer_address(block_num, buffer_address);
-        } else {
-            context.curr_frag_ublock.set_buffer_address(block_num, buffer_address);
-        }
+        const auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
+        const auto set_buffer = [&](auto &ublock) {
+            ublock.set_buffer_address(block_num, buffer_address);
+            // the shader reaches only the memory mapped with the buffer, as it lies in the GPU buffer
+            ublock.set_buffer_bounds(block_num, before, after);
+        };
+        if (vertex_shader)
+            set_buffer(context.curr_vert_ublock);
+        else
+            set_buffer(context.curr_frag_ublock);
     } else {
         const uint32_t offset_start_upload = offset * 4;
 

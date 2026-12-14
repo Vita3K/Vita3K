@@ -1687,7 +1687,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> address) {
     auto mapped_memory = mapped_memories.lower_bound(address.address());
     if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address.address()) {
+        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size <= address.address()) {
         LOG_ERROR("Could not find matching mapped buffer for vertex stream");
         return { nullptr, 0 };
     }
@@ -1696,15 +1696,16 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
-uintptr_t VKState::get_matching_device_address(const Address address) {
+std::tuple<uintptr_t, uint32_t, uint32_t> VKState::get_matching_device_address(const Address address) {
     auto mapped_memory = mapped_memories.lower_bound(address);
     if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address) {
-        LOG_ERROR("Could not find matching mapped buffer for vertex stream");
-        return 0;
+        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size <= address) {
+        LOG_ERROR("Could not find matching mapped buffer for uniform buffer at {}", log_hex(address));
+        return { 0, 0, 0 };
     }
 
-    return mapped_memory->second.buffer_address + address - mapped_memory->first;
+    const uint32_t before = address - mapped_memory->first;
+    return { mapped_memory->second.buffer_address + before, before, static_cast<uint32_t>(mapped_memory->second.size - before) };
 }
 
 int VKState::get_max_anisotropic_filtering() {

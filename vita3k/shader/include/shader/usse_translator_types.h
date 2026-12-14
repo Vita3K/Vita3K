@@ -86,6 +86,10 @@ struct SpirvShaderParameters {
 
     // ids for the given fields in the uniform block container
     int buffer_addresses_id;
+    // How far each buffer's mapping reaches before and after the buffer's address, in bytes
+    int buffer_bounds_id;
+    // The number of entries of buffer_addresses and buffer_bounds
+    int buffer_count = 0;
     int viewport_ratio_id;
     int viewport_offset_id;
 
