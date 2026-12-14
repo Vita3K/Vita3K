@@ -1584,6 +1584,7 @@ static uint32_t usse_offset(uint32_t heap_offset, uint32_t first_bank) {
 // The number of the first bank of each heap
 static constexpr uint32_t VERTEX_USSE_FIRST_BANK = 0;
 static constexpr uint32_t FRAGMENT_USSE_FIRST_BANK = 4;
+static constexpr uint32_t FRAGMENT_USSE_INTERNAL_BANK = 9;
 
 // The render target flags the create takes, and the ones the parameter check takes
 static constexpr SceUInt32 RENDER_TARGET_CREATE_FLAGS = 0xFF13;
@@ -2420,6 +2421,12 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     if (params->hostMemSize < sizeof(SceGxmContext)) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
+
+    // The fragment USSE ring buffer has the offset of a fragment USSE mapping, whose top byte is one
+    // of the four banks of that heap, or the bank that sceGxmMapFragmentUsseMemoryInternal maps into
+    const uint32_t bank = params->fragmentUsseRingBufferOffset >> 24;
+    if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     // This structure needs 8-byte alignment
     *context = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));

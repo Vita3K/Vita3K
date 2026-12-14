@@ -366,7 +366,7 @@ gxm_unmap_list_order            pass
 gxm_usse_map                    pass
 gxm_usse_map_arg_order          pass
 gxm_usse_map_ranges             pass
-gxm_usse_offset_bits            fail     # sceGxmCreateContext takes a fragment USSE ring buffer with the offset of a vertex USSE mapping
+gxm_usse_offset_bits            pass
 gxm_usse_old_app_size           pass
 gxm_usse_remap_offset           pass
 gxm_usse_terminate              pass
