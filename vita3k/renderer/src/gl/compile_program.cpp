@@ -894,7 +894,9 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         && (uses_cube_sampler(*fragment_program_gxm.program.get(mem)) || uses_cube_sampler(*vertex_program_gxm.program.get(mem)));
     const bool program_spirv = use_spirv && !glsl_fallback;
 
-    Sha256Hash fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    Sha256Hash fragment_hash = fragment_program.raw_queries.any()
+        ? get_depth_variant_hash(fragment_program.variant_hash(context.shader_hints), context.shader_hints.gl_depth_replacement)
+        : fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
     Sha256Hash vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
     if (glsl_fallback) {
         fragment_hash = get_glsl_fallback_hash(fragment_hash);

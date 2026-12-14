@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <optional>
@@ -36,6 +37,40 @@
 #include <vector>
 
 namespace renderer {
+
+TextureInfo FragmentProgram::get_raw_queries(const SceGxmProgram &program) {
+    TextureInfo slots;
+    if (program.get_type() != SceGxmProgramType::Fragment)
+        return slots;
+    const auto *varyings = program.vertex_varyings();
+    const auto *descriptor = varyings->frag_attribute_descriptor();
+    for (uint16_t i = 0; i < varyings->varyings_count; ++i, ++descriptor) {
+        const auto type = (descriptor->component_info >> 4) & 3;
+        if ((descriptor->attribute_info & 0x40F) != 0xF && type <= 1 && descriptor->resource_index < slots.size())
+            slots[descriptor->resource_index] = true;
+    }
+    return slots;
+}
+
+// Both raw query types specialize their packing to the sampled format. Type 1
+// also emits zeros for wide texels. Ignore changes to unrelated texture units.
+static Sha256Hash query_variant_hash(const Sha256Hash &hash, TextureInfo slots, const shader::Hints &hints) {
+    if (slots.none())
+        return hash;
+    std::array<uint32_t, SCE_GXM_MAX_TEXTURE_UNITS> formats{};
+    for (size_t i = 0; i < slots.size(); ++i) {
+        if (slots[i])
+            formats[i] = static_cast<uint32_t>(hints.fragment_textures[i]);
+    }
+    std::array<uint8_t, sizeof(Sha256Hash) + sizeof(formats)> key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
+    std::memcpy(key.data() + hash.size(), formats.data(), sizeof(formats));
+    return sha256(key.data(), key.size());
+}
+
+Sha256Hash FragmentProgram::variant_hash(const shader::Hints &hints) const {
+    return query_variant_hash(hash, raw_queries, hints);
+}
 
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
     if (!replacement)
@@ -336,7 +371,10 @@ static R load_shader_generic(const fs::path &shader_path) {
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache) {
     // TODO: no need to recompute the hash here
-    const std::string hash_text = hex_string(get_depth_variant_hash(get_shader_hash(program), hints.gl_depth_replacement));
+    // Keep the shared GXP record keyed by the original program. Only translated
+    // shaders depend on the formats bound for this draw.
+    const auto variant = query_variant_hash(get_shader_hash(program), FragmentProgram::get_raw_queries(program), hints);
+    const std::string hash_text = hex_string(get_depth_variant_hash(variant, hints.gl_depth_replacement));
     // Set Shader Hash with Version
     const std::string hash_hex_ver = fmt::format("{}-{}", shader_version, hash_text);
     const auto get_shader_path = [&](const char *ext) {

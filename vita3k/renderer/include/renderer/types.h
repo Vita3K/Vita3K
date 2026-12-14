@@ -229,6 +229,9 @@ struct ShaderProgram {
 };
 
 struct FragmentProgram : ShaderProgram {
+    TextureInfo raw_queries;
+    static TextureInfo get_raw_queries(const SceGxmProgram &program);
+    Sha256Hash variant_hash(const shader::Hints &hints) const;
 };
 
 struct VertexProgram : ShaderProgram {

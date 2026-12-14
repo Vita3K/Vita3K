@@ -950,7 +950,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
             .pName = "main_fs"
         };
     } else if (!is_fragment_disabled) {
-        fragment_shader = retrieve_shader(gxm_fragment_shader, fragment_program.hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
+        fragment_shader = retrieve_shader(gxm_fragment_shader, record.fragment_program_hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
     }
     {
         // The manifest is shared with the OpenGL renderer, which links programs, so the pair is listed
