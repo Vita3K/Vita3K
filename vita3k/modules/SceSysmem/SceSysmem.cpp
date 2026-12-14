@@ -93,9 +93,11 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
             allowed_attrs = SMALL_OPT_ATTRS;
             break;
         case 0x38:
+            allowed_attrs = OPEN_OPT_ATTRS;
+            break;
         case 0x3C:
         case 0x40:
-            allowed_attrs = OPEN_OPT_ATTRS;
+            allowed_attrs = OPEN_OPT_ATTRS | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP;
             break;
         default:
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT_SIZE);
@@ -118,6 +120,9 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
     if (optp) {
         kernel_opt.attr = optp->attr;
         kernel_opt.alignment = optp->alignment;
+        // Only the largest option has the word for the unit the size is rounded up to
+        if (optp->size == sizeof(SceKernelAllocMemBlockOpt))
+            kernel_opt.roundupUnitSize = optp->reserved[8];
     }
     const SceSize alignment = kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? kernel_opt.alignment : 0;
     if (const SceInt32 error = check_user_alignment(*info, alignment))
