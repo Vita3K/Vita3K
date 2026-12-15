@@ -339,8 +339,6 @@ SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &
 }
 
 std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
-    if (flags != MEMBLOCK_OPEN_RO && flags != MEMBLOCK_OPEN_RW)
-        return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     // Under the state's mutex, so the original keeps its UID until the opened block has one
     const std::lock_guard<std::mutex> guard(state.mutex);
     const Ref<KernelObject> object = kernel.objects.find_openable(name);

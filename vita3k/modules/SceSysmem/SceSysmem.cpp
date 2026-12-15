@@ -77,10 +77,17 @@ static bool wraps(Address addr, SceSize size) {
     return addr + size < addr;
 }
 
-EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOpt *optp) {
+EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOpt *optp) {
     TRACY_FUNC(sceKernelAllocMemBlock, pName, type, size, optp);
-    if (!pName)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    // The type and the size are checked before the name is read, and the name before the option
+    const MemBlockTypeInfo *info;
+    if (const SceInt32 error = check_user_type(type, info))
+        return RET_ERROR(error);
+    if (const SceInt32 error = check_user_size(*info, size))
+        return RET_ERROR(error);
+    UidName name;
+    if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
+        return RET_ERROR(error);
     if (optp) {
         // An app can't choose an address, a physical address or a base block. The option sizes that
         // have the open restriction words take their attribute too.
@@ -111,11 +118,6 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         if ((optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) && !(optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
-    const MemBlockTypeInfo *info;
-    if (const SceInt32 error = check_user_type(type, info))
-        return RET_ERROR(error);
-    if (const SceInt32 error = check_user_size(*info, size))
-        return RET_ERROR(error);
     SceKernelAllocMemBlockOptKernel kernel_opt{};
     if (optp) {
         kernel_opt.attr = optp->attr;
@@ -129,7 +131,7 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
         return RET_ERROR(error);
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *info, size, kernel_opt);
+    const auto block = alloc_block(emuenv.mem, *state, name.data(), *info, size, kernel_opt);
     if (!block)
         return RET_ERROR(block.error());
     // A block refused for its name keeps its memory
@@ -138,12 +140,13 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
     return (*block)->uid;
 }
 
-EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
+EXPORT(SceUID, sceKernelAllocMemBlockForVM, Ptr<const char> pName, SceSize size) {
     TRACY_FUNC(sceKernelAllocMemBlockForVM, pName, size);
+    UidName name;
+    if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
+        return RET_ERROR(error);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     std::unique_lock<std::mutex> lock(state->mutex);
-    if (!pName)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     // A size of 0 gets past this, and the allocation fails on it
     if (size % MiB(1))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE);
@@ -152,7 +155,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     state->vm_space_used += size;
     lock.unlock();
 
-    const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, {});
+    const auto block = alloc_block(emuenv.mem, *state, name.data(), *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RX), size, {});
     if (block)
         open_block(emuenv.kernel, *state, *block);
     lock.lock();
@@ -167,7 +170,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     return (*block)->uid;
 }
 
-EXPORT(SceUID, sceKernelAllocUnmapMemBlock, const char *pName, SceSize size) {
+EXPORT(SceUID, sceKernelAllocUnmapMemBlock, Ptr<const char> pName, SceSize size) {
     TRACY_FUNC(sceKernelAllocUnmapMemBlock, pName, size);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
@@ -175,8 +178,9 @@ EXPORT(SceUID, sceKernelAllocUnmapMemBlock, const char *pName, SceSize size) {
         if (state->vm_domain_open)
             return RET_ERROR(SCE_ERROR_ERRNO_ENOSYS);
     }
-    if (!pName)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    UidName name;
+    if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
+        return RET_ERROR(error);
     if (size % MiB(1))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE);
     // The block for code it makes stays unmapped and locked for the app to map
@@ -391,12 +395,18 @@ void init_app_memory(EmuEnvState &emuenv) {
     }
 }
 
-EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, SceUInt32 flags) {
+EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
     if (!pName)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // The flags are checked before the name is read
+    if (flags != MEMBLOCK_OPEN_RO && flags != MEMBLOCK_OPEN_RW)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    UidName name;
+    if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
+        return RET_ERROR(error);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto uid = open_client_block(emuenv.kernel, *state, uid_name(pName), flags);
+    const auto uid = open_client_block(emuenv.kernel, *state, name.data(), flags);
     if (!uid)
         return RET_ERROR(uid.error());
     return *uid;

@@ -476,7 +476,7 @@ memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
 memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
 memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
-memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
+memblock_freed_range_probe      fail     # an opened block has the address of its original, so a closed or freed one is still found there
 memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
@@ -647,7 +647,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_copy_check_order           crash    # a name at an address the app can't read crashes
+name_copy_check_order           fail     # a lightweight condition variable checks its NULL mutex before it reads its name
 name_lookup                     fail     # opening gives the object's own UID
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
