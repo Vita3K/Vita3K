@@ -23,6 +23,7 @@
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
+#include <atomic>
 #include <optional>
 #include <set>
 
@@ -135,7 +136,10 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // only for double buffer, do we need to sync the two views?
     bool need_buffer_sync = false;
 
-    std::shared_ptr<bool> dirty = std::make_shared<bool>(false);
+    std::shared_ptr<std::atomic_bool> dirty = std::make_shared<std::atomic_bool>(false);
+    // Short surfaces can lose their write trap to a write elsewhere on the same host page.
+    std::shared_ptr<std::atomic_bool> write_watch_lost;
+    std::vector<uint8_t> guest_snapshot;
 
     ColorSurfaceCacheInfo() = default;
     ~ColorSurfaceCacheInfo();
@@ -263,7 +267,7 @@ public:
     void cleanup();
 
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
-    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
+    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(MemState &mem, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
     std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const SceGxmTexture &texture, TextureViewport *texture_viewport);
