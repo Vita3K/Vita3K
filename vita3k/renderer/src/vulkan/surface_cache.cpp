@@ -146,29 +146,40 @@ static void protect_surface(VKState &state, MemState &mem, ColorSurfaceCacheInfo
     // MemPerm::ReadOnly to trap only writes for other surfaces
     MemPerm perm = trap_reads ? MemPerm::None : MemPerm::ReadOnly;
     std::shared_ptr<bool> need_sync = trap_reads ? info.need_surface_sync : nullptr;
-    // Don't track dirty for small surfaces to avoid false positives from unrelated writes
-    std::shared_ptr<bool> dirty = small_surface ? nullptr : info.dirty;
+    std::shared_ptr<bool> dirty = info.dirty;
+
+    // A small surface shares its pages with other data, so only a write to the surface itself makes it dirty
+    const Address surface_address = info.data.address();
+    const Address surface_end = surface_address + static_cast<Address>(info.total_bytes);
+    const ProtectCallback on_access = [dirty, need_sync, small_surface, surface_address, surface_end](Address addr, bool write) {
+        if (write && (!small_surface || (addr >= surface_address && addr < surface_end)))
+            *dirty = true;
+        // A read is left to the resolve callback, which starts the sync that sets this
+        if (need_sync && write)
+            *need_sync = true;
+        return true;
+    };
 
     // A read of a surface that is synced gets what the GPU drew, instead of what was there at the last sync
     // (usually nothing). The first read starts the syncing, which keeps going after every scene on the
     // surface, so it is done before the read goes on, when nothing else holds up the threads it waits for.
-    const Address surface_address = info.data.address();
+    // With surface sync off nothing is synced, and the read only ended the protection: the writes are
+    // trapped again, or a later write of the guest would leave the surface's texture with what the GPU drew.
     ProtectResolveCallback resolve;
     if (need_sync) {
-        resolve = [&state, need_sync, surface_address](Address, bool write) {
+        const uint32_t protect_size = addr_end - addr_start;
+        resolve = [&state, &mem, need_sync, on_access, addr_start, protect_size, surface_address](Address, bool write) {
+            if (!write && state.disable_surface_sync) {
+                add_protect(mem, addr_start, protect_size, MemPerm::ReadOnly, on_access);
+                return;
+            }
             if (!write)
                 renderer::sync_surface_for_cpu_read(state, surface_address);
             *need_sync = true;
         };
     }
 
-    add_protect(mem, addr_start, addr_end - addr_start, perm, [dirty, need_sync](Address, bool write) {
-            if (write && dirty)
-                *dirty = true;
-            // A read is left to the resolve callback, which starts the sync that sets this
-            if (need_sync && write)
-                *need_sync = true;
-            return true; }, resolve);
+    add_protect(mem, addr_start, addr_end - addr_start, perm, on_access, resolve);
 }
 
 ColorSurfaceCacheInfo::~ColorSurfaceCacheInfo() {
