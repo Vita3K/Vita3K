@@ -1188,7 +1188,7 @@ EXPORT(int, sceKernelCloseModule) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceUID, sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceUID mutexId, const SceKernelCondOptParam *pOptParam) {
+EXPORT(SceUID, sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceUID mutexId, Ptr<const SceKernelCondOptParam> pOptParam) {
     TRACY_FUNC(sceKernelCreateCond, pName, attr, mutexId, pOptParam);
     return CALL_EXPORT(_sceKernelCreateCond, pName, attr, mutexId, pOptParam);
 }
@@ -1233,7 +1233,7 @@ EXPORT(int, sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_c
     return CALL_EXPORT(_sceKernelCreateMutex, name, attr, init_count, opt_param);
 }
 
-EXPORT(SceUID, sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, SceKernelMutexOptParam *opt_param) {
+EXPORT(SceUID, sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr<const SceKernelMutexOptParam> opt_param) {
     TRACY_FUNC(sceKernelCreateRWLock, name, attr, opt_param);
     return CALL_EXPORT(_sceKernelCreateRWLock, name, attr, opt_param);
 }
@@ -1271,11 +1271,8 @@ EXPORT(SceUID, sceKernelCreateThread, Ptr<const char> name, SceKernelThreadEntry
     TRACY_FUNC(sceKernelCreateThread, name, entry, init_priority, stack_size, attr, cpu_affinity_mask, option);
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
-    auto options = Ptr<SceKernelCreateThread_opt>(thread->cpu->stack_alloc(sizeof(SceKernelCreateThread_opt))).get(emuenv.mem);
-    options->stack_size = stack_size;
-    options->attr = attr;
-    options->cpu_affinity_mask = cpu_affinity_mask;
-    options->option = option;
+    const auto options = Ptr<SceKernelCreateThread_opt>(thread->cpu->stack_alloc(sizeof(SceKernelCreateThread_opt)));
+    *options.get(emuenv.mem) = { .stack_size = stack_size, .attr = attr, .cpu_affinity_mask = cpu_affinity_mask, .option = option };
     SceUID res = CALL_EXPORT(sceKernelCreateThreadForUser, name, entry, init_priority, options);
     thread->cpu->stack_free(sizeof(SceKernelCreateThread_opt));
     return res;

@@ -107,14 +107,18 @@ static bool is_unreadable(const MemState &mem, Ptr<T> opt) {
 
 EXPORT(int, __sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, Ptr<const char> name, unsigned int attr, Ptr<SceKernelCreateLwMutex_opt> opt) {
     TRACY_FUNC(__sceKernelCreateLwMutex, workarea, name, attr, opt);
-    const Ptr<SceKernelLwMutexOptParam> opt_param = opt.get(emuenv.mem)->opt_param;
+    // The block of arguments past the fourth is copied before any check
+    SceKernelCreateLwMutex_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const Ptr<SceKernelLwMutexOptParam> opt_param = block.opt_param;
     if (is_unreadable(emuenv.mem, opt_param))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (!workarea)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     if (workarea.address() % 8)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ALIGNMENT);
-    const int init_count = opt.get(emuenv.mem)->init_count;
+    const int init_count = block.init_count;
     if (const SceInt32 error = LwMutex::check_create(attr, init_count, opt_param.get(emuenv.mem)))
         return RET_ERROR(error);
     UidName name_copy;
@@ -238,8 +242,12 @@ EXPORT(SceInt32, _sceKernelCancelTimer, SceUID timerId, Ptr<SceUInt32> pNumWaitT
     return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceUID mutexId, const SceKernelCondOptParam *pOptParam) {
+EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceUID mutexId, Ptr<const SceKernelCondOptParam> pOptParam) {
     TRACY_FUNC(_sceKernelCreateCond, pName, attr, mutexId, pOptParam);
+    // The option's size word is copied before any check
+    SceKernelCondOptParam option;
+    if (pOptParam && !copy_from_guest(emuenv.mem, &option, pOptParam.address(), sizeof(option)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
@@ -271,14 +279,25 @@ EXPORT(SceUID, _sceKernelCreateEventFlag, Ptr<const char> pName, SceUInt32 attr,
 
 EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const char> name, SceUInt attr, Ptr<SceKernelCreateLwCond_opt> opt) {
     TRACY_FUNC(_sceKernelCreateLwCond, workarea, name, attr, opt);
-    const Ptr<SceKernelLwMutexWork> mutex_work = opt.get(emuenv.mem)->workarea_mutex;
-    if (!workarea || !mutex_work)
+    // The block of arguments past the fourth, then the work area of the lightweight mutex and the
+    // option's size word it points to, are copied before any check
+    SceKernelCreateLwCond_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceKernelLwMutexWork mutex_work;
+    if (block.workarea_mutex && !copy_from_guest(emuenv.mem, &mutex_work, block.workarea_mutex.address(), sizeof(mutex_work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceKernelLwCondOptParam option;
+    if (block.opt_param && !copy_from_guest(emuenv.mem, &option, block.opt_param.address(), sizeof(option)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!workarea)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    const auto assoc_mutex_uid = mutex_work.get(emuenv.mem)->uid;
-
     UidName name_copy;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, name, 0, name_copy))
         return RET_ERROR(error);
+    if (!block.workarea_mutex)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const SceUID assoc_mutex_uid = mutex_work.uid;
     if (const SceInt32 error = Condvar::check_create(attr))
         return RET_ERROR(error);
     const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(assoc_mutex_uid);
@@ -353,8 +372,12 @@ EXPORT(int, _sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_
     return uid;
 }
 
-EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, SceKernelMutexOptParam *opt_param) {
+EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr<const SceKernelMutexOptParam> opt_param) {
     TRACY_FUNC(_sceKernelCreateRWLock, name, attr, opt_param);
+    // The option's size word is copied before any check
+    SceSize opt_size;
+    if (opt_param && !copy_from_guest(emuenv.mem, &opt_size, opt_param.address(), sizeof(opt_size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name_copy;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, name, attr, name_copy))
         return RET_ERROR(error);
@@ -367,8 +390,12 @@ EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Sce
 
 EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
     TRACY_FUNC(_sceKernelCreateSema, name, attr, initVal, opt);
-    const SceInt32 max_val = opt.get(emuenv.mem)->maxVal;
-    const Ptr<SceKernelSemaOptParam> option = opt.get(emuenv.mem)->option;
+    // The block of arguments past the third is copied before any check
+    SceKernelCreateSema_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const SceInt32 max_val = block.maxVal;
+    const Ptr<SceKernelSemaOptParam> option = block.option;
     if (is_unreadable(emuenv.mem, option))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name_copy;
@@ -1830,9 +1857,13 @@ static SceInt32 check_thread_options(const SceKernelThreadOptParam &opt) {
 // The attributes sceKernelCreateThread takes
 constexpr SceUInt32 THREAD_CREATE_ATTRS = SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_THREAD_ATTR_NOUSE_VFP | SCE_KERNEL_THREAD_ATTR_VM | SCE_KERNEL_THREAD_ATTR_USER;
 
-EXPORT(int, sceKernelCreateThreadForUser, Ptr<const char> name, SceKernelThreadEntry entry, int init_priority, SceKernelCreateThread_opt *options) {
-    TRACY_FUNC(sceKernelCreateThreadForUser, name, entry, init_priority, options);
-    // The name is read before any other argument is checked, and NULL is read like any address
+EXPORT(int, sceKernelCreateThreadForUser, Ptr<const char> name, SceKernelThreadEntry entry, int init_priority, Ptr<const SceKernelCreateThread_opt> args) {
+    TRACY_FUNC(sceKernelCreateThreadForUser, name, entry, init_priority, args);
+    // The block of arguments past the third is copied before any check, then the name is read
+    SceKernelCreateThread_opt options;
+    if (!copy_from_guest(emuenv.mem, &options, args.address(), sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // NULL is read like any address
     if (!name)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name_copy;
@@ -1840,28 +1871,28 @@ EXPORT(int, sceKernelCreateThreadForUser, Ptr<const char> name, SceKernelThreadE
         return RET_ERROR(error);
     // The option's size word is copied in, then that many bytes, and fields past its size read as 0
     SceKernelThreadOptParam opt{};
-    if (const Address option = options->option.address()) {
+    if (const Address option = options.option.address()) {
         if (!is_valid_addr_len(emuenv.mem, option, sizeof(opt.size)))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        const SceSize size = options->option.get(emuenv.mem)->size;
+        const SceSize size = options.option.get(emuenv.mem)->size;
         if (size > sizeof(opt))
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
         if (!is_valid_addr_len(emuenv.mem, option, size))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        memcpy(&opt, options->option.get(emuenv.mem), size);
+        memcpy(&opt, options.option.get(emuenv.mem), size);
     }
     if (!entry)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     if (init_priority != SCE_KERNEL_CURRENT_THREAD_PRIORITY && !is_user_priority(init_priority))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PRIORITY);
-    const SceSize stack_size = static_cast<SceSize>(options->stack_size);
+    const SceSize stack_size = static_cast<SceSize>(options.stack_size);
     if (stack_size == 0 || stack_size > SCE_KERNEL_THREAD_STACK_SIZE_MAX)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
     if (emuenv.kernel.get_thread(thread_id)->in_event_handler())
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CONTEXT);
-    if (options->cpu_affinity_mask & ~SCE_KERNEL_CPU_MASK_USER_ALL)
+    if (options.cpu_affinity_mask & ~SCE_KERNEL_CPU_MASK_USER_ALL)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CPU_AFFINITY_MASK);
-    if (options->attr & ~THREAD_CREATE_ATTRS)
+    if (options.attr & ~THREAD_CREATE_ATTRS)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
     if (const SceInt32 error = check_thread_options(opt))
         return RET_ERROR(error);
@@ -1869,7 +1900,7 @@ EXPORT(int, sceKernelCreateThreadForUser, Ptr<const char> name, SceKernelThreadE
     if (init_priority == SCE_KERNEL_CURRENT_THREAD_PRIORITY)
         init_priority = emuenv.kernel.get_thread(thread_id)->get_priority();
 
-    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name_copy.data(), entry.cast<void>(), init_priority, options->cpu_affinity_mask, options->stack_size, options->attr);
+    const auto thread = emuenv.kernel.create_thread(emuenv.mem, name_copy.data(), entry.cast<void>(), init_priority, options.cpu_affinity_mask, options.stack_size, options.attr);
     if (!thread)
         return RET_ERROR(thread.error());
     return (*thread)->id;
