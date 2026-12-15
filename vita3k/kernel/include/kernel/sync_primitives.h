@@ -103,6 +103,8 @@ class Event : public WithClass<Event, RegisterCallback> {
 public:
     const bool auto_reset;
 
+    void on_creator_delete(SceUID deleter) override;
+
     SceInt32 wait(ThreadState &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
@@ -113,6 +115,20 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
+
+    // Order handle consumption and CLOSE against the deletion of the event.
+    template <KernelObjectClass T>
+    bool close_handle(KernelObjects &objects, SceUID uid, SceUID closer, bool require_creator) {
+        std::unique_lock<std::mutex> guard(mutex);
+        auto [object, creator_deleter] = objects.close<T>(uid, require_creator);
+        if (!object)
+            return false;
+        notify_system_event(guard, SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer));
+        guard.unlock();
+        if (creator_deleter)
+            object->on_delete(creator_deleter);
+        return true;
+    }
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -135,6 +151,10 @@ public:
 
 protected:
     Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+
+    void notify_system_event(std::unique_lock<std::mutex> &guard, SceUInt32 event, SceUInt64 user_data);
+    void notify_delete(SceUID deleter, std::unique_lock<std::mutex> &guard);
+    bool delete_notified = false;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -205,6 +225,8 @@ private:
     Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
 
 public:
+    void on_creator_delete(SceUID deleter) override;
+
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
 
@@ -717,12 +739,23 @@ public:
 private:
     friend class Ref<MsgPipe>;
 
-    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator);
+    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator, std::optional<SceUInt32> open_limit);
 
 public:
+    const std::optional<SceUInt32> open_limit;
+
+    ~MsgPipe() override;
+
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
     // word of the option, 0 without one.
     static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
+    // The 4 KiB pages of a pipe of buf_size bytes
+    static SceUInt32 pages_for(SceSize buf_size) { return static_cast<SceUInt32>((static_cast<uint64_t>(buf_size) + 0xFFF) >> 12); }
+    // Makes the pipe give the pages of charge, taken at its create, back to pages when it goes
+    void hold_pages(PipePages &pages, const PipePages::Charge &charge) {
+        held_pages = &pages;
+        pages_charge = charge;
+    }
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
@@ -771,6 +804,10 @@ private:
     SceSize available() const;
     // Returns whether a new call with request goes ahead of the calls already waiting on its side
     bool goes_first(const WaitRequest &request, int priority);
+
+    // The process's pipe pages, which get this pipe's back when it goes, or null for none to give back
+    PipePages *held_pages = nullptr;
+    PipePages::Charge pages_charge;
 
     // Guarded by the lock. The ring of capacity bytes holds held bytes from read_pos, and a send
     // writes at write_pos.

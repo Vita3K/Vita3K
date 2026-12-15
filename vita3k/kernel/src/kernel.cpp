@@ -206,8 +206,14 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
 
     {
         const std::lock_guard<std::mutex> lock(mutex);
+        // A Vita takes the stack before it looks for room for the thread in the process
+        if (const SceUID added = objects.add(thread, thread->id); added < 0) {
+            thread->free_memory();
+            if (new_core_num >= 0)
+                corenum_allocator.free_corenum(new_core_num);
+            return std::unexpected(added);
+        }
         threads.emplace(thread->id, thread);
-        objects.add(thread, thread->id);
         // A new thread starts with the debugger's hold every thread has, and sees the pause too
         thread->set_suspended(threads_suspended);
         if (process_exiting)

@@ -106,6 +106,9 @@ protected:
     mutable std::mutex mutex;
     // The object was deleted, guarded by the lock
     bool deleted = false;
+    // Deleting a timer with opened handles refuses new waits while existing
+    // waits can still finish at their original deadlines.
+    bool preserve_waits_on_delete = false;
 
 private:
     const bool openable;

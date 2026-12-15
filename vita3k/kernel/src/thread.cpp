@@ -295,6 +295,10 @@ void ThreadState::set_deleted() {
     update_status(ThreadStatus::deleted);
     kernel.objects.erase(id);
     // Its memory goes with it, also while something still holds a reference to the thread
+    free_memory();
+}
+
+void ThreadState::free_memory() {
     if (!stack)
         return;
     SysmemState &sysmem = *kernel.obj_store.get<SysmemState>();
@@ -790,8 +794,12 @@ Callback::Notification ThreadState::callback_notifications(const Callback &cb) {
 
 SceUID ThreadState::add_callback(CallbackRef cb) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
-    callbacks.push_back(*cb);
-    return kernel.objects.add(std::move(cb), kernel.get_next_uid());
+    // Listed only once it is added, since one the object limit refuses goes with its reference
+    Callback &listed = *cb;
+    const SceUID uid = kernel.objects.add(std::move(cb), kernel.get_next_uid());
+    if (uid >= 0)
+        callbacks.push_back(listed);
+    return uid;
 }
 
 bool ThreadState::delete_callback(Callback &cb) {

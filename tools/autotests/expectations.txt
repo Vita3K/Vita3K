@@ -70,7 +70,7 @@ callback_inner_nonobject_waits  pass
 callback_inner_same_object      pass
 callback_inner_same_pipe        pass
 callback_inner_wait             pass
-callback_limit                  fail     # no callback limit, Vita3K makes 4096 where the Vita stops at 2027 with an error
+callback_limit                  pass
 callback_names                  pass
 callback_nesting                pass
 callback_nesting_depth          pass
@@ -414,7 +414,7 @@ lw_mutex_contention_stress      pass
 lw_mutex_create_check_order     pass
 lw_mutex_delete_pool_reuse      fail     # a relock of a lightweight mutex deleted after the signal gives 0x80028181 at once, where a new mutex in the pool lets it end with 0
 lw_mutex_errors                 pass
-lw_mutex_object_limit           fail     # no object limit on lightweight mutexes, Vita3K makes 4096 where the Vita stops at 2028
+lw_mutex_object_limit           pass
 lw_mutex_queue_delete_words     pass
 lw_mutex_semantics              pass
 lw_mutex_user_paths             fail     # the lightweight mutex user paths: try lock checks, an unlock after a delete, bad UID words, the info size check
@@ -484,7 +484,7 @@ memblock_kind_sizes             pass
 memblock_many                   fail     # blocks take only their own size and all of it comes back, an opened block has the address of its original
 memblock_native_layout          fail     # blocks aren't placed first fit and aren't aligned to their power of two size
 memblock_neighbors              pass
-memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
+memblock_object_limit           pass
 memblock_open                   fail     # an opened block has the address of its original, so a find and the info by it give the original
 memblock_open_count             fail     # an opened block has the address of its original, not one of its own
 memblock_open_failed_free       pass
@@ -524,7 +524,7 @@ module_library_copies           fail     # a stub that no library is linked to c
 module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_stop     fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_start_no_thread          fail     # there is no thread limit per process, so the threads for module start and stop are always made
+module_start_no_thread          fail     # libfiber doesn't load without firmware
 module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
@@ -543,7 +543,7 @@ msgpipe_async_unmapped_args     fail     # DONT_WAIT runs at once like a try, wi
 msgpipe_async_wakes_receiver    pass
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   pass
-msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
+msgpipe_buffer_total            pass
 msgpipe_buffer_unmapped         pass
 msgpipe_callback_partial        pass
 msgpipe_callback_rejoin_order   pass
@@ -556,7 +556,7 @@ msgpipe_create_types            pass
 msgpipe_creator_waitable_status fail     # the creator ID of a message pipe is not the process ID and the non openable pipes give no error
 msgpipe_data_exist_while_receive_waits pass
 msgpipe_edges                   pass
-msgpipe_errors                  fail     # a create with a huge size gets a pipe, the Vita fails the buffer allocation with 0x80024804
+msgpipe_errors                  fail     # a create with a huge size gets ILLEGAL_SIZE from the pipe byte limit, the Vita fails the allocation of its buffer with 0x80024804
 msgpipe_event_before_callbacks  pass
 msgpipe_event_waiter_ahead_of_partial pass
 msgpipe_event_waiter_ahead_of_partial_sender pass
@@ -566,8 +566,8 @@ msgpipe_mixed_queue             pass
 msgpipe_mixed_sides_sender_order pass
 msgpipe_modes                   pass
 msgpipe_notify_walk_senders     pass
-msgpipe_open_close_bits         fail     # an opened UID doesn't keep the pipe alive after the creating UID's delete
-msgpipe_open_limit              fail     # the open limit option of sceKernelCreateMsgPipe is ignored, opens never stop and 0x80 isn't refused
+msgpipe_open_close_bits         pass
+msgpipe_open_limit              pass
 msgpipe_order                   pass
 msgpipe_partial_head_order      pass
 msgpipe_partial_head_rejoin     pass
@@ -592,7 +592,7 @@ msgpipe_sender_jump_ahead       pass
 msgpipe_sender_mix              pass
 msgpipe_sender_requeue          pass
 msgpipe_sync_events             pass
-msgpipe_total_after_object_limit fail     # no plain object limit on kernel objects, semaphore and 1 MiB pipe creates never fail
+msgpipe_total_after_object_limit pass
 msgpipe_try_empty_vectors       pass
 msgpipe_try_receive_senders     pass
 msgpipe_vector_waiters          pass
@@ -629,7 +629,7 @@ multi_events_same_event         pass
 multi_events_set_walk           pass
 multi_events_suspend            pass
 multi_events_timer_and          pass
-multi_events_two_handles        fail     # an opened event's UID is its creating one
+multi_events_two_handles        pass
 multi_events_uid_map            pass
 multi_events_unknown_uid        pass
 multi_events_waits              pass
@@ -648,7 +648,7 @@ mutex_rwlock_create_options     fail     # rwlock creates accept option sizes th
 mutex_waiter_counts             pass
 mutex_waits                     pass
 name_copy_check_order           pass
-name_lookup                     fail     # opening gives the object's own UID
+name_lookup                     pass
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -656,27 +656,27 @@ nonblocking_wait_preempt        fail     # threads ignore their core and priorit
 nonobject_wait_priority_change  fail     # threads ignore their priority, so a woken thread below the main thread runs at once
 nonopenable_name_long_each_kind pass
 nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yields to the other thread, the Vita doesn't
-object_limit_source             fail     # no object limit, Vita3K makes 4096 semaphores where the Vita stops plain objects at 2028 and openable ones at 236
-object_limits                   fail     # no limit on the number of objects
+object_limit_source             pass
+object_limits                   pass
 open                            pass
-open_close_kinds                fail     # an open returns the creating UID, close does nothing
+open_close_kinds                pass
 open_flag_checks                pass
 open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
-open_uid_limits                 fail     # no limit on opened UIDs
+open_uid_limits                 pass
 openable_name_limit_each_kind   pass
-opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
+opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
 opened_cancel_mutex_rwlock      pass
 opened_cancel_sema_evflag       pass
 opened_cancel_simple_event      pass
 opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
-opened_info_size_rules          fail     # info calls through opened UIDs, rwlock info doesn't take them
-opened_last_close_waiter        fail     # a delete ends an object that is still open
-opened_outlives_delete          fail     # a delete ends an object that is still open
-opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
-opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
-opened_waiters                  fail     # a delete ends an object that is still open
+opened_info_size_rules          pass
+opened_last_close_waiter        pass
+opened_outlives_delete          pass
+opened_uid_limit_mixed_kinds    pass
+opened_uid_reports              pass
+opened_waiters                  pass
 out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
@@ -959,10 +959,10 @@ thread_info                     pass
 thread_info_fields              fail     # thread info's run time, the last CPU is 0 since threads ignore their core
 thread_info_sizes               pass
 thread_lifecycle                pass
-thread_limit_count              fail     # sceKernelCreateThread has no thread limit, creates never fail with 0x8002450D
-thread_limit_release            fail     # thread creates aren't refused at the Vita's limit, which gives 0x8002450D
-thread_limit_vs_stack_order     fail     # no limit on the number of threads
-thread_limits                   fail     # no limit on the number of threads
+thread_limit_count              pass
+thread_limit_release            pass
+thread_limit_vs_stack_order     pass
+thread_limits                   pass
 thread_names                    pass
 thread_nouse_vfp                pass
 thread_null_name                pass
@@ -1023,7 +1023,7 @@ timer                           pass
 timer_argument_order            pass
 timer_base_remaining            pass
 timer_callback                  pass
-timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
+timer_callback_lifecycle_args   pass
 timer_callback_other_wait       pass
 timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
@@ -1039,13 +1039,13 @@ timer_event_retype_started      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
-timer_info_opened_attr          fail     # a timer opened by name gets the creating UID and its info lacks the opened attribute bit
+timer_info_opened_attr          pass
 timer_info_stop_fire_cancel     pass
 timer_interval_extremes         pass
 timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
-timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
+timer_open_close_bits           pass
 timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
@@ -1082,7 +1082,7 @@ uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass
 uid_raw_bits                    pass
-uid_semantics                   fail     # opening gives a new UID
+uid_semantics                   pass
 unmapped_in                     crash    # a thread create with its entry at an unmapped address is not refused, and a wait with its timeout there crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 user_buffer_faults              pass
