@@ -48,7 +48,7 @@ callback_cancel_flag            pass
 callback_cancel_sets_waited_bits pass
 callback_changes                pass
 callback_clobbers_registers     pass
-callback_create_check_order     fail     # a callback create takes a function at a data address, the Vita refuses one that isn't executable
+callback_create_check_order     pass
 callback_delete_in_run          pass
 callback_deleted_nested_wait_notify skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the object is read, so its count right after the notify is a race
 callback_deleted_object         pass
@@ -62,7 +62,7 @@ callback_exit_check             pass
 callback_exit_delay             pass
 callback_exit_delete_check      pass
 callback_exit_delete_delay      pass
-callback_function_memory        fail     # a callback create takes a function in a USER_RW block or on the stack
+callback_function_memory        pass
 callback_info                   pass
 callback_info_fields            pass
 callback_info_size_order        pass
@@ -211,7 +211,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_check_orders             fail     # a thread create with its entry in data is not refused
+create_check_orders             pass
 create_modes                    pass
 create_modes_system             pass
 create_option_unreadable        pass
@@ -907,7 +907,7 @@ thread_cpu_fields               fail     # the CPU fields of thread info, thread
 thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
-thread_create_entry_check_order fail     # sceKernelCreateThread checks attr, priority and stack before the entry address, and takes a data address as entry
+thread_create_entry_check_order pass
 thread_create_no_memory         pass
 thread_create_option_unreadable pass
 thread_create_prio0_ceiling     pass
@@ -920,11 +920,11 @@ thread_end_mutex_089            fail     # sceKernelWaitThreadEnd gives 0 for th
 thread_end_restart              pass
 thread_end_wait_more            pass
 thread_end_waits                pass
-thread_entry_block_types        fail     # app data and USER_RW addresses are accepted as thread or callback entries
+thread_entry_block_types        pass
 thread_errors                   pass
 thread_event_handler            pass
-thread_event_handler_check_order fail     # no execute permission tracking, so a handler at a data address is accepted
-thread_event_handler_check_order_more fail     # sceKernelRegisterThreadEventHandler takes a data address as handler, the Vita returns ILLEGAL_ADDR
+thread_event_handler_check_order pass
+thread_event_handler_check_order_more pass
 thread_event_handler_context    pass
 thread_event_handler_delete_refused pass
 thread_event_handler_delete_self pass
@@ -1083,7 +1083,7 @@ uid_class                       pass
 uid_class_kinds                 pass
 uid_raw_bits                    pass
 uid_semantics                   fail     # opening gives a new UID
-unmapped_in                     crash    # a thread create with its entry at an unmapped address is not refused, and a wait with its timeout there crashes
+unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 user_buffer_faults              pass
 user_size_zero                  pass
