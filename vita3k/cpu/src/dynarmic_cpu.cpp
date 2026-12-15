@@ -112,7 +112,18 @@ public:
         // freed, and the fetch ends the app
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
-        return MemoryRead32(addr);
+        const uint32_t instruction = MemoryRead32(addr);
+        if (cpu.import_stubs) {
+            if (instruction == arm::ARM_IMPORT_STUB_BASE && cpu.import_stubs->find(addr))
+                return arm::ARM_SVC;
+            if (instruction == arm::ARM_MOV_PC_ZERO && addr >= arm::ARM_INSTRUCTION_SIZE) {
+                const Address start = addr - arm::ARM_INSTRUCTION_SIZE;
+                if (cpu.import_stubs->find(start) && is_valid_addr_len(cpu.mem, start, sizeof(uint32_t))
+                    && MemoryRead32(start) == arm::ARM_IMPORT_STUB_BASE)
+                    return arm::ARM_MOV_PC_LR;
+            }
+        }
+        return instruction;
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {
@@ -331,8 +342,18 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
-    if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+    if (Dynarmic::Has(reason, HALT_IMPORT)) {
+        const Address pc = get_pc();
+        if (import_stubs && pc >= arm::ARM_INSTRUCTION_SIZE) {
+            const Address start = pc - arm::ARM_INSTRUCTION_SIZE;
+            const auto nid = import_stubs->find(start);
+            if (nid && is_valid_addr_len(mem, start, sizeof(uint32_t))
+                && *Ptr<uint32_t>(start).get(mem) == arm::ARM_IMPORT_STUB_BASE)
+                return { GuestExit::Kind::import, *nid, step };
+        }
+        // Emulator-generated tables still store their NID after the return instruction.
+        return { GuestExit::Kind::import, *Ptr<uint32_t>(pc + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+    }
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };

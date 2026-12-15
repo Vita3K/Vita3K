@@ -74,6 +74,9 @@ inline constexpr uint32_t ARM_BX = 0xE12FFF10U;
 inline constexpr uint32_t ARM_BLX_IMM = 0xFA000000U;
 // MOV pc, lr
 inline constexpr uint32_t ARM_MOV_PC_LR = 0xE1A0F00EU;
+// The first two instructions of a Vita import with no linked library.
+inline constexpr uint32_t ARM_IMPORT_STUB_BASE = 0xE24FC008U; // sub ip, pc, #8
+inline constexpr uint32_t ARM_MOV_PC_ZERO = 0xE3A0F000U;
 
 // AAPCS: arguments in r0 to r3, SP 8 byte aligned at a call, and d8 to d15 (s16 to s31) kept by the callee
 inline constexpr uint32_t AAPCS_ARG_REG_COUNT = 4;

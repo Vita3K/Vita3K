@@ -181,6 +181,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
         return std::unexpected(SCE_KERNEL_ERROR_ERROR);
     }
     // A guest function the kernel calls returns to the halt instruction, in Thumb mode
+    cpu->import_stubs = &import_stubs;
     cpu->return_pc = halt_instruction | arm::THUMB_BIT;
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
@@ -320,6 +321,7 @@ void KernelState::deinit(MemState &mem) {
         var_stubs.clear();
         libraries = nullptr;
         func_binding_infos.clear();
+        import_stubs.clear();
         var_binding_infos.clear();
         module_uid_by_nid.clear();
     }

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cpu/common.h>
+#include <cpu/state.h>
 #include <kernel/callback.h>
 #include <kernel/debugger.h>
 #include <kernel/memory.h>
@@ -194,6 +195,7 @@ struct KernelState {
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
 
+    ImportStubs import_stubs;
     ThreadStateRefs threads;
     void *jni_env;
     void *jni_activity;
