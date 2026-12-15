@@ -180,13 +180,20 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-// Lists a block over pages the caller took, charged to part but for its extra low bytes, with the
-// state's mutex held
-static MemBlockRef list_block(SysmemState &state, std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address base, SceSize size, SceSize extra_low) {
-    const MemBlockRef block = MemBlockRef::make(name, type, part, base, size, extra_low);
-    state.blocks.emplace(base, block);
-    state.part_used[static_cast<size_t>(part)] += block->mapped_size();
-    return block;
+// The bytes a physically contiguous run of size bytes takes: the next power of two under 1 MiB, and
+// the next whole MiB from there
+static SceSize phycont_run_size(SceSize size) {
+    return size < MiB(1) ? std::bit_ceil(size) : align(size, MiB(1));
+}
+
+SceSize MemBlock::charged_size() const {
+    return attr & MEMBLOCK_ATTR_PHYCONT ? phycont_run_size(mapped_size()) : mapped_size();
+}
+
+// Lists a block over pages the caller took and charges it to its part, with the state's mutex held
+static void list_block(SysmemState &state, const MemBlockRef &block) {
+    state.blocks.emplace(block->vbase, block);
+    state.part_used[static_cast<size_t>(block->part)] += block->charged_size();
 }
 
 // Sets or clears the GameCdram units of the range at base
@@ -233,11 +240,12 @@ static std::expected<Address, SceInt32> place_cdram_block(SysmemState &state, Me
     return std::unexpected(fixed_base ? SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM);
 }
 
-// What the app may do with the pages of a block of the type. Only a type with read access alone is
-// read only, so a block for code keeps the write access the VM domain calls give.
+// What a kernel call may do for the app with the pages of a block of the type. A type with no write
+// access is read only, also a block for code with the VM domain open. The host keeps the pages
+// writable, so the app's own code still writes a block for code.
 static MemPerm guest_perm(SceUInt32 type) {
     const SceUInt32 access = (type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
-    return access == SCE_KERNEL_MEMORY_ACCESS_R ? MemPerm::ReadOnly : MemPerm::ReadWrite;
+    return access & SCE_KERNEL_MEMORY_ACCESS_W ? MemPerm::ReadWrite : MemPerm::ReadOnly;
 }
 
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
@@ -265,18 +273,36 @@ static std::expected<Address, SceInt32> place_block(SysmemState &state, MemState
     return base;
 }
 
-std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low) {
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, const SceKernelAllocMemBlockOptKernel &opt) {
+    const Address fixed_base = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE ? opt.vbase.address() : 0;
+    SceSize alignment = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? opt.alignment : 0;
+    const SceSize extra_low = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW ? opt.extraLow : 0;
+    // The size is rounded up to a unit of 4 KiB, 64 KiB, 1 MiB or 16 MiB, and the block is aligned to it
+    if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP) {
+        constexpr SceSize UNITS[] = { KiB(4), KiB(64), MiB(1), MiB(16) };
+        if (!std::ranges::contains(UNITS, opt.roundupUnitSize))
+            return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+        size = align(size, opt.roundupUnitSize);
+        alignment = std::max(alignment, opt.roundupUnitSize);
+    }
     const PhyMemPart part = part_of(info);
+    const bool phycont = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its size from its part, but for its extra low bytes
-    if (part != PhyMemPart::Other && size - extra_low > free_size(state, part))
+    const SceSize charge = phycont ? phycont_run_size(size - extra_low) : size - extra_low;
+    if (part != PhyMemPart::Other && charge > free_size(state, part))
         return std::unexpected(part == PhyMemPart::GameCdram ? SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM : SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE);
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base);
     if (!base)
         return std::unexpected(base.error());
     // The extra low bytes stay with no pages for the app
     map_to_guest(mem, *base + extra_low, size - extra_low, guest_perm(info.type));
-    return list_block(state, name, info.type, part, *base, size, extra_low);
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low);
+    if (phycont)
+        block->attr |= MEMBLOCK_ATTR_PHYCONT;
+    block->openable = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN;
+    list_block(state, block);
+    return block;
 }
 
 std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base) {
@@ -285,7 +311,9 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     if (!base)
         return std::unexpected(base.error());
     map_to_guest(mem, *base, size, guest_perm(info.type));
-    return list_block(state, name, info.type, part_of(info), *base, size, 0);
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0);
+    list_block(state, block);
+    return block;
 }
 
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size) {
@@ -296,19 +324,16 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     if (!base)
         return nullptr;
     map_to_guest(mem, base, size, MemPerm::ReadOnly);
-    return list_block(state, name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
-}
-
-void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
-    // Under the state's mutex, so a lookup sees the block with its UID or without it
-    const std::lock_guard<std::mutex> guard(state.mutex);
-    kernel.objects.add(block, kernel.get_next_uid());
-}
-
-SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
-    // Under the state's mutex, so a lookup sees the block with its UID or without it
-    const std::lock_guard<std::mutex> guard(state.mutex);
+    const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
+    // An app opens it by its name
     block->openable = true;
+    list_block(state, block);
+    return block;
+}
+
+SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
+    // Under the state's mutex, so a lookup sees the block with its UID or without it
+    const std::lock_guard<std::mutex> guard(state.mutex);
     const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
     return uid < 0 ? uid : 0;
 }
@@ -373,7 +398,7 @@ static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &b
     deallocate(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
-    state.part_used[static_cast<size_t>(block->part)] -= block->mapped_size();
+    state.part_used[static_cast<size_t>(block->part)] -= block->charged_size();
 }
 
 MemBlockLock::~MemBlockLock() {

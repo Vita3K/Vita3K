@@ -20,6 +20,7 @@
 #include <kernel/kernel_object.h>
 #include <kernel/types.h>
 
+#include <mem/ptr.h>
 #include <mem/util.h>
 
 struct MemState;
@@ -73,9 +74,62 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
 // Whole MiB sections
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
 
+struct SceKernelAllocMemBlockOptKernel {
+    SceSize size;
+    SceUInt32 unk_4;
+    SceUInt32 attr;
+    // The address to map the block at
+    Ptr<void> vbase;
+    // The physical address to use as its base
+    SceUInt32 pbase;
+    SceSize alignment;
+    // The sizes of the extra areas from vbase and after the block
+    SceSize extraLow;
+    SceSize extraHigh;
+    // The block this one is based on
+    SceUID baseMemBlock;
+    SceUID pid;
+    // A SceKernelPAVector
+    Ptr<void> pPAV;
+    // What the block's size is rounded up to
+    SceSize roundupUnitSize;
+    SceUInt8 domain;
+    // Related to SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20
+    SceUInt32 unk_34[9];
+};
+static_assert(sizeof(SceKernelAllocMemBlockOptKernel) == 0x58);
+
+// Attributes of an allocation, most of which enable a member of its option
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE = 0x00000001;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PBASE = 0x00000002;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT = 0x00000004;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW = 0x00000008;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH = 0x00000010;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20 = 0x00000020;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE = 0x00000040;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PID = 0x00000080;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASENAME = 0x00000200;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_PPAV = 0x00001000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP = 0x00002000;
+// sceKernelOpenMemBlock may open the block
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN = 0x00004000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_DOMAIN = 0x00010000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_NOPHYPAGE = 0x00020000;
+// Don't map the block
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_DONT_MAP = 0x00040000;
+// The block is physically contiguous
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT = 0x00200000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_UNK = 0x00400000;
+// The block shares its base block's address or physical pages, with HAS_BASE
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_VBASE = 0x00800000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE = 0x01000000;
+constexpr SceUInt32 SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ALLOW_PARTIAL_OP = 0x04000000;
+
 // Attributes of a memory block
 // Its pages are mapped for the app
 constexpr SceUInt32 MEMBLOCK_ATTR_MAPPED = 0x00000040;
+// Its pages are one physically contiguous run
+constexpr SceUInt32 MEMBLOCK_ATTR_PHYCONT = 0x00000100;
 
 // The flags of sceKernelOpenMemBlock: the opened block is read only, or has the access of its original
 constexpr SceUInt32 MEMBLOCK_OPEN_RO = 0x10;
@@ -153,6 +207,8 @@ public:
     SceSize mapped_size() const { return size - extra_low; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
+    // The bytes its pages take from its part, with its mutex held or before it is listed
+    SceSize charged_size() const;
     bool is_openable() const override { return openable; }
 
     const SceKernelMemBlockType type;
@@ -170,7 +226,7 @@ public:
     // The lock refs kernel code holds on it, like the one of a block registered or mapped for the GPU.
     // The app's free of a block with one gives BLOCK_IN_USE, and the block stays.
     SceUInt16 lock_ref = 0;
-    // sceKernelOpenMemBlock finds it by its name. Set before the app gets its UID.
+    // sceKernelOpenMemBlock finds it by its name
     bool openable = false;
 };
 
@@ -248,19 +304,18 @@ struct SysmemState {
     }
 };
 
-// Allocates a block of the row's type of size bytes at fixed_base, or else at the lowest address of
-// its partition that fits, the first extra_low of them with no pages. The app has no UID for it until
+// Allocates a block of the row's type of size bytes with the options the attr of opt names: at its
+// vbase, or else at the lowest address of its partition that fits and is a multiple of its alignment,
+// the first extraLow of them with no pages, openable with ENABLE_OPEN. The app has no UID for it until
 // open_block. Gives the error that stopped it.
-std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, SceSize alignment, Address fixed_base, SceSize extra_low);
+std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, const SceKernelAllocMemBlockOptKernel &opt);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
 std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, Address fixed_base);
 // Allocates a USER_MAIN_R block of the shell in the shared partition, which takes nothing from the app
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size);
-// Gives the app a UID for a block
-void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
-// Gives the app a UID for a block that sceKernelOpenMemBlock finds by its name. DUPLICATE_NAME and no
-// UID when an openable object has the name.
-SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
+// Gives the app a UID for a block. An openable block gets DUPLICATE_NAME and no UID when an openable
+// object has its name.
+SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
 // Opens the openable block with this name, which gives the app the UID of a new block at the address
 // of the original. It has no pages of its own, so it takes no memory and its free leaves the original
 // as it is. Gives the error that stopped it.

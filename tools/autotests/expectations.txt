@@ -435,7 +435,7 @@ lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
 memblock                        pass
-memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable, and a block for code is writable with the domain closed
+memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable
 memblock_alias_33               fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_alias_close_orders     fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_alias_edges            fail     # an opened block has the address of its original, so a find by it gives the original
@@ -492,17 +492,17 @@ memblock_open_name_reuse        fail     # an opened block has the address of it
 memblock_open_names             fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_open_other_class       pass
 memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
-memblock_opt3c_roundup          fail     # the option word for the size rounding isn't supported
+memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
-memblock_opt_effects            fail     # an opened block has the address of its original, ENABLE_OPEN with HAS_OPEN_RESTRICTIONS is refused, what PHYCONT takes
+memblock_opt_effects            fail     # an opened block has the address of its original
 memblock_opt_unused_fields      fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
+memblock_phycont_charge         pass
 memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
 memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
 memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
 memblock_region_live_reuse      pass
-memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
+memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
 memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
@@ -872,7 +872,7 @@ syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
 syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
-sysmem_model_budget_unmap_calls fail     # the model capability, subbudget and unmap block calls are stubs that return 0 with no argument checks
+sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
 sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
 sysmodule_ids                   pass
