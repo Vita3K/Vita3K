@@ -100,13 +100,13 @@ void VfpArea::give_back(CPUContext &context) const {
 }
 
 void ThreadState::enter_wait(WaitTarget target) {
-    wait_target = target;
+    wait_state.target = target;
     vfp_area.save(cpu->get_context());
     update_status(ThreadStatus::waiting);
 }
 
 void ThreadState::make_ready() {
-    wait_target = {};
+    wait_state.target = {};
     update_status(ThreadStatus::ready);
 }
 
@@ -597,8 +597,8 @@ SceInt32 ThreadState::wait_for_signal(SceUInt32 *timeout, bool callbacks) {
             if (exiting())
                 return SCE_KERNEL_ERROR_THREAD_STOPPED;
             // A signal wait sleeps with a callback pending, only a notify during the sleep ends it
-            time_left = deadline == Deadline::max() ? nullptr : timeout;
-            wait_deadline = deadline;
+            wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
+            wait_state.deadline = deadline;
             enter_wait({ wait_type(SCE_KERNEL_WAITTYPE_SIGNAL, callbacks), SCE_KERNEL_SIGNAL_WAIT_ID });
             r = sleep(lock, deadline);
         }
@@ -613,7 +613,7 @@ SceInt32 ThreadState::wait_for_signal(SceUInt32 *timeout, bool callbacks) {
 SceInt32 ThreadState::send_signal() {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     // Only a signal wait ends, and the signal it takes isn't kept. Any other wait goes on.
-    if (status == ThreadStatus::waiting && wait_target.id == SCE_KERNEL_SIGNAL_WAIT_ID) {
+    if (status == ThreadStatus::waiting && wait_state.target.id == SCE_KERNEL_SIGNAL_WAIT_ID) {
         Waitable::wake_one(*this, nullptr, SCE_KERNEL_OK);
         return SCE_KERNEL_OK;
     }
@@ -733,7 +733,7 @@ SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock, Deadline deadlin
     } else if (!cv.wait_until(lock, deadline, ended)) {
         // A delay ends with 0, any other wait with WAIT_TIMEOUT, unless another ender came first
         // while the lock was dropped
-        const bool delay = (wait_target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
+        const bool delay = (wait_state.target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
         const SceInt32 result = delay ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT;
         change_wait(lock, [&](Waitable *queue) {
             if (status == ThreadStatus::waiting)
@@ -744,7 +744,7 @@ SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock, Deadline deadlin
     // Before the call writes its result to the registers. A thread something holds goes on to its
     // holds, which keep it from its callbacks and its code.
     switch_in();
-    return wait_result;
+    return wait_state.result;
 }
 
 SceInt32 ThreadState::run_callbacks() {
@@ -766,7 +766,7 @@ void ThreadState::notify_callback(Callback &cb, SceInt32 arg, SceUID notifier_id
     callback_pending = true;
     // Read again in the step, since the wait may end while the lock is let go, and a new wait with
     // callbacks begins only once the callbacks ran
-    const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
+    const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
     // A thread that doesn't wait with callbacks only keeps the notification
     if (waits_for_callback())
         change_wait(lock, [&](Waitable *queue) {
@@ -965,7 +965,7 @@ SceKernelThreadInfo ThreadState::info() {
     if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
         info.entry = SceKernelThreadEntry(guest_entry->address());
     // The target shows only while the thread is WAITING, since on a Vita a wait stores both at once
-    const WaitTarget reported = status == ThreadStatus::waiting ? wait_target : WaitTarget{};
+    const WaitTarget reported = status == ThreadStatus::waiting ? wait_state.target : WaitTarget{};
     info.status = std::to_underlying(shown_status());
     info.waitType = reported.type;
     info.waitId = reported.id;
@@ -1022,8 +1022,8 @@ void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
     // A multiple event wait has a node in the queue of each event it still waits on, which move in
     // entry order. The call can end once the lock is let go, so its events are copied first. A node's
     // link belongs to its event's lock, so the event checks it.
-    if (request.multiple && status == ThreadStatus::waiting) {
-        const MultipleEventWait *const wait = request.multiple;
+    if (wait_state.request.multiple && status == ThreadStatus::waiting) {
+        const MultipleEventWait *const wait = wait_state.request.multiple;
         std::array<EventRef, SCE_KERNEL_MULTIPLE_EVENTS_MAX> events;
         std::array<SceUInt32, SCE_KERNEL_MULTIPLE_EVENTS_MAX> entries;
         SceUInt32 queued = 0;
