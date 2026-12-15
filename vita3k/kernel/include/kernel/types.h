@@ -79,6 +79,7 @@
 
 // Lets sceKernelOpen* find the object by name
 #define SCE_KERNEL_ATTR_OPENABLE 0x00000080U
+#define SCE_KERNEL_ATTR_OPENED 0x00080000U
 // Lets several threads wait on an event flag at once
 #define SCE_EVENT_WAITMULTIPLE 0x00001000U
 
@@ -931,13 +932,15 @@ struct SceKernelCancelEventWithSetPattern_opt {
 };
 static_assert(sizeof(SceKernelCancelEventWithSetPattern_opt) == 0x10, "Incorrect size");
 
+#define SCE_KERNEL_MSG_PIPE_OPT_OPEN_LIMIT 0x00000100U
+
 struct SceKernelCreateMsgPipeOpt {
     /** Size of the structure */
     SceSize size;
     /** == 0x00000100U if msgpipe uses openLimit */
     uint32_t attr;
     uint32_t reserved[2];
-    uint32_t opneLimit;
+    uint32_t openLimit;
 };
 static_assert(sizeof(SceKernelCreateMsgPipeOpt) == 0x14, "Incorrect size");
 

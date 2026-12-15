@@ -142,7 +142,7 @@ SceInt32 Waitable::run_wait_callbacks(std::unique_lock<std::mutex> &lock, Thread
     lock.unlock();
     SceInt32 r = thread.run_callbacks();
     lock.lock();
-    if (r == SCE_KERNEL_OK && deleted)
+    if (r == SCE_KERNEL_OK && deleted && !preserve_waits_on_delete)
         r = SCE_KERNEL_ERROR_WAIT_DELETE;
     return r;
 }
@@ -203,11 +203,23 @@ SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const
     return SCE_KERNEL_OK;
 }
 
-void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
-    // The waits for the delete event get it with the deleting thread's user data, then the others end
+void Event::notify_delete(SceUID deleter, std::unique_lock<std::mutex> &guard) {
+    if (delete_notified)
+        return;
+    delete_notified = true;
     const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
     fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
     notify_event_callbacks(guard, notify_arg);
+}
+
+void Event::on_creator_delete(SceUID deleter) {
+    std::unique_lock<std::mutex> guard(mutex);
+    notify_delete(deleter, guard);
+}
+
+void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
+    // The waits for the delete event get it, then the other waits end on teardown.
+    notify_delete(deleter, guard);
     end_all_waits(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
@@ -413,11 +425,15 @@ SceInt32 Event::set_system_event(SceUInt32 event, SceUInt64 user_data) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
+    notify_system_event(guard, event, user_data);
+    return SCE_KERNEL_OK;
+}
+
+void Event::notify_system_event(std::unique_lock<std::mutex> &guard, SceUInt32 event, SceUInt64 user_data) {
     const SceInt32 notify_arg = static_cast<SceInt32>(event);
     fire(event, user_data, true, &notify_arg);
     // The callbacks get the event's bit as the argument
     notify_event_callbacks(guard, notify_arg);
-    return SCE_KERNEL_OK;
 }
 
 void Event::fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set, const SceInt32 *notify_arg) {
@@ -522,7 +538,7 @@ bool Event::end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 
 bool Event::scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queueing) {
     const std::lock_guard<std::mutex> guard(mutex);
     ThreadState &thread = wait.thread;
-    if (deleted) {
+    if (deleted && !(preserve_waits_on_delete && wait.previously_queued.test(entry))) {
         const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
         wait.finish(entry, SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID, SCE_KERNEL_EVENT_ERROR, 0);
         return true;
@@ -541,6 +557,7 @@ bool Event::scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queuein
         return false;
     const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
     ++wait.queued;
+    wait.previously_queued.set(entry);
     wait.events[entry] = EventRef::from(*this);
     WaitNode &node = wait.nodes[entry];
     // The priority now, which can change between two inserts of the scan
@@ -775,6 +792,16 @@ void Timer::expire(uint64_t cutoff) {
         timers.arm(*this, next);
     }
     notify_event_callbacks(guard, notify_arg);
+}
+
+void Timer::on_creator_delete(SceUID deleter) {
+    std::unique_lock<std::mutex> guard(mutex);
+    // A timer with opened UIDs keeps its name, but those UIDs stop working.
+    // Existing waits for timer events still expire through their own timeouts.
+    timers.disarm(*this);
+    deleted = true;
+    preserve_waits_on_delete = true;
+    notify_delete(deleter, guard);
 }
 
 void Timer::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
@@ -2140,9 +2167,10 @@ SceInt32 EventFlag::info(SceKernelEventFlagInfo &info) const {
 // * Msg Pipe  *
 // *************
 
-MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator)
+MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator, std::optional<SceUInt32> open_limit)
     : WithClass(attr, name, 0, system_event_user_data(creator))
     // A pipe's buffer is a whole number of 4 KiB pages
+    , open_limit(open_limit)
     , capacity(align(buf_size, 0x1000))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 
