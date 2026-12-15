@@ -107,7 +107,13 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType 
     const auto block = alloc_block(emuenv.mem, *state, uid_name(pName), *info, size, alignment, 0, 0);
     if (!block)
         return RET_ERROR(block.error());
-    open_block(emuenv.kernel, *state, *block);
+    if (optp && (optp->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN)) {
+        // A block refused for its name keeps its memory
+        if (const SceInt32 error = open_named_block(emuenv.kernel, *state, *block))
+            return RET_ERROR(error);
+    } else {
+        open_block(emuenv.kernel, *state, *block);
+    }
     return (*block)->uid;
 }
 
@@ -120,7 +126,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     // A size of 0 gets past this, and the allocation fails on it
     if (size % MiB(1))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE);
-    if (size > MiB(16) - state->vm_space_used)
+    if (size > VM_SPACE_SIZE || state->vm_space_used + size > VM_SPACE_SIZE)
         return RET_ERROR(SCE_KERNEL_ERROR_MEMBLOCK_OVERFLOW);
     state->vm_space_used += size;
     lock.unlock();
@@ -134,7 +140,9 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
         state->vm_space_used -= size;
         return RET_ERROR(block ? SCE_KERNEL_ERROR_INVALID_UID : block.error());
     }
-    state->vm_blocks.emplace((*block)->uid, size);
+    // With every slot taken the block has none, and sceKernelFreeMemBlockForVM doesn't find it
+    if (const auto slot = std::ranges::find(state->vm_blocks, -1, &VmBlock::uid); slot != state->vm_blocks.end())
+        *slot = { (*block)->uid, size };
     return (*block)->uid;
 }
 
@@ -148,9 +156,10 @@ EXPORT(int, sceKernelCheckModelCapability) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelCloseMemBlock) {
-    TRACY_FUNC(sceKernelCloseMemBlock);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelCloseMemBlock, SceUID uid) {
+    TRACY_FUNC(sceKernelCloseMemBlock, uid);
+    // The free, which also ends an opened block
+    return CALL_EXPORT(sceKernelFreeMemBlock, uid);
 }
 
 EXPORT(int, sceKernelCloseVMDomain) {
@@ -196,13 +205,14 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
         const auto guard = std::lock_guard<std::mutex>(state->mutex);
-        const auto block = state->vm_blocks.find(uid);
-        if (block == state->vm_blocks.end())
+        const auto slot = std::ranges::find(state->vm_blocks, uid, &VmBlock::uid);
+        if (slot == state->vm_blocks.end())
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        state->vm_space_used -= block->second;
-        state->vm_blocks.erase(block);
+        // The UID -1 finds the first free slot, and the size that slot keeps is taken off again
+        state->vm_space_used -= slot->size;
+        slot->uid = -1;
     }
-    return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
+    return CALL_EXPORT(sceKernelFreeMemBlock, uid);
 }
 
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
@@ -338,27 +348,22 @@ void init_app_memory(EmuEnvState &emuenv) {
             continue;
         }
         if (const MemBlockRef block = alloc_shared_block(emuenv.mem, *state, name, static_cast<SceSize>(data.size()))) {
-            open_block(emuenv.kernel, *state, block);
+            // An app opens it by its name
+            open_named_block(emuenv.kernel, *state, block);
             memcpy(Ptr<uint8_t>(block->vbase).get(emuenv.mem), data.data(), data.size());
         }
     }
 }
 
-EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, int flags) {
+EXPORT(SceUID, sceKernelOpenMemBlock, const char *pName, SceUInt32 flags) {
     TRACY_FUNC(sceKernelOpenMemBlock, pName, flags);
     if (!pName)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> memblock_lock(state->mutex);
-
-    const auto it = std::ranges::find_if(state->blocks, [=](const auto &block) {
-        return block.second->uid && strncmp(block.second->name, pName, SCE_UID_NAMELEN) == 0;
-    });
-
-    if (it != state->blocks.end())
-        return it->second->uid;
-
-    return RET_ERROR(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
+    const auto uid = open_client_block(emuenv.kernel, *state, uid_name(pName), flags);
+    if (!uid)
+        return RET_ERROR(uid.error());
+    return *uid;
 }
 
 EXPORT(int, sceKernelOpenVMDomain) {

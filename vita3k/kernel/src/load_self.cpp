@@ -36,6 +36,7 @@
 #include <miniz.h>
 #include <self.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <fstream>
@@ -766,6 +767,11 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                     uncompress_segment(seg_ptr.get(mem));
                 } else {
                     memcpy(seg_ptr.get(mem), seg_bytes, seg_header.p_filesz);
+                }
+                // The bytes of a code segment's block before and after the segment's file bytes hold 0xB6
+                if (is_text) {
+                    std::fill_n(seg_ptr.get(mem) - page_offset, page_offset, uint8_t{ 0xB6 });
+                    std::fill_n(seg_ptr.get(mem) + seg_header.p_filesz, block_size - page_offset - seg_header.p_filesz, uint8_t{ 0xB6 });
                 }
 
                 segment_reloc_info[seg_index] = { segment_address, seg_header.p_vaddr, seg_header.p_memsz };

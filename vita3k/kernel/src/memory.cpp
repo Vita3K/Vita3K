@@ -21,6 +21,8 @@
 #include <mem/functions.h>
 #include <util/align.h>
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -303,13 +305,71 @@ void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &bloc
     kernel.objects.add(block, kernel.get_next_uid());
 }
 
-// Frees a listed block's pages and gives back what it took, with the state's mutex held. A block that
-// is no longer the one at its base was freed already.
+SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
+    // Under the state's mutex, so a lookup sees the block with its UID or without it
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    block->openable = true;
+    const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
+    return uid < 0 ? uid : 0;
+}
+
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
+    if (flags != MEMBLOCK_OPEN_RO && flags != MEMBLOCK_OPEN_RW)
+        return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // Under the state's mutex, so the original keeps its UID until the opened block has one
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    const Ref<KernelObject> object = kernel.objects.find_openable(name);
+    if (!object)
+        return std::unexpected(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
+    const MemBlockRef original = ref_cast<MemBlock>(object);
+    if (!original)
+        return std::unexpected(SCE_KERNEL_ERROR_INVALID_UID_CLASS);
+    SceUInt32 type = original->type;
+    switch (original->type) {
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
+        if (flags == MEMBLOCK_OPEN_RO)
+            type &= ~(SCE_KERNEL_MEMORY_ACCESS_W << MEMBLOCK_TYPE_USER_ACCESS_SHIFT);
+        break;
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RO_UNCACHE:
+        if (flags != MEMBLOCK_OPEN_RO)
+            return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_PERMISSION);
+        break;
+    default:
+        return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
+    }
+    // USER_RW_UNCACHE without the write access is no type
+    const MemBlockTypeInfo *info = find_type_info(static_cast<SceKernelMemBlockType>(type));
+    if (!info)
+        return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
+    // The address of a CDRAM block comes from its physical address, where the original is
+    if (info->attr & MEMBLOCK_TYPE_ATTR_CDRAM)
+        return std::unexpected(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
+
+    char client_name[SCE_UID_NAMELEN + 1];
+    const auto name_end = fmt::format_to_n(client_name, SCE_UID_NAMELEN, "SceClient:{}", name).out;
+    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low);
+    return kernel.objects.add(client, kernel.get_next_uid());
+}
+
+// Whether the block is the one listed at its base, with the state's mutex held. That is a block with
+// pages of its own that wasn't freed yet, so not an opened block.
+static bool is_listed(const SysmemState &state, const MemBlock &block) {
+    const auto it = state.blocks.find(block.vbase);
+    return it != state.blocks.end() && it->second.get() == &block;
+}
+
+// Frees a listed block's pages and gives back what it took, with the state's mutex held
 static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
-    const auto it = state.blocks.find(block->vbase);
-    if (it == state.blocks.end() || it->second != block)
+    if (!is_listed(state, *block))
         return;
-    state.blocks.erase(it);
+    state.blocks.erase(block->vbase);
     deallocate(mem, block->vbase);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
@@ -362,7 +422,9 @@ void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const M
         const std::lock_guard<std::mutex> guard(state.mutex);
         if (!(block.attr & MEMBLOCK_ATTR_MAPPED))
             return;
-        unmap_from_guest(mem, block.mapped_base(), block.mapped_size());
+        // The pages at the address of an opened block are its original's, and they stay
+        if (is_listed(state, block))
+            unmap_from_guest(mem, block.mapped_base(), block.mapped_size());
         block.attr &= ~MEMBLOCK_ATTR_MAPPED;
     }
     // A thread that ran code from the block doesn't keep it
@@ -376,7 +438,8 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     // A block the app freed stays unmapped
     if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
         return;
-    map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type));
+    if (is_listed(state, block))
+        map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type));
     block.attr |= MEMBLOCK_ATTR_MAPPED;
 }
 

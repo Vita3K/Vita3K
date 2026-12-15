@@ -141,11 +141,14 @@ protected:
 // The kernel objects by UID. UIDs are shared by objects of all classes.
 class KernelObjects {
 public:
-    // Adds obj under uid. Returns uid.
+    // Adds obj under uid and returns uid. An openable object with the name of an openable one that is
+    // here isn't added, and gets DUPLICATE_NAME.
     SceUID add(Ref<KernelObject> obj, SceUID uid) {
         assert(uid > 0);
-        obj->uid = uid;
         const std::lock_guard<std::mutex> lock(mutex);
+        if (obj->is_openable() && find_openable_locked(obj->name))
+            return SCE_KERNEL_ERROR_DUPLICATE_NAME;
+        obj->uid = uid;
         objects.emplace(uid, std::move(obj));
         return uid;
     }
@@ -160,11 +163,7 @@ public:
     // Returns the openable object with this name, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find_openable(std::string_view name) const {
         const std::lock_guard<std::mutex> lock(mutex);
-        for (const auto &[_, obj] : objects) {
-            if (obj->is_openable() && name == obj->name)
-                return obj;
-        }
-        return nullptr;
+        return find_openable_locked(name);
     }
 
     // Returns the T with this UID, or null.
@@ -219,6 +218,15 @@ public:
 
 private:
     using Map = std::map<SceUID, Ref<KernelObject>>;
+
+    // Returns the openable object with this name, or null, with the mutex held.
+    Ref<KernelObject> find_openable_locked(std::string_view name) const {
+        for (const auto &[_, obj] : objects) {
+            if (obj->is_openable() && name == obj->name)
+                return obj;
+        }
+        return nullptr;
+    }
 
     // Returns the first T with a UID above last, or null.
     template <KernelObjectClass T>
