@@ -114,9 +114,9 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
-    // Set the delete event and the close event
-    void on_delete_call(SceUID deleter) override;
-    void on_close_call(SceUID closer) override;
+    // Set the delete event and the close event, or refuse the call on a timer that was deleted
+    bool on_delete_call(SceUID deleter) override;
+    bool on_close_call(SceUID closer) override;
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -235,6 +235,9 @@ public:
     // Fills info with what the timer's info reports, with the clock time the count runs from as the
     // base of a running timer, or returns UNKNOWN_TIMER_ID if it was deleted.
     SceInt32 timer_info(SceKernelTimerInfo &info);
+    // Stops the timer, ends its use through all of its UIDs, which stay, and sets the delete event.
+    // Its waits end only with its last UID. Refuses a timer that was deleted already.
+    bool on_delete_call(SceUID deleter) override;
 
 private:
     // Fires an event still due by cutoff, then rearms a repeating event.

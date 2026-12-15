@@ -672,11 +672,11 @@ opened_cancel_simple_event      pass
 opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
 opened_info_size_rules          pass
-opened_last_close_waiter        fail     # a timer's delete leaves it working through its opened UIDs
-opened_outlives_delete          fail     # a timer's delete leaves it working through its opened UIDs
+opened_last_close_waiter        pass
+opened_outlives_delete          pass
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              pass
-opened_waiters                  fail     # a timer's delete leaves it working through its opened UIDs
+opened_waiters                  pass
 out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
