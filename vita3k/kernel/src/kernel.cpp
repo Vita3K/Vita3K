@@ -140,6 +140,7 @@ void KernelState::load_process_param(MemState &mem, Ptr<uint32_t> ptr) {
         return;
     }
     process_param = ptr.cast<SceProcessParam>();
+    objects.any_uid_kind = param->fw_version < 0x03100000;
     // VAR_NID(__sce_libcparam, 0xDF084DFA)
     // no memory leak because we don't allocate memory for this variable intially
     export_nids[0xDF084DFA] = process_param.get(mem)->sce_libc_param.address();
@@ -352,6 +353,7 @@ void KernelState::deinit(MemState &mem) {
         deallocate(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
+    objects.any_uid_kind = false;
     client_vtable = Ptr<void>(0);
     shellsvc_client = Ptr<Address>(0);
     libc_dso_handle_main = Ptr<void>(0);
