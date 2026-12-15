@@ -342,9 +342,9 @@ protected:
     using Waitable::Waitable;
 
     // Unlocks the mutex once for a condition variable wait.
-    virtual SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) = 0;
+    virtual SceInt32 unlock_for_cond(ThreadState &thread) = 0;
     // Locks the mutex once again after a condition variable wait, without a timeout.
-    virtual SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) = 0;
+    virtual SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) = 0;
     // Ends the waits on the condition variables of a deleted mutex, each with the lock let go since
     // a condition variable's lock comes first.
     void end_condition_waits(std::unique_lock<std::mutex> &guard);
@@ -408,8 +408,8 @@ private:
     [[nodiscard]] ThreadStateRef clear_owner();
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
-    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
+    SceInt32 unlock_for_cond(ThreadState &thread) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
     // Takes the mutex if it is free or owned by thread, or returns why it can't. The lock must be held.
     SceInt32 try_take(ThreadState &thread, SceInt32 count);
     // Gives a free mutex to the first waiter, if there is one.
@@ -442,15 +442,15 @@ public:
     // Returns the error for arguments a create can't use, or 0.
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
 
-    SceInt32 lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
-    SceInt32 unlock(MemState &mem, ThreadState &thread, SceInt32 count);
+    SceInt32 lock(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
+    SceInt32 unlock(ThreadState &thread, SceInt32 count);
     // Fills info with what the lightweight mutex's info reports, or returns why it can't.
     SceInt32 info(const MemState &mem, SceKernelLwMutexInfo &info) const;
 
 private:
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
-    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
+    SceInt32 unlock_for_cond(ThreadState &thread) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
     // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
@@ -589,7 +589,7 @@ public:
     // Returns the error for arguments a create can't use, or 0. opt_size is 0 with no option.
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
-    SceInt32 wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks);
+    SceInt32 wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     // Wakes the first waiter in queue order, if there is one
     SceInt32 signal_one();
     // Wakes every waiter
@@ -717,11 +717,11 @@ public:
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
     // ends at once like a try and writes no size.
-    SceInt32 receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
-    SceInt32 send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
+    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
     // Both move what they can at once, without waiting
-    SceInt32 try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
-    SceInt32 try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
+    SceInt32 try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
+    SceInt32 try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
     SceInt32 cancel(SceUInt32 *num_send_wait_threads, SceUInt32 *num_receive_wait_threads);
     // Fills info with what the message pipe's info reports, or returns UNKNOWN_MSG_PIPE_ID if it was
     // deleted.

@@ -1067,7 +1067,7 @@ SceInt32 Mutex::acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout,
     return r;
 }
 
-SceInt32 Mutex::lock_for_cond(MemState &, ThreadState &thread, bool callbacks) {
+SceInt32 Mutex::lock_for_cond(ThreadState &thread, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
@@ -1129,7 +1129,7 @@ SceInt32 Mutex::release(ThreadState &thread, SceInt32 unlock_count) {
     return SCE_KERNEL_OK;
 }
 
-SceInt32 Mutex::unlock_for_cond(MemState &, ThreadState &thread) {
+SceInt32 Mutex::unlock_for_cond(ThreadState &thread) {
     return release(thread, 1);
 }
 
@@ -1277,9 +1277,9 @@ SceInt32 LwMutex::lock_again(MemState &mem, const SceKernelLwMutexWork &copy, Sc
     return write_count(mem, workarea, sum);
 }
 
-SceInt32 LwMutex::lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks) {
+SceInt32 LwMutex::lock(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks) {
     SceKernelLwMutexWork copy;
-    const SceInt32 copied = read_work(mem, workarea, copy);
+    const SceInt32 copied = read_work(thread.mem, workarea, copy);
     std::unique_lock<std::mutex> guard(mutex);
     // A deleted mutex is reported before a work area that can't be read
     if (deleted)
@@ -1290,7 +1290,7 @@ SceInt32 LwMutex::lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUI
         return error;
     // The owner's own lock takes or fails at once, without callbacks
     if (copy.owner == static_cast<SceUInt32>(thread.id))
-        return lock_again(mem, copy, count);
+        return lock_again(thread.mem, copy, count);
 
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_LW_MUTEX, callbacks);
     const Deadline deadline = deadline_from(timeout);
@@ -1298,11 +1298,11 @@ SceInt32 LwMutex::lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUI
         if (const SceInt32 error = run_wait_callbacks(guard, thread, callbacks))
             return error;
         // A free mutex is taken also past the threads queued for it
-        const SceInt32 held = take_word(mem, workarea, thread.id);
+        const SceInt32 held = take_word(thread.mem, workarea, thread.id);
         if (held < 0)
             return held;
         if (!held)
-            return write_count(mem, workarea, count);
+            return write_count(thread.mem, workarea, count);
         // A wake with 0 means the unlock handed the mutex over and wrote the words
         const SceInt32 r = Waitable::wait(guard, thread, type, { .count = count }, deadline, timeout);
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
@@ -1310,9 +1310,9 @@ SceInt32 LwMutex::lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUI
     }
 }
 
-SceInt32 LwMutex::lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) {
+SceInt32 LwMutex::lock_for_cond(ThreadState &thread, bool callbacks) {
     SceKernelLwMutexWork copy;
-    const SceInt32 copied = read_work(mem, workarea, copy);
+    const SceInt32 copied = read_work(thread.mem, workarea, copy);
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID;
@@ -1320,18 +1320,18 @@ SceInt32 LwMutex::lock_for_cond(MemState &mem, ThreadState &thread, bool callbac
         return copied;
     // The owner's own relock takes or fails at once, like its lock
     if (copy.owner == static_cast<SceUInt32>(thread.id))
-        return lock_again(mem, copy, 1);
+        return lock_again(thread.mem, copy, 1);
 
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_LW_COND_LW_MUTEX, callbacks);
     while (true) {
         // The callbacks end the relock only when the thread ends, also once the mutex was deleted
         if (run_wait_callbacks(guard, thread, callbacks) == SCE_KERNEL_ERROR_THREAD_STOPPED)
             return SCE_KERNEL_ERROR_THREAD_STOPPED;
-        const SceInt32 held = take_word(mem, workarea, thread.id);
+        const SceInt32 held = take_word(thread.mem, workarea, thread.id);
         if (held < 0)
             return held;
         if (!held)
-            return write_count(mem, workarea, 1);
+            return write_count(thread.mem, workarea, 1);
         const SceInt32 r = Waitable::wait(guard, thread, type, { .count = 1 }, Deadline::max(), nullptr);
         // Only a delete runs the callbacks notified during the wait
         if (r == SCE_KERNEL_ERROR_WAIT_DELETE)
@@ -1341,9 +1341,9 @@ SceInt32 LwMutex::lock_for_cond(MemState &mem, ThreadState &thread, bool callbac
     }
 }
 
-SceInt32 LwMutex::unlock(MemState &mem, ThreadState &thread, SceInt32 count) {
+SceInt32 LwMutex::unlock(ThreadState &thread, SceInt32 count) {
     SceKernelLwMutexWork copy;
-    const SceInt32 copied = read_work(mem, workarea, copy);
+    const SceInt32 copied = read_work(thread.mem, workarea, copy);
     const std::lock_guard<std::mutex> guard(mutex);
     // Deleted since the lookup, or before a condition variable wait's unlock
     if (deleted)
@@ -1359,19 +1359,19 @@ SceInt32 LwMutex::unlock(MemState &mem, ThreadState &thread, SceInt32 count) {
 
     const SceInt32 left = static_cast<SceInt32>(copy.lockCount) - count;
     if (left > 0)
-        return write_count(mem, workarea, left);
+        return write_count(thread.mem, workarea, left);
     ThreadState *const head = first_waiter();
     if (!head)
-        return free_words(mem, workarea);
+        return free_words(thread.mem, workarea);
     // The others still wait, and a fault leaves the head waiting too
-    if (const SceInt32 error = hand_over_words(mem, workarea, head->id, static_cast<SceUInt32>(waiters.size() - 1), head->wait_request().count))
+    if (const SceInt32 error = hand_over_words(thread.mem, workarea, head->id, static_cast<SceUInt32>(waiters.size() - 1), head->wait_request().count))
         return error;
     wake_waiter(*head);
     return SCE_KERNEL_OK;
 }
 
-SceInt32 LwMutex::unlock_for_cond(MemState &mem, ThreadState &thread) {
-    return unlock(mem, thread, 1);
+SceInt32 LwMutex::unlock_for_cond(ThreadState &thread) {
+    return unlock(thread, 1);
 }
 
 SceInt32 LwMutex::info(const MemState &mem, SceKernelLwMutexInfo &info) const {
@@ -1785,13 +1785,13 @@ void Condvar::end_mutex_waits() {
     wake_all(lightweight() ? SCE_KERNEL_ERROR_WAIT_DELETE_LW_MUTEX : SCE_KERNEL_ERROR_WAIT_DELETE_MUTEX);
 }
 
-SceInt32 Condvar::wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
+SceInt32 Condvar::wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID : SCE_KERNEL_ERROR_UNKNOWN_COND_ID;
 
     // A deleted mutex gives the unknown mutex error
-    if (const SceInt32 error = associated_mutex->unlock_for_cond(mem, thread))
+    if (const SceInt32 error = associated_mutex->unlock_for_cond(thread))
         return error;
 
     // Condition waits have nothing to take, they only wait for a signal
@@ -1824,7 +1824,7 @@ SceInt32 Condvar::wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, b
     guard.unlock();
     // Taking the mutex back is still part of the condition variable wait, a wait on the mutex with no
     // timeout that leaves the time left as it was at the signal
-    const SceInt32 result = associated_mutex->lock_for_cond(mem, thread, callbacks);
+    const SceInt32 result = associated_mutex->lock_for_cond(thread, callbacks);
     if (timed_out && result == SCE_KERNEL_OK)
         return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
     // A mutex deleted during the relock gives the mutex delete error, one deleted before it the
@@ -2473,10 +2473,10 @@ bool MsgPipe::goes_first(const WaitRequest &request, int priority) {
     return by_priority(attr, request) && head->wait_node.priority > priority && !head_partial;
 }
 
-SceInt32 MsgPipe::receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
+SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
     // DONT_WAIT ends like a try that writes no size, and a wait with callbacks runs them after it
     if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        const SceInt32 result = try_receive(thread, mem, wait_mode, vectors, count, Ptr<SceSize>());
+        const SceInt32 result = try_receive(thread, wait_mode, vectors, count, Ptr<SceSize>());
         if (callbacks)
             thread.process_callbacks();
         return result;
@@ -2484,10 +2484,10 @@ SceInt32 MsgPipe::receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mod
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(mem, vectors, count);
+    const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
     if (!total)
         return total.error();
-    MsgPipeReceiver receiver(mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
+    MsgPipeReceiver receiver(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
     // A receive of nothing ends at once, before any callback runs
     if (receiver.total == 0)
         return receiver.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
@@ -2518,10 +2518,10 @@ SceInt32 MsgPipe::receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mod
     }
 }
 
-SceInt32 MsgPipe::send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
+SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
     // DONT_WAIT ends like a try that writes no size, and a wait with callbacks runs them after it
     if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        const SceInt32 result = try_send(thread, mem, wait_mode, vectors, count, Ptr<SceSize>());
+        const SceInt32 result = try_send(thread, wait_mode, vectors, count, Ptr<SceSize>());
         if (callbacks)
             thread.process_callbacks();
         return result;
@@ -2529,10 +2529,10 @@ SceInt32 MsgPipe::send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, 
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(mem, vectors, count);
+    const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
     if (!total)
         return total.error();
-    MsgPipeSender sender(mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
+    MsgPipeSender sender(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
     // A send of nothing ends at once, before any callback runs
     if (sender.total == 0)
         return sender.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
@@ -2560,14 +2560,14 @@ SceInt32 MsgPipe::send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, 
     }
 }
 
-SceInt32 MsgPipe::try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
+SceInt32 MsgPipe::try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(mem, vectors, count);
+    const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
     if (!total)
         return total.error();
-    MsgPipeReceiver receiver(mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
+    MsgPipeReceiver receiver(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
     // Behind the receivers already waiting, or short of bytes for all of a FULL receive, it fails
     // without writing a size
     if (!goes_first({ .receiver = &receiver }, thread.get_priority()) || (receiver.full && receiver.total > available()))
@@ -2579,14 +2579,14 @@ SceInt32 MsgPipe::try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait
     return transfer_result(guard, receiver.done() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_MSG_PIPE_EMPTY, receiver, false);
 }
 
-SceInt32 MsgPipe::try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
+SceInt32 MsgPipe::try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    const std::expected<SceSize, SceInt32> total = check_pieces(mem, vectors, count);
+    const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
     if (!total)
         return total.error();
-    MsgPipeSender sender(mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
+    MsgPipeSender sender(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
     // Behind the senders already waiting, or short of room for all of a FULL send, it fails without
     // writing a size
     if (!goes_first({ .sender = &sender }, thread.get_priority()) || (sender.full && sender.total > capacity - held))
