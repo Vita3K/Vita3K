@@ -94,8 +94,10 @@ struct SceKernelAllocMemBlockOptKernel {
     // What the block's size is rounded up to
     SceSize roundupUnitSize;
     SceUInt8 domain;
-    // Related to SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20
-    SceUInt32 unk_34[9];
+    // With SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20, the open flags the block allows and the
+    // capabilities an opener must have
+    SceUInt32 openFlags;
+    SceUInt32 capabilities[8];
 };
 static_assert(sizeof(SceKernelAllocMemBlockOptKernel) == 0x58);
 
@@ -228,6 +230,9 @@ public:
     SceUInt16 lock_ref = 0;
     // sceKernelOpenMemBlock finds it by its name
     bool openable = false;
+    // The open flags an open may ask for, and the capability bits an opener must have
+    SceUInt32 open_flags = 0;
+    std::array<SceUInt32, 8> capabilities{};
 };
 
 using MemBlockRef = Ref<MemBlock>;

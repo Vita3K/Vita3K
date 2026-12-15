@@ -172,7 +172,7 @@ static bool is_module_enabled(EmuEnvState &emuenv, SceSysmoduleModuleId module_i
 }
 
 static bool has_capability(const KernelState &kernel, unsigned int bit) {
-    return kernel.self_auth_info && (kernel.self_auth_info->capability.bytes[bit >> 3] & (1U << (7 - (bit & 7))));
+    return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
 }
 
 // Checks whether the process can use an ID based on its flags and SELF capabilities.

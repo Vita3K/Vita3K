@@ -301,6 +301,13 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     if (phycont)
         block->attr |= MEMBLOCK_ATTR_PHYCONT;
     block->openable = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN;
+    // An openable block without the open restriction words allows both open flags
+    if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) {
+        block->open_flags = opt.openFlags;
+        std::ranges::copy(opt.capabilities, block->capabilities.begin());
+    } else if (block->openable) {
+        block->open_flags = MEMBLOCK_OPEN_RW;
+    }
     list_block(state, block);
     return block;
 }
@@ -327,6 +334,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
     // An app opens it by its name
     block->openable = true;
+    block->open_flags = MEMBLOCK_OPEN_RW;
     list_block(state, block);
     return block;
 }
@@ -338,6 +346,14 @@ SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &
     return uid < 0 ? uid : 0;
 }
 
+// Whether the app holds a capability a block asks of its openers. Only capabilities 1 and 0x85 can be
+// checked, so an open that asks for any other one is refused.
+static bool has_open_capability(const KernelState &kernel, unsigned int bit) {
+    if (bit != 1 && bit != 0x85)
+        return false;
+    return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
+}
+
 std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
     // Under the state's mutex, so the original keeps its UID until the opened block has one
     const std::lock_guard<std::mutex> guard(state.mutex);
@@ -347,6 +363,14 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemSta
     const MemBlockRef original = ref_cast<MemBlock>(object);
     if (!original)
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_UID_CLASS);
+    for (unsigned int word = 0; word < original->capabilities.size(); word++) {
+        for (SceUInt32 mask = original->capabilities[word]; mask; mask &= mask - 1) {
+            if (!has_open_capability(kernel, word * 32 + std::countr_zero(mask)))
+                return std::unexpected(SCE_ERROR_ERRNO_ENOSYS);
+        }
+    }
+    if (flags & ~original->open_flags)
+        return std::unexpected(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_PERMISSION);
     SceUInt32 type = original->type;
     switch (original->type) {
     case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
