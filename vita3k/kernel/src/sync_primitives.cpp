@@ -957,14 +957,11 @@ SceInt32 CondMutex::check_count(SceInt32 count) const {
 }
 
 Mutex::Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling)
-    : CondMutex(attr, name)
+    : WithClass(attr, name)
     , init_count(init_count)
     , ceiling(ceiling)
     , lock_count(init_count)
-    , owner(init_count > 0 && thread ? thread->id : 0) {}
-
-HeavyMutex::HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling)
-    : WithClass(attr, name, init_count, thread, ceiling) {
+    , owner(init_count > 0 && thread ? thread->id : 0) {
     if (owner)
         set_owner(*thread);
 }
@@ -1404,7 +1401,7 @@ SceInt32 LwMutex::info(const MemState &mem, SceKernelLwMutexInfo &info) const {
     return SCE_KERNEL_OK;
 }
 
-SceInt32 HeavyMutex::info(SceKernelMutexInfo &info) const {
+SceInt32 Mutex::info(SceKernelMutexInfo &info) const {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
