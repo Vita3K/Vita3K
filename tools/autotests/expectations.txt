@@ -564,8 +564,8 @@ msgpipe_mixed_queue             pass
 msgpipe_mixed_sides_sender_order pass
 msgpipe_modes                   pass
 msgpipe_notify_walk_senders     pass
-msgpipe_open_close_bits         fail     # an opened UID doesn't keep the pipe alive after the creating UID's delete
-msgpipe_open_limit              fail     # the open limit option of sceKernelCreateMsgPipe is ignored, opens never stop and 0x80 isn't refused
+msgpipe_open_close_bits         pass
+msgpipe_open_limit              pass
 msgpipe_order                   pass
 msgpipe_partial_head_order      pass
 msgpipe_partial_head_rejoin     pass
@@ -655,24 +655,24 @@ nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yi
 object_limit_source             fail     # no object limit, Vita3K makes 4096 semaphores where the Vita stops plain objects at 2028 and openable ones at 236
 object_limits                   fail     # no limit on the number of objects
 open                            pass
-open_close_kinds                fail     # an open returns the creating UID, close does nothing
+open_close_kinds                pass
 open_flag_checks                pass
 open_name_rules                 fail     # a second openable semaphore takes a live openable name, an opened block has the address of its original
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_name_limit_each_kind   pass
-opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
+opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
 opened_cancel_mutex_rwlock      pass
 opened_cancel_sema_evflag       pass
 opened_cancel_simple_event      pass
 opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
-opened_info_size_rules          fail     # info calls through opened UIDs, rwlock info doesn't take them
-opened_last_close_waiter        fail     # a delete ends an object that is still open
+opened_info_size_rules          pass
+opened_last_close_waiter        pass
 opened_outlives_delete          fail     # a delete ends an object that is still open
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
-opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
-opened_waiters                  fail     # a delete ends an object that is still open
+opened_uid_reports              pass
+opened_waiters                  pass
 out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
@@ -1018,7 +1018,7 @@ timer                           pass
 timer_argument_order            pass
 timer_base_remaining            pass
 timer_callback                  pass
-timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
+timer_callback_lifecycle_args   pass
 timer_callback_other_wait       pass
 timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
@@ -1034,13 +1034,13 @@ timer_event_retype_started      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
-timer_info_opened_attr          fail     # a timer opened by name gets the creating UID and its info lacks the opened attribute bit
+timer_info_opened_attr          pass
 timer_info_stop_fire_cancel     pass
 timer_interval_extremes         pass
 timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
-timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
+timer_open_close_bits           pass
 timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass

@@ -103,6 +103,8 @@ class Event : public WithClass<Event, RegisterCallback> {
 public:
     const bool auto_reset;
 
+    void on_creator_delete(SceUID deleter) override;
+
     SceInt32 wait(ThreadState &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
@@ -135,6 +137,9 @@ public:
 
 protected:
     Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+
+    void notify_delete(SceUID deleter, std::unique_lock<std::mutex> &guard);
+    bool delete_notified = false;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -205,6 +210,8 @@ private:
     Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
 
 public:
+    void on_creator_delete(SceUID deleter) override;
+
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
 
@@ -717,9 +724,11 @@ public:
 private:
     friend class Ref<MsgPipe>;
 
-    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator);
+    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator, std::optional<SceUInt32> open_limit);
 
 public:
+    const std::optional<SceUInt32> open_limit;
+
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
     // word of the option, 0 without one.
     static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);

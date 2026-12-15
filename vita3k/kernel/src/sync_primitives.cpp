@@ -213,11 +213,23 @@ SceInt32 SimpleEvent::check_create(const char *name, SceUInt32 attr, SceUInt32 i
     return SCE_KERNEL_OK;
 }
 
-void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
-    // The waits for the delete event get it with the deleting thread's user data, then the others end
+void Event::notify_delete(SceUID deleter, std::unique_lock<std::mutex> &guard) {
+    if (delete_notified)
+        return;
+    delete_notified = true;
     const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
     fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
     notify_event_callbacks(guard, notify_arg);
+}
+
+void Event::on_creator_delete(SceUID deleter) {
+    std::unique_lock<std::mutex> guard(mutex);
+    notify_delete(deleter, guard);
+}
+
+void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
+    // The waits for the delete event get it, then the other waits end on teardown.
+    notify_delete(deleter, guard);
     end_all_waits(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
@@ -787,6 +799,15 @@ void Timer::expire(uint64_t cutoff) {
         timers.arm(*this, next);
     }
     notify_event_callbacks(guard, notify_arg);
+}
+
+void Timer::on_creator_delete(SceUID deleter) {
+    std::unique_lock<std::mutex> guard(mutex);
+    // A timer with opened UIDs keeps its name, but those UIDs stop working.
+    // Existing waits for timer events still expire through their own timeouts.
+    timers.disarm(*this);
+    deleted = true;
+    notify_delete(deleter, guard);
 }
 
 void Timer::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
@@ -2161,9 +2182,10 @@ SceInt32 EventFlag::info(SceKernelEventFlagInfo &info) const {
 // * Msg Pipe  *
 // *************
 
-MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator)
+MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator, std::optional<SceUInt32> open_limit)
     : WithClass(attr, name, 0, system_event_user_data(creator))
     // A pipe's buffer is a whole number of 4 KiB pages
+    , open_limit(open_limit)
     , capacity(align(buf_size, 0x1000))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 

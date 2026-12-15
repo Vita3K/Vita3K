@@ -86,9 +86,17 @@ public:
     virtual bool is_openable() const { return false; }
     // Ends what the object is doing when the thread deleter deletes it, which happens once
     virtual void on_delete(SceUID deleter) {}
+    // The creating UID was deleted, but the opened UIDs still own the object.
+    virtual void on_creator_delete(SceUID deleter) {}
 
     SceUID uid{};
     char name[SCE_UID_NAMELEN + 1] = {};
+
+private:
+    friend class KernelObjects;
+    // Both fields are guarded by the object table lock.
+    unsigned opened_count = 0;
+    SceUID creator_deleter = 0;
 
 protected:
     explicit KernelObject(std::string_view name) {
@@ -153,8 +161,7 @@ public:
     // Returns the object with this UID, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find(SceUID uid) const {
         const std::lock_guard<std::mutex> lock(mutex);
-        const auto it = objects.find(uid);
-        return it == objects.end() ? nullptr : it->second;
+        return find_locked(uid);
     }
 
     // Returns the openable object with this name, of any class, or null.
@@ -162,6 +169,11 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         for (const auto &[_, obj] : objects) {
             if (obj->is_openable() && name == obj->name)
+                return obj;
+        }
+        // A retained object remains discoverable until its final opened UID closes.
+        for (const auto &[_, obj] : opened) {
+            if (obj->creator_deleter && name == obj->name)
                 return obj;
         }
         return nullptr;
@@ -172,8 +184,39 @@ public:
     [[nodiscard]] Ref<T> find(SceUID uid) const {
         const std::lock_guard<std::mutex> lock(mutex);
         // The reference is taken with the table locked, so the object can't go away before it
-        const auto it = objects.find(uid);
-        return it == objects.end() ? nullptr : ref_cast<T>(it->second);
+        return ref_cast<T>(find_locked(uid));
+    }
+
+    // Add a distinct UID for an object still present under its creating UID.
+    SceInt32 open(const Ref<KernelObject> &object, SceUID uid, std::optional<SceUInt32> limit = std::nullopt) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!objects.contains(object->uid) && object->opened_count == 0)
+            return SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME;
+        if (limit && object->opened_count >= *limit)
+            return SCE_KERNEL_ERROR_UID_MAX_OPEN;
+        opened.emplace(uid, object);
+        ++object->opened_count;
+        return SCE_KERNEL_OK;
+    }
+
+    template <KernelObjectClass T>
+    struct Closed {
+        Ref<T> object;
+        SceUID creator_deleter = 0;
+    };
+
+    // Close only an opened UID. The caller ends the object if this was its last
+    // reference after deletion of the creating UID.
+    template <KernelObjectClass T>
+    Closed<T> close(SceUID uid, bool require_creator = false) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto it = opened.find(uid);
+        if (it == opened.end() || !it->second->template is<T>() || (require_creator && it->second->creator_deleter))
+            return {};
+        auto object = ref_cast<T>(it->second);
+        opened.erase(it);
+        const SceUID deleter = --object->opened_count == 0 ? object->creator_deleter : 0;
+        return { std::move(object), deleter };
     }
 
     // Removes the T with this UID, so no later lookup finds it, then runs its on_delete() for the
@@ -181,15 +224,22 @@ public:
     template <KernelObjectClass T>
     bool remove(SceUID uid, SceUID deleter) {
         Ref<KernelObject> obj;
+        bool retained;
         {
             const std::lock_guard<std::mutex> lock(mutex);
             const auto it = objects.find(uid);
             if (it == objects.end() || !it->second->template is<T>())
                 return false;
             obj = std::move(objects.extract(it).mapped());
+            retained = obj->opened_count != 0;
+            if (retained)
+                obj->creator_deleter = deleter;
         }
-        // Without the table lock, so lookups never wait for on_delete()
-        obj->on_delete(deleter);
+        // Without the table lock, so lookups never wait for object teardown.
+        if (retained)
+            obj->on_creator_delete(deleter);
+        else
+            obj->on_delete(deleter);
         return true;
     }
 
@@ -214,6 +264,7 @@ public:
     // Removes every object.
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex);
+        opened.clear();
         objects.clear();
     }
 
@@ -234,4 +285,13 @@ private:
     // Held for one step on the table only, so it can be taken under any other kernel lock
     mutable std::mutex mutex;
     Map objects;
+
+    Ref<KernelObject> find_locked(SceUID uid) const {
+        if (const auto it = objects.find(uid); it != objects.end())
+            return it->second;
+        const auto it = opened.find(uid);
+        return it == opened.end() ? nullptr : it->second;
+    }
+
+    Map opened;
 };
