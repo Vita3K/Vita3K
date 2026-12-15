@@ -359,7 +359,7 @@ gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      pass
-gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
+gxm_texture_data_alignment      pass
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
 gxm_unmap_kind_mix              pass
