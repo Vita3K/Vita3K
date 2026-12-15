@@ -539,6 +539,9 @@ static int check_path_names(const char *path, std::string &clean) {
         if (!last)
             clean += '/';
     }
+    // A separator at the end names nothing more, so "file/" and "file/." name the file
+    if (clean.size() > colon + 2 && clean.ends_with('/'))
+        clean.pop_back();
     return 0;
 }
 
