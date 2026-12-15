@@ -327,15 +327,15 @@ EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 ty
     // A Vita takes the buffer's pages from the process's 32 MiB before it looks for room for the pipe,
     // and a create the object limit refuses keeps them
     KernelObjects &objects = emuenv.kernel.objects;
-    const SceUInt32 pages = MsgPipe::pages_for(block.size);
-    if (!objects.pipe_pages.charge(pages))
+    const auto pages = objects.pipe_pages.charge(MsgPipe::pages_for(block.size));
+    if (!pages)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, block.size, thread_id, open_limit);
     const SceUID uid = objects.add(msgpipe, emuenv.kernel.get_next_uid());
     if (uid >= 0)
-        msgpipe->hold_pages(objects.pipe_pages);
+        msgpipe->hold_pages(objects.pipe_pages, *pages);
     else if (uid != SCE_KERNEL_ERROR_UID_RL_OVERFLOW)
-        objects.pipe_pages.uncharge(pages);
+        objects.pipe_pages.uncharge(*pages);
     return uid;
 }
 

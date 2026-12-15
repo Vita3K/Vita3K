@@ -154,27 +154,39 @@ public:
     static constexpr SceUInt32 LIMIT = 0x2000;
     static constexpr SceUInt32 SYSTEM = 28;
 
-    // Takes count pages, or returns false when there isn't room for them
-    bool charge(SceUInt32 count) {
+    // Pages taken from one process, which go back to that process only
+    struct Charge {
+        SceUInt32 count = 0;
+        SceUInt32 generation = 0;
+    };
+
+    // Takes count pages, or returns nothing when there isn't room for them
+    std::optional<Charge> charge(SceUInt32 count) {
         const std::lock_guard<std::mutex> lock(mutex);
         if (count > LIMIT - held)
-            return false;
+            return std::nullopt;
         held += count;
-        return true;
+        return Charge{ count, generation };
     }
-    void uncharge(SceUInt32 count) {
+    void uncharge(const Charge &charge) {
         const std::lock_guard<std::mutex> lock(mutex);
-        // A pipe that outlived a reset of the process gives back none
-        held -= std::min(count, held - std::min(held, SYSTEM));
+        // A pipe that outlived a reset of the process took its pages from the one before
+        if (charge.generation != generation)
+            return;
+        assert(charge.count <= held - SYSTEM);
+        held -= charge.count;
     }
+    // Starts the count again for a new process
     void reset() {
         const std::lock_guard<std::mutex> lock(mutex);
         held = SYSTEM;
+        ++generation;
     }
 
 private:
     std::mutex mutex;
     SceUInt32 held = SYSTEM;
+    SceUInt32 generation = 0;
 };
 
 // The kernel objects by UID. UIDs are shared by objects of all classes.
@@ -185,7 +197,9 @@ public:
     static constexpr unsigned PLAIN_LIMIT = 0x800;
     static constexpr unsigned OPENABLE_LIMIT = 0x100;
     static constexpr unsigned THREAD_LIMIT = 128;
-    // The room the system modules of every process already take, with objects Vita3K doesn't make
+    // The room the system modules of every process already take, with objects Vita3K doesn't make. A
+    // vitasdk app's C runtime makes 4 lightweight mutexes of its own before main, which Vita3K counts
+    // as on a Vita, so 0x800 - 20 = 0x7EC plain objects fit in a new app, as measured on a Vita.
     static constexpr unsigned SYSTEM_PLAIN = 16;
     static constexpr unsigned SYSTEM_OPENABLE = 20;
     // How many times one object can be opened, measured on a Vita, unless its create sets a limit
