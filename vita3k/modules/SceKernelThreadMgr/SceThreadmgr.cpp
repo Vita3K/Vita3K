@@ -245,17 +245,18 @@ EXPORT(SceInt32, _sceKernelCancelTimer, SceUID timerId, Ptr<SceUInt32> pNumWaitT
 EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceUID mutexId, Ptr<const SceKernelCondOptParam> pOptParam) {
     TRACY_FUNC(_sceKernelCreateCond, pName, attr, mutexId, pOptParam);
     // The option's size word is copied before any check
-    SceKernelCondOptParam option;
+    SceKernelCondOptParam option{};
     if (pOptParam && !copy_from_guest(emuenv.mem, &option, pOptParam.address(), sizeof(option)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
-    if (const SceInt32 error = Condvar::check_create(attr))
-        return RET_ERROR(error);
+    // The mutex is looked up before the other arguments are checked
     const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
+    if (const SceInt32 error = Condvar::check_create(attr, option.size))
+        return RET_ERROR(error);
 
     const auto condvar = Ref<HeavyCond>::make(attr, name.data(), mutex);
     if (!mutex->add_condition(*condvar))
@@ -287,7 +288,7 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     SceKernelLwMutexWork mutex_work;
     if (block.workarea_mutex && !copy_from_guest(emuenv.mem, &mutex_work, block.workarea_mutex.address(), sizeof(mutex_work)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    SceKernelLwCondOptParam option;
+    SceKernelLwCondOptParam option{};
     if (block.opt_param && !copy_from_guest(emuenv.mem, &option, block.opt_param.address(), sizeof(option)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (!workarea)
@@ -298,7 +299,7 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     if (!block.workarea_mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     const SceUID assoc_mutex_uid = mutex_work.uid;
-    if (const SceInt32 error = Condvar::check_create(attr))
+    if (const SceInt32 error = Condvar::check_create(attr, option.size))
         return RET_ERROR(error);
     const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(assoc_mutex_uid);
     if (!mutex)
