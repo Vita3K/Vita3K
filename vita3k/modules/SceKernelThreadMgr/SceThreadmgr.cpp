@@ -19,6 +19,7 @@
 #include <modules/module_parent.h>
 
 #include <kernel/callback.h>
+#include <kernel/memory.h>
 #include <kernel/multiple_events.h>
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
@@ -1208,7 +1209,7 @@ EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUI
     const bool bad_mask = target == thread_id ? mask != SCE_KERNEL_THREAD_EVENT_TYPE_END : (mask & ~(SCE_KERNEL_THREAD_EVENT_TYPE_START | SCE_KERNEL_THREAD_EVENT_TYPE_END)) != 0;
     if (bad_mask)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-    if (!is_valid_addr(emuenv.mem, opt->handler.address() & ~arm::THUMB_BIT))
+    if (!is_executable_range(*emuenv.kernel.obj_store.get<SysmemState>(), opt->handler.address(), sizeof(uint32_t)))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     return emuenv.kernel.register_thread_event_handler(Ref<ThreadEventHandler>::make(name_copy.data(), target, mask, opt->handler.address(), opt->common));
 }
@@ -1827,7 +1828,7 @@ EXPORT(SceUID, sceKernelCreateCallback, Ptr<const char> name, SceUInt32 attr, Pt
         return RET_ERROR(error);
     if (attr)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
-    if (!is_valid_addr(emuenv.mem, callbackFunc.address() & ~arm::THUMB_BIT))
+    if (!is_executable_range(*emuenv.kernel.obj_store.get<SysmemState>(), callbackFunc.address(), sizeof(uint32_t)))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
 
     return emuenv.kernel.get_thread(thread_id)->add_callback(Ref<Callback>::make(thread_id, name_copy.data(), callbackFunc, pCommon));
@@ -1882,17 +1883,19 @@ EXPORT(int, sceKernelCreateThreadForUser, Ptr<const char> name, SceKernelThreadE
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         memcpy(&opt, options.option.get(emuenv.mem), size);
     }
-    if (!entry)
+    // The context and the affinity are checked before the entry, and the entry before the attributes,
+    // the priority and the stack
+    if (emuenv.kernel.get_thread(thread_id)->in_event_handler())
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CONTEXT);
+    if (options.cpu_affinity_mask & ~SCE_KERNEL_CPU_MASK_USER_ALL)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CPU_AFFINITY_MASK);
+    if (!is_executable_range(*emuenv.kernel.obj_store.get<SysmemState>(), entry.address(), sizeof(uint32_t)))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     if (init_priority != SCE_KERNEL_CURRENT_THREAD_PRIORITY && !is_user_priority(init_priority))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PRIORITY);
     const SceSize stack_size = static_cast<SceSize>(options.stack_size);
     if (stack_size == 0 || stack_size > SCE_KERNEL_THREAD_STACK_SIZE_MAX)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_STACK_SIZE);
-    if (emuenv.kernel.get_thread(thread_id)->in_event_handler())
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CONTEXT);
-    if (options.cpu_affinity_mask & ~SCE_KERNEL_CPU_MASK_USER_ALL)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_CPU_AFFINITY_MASK);
     if (options.attr & ~THREAD_CREATE_ATTRS)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
     if (const SceInt32 error = check_thread_options(opt))

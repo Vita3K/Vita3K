@@ -437,6 +437,30 @@ std::optional<MemBlockLock> lock_block_at(SysmemState &state, Address addr) {
     return MemBlockLock(std::move(block));
 }
 
+bool is_executable_range(SysmemState &state, Address addr, SceSize size) {
+    const Address last = addr + size - 1;
+    // Nothing, or past the end of the address space
+    if (!size || last < addr)
+        return false;
+    // The map, the unmap and the free of a block hold the state's mutex too, so the blocks of the
+    // range are all seen as they are at one time
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    // Each block that holds a part of the range, from its start
+    for (Address cur = addr;;) {
+        const MemBlockRef block = state.find_containing(cur);
+        if (!block || cur < block->mapped_base() || !(block->attr & MEMBLOCK_ATTR_MAPPED))
+            return false;
+        const SceUInt32 access = (block->type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
+        if (access != (SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_X))
+            return false;
+        // The bytes of the block from cur on, the rest of the range goes on in the next block
+        const SceSize left = block->size - (cur - block->vbase);
+        if (last - cur < left)
+            return true;
+        cur += left;
+    }
+}
+
 void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     MemBlock &block = *lock.block();
     {

@@ -325,6 +325,9 @@ std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid
 // Takes a lock ref on the block that holds addr, also one the app has no UID for. Nothing for an
 // address in no block.
 std::optional<MemBlockLock> lock_block_at(SysmemState &state, Address addr);
+// Whether the app may run the size bytes at addr: each of them is in the mapped part of a block the
+// app may read and run but not write
+bool is_executable_range(SysmemState &state, Address addr, SceSize size);
 // Takes the pages of a locked block away from the app. They keep their contents, and the find and the
 // info of an address in them give VA2PA_FAULT. Does nothing for a block that isn't mapped.
 void unmap_block(KernelState &kernel, MemState &mem, SysmemState &state, const MemBlockLock &lock);
