@@ -85,10 +85,11 @@ public:
     UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
-    // Run when a delete call by the thread deleter takes the creating UID, or a close call by the
-    // thread closer an opened one, before on_delete() if that was the last UID
-    virtual void on_delete_call(SceUID deleter) {}
-    virtual void on_close_call(SceUID closer) {}
+    // Run when a delete call by the thread deleter is about to take the creating UID, or a close
+    // call by the thread closer an opened one, before on_delete() if that is the last UID. One that
+    // returns false refuses the call, and the UID stays.
+    virtual bool on_delete_call(SceUID deleter) { return true; }
+    virtual bool on_close_call(SceUID closer) { return true; }
     // Ends what the object is doing when its last UID goes, which happens once. deleter is the
     // thread whose delete or close took it.
     virtual void on_delete(SceUID deleter) {}
@@ -221,16 +222,17 @@ public:
         return ref_cast<T>(it->second.object);
     }
 
-    // Removes the creating UID of a T, so no later lookup finds it, then runs the object's
-    // on_delete_call() and, if that was its last UID, its on_delete() for the thread deleter.
-    // Returns false if there is none.
+    // Runs the on_delete_call() of the T with this creating UID for the thread deleter, then removes
+    // the UID, so no later lookup finds it, and runs on_delete() if that was the object's last UID.
+    // Returns false if there is none or the object refuses the delete.
     template <KernelObjectClass T>
     bool remove(SceUID uid, SceUID deleter) {
         return release<T>(uid, deleter, 0);
     }
 
-    // Removes a UID an open made on a T, then runs the object's on_close_call() and, if that was its
-    // last UID, its on_delete() for the thread closer. Returns false if there is none.
+    // Runs the on_close_call() of the T with this UID an open made for the thread closer, then
+    // removes the UID and runs on_delete() if that was the object's last UID. Returns false if there
+    // is none or the object refuses the close.
     template <KernelObjectClass T>
     bool close(SceUID uid, SceUID closer) {
         return release<T>(uid, closer, UID_ATTR_OPENED);
@@ -271,6 +273,8 @@ private:
         Ref<KernelObject> object;
         // UID_ATTR_OPENED for a UID an open made
         SceUInt32 attr = 0;
+        // Set while a delete or close call is ending the UID, so only one call ends it
+        bool ending = false;
     };
     using Map = std::map<SceUID, Entry>;
 
@@ -309,29 +313,37 @@ private:
         return nullptr;
     }
 
-    // Removes a UID of a T whose attribute has attr, the opened bit for a close or none for a delete.
-    // Then runs the object's hook for the call, and its on_delete() if that was its last UID.
+    // Ends a UID of a T whose attribute has attr, the opened bit for a close or none for a delete.
+    // Runs the object's hook for the call, then removes the UID and runs on_delete() if it was the
+    // object's last. A hook that refuses the call leaves the UID.
     template <KernelObjectClass T>
     bool release(SceUID uid, SceUID ender, SceUInt32 attr) {
         Ref<KernelObject> obj;
         {
             const std::lock_guard<std::mutex> lock(mutex);
             const auto it = objects.find(uid);
-            if (it == objects.end() || !it->second.object->template is<T>())
+            if (it == objects.end() || it->second.ending || !it->second.object->template is<T>())
                 return false;
             if (!any_uid_kind && (it->second.attr & UID_ATTR_OPENED) != attr)
                 return false;
-            obj = std::move(objects.extract(it).mapped().object);
+            it->second.ending = true;
+            obj = it->second.object;
         }
-        // Without the table lock, so lookups never wait for the hooks. The UID is counted until its
-        // hook ran, so a last UID that goes meanwhile can't end the object before it.
-        if (attr == 0)
-            obj->on_delete_call(ender);
-        else
-            obj->on_close_call(ender);
+        // Without the table lock, so lookups never wait for the hooks. The UID stays until its hook
+        // ran, so the object keeps its name and a last UID that goes meanwhile can't end it first.
+        const bool done = attr == 0 ? obj->on_delete_call(ender) : obj->on_close_call(ender);
         bool last;
         {
             const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = objects.find(uid);
+            // Gone only if the whole table was cleared meanwhile
+            if (it == objects.end())
+                return false;
+            if (!done) {
+                it->second.ending = false;
+                return false;
+            }
+            objects.erase(it);
             last = --obj->handles == 0;
         }
         if (last)

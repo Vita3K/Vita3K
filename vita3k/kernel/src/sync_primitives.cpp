@@ -126,7 +126,7 @@ Waitable::Waitable(SceUInt32 attr, std::string_view name)
 
 void Waitable::on_delete(SceUID deleter) {
     std::unique_lock<std::mutex> guard(mutex);
-    assert(!deleted);
+    // A timer's delete marked it already
     deleted = true;
     end_waits(deleter, guard);
 }
@@ -199,15 +199,15 @@ SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const
     return SCE_KERNEL_OK;
 }
 
-void Event::on_delete_call(SceUID deleter) {
+bool Event::on_delete_call(SceUID deleter) {
     // The waits for the delete event get it with the deleting thread's user data, also while opened
     // UIDs keep the event
-    (void)set_system_event(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter));
+    return set_system_event(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter)) == SCE_KERNEL_OK;
 }
 
-void Event::on_close_call(SceUID closer) {
+bool Event::on_close_call(SceUID closer) {
     // Also a close of the last UID, before its waits end
-    (void)set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer));
+    return set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer)) == SCE_KERNEL_OK;
 }
 
 void Event::end_waits(SceUID, std::unique_lock<std::mutex> &) {
@@ -778,6 +778,19 @@ void Timer::expire(uint64_t cutoff) {
         timers.arm(*this, next);
     }
     notify_event_callbacks(guard, notify_arg);
+}
+
+bool Timer::on_delete_call(SceUID deleter) {
+    std::unique_lock<std::mutex> guard(mutex);
+    if (deleted)
+        return false;
+    // Stopped before the delete event wakes a waiter, so no timer event follows it
+    deleted = true;
+    timers.disarm(*this);
+    const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
+    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
+    notify_event_callbacks(guard, notify_arg);
+    return true;
 }
 
 void Timer::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
