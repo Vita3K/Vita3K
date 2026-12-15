@@ -1599,6 +1599,67 @@ int sync_file(IOState &io, const SceUID fd, const char *export_name) {
     return 0;
 }
 
+// The open file or directory of a descriptor
+static std::shared_ptr<VitaStats> find_descriptor(const IOState &io, const SceUID fd) {
+    if (auto file = find_file(io, fd))
+        return file;
+    return find_dir(io, fd);
+}
+
+static bool is_priority(const int priority) {
+    return priority >= 0 && priority <= 4;
+}
+
+int get_priority(IOState &io, const SceUID fd, const char *export_name) {
+    const auto descriptor = find_descriptor(io, fd);
+    if (!descriptor)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    return descriptor->priority;
+}
+
+int set_priority(IOState &io, const SceUID fd, const int priority, const char *export_name) {
+    const auto descriptor = find_descriptor(io, fd);
+    if (!descriptor)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    if (!is_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    descriptor->priority = priority;
+    return 0;
+}
+
+void set_open_priority(IOState &io, const SceUID fd, const int priority) {
+    if (const auto descriptor = find_descriptor(io, fd))
+        descriptor->priority = priority;
+}
+
+int get_process_default_priority(IOState &io) {
+    std::lock_guard lock(io.fd_mutex);
+    return io.process_default_priority;
+}
+
+// The thread's default, or the process's while the thread has set none
+int get_default_priority(IOState &io, const SceUID thread_id) {
+    std::lock_guard lock(io.fd_mutex);
+    const auto thread = io.thread_default_priorities.find(thread_id);
+    return thread == io.thread_default_priorities.end() ? io.process_default_priority : thread->second;
+}
+
+int set_process_default_priority(IOState &io, const int priority, const char *export_name) {
+    if (!is_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    std::lock_guard lock(io.fd_mutex);
+    io.process_default_priority = priority;
+    return 0;
+}
+
+int set_thread_default_priority(IOState &io, const SceUID thread_id, const int priority, const char *export_name) {
+    if (!is_priority(priority))
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    std::lock_guard lock(io.fd_mutex);
+    io.thread_default_priorities[thread_id] = priority;
+    return 0;
+}
+
 int close_file(IOState &io, const SceUID fd, const char *export_name) {
     LOG_TRACE_IF(log_file_op, "{}: Closing file fd: {}", export_name, log_hex(fd));
 

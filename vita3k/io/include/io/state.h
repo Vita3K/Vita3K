@@ -144,6 +144,11 @@ struct IOState {
     std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
 
+    // The io priority of a new descriptor: its thread's default, if the thread set one, or the
+    // process's. Guarded by fd_mutex.
+    int process_default_priority = IO_DEFAULT_PRIORITY;
+    std::unordered_map<SceUID, int> thread_default_priorities;
+
     std::unordered_map<std::string, std::string> cachemap;
     bool case_isens_find_enabled = false;
 

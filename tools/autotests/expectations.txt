@@ -383,7 +383,7 @@ info_fields                     pass
 info_size_before_uid            fail     # the info calls look up the UID before they check the size word
 info_sizes                      pass
 io_concurrency                  pass
-io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
+io_priority                     fail     # async reads are stubs, so the read at a changed priority has no result
 ioctl_bad_pointers              pass
 local_ready_requeue             fail     # threads are never READY or STANDBY
 local_standby_raise_preempt     fail     # T reads DORMANT where the Vita has STANDBY, and the steps run in another order
