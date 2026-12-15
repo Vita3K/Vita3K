@@ -57,12 +57,12 @@ void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
 void Waitable::wake_one(ThreadState &thread, Waitable *queue, SceInt32 result) {
     if (queue) {
         queue->waiters.remove(thread.wait_node);
-        thread.waited = nullptr;
+        thread.wait_state.object = nullptr;
     }
     // The result and the time left are stored before the class's hook runs
-    thread.wait_result = result;
-    if (thread.time_left)
-        *std::exchange(thread.time_left, nullptr) = time_left_until(thread.wait_deadline);
+    thread.wait_state.result = result;
+    if (thread.wait_state.time_left)
+        *std::exchange(thread.wait_state.time_left, nullptr) = time_left_until(thread.wait_state.deadline);
     if (queue)
         queue->wait_ended(thread, result);
     thread.make_ready();
@@ -88,13 +88,13 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
         return SCE_KERNEL_ERROR_NOTIFY_CALLBACK;
     // Only a wait that queues adds its side counts, so a refused one has none to undo. The hook reads
     // the priority the thread queues with.
-    thread.request = request;
+    thread.wait_state.request = request;
     thread.wait_node.priority = thread.priority;
     waiter_added(thread);
     // The thread shows the wait from here, and its link and its target change together
-    thread.time_left = deadline == Deadline::max() ? nullptr : timeout;
-    thread.wait_deadline = deadline;
-    thread.waited = this;
+    thread.wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
+    thread.wait_state.deadline = deadline;
+    thread.wait_state.object = this;
     thread.enter_wait({ type, uid });
     if (attr & SCE_KERNEL_ATTR_TH_PRIO)
         insert_waiter_by_priority(thread.wait_node);
@@ -265,10 +265,10 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         callback.note(arg, registration.notify_id);
         owner->callback_pending = true;
         // An owner that doesn't wait with callbacks only keeps the notification
-        if (!(owner->status == ThreadStatus::waiting && (owner->wait_target.type & SCE_KERNEL_WAITTYPE_CB_BIT)))
+        if (!(owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT)))
             continue;
         // A wait on this event ends with the walk's lock and no serve, and a wait on nothing needs none
-        Waitable *const object = owner->waited;
+        Waitable *const object = owner->wait_state.object;
         if (!object || object == this) {
             Waitable::wake_one(*owner, object, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
             continue;
@@ -291,7 +291,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         std::unique_lock<std::mutex> lock(owner->thread_mutex);
         // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&](Waitable *queue) {
-            if (queue && owner->status == ThreadStatus::waiting && (owner->wait_target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
+            if (queue && owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
                 Waitable::wake_one(*owner, queue, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
