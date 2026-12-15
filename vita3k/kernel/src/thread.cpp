@@ -167,13 +167,11 @@ SceInt32 ThreadState::make_memory() {
     tls = std::move(*new_tls);
 
     // A Vita fills a new stack with 0xFFFFFFFF, apart from its lowest word, which holds a value that differs
-    // from thread to thread. The free size is read from the fill, and starting the thread again doesn't renew it.
+    // from thread to thread, here the UID. The free size is read from the fill, and starting the thread again
+    // doesn't renew it.
     uint32_t *const stack_words = Ptr<uint32_t>(stack->mapped_base()).get(mem);
     memset(stack_words, 0xFF, stack_size);
-    uint32_t lowest_word = static_cast<uint32_t>(id) * 0x9E3779B1U;
-    if (lowest_word == STACK_FILL || lowest_word == 0)
-        lowest_word = 0x5A5A5A5A;
-    stack_words[0] = lowest_word;
+    stack_words[0] = static_cast<uint32_t>(id);
     memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
