@@ -42,6 +42,8 @@ struct MultipleEventWait {
     std::array<SceKernelResultEvent, SCE_KERNEL_MULTIPLE_EVENTS_MAX> result_array{};
     SceKernelResultEvent *const results;
     std::array<WaitNode, SCE_KERNEL_MULTIPLE_EVENTS_MAX> nodes;
+    // Only the waiting thread uses this. Entries that already queued may survive a timer's deletion.
+    std::bitset<SCE_KERNEL_MULTIPLE_EVENTS_MAX> previously_queued;
 
     // Guarded by the thread's lock
     // The event each node was queued in, which keeps the event while the node may be in its queue
