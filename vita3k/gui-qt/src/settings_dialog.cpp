@@ -1265,7 +1265,7 @@ void SettingsDialog::setup_connections() {
         { m_ui->ime_langs_list, tr("IME Languages"), m_tooltips->ime_langs },
         // Emulator
         { m_ui->boot_apps_fullscreen, tr("Boot Games in Fullscreen"), m_tooltips->boot_fullscreen },
-        { m_ui->pause_on_focus_loss, tr("Pause Emulation on Focus Loss"), m_tooltips->pause_on_focus_loss},
+        { m_ui->pause_on_focus_loss, tr("Pause Emulation on Focus Loss"), m_tooltips->pause_on_focus_loss },
         { m_ui->show_live_area_screen, tr("Show Live Area Before Booting"), m_tooltips->show_live_area },
         { m_ui->show_compile_shaders, tr("Show Shader Compilation Hint"), m_tooltips->show_compile_shaders },
         { m_ui->check_for_updates_mode, tr("Update Check Mode"), m_tooltips->check_for_updates },

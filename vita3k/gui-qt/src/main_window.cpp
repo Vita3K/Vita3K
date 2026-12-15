@@ -622,13 +622,8 @@ void MainWindow::initialize() {
         apply_stylesheet();
     });
 
-    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this] (Qt::ApplicationState state) {
-        if (state == Qt::ApplicationActive) {
-            m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, false);
-        }
-        else if (m_game_window && emuenv.cfg.pause_on_focus_loss) {
-            m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, true);
-        }
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        sync_focus_pause_state(state);
     });
 
     init_discord();
@@ -1075,6 +1070,7 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
         abort_boot(tr("Failed to start game threads."));
         return {};
     }
+    sync_focus_pause_state(QGuiApplication::applicationState());
     refresh_cheats_dialog();
 
     auto *kb_filter = new CtrlKeyboardFilter(emuenv, m_game_window);
@@ -1440,6 +1436,14 @@ void MainWindow::on_stop_triggered() {
 
 void MainWindow::on_ps_button() {
     on_pause_triggered();
+}
+
+void MainWindow::sync_focus_pause_state(Qt::ApplicationState state) {
+    if (state == Qt::ApplicationActive) {
+        m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, false);
+    } else if (m_game_window && emuenv.cfg.pause_on_focus_loss) {
+        m_app_session.set_pause_reason(app::AppSessionPauseReason::Background, true);
+    }
 }
 
 void MainWindow::refresh_emulation_actions() {
