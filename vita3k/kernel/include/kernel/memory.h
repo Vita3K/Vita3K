@@ -77,6 +77,10 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
 // Its pages are mapped for the app
 constexpr SceUInt32 MEMBLOCK_ATTR_MAPPED = 0x00000040;
 
+// The flags of sceKernelOpenMemBlock: the opened block is read only, or has the access of its original
+constexpr SceUInt32 MEMBLOCK_OPEN_RO = 0x10;
+constexpr SceUInt32 MEMBLOCK_OPEN_RW = 0x30;
+
 // A row of the memory block type table
 struct MemBlockTypeInfo {
     SceKernelMemBlockType type;
@@ -149,6 +153,7 @@ public:
     SceSize mapped_size() const { return size - extra_low; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
+    bool is_openable() const override { return openable; }
 
     const SceKernelMemBlockType type;
     // The part its pages are charged to
@@ -165,9 +170,21 @@ public:
     // The lock refs kernel code holds on it, like the one of a block registered or mapped for the GPU.
     // The app's free of a block with one gives BLOCK_IN_USE, and the block stays.
     SceUInt16 lock_ref = 0;
+    // sceKernelOpenMemBlock finds it by its name. Set before the app gets its UID.
+    bool openable = false;
 };
 
 using MemBlockRef = Ref<MemBlock>;
+
+// A slot for a block for code. A free one has the UID -1 and keeps the size of the block it had.
+struct VmBlock {
+    SceUID uid = -1;
+    SceSize size = 0;
+};
+
+// The slots an app has for its blocks for code, and the address space the blocks share
+constexpr size_t VM_BLOCK_SLOTS = 32;
+constexpr SceSize VM_SPACE_SIZE = MiB(16);
 
 struct SysmemState;
 
@@ -195,7 +212,8 @@ private:
 
 struct SysmemState {
     std::mutex mutex;
-    // The blocks that own their pages, by base address
+    // The blocks that own their pages, by base address. An opened block isn't here, it has the address
+    // of its original.
     std::map<Address, MemBlockRef> blocks;
 
     // The bytes the blocks take from each physical part
@@ -205,9 +223,10 @@ struct SysmemState {
     // The GameCdram units the blocks hold
     std::bitset<GAME_CDRAM_UNITS> game_cdram_units;
 
-    // The address space of each block for code, kept until sceKernelFreeMemBlockForVM
-    std::map<SceUID, SceSize> vm_blocks;
-    // The address space they take, of the 16 MiB they share
+    // The blocks for code, each in the first slot that was free
+    std::array<VmBlock, VM_BLOCK_SLOTS> vm_blocks;
+    // The address space they take. A free with the UID -1 takes a size off it that isn't held, so it
+    // can wrap below 0.
     SceSize vm_space_used = 0;
     bool vm_domain_open = false;
 
@@ -239,6 +258,13 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size);
 // Gives the app a UID for a block
 void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
+// Gives the app a UID for a block that sceKernelOpenMemBlock finds by its name. DUPLICATE_NAME and no
+// UID when an openable object has the name.
+SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
+// Opens the openable block with this name, which gives the app the UID of a new block at the address
+// of the original. It has no pages of its own, so it takes no memory and its free leaves the original
+// as it is. Gives the error that stopped it.
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
 // Takes a lock ref on the block that holds addr, also one the app has no UID for. Nothing for an
