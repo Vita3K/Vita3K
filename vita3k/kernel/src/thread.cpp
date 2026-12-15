@@ -139,6 +139,8 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
 static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
 // The page below a thread's stack, which has no memory
 static constexpr SceSize STACK_GUARD_SIZE = KiB(4);
+// What a Vita fills a new stack with
+static constexpr uint32_t STACK_FILL = 0xFFFFFFFF;
 
 SceInt32 ThreadState::make_memory() {
     // A size that rounds to 0 pages, from 0 or one that wrapped, gets no stack
@@ -164,7 +166,14 @@ SceInt32 ThreadState::make_memory() {
     stack = std::move(*new_stack);
     tls = std::move(*new_tls);
 
-    memset(Ptr<void>(stack->mapped_base()).get(mem), 0xcc, stack_size);
+    // A Vita fills a new stack with 0xFFFFFFFF, apart from its lowest word, which holds a value that differs
+    // from thread to thread. The free size is read from the fill, and starting the thread again doesn't renew it.
+    uint32_t *const stack_words = Ptr<uint32_t>(stack->mapped_base()).get(mem);
+    memset(stack_words, 0xFF, stack_size);
+    uint32_t lowest_word = static_cast<uint32_t>(id) * 0x9E3779B1U;
+    if (lowest_word == STACK_FILL || lowest_word == 0)
+        lowest_word = 0x5A5A5A5A;
+    stack_words[0] = lowest_word;
     memset(Ptr<void>(tls->vbase).get(mem), 0, SCE_KERNEL_TLS_SIZE + kernel.tls_msize);
 
     tls_slot(TLS_THREAD_ID) = id;
@@ -665,12 +674,17 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
 
 int ThreadState::stack_free_size() const {
     const std::lock_guard<std::mutex> lock(thread_mutex);
-    // A dormant thread's whole stack is free, a started one's is free below its stack pointer
-    if (status == ThreadStatus::dormant)
-        return stack_size;
     if (!stack)
         return 0;
-    return static_cast<int>(cpu->get_sp() - stack->mapped_base());
+    // A Vita scans up from the word above the lowest one for the first word that isn't the fill, which is the
+    // deepest the stack has been used, in any run. It gives 16 times that word's index, 4 times the free bytes,
+    // so a stack never used gives 4 times its size.
+    const uint32_t *const words = Ptr<const uint32_t>(stack->mapped_base()).get(mem);
+    const uint32_t count = stack_size / sizeof(uint32_t);
+    uint32_t index = 1;
+    while (index < count && words[index] == STACK_FILL)
+        index++;
+    return static_cast<int>(index * 16);
 }
 
 ThreadState::HostWait::HostWait(ThreadState &thread, std::optional<WaitTarget> shown)
