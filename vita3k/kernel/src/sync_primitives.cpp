@@ -960,9 +960,8 @@ Mutex::Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadS
     : WithClass(attr, name)
     , init_count(init_count)
     , ceiling(ceiling)
-    , lock_count(init_count)
-    , owner(init_count > 0 && thread ? thread->id : 0) {
-    if (owner)
+    , lock_count(init_count) {
+    if (init_count > 0 && thread)
         set_owner(*thread);
 }
 
@@ -994,18 +993,16 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
 }
 
 void Mutex::set_owner(ThreadState &thread) {
-    owner = thread.id;
-    assert(!owner_thread);
-    owner_thread = &thread;
+    assert(!owner);
+    owner = &thread;
     thread.hold_mutex(*this);
 }
 
 ThreadStateRef Mutex::clear_owner() {
-    owner = 0;
-    if (!owner_thread)
+    if (!owner)
         return {};
     // Taken while the owner still holds the mutex, since its end gives the mutex back first
-    ThreadStateRef freed = ThreadStateRef::from(*std::exchange(owner_thread, nullptr));
+    ThreadStateRef freed = ThreadStateRef::from(*std::exchange(owner, nullptr));
     if (!freed->free_mutex(*this))
         return {};
     return freed;
@@ -1017,7 +1014,7 @@ SceInt32 Mutex::try_take(ThreadState &thread, SceInt32 count) {
     // Already owned
     if (owner) {
         // Owned by ourselves
-        if (owner == thread.id) {
+        if (owner == &thread) {
             if (is_recursive) {
                 if (count > std::numeric_limits<SceInt32>::max() - lock_count)
                     return SCE_KERNEL_ERROR_MUTEX_LOCK_OVF;
@@ -1045,7 +1042,7 @@ SceInt32 Mutex::acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout,
     if (const SceInt32 error = check_count(count))
         return error;
     // The owner's own lock takes or fails at once, without callbacks
-    if (owner == thread.id)
+    if (owner == &thread)
         return try_take(thread, count);
 
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MUTEX, callbacks);
@@ -1075,7 +1072,7 @@ SceInt32 Mutex::lock_for_cond(MemState &, ThreadState &thread, bool callbacks) {
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     // The owner's own relock takes or fails at once, like its lock
-    if (owner == thread.id)
+    if (owner == &thread)
         return try_take(thread, 1);
 
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_COND_MUTEX, callbacks);
@@ -1117,7 +1114,7 @@ SceInt32 Mutex::release(ThreadState &thread, SceInt32 unlock_count) {
         return SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID;
     if (const SceInt32 error = check_count(unlock_count))
         return error;
-    if (thread.id != owner)
+    if (owner != &thread)
         return SCE_KERNEL_ERROR_MUTEX_NOT_OWNED;
     if (unlock_count > lock_count)
         return SCE_KERNEL_ERROR_MUTEX_UNLOCK_UDF;
@@ -1138,7 +1135,7 @@ SceInt32 Mutex::unlock_for_cond(MemState &, ThreadState &thread) {
 
 void Mutex::release_if_owned_by(ThreadState &thread) {
     const std::lock_guard<std::mutex> guard(mutex);
-    if (deleted || owner_thread != &thread)
+    if (deleted || owner != &thread)
         return;
     lock_count = 0;
     // The thread end sets its priority itself once every mutex is given back
@@ -1412,7 +1409,7 @@ SceInt32 Mutex::info(SceKernelMutexInfo &info) const {
     info.attr = attr;
     info.initCount = init_count;
     info.currentCount = lock_count;
-    info.currentOwnerId = owner;
+    info.currentOwnerId = owner ? owner->id : 0;
     info.numWaitThreads = static_cast<SceUInt32>(waiters.size());
     if (attr & SCE_KERNEL_MUTEX_ATTR_CEILING)
         info.ceilingPriority = ceiling;
