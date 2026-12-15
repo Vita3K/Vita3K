@@ -196,13 +196,6 @@ public:
     // Blocks waiter until this thread becomes dormant or deleted, then writes its exit status to
     // exit_status. The end of each wait writes the time left to timeout.
     [[nodiscard]] SceInt32 wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks);
-    // Blocks this thread on nothing, showing target, until whoever ends the wait does, and returns its
-    // result. A callback already pending ends a wait with callbacks at once with NOTIFY_CALLBACK, and
-    // the caller then runs it with run_callbacks().
-    [[nodiscard]] SceInt32 wait(WaitTarget target, Deadline deadline);
-    // Runs the notified callbacks for a wait that ended with NOTIFY_CALLBACK, with no lock held.
-    // Returns THREAD_STOPPED if the thread exits or is deleted meanwhile.
-    [[nodiscard]] SceInt32 run_callbacks();
     // A host call that blocks the thread inside an export, like an audio output, during which the
     // thread counts as stopped. It shows WAITING with no wait object while it lives.
     class HostWait {
@@ -282,6 +275,14 @@ private:
     friend class Mutex;
     friend class Event;
     friend struct MultipleEventWait;
+
+    // Blocks this thread on nothing, showing target, until whoever ends the wait does, and returns its
+    // result, with no lock held. A callback already pending ends a wait with callbacks at once with
+    // NOTIFY_CALLBACK, and the caller then runs it with run_callbacks().
+    [[nodiscard]] SceInt32 wait(WaitTarget target, Deadline deadline);
+    // Runs the notified callbacks for a wait that ended with NOTIFY_CALLBACK, with no lock held.
+    // Returns THREAD_STOPPED if the thread exits or is deleted meanwhile.
+    [[nodiscard]] SceInt32 run_callbacks();
 
     WaitRequest request;
 

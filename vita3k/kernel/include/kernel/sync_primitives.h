@@ -100,9 +100,10 @@ protected:
 // The event part of simple events, message pipes and timers: a bit pattern, the user data of the
 // last set, and the waits for bits of the pattern.
 class Event : public WithClass<Event, RegisterCallback> {
-public:
+protected:
     const bool auto_reset;
 
+public:
     SceInt32 wait(ThreadState &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
@@ -204,10 +205,10 @@ private:
 
     Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
 
-public:
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
 
+public:
     // Returns the error for arguments a create can't use, or 0. opt_size is the option's size word, 0
     // without an option.
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
@@ -296,10 +297,10 @@ private:
 
     Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val);
 
-public:
     const SceInt32 init_val;
     const SceInt32 max;
 
+public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
 
@@ -365,7 +366,11 @@ class Mutex : public CondMutex {
 public:
     // The mutex's place in its owner's list
     IntrusiveLink<Mutex> held_link;
+
+protected:
     const SceInt32 init_count;
+
+public:
     // The ceiling priority a heavy mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
     // Its owner runs at least at it.
     const int ceiling;
@@ -425,8 +430,9 @@ private:
 
     LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
 
-public:
     const SceInt32 init_count;
+
+public:
     const Ptr<SceKernelLwMutexWork> workarea;
 
     // Returns the error for arguments a create can't use, or 0.
@@ -527,13 +533,17 @@ private:
 public:
     // The flag's place in its holder's list
     IntrusiveLink<EventFlag> held_link;
+
+private:
     // The pattern the event flag was created with, for its info
     const SceUInt32 init_pattern;
 
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
     // Returns ILLEGAL_MODE for a wait mode a poll or wait can't use, or SCE_KERNEL_OK
     static SceInt32 check_mode(SceUInt32 wait_mode);
+
+public:
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
+    static SceInt32 check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
 
     SceInt32 wait(ThreadState &thread, SceUInt32 pattern, SceUInt32 wait_mode, SceUInt32 *out_bits, SceUInt32 *timeout, bool callbacks);
     SceInt32 poll(SceUID thread_id, SceUInt32 pattern, SceUInt32 wait_mode, SceUInt32 *out_bits);
@@ -598,8 +608,11 @@ public:
             , thread_id(thread_id) {}
     };
 
+protected:
     // Kept for the condition variable's whole life, so it can always leave the mutex's list
     const Ref<CondMutex> associated_mutex;
+
+public:
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
@@ -642,6 +655,7 @@ public:
     // UNKNOWN_LW_COND_ID if it was deleted.
     SceInt32 info(SceKernelLwCondInfo &info) const;
 
+private:
     const Ptr<SceKernelLwCondWork> workarea;
 };
 
