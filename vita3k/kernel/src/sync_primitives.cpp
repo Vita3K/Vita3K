@@ -51,14 +51,13 @@ bool Waitable::first_for(int priority) const {
 
 void Waitable::wake_waiter(ThreadState &thread, SceInt32 result) {
     const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
-    wake_one(thread, this, result);
+    end_wait(thread, result);
 }
 
-void Waitable::wake_one(ThreadState &thread, Waitable *queue, SceInt32 result) {
-    if (queue) {
+void Waitable::end_wait(ThreadState &thread, SceInt32 result) {
+    Waitable *const queue = std::exchange(thread.wait_state.object, nullptr);
+    if (queue)
         queue->waiters.remove(thread.wait_node);
-        thread.wait_state.object = nullptr;
-    }
     // The result and the time left are stored before the class's hook runs
     thread.wait_state.result = result;
     if (thread.wait_state.time_left)
@@ -267,7 +266,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         // A wait on this event ends with the walk's lock and no serve, and a wait on nothing needs none
         Waitable *const object = owner->wait_state.object;
         if (!object || object == this) {
-            Waitable::wake_one(*owner, object, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
+            Waitable::end_wait(*owner, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
             continue;
         }
         // A wait on another object ends after the walk with the event let go, since its lock can't
@@ -289,7 +288,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&](Waitable *queue) {
             if (queue && owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
-                Waitable::wake_one(*owner, queue, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
+                Waitable::end_wait(*owner, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
     }
@@ -511,7 +510,7 @@ bool Event::end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 
     if (thread.status == ThreadStatus::waiting && (wait.queued == 0 || wait.or_mode)) {
         if (notify_arg)
             note_callbacks_of(thread, *notify_arg);
-        Waitable::wake_one(thread, nullptr, SCE_KERNEL_OK);
+        Waitable::end_wait(thread, SCE_KERNEL_OK);
     }
     return true;
 }

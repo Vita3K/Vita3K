@@ -47,10 +47,10 @@ public:
     // The steps a change to a wait runs, with the lock and the waiter's lock held
     // Moves thread to its place for the priority of its wait node.
     void requeue(ThreadState &thread);
-    // Ends the wait of thread with result: takes it off queue if it waits on one, stores the result
-    // and writes the time left, runs queue's hook, clears the target and makes it READY. With
-    // thread's lock held, and queue's when there is one.
-    static void wake_one(ThreadState &thread, Waitable *queue, SceInt32 result);
+    // Ends the wait of thread with result: takes it off the queue of the object it waits on if there
+    // is one, stores the result and writes the time left, runs the object's hook, clears the target
+    // and makes it READY. With thread's lock held, and the object's when there is one.
+    static void end_wait(ThreadState &thread, SceInt32 result);
 
 protected:
     Waitable(SceUInt32 attr, std::string_view name);
