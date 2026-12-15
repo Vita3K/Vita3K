@@ -603,8 +603,8 @@ public:
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
-    // Returns the error for arguments a create can't use, or 0.
-    static SceInt32 check_create(SceUInt32 attr);
+    // Returns the error for arguments a create can't use, or 0. opt_size is 0 with no option.
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 signal(SignalTarget target);

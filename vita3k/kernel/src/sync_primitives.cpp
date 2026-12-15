@@ -1771,9 +1771,12 @@ Condvar::~Condvar() {
     associated_mutex->remove_condition(*this);
 }
 
-SceInt32 Condvar::check_create(SceUInt32 attr) {
+SceInt32 Condvar::check_create(SceUInt32 attr, SceSize opt_size) {
     if (attr & ~SCE_KERNEL_ATTR_TH_PRIO)
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    // The option is only its size word
+    if (opt_size > sizeof(SceSize))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     return SCE_KERNEL_OK;
 }
 

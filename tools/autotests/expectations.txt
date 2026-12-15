@@ -211,7 +211,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_check_orders             fail     # a bad attr is checked before an unknown mutex, an option larger than its struct is taken, a data entry and an unmapped argp at start are not refused
+create_check_orders             fail     # a thread create with a data entry and a start with an unmapped argp are not refused
 create_modes                    pass
 create_modes_system             pass
 create_option_unreadable        pass
