@@ -199,11 +199,18 @@ SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const
     return SCE_KERNEL_OK;
 }
 
-void Event::end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {
-    // The waits for the delete event get it with the deleting thread's user data, then the others end
-    const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
-    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
-    notify_event_callbacks(guard, notify_arg);
+void Event::on_delete_call(SceUID deleter) {
+    // The waits for the delete event get it with the deleting thread's user data, also while opened
+    // UIDs keep the event
+    (void)set_system_event(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter));
+}
+
+void Event::on_close_call(SceUID closer) {
+    // Also a close of the last UID, before its waits end
+    (void)set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer));
+}
+
+void Event::end_waits(SceUID, std::unique_lock<std::mutex> &) {
     end_all_waits(SCE_KERNEL_ERROR_WAIT_DELETE);
 }
 
