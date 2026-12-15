@@ -435,11 +435,15 @@ SceInt32 Event::set_system_event(SceUInt32 event, SceUInt64 user_data) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID;
+    notify_system_event(guard, event, user_data);
+    return SCE_KERNEL_OK;
+}
+
+void Event::notify_system_event(std::unique_lock<std::mutex> &guard, SceUInt32 event, SceUInt64 user_data) {
     const SceInt32 notify_arg = static_cast<SceInt32>(event);
     fire(event, user_data, true, &notify_arg);
     // The callbacks get the event's bit as the argument
     notify_event_callbacks(guard, notify_arg);
-    return SCE_KERNEL_OK;
 }
 
 void Event::fire(SceUInt32 set_pattern, SceUInt64 user_data, bool is_set, const SceInt32 *notify_arg) {
@@ -544,7 +548,7 @@ bool Event::end_node(WaitNode &node, SceInt32 result, SceUInt32 bits, SceUInt64 
 bool Event::scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queueing) {
     const std::lock_guard<std::mutex> guard(mutex);
     ThreadState &thread = wait.thread;
-    if (deleted) {
+    if (deleted && !(preserve_waits_on_delete && wait.previously_queued.test(entry))) {
         const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
         wait.finish(entry, SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID, SCE_KERNEL_EVENT_ERROR, 0);
         return true;
@@ -563,6 +567,7 @@ bool Event::scan_multiple(MultipleEventWait &wait, SceUInt32 entry, bool queuein
         return false;
     const std::lock_guard<std::mutex> thread_lock(thread.thread_mutex);
     ++wait.queued;
+    wait.previously_queued.set(entry);
     wait.events[entry] = EventRef::from(*this);
     WaitNode &node = wait.nodes[entry];
     // The priority now, which can change between two inserts of the scan

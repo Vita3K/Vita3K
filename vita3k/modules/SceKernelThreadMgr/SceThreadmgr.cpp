@@ -1749,15 +1749,16 @@ EXPORT(int, sceKernelCloseCond, SceUID condition_variable_id) {
 
 template <KernelObjectClass T>
 static bool close_opened(EmuEnvState &emuenv, SceUID uid, SceUID thread_id) {
-    auto [object, creator_deleter] = emuenv.kernel.objects.close<T>(uid, std::same_as<T, Timer>);
-    if (!object)
-        return false;
-    SceInt32 result = SCE_KERNEL_OK;
-    if constexpr (std::derived_from<T, Event>)
-        result = object->set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(thread_id));
-    if (creator_deleter)
-        object->on_delete(creator_deleter);
-    return result == SCE_KERNEL_OK;
+    auto &objects = emuenv.kernel.objects;
+    if constexpr (std::derived_from<T, Event>) {
+        const auto object = objects.find<T>(uid);
+        return object && object->template close_handle<T>(objects, uid, thread_id, std::same_as<T, Timer>);
+    } else {
+        auto [object, creator_deleter] = objects.close<T>(uid);
+        if (creator_deleter)
+            object->on_delete(creator_deleter);
+        return static_cast<bool>(object);
+    }
 }
 
 EXPORT(int, sceKernelCloseEventFlag, SceUID evfId) {

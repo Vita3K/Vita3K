@@ -115,6 +115,20 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
+
+    // Order handle consumption and CLOSE against the deletion of the event.
+    template <KernelObjectClass T>
+    bool close_handle(KernelObjects &objects, SceUID uid, SceUID closer, bool require_creator) {
+        std::unique_lock<std::mutex> guard(mutex);
+        auto [object, creator_deleter] = objects.close<T>(uid, require_creator);
+        if (!object)
+            return false;
+        notify_system_event(guard, SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer));
+        guard.unlock();
+        if (creator_deleter)
+            object->on_delete(creator_deleter);
+        return true;
+    }
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -138,6 +152,7 @@ public:
 protected:
     Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
 
+    void notify_system_event(std::unique_lock<std::mutex> &guard, SceUInt32 event, SceUInt64 user_data);
     void notify_delete(SceUID deleter, std::unique_lock<std::mutex> &guard);
     bool delete_notified = false;
 
