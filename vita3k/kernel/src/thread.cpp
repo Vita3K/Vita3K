@@ -271,11 +271,11 @@ void ThreadState::remove() {
         cpu->request_stop();
     // A kernel wait ends here with THREAD_STOPPED, a host wait with its host call
     else if (status == ThreadStatus::waiting && !host_waiting) {
-        change_wait(lock, [&](Waitable *queue) {
+        change_wait(lock, [&](Waitable *) {
             // The wait may end while the lock is let go, and a host wait begun then ends with its
             // host call
             if (status == ThreadStatus::waiting && !host_waiting)
-                Waitable::wake_one(*this, queue, SCE_KERNEL_ERROR_THREAD_STOPPED);
+                Waitable::end_wait(*this, SCE_KERNEL_ERROR_THREAD_STOPPED);
         });
         return;
     }
@@ -615,7 +615,7 @@ SceInt32 ThreadState::send_signal() {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     // Only a signal wait ends, and the signal it takes isn't kept. Any other wait goes on.
     if (status == ThreadStatus::waiting && wait_state.target.id == SCE_KERNEL_SIGNAL_WAIT_ID) {
-        Waitable::wake_one(*this, nullptr, SCE_KERNEL_OK);
+        Waitable::end_wait(*this, SCE_KERNEL_OK);
         return SCE_KERNEL_OK;
     }
     if (signal_pending)
@@ -687,7 +687,7 @@ ThreadState::HostWait::~HostWait() {
     const std::lock_guard<std::mutex> lock(thread.thread_mutex);
     thread.host_waiting = false;
     if (thread.status == ThreadStatus::waiting) {
-        thread.make_ready();
+        Waitable::end_wait(thread, SCE_KERNEL_OK);
         thread.switch_in();
     }
 }
@@ -736,9 +736,9 @@ SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock, Deadline deadlin
         // while the lock was dropped
         const bool delay = (wait_state.target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
         const SceInt32 result = delay ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT;
-        change_wait(lock, [&](Waitable *queue) {
+        change_wait(lock, [&](Waitable *) {
             if (status == ThreadStatus::waiting)
-                Waitable::wake_one(*this, queue, result);
+                Waitable::end_wait(*this, result);
         });
         lock.lock();
     }
@@ -770,9 +770,9 @@ void ThreadState::notify_callback(Callback &cb, SceInt32 arg, SceUID notifier_id
     const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
     // A thread that doesn't wait with callbacks only keeps the notification
     if (waits_for_callback())
-        change_wait(lock, [&](Waitable *queue) {
+        change_wait(lock, [&](Waitable *) {
             if (waits_for_callback())
-                Waitable::wake_one(*this, queue, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
+                Waitable::end_wait(*this, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
 }
 
