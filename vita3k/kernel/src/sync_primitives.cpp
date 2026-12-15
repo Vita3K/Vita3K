@@ -2363,19 +2363,11 @@ SceSize MsgPipe::available() const {
 }
 
 ThreadState *MsgPipe::first_sender() {
-    for (WaitNode &node : waiters) {
-        if (!node.multiple && node.thread.wait_request().sender)
-            return &node.thread;
-    }
-    return nullptr;
+    return find_waiter([](auto &waiter) { return waiter.wait_request().sender != nullptr; });
 }
 
 ThreadState *MsgPipe::first_receiver() {
-    for (WaitNode &node : waiters) {
-        if (!node.multiple && node.thread.wait_request().receiver)
-            return &node.thread;
-    }
-    return nullptr;
+    return find_waiter([](auto &waiter) { return waiter.wait_request().receiver != nullptr; });
 }
 
 SceInt32 MsgPipe::give(MsgPipeSender &sender) {
