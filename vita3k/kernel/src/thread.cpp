@@ -128,10 +128,10 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
     , stack_size(align(stack_size, KiB(4)))
     , cpu(std::move(cpu))
+    , mem(mem)
     , init_priority(created_priority(init_priority))
     , init_affinity_mask(affinity_mask)
     , kernel(kernel)
-    , mem(mem)
     , base_priority(this->init_priority)
     , priority(this->init_priority)
     , affinity_mask(affinity_mask) {

@@ -1008,7 +1008,7 @@ EXPORT(int, _sceKernelLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_
     if (result)
         result = RET_ERROR(result);
     else
-        result = mutex->lock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), lock_count, ptimeout ? &timeout : nullptr, callbacks != 0);
+        result = mutex->lock(*emuenv.kernel.get_thread(thread_id), lock_count, ptimeout ? &timeout : nullptr, callbacks != 0);
     if (ptimeout && !copy_out(emuenv.mem, ptimeout, timeout))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return result;
@@ -1180,7 +1180,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const Msg
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
     SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result, timeout, false);
+    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, false);
 }
 
 EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1190,7 +1190,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const M
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
     SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result, timeout, true);
+    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, true);
 }
 
 EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, sceKernelRegisterThreadEventHandlerOpt *opt) {
@@ -1221,7 +1221,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPip
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
     SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result, timeout, false);
+    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, false);
 }
 
 EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1231,7 +1231,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgP
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
     SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result, timeout, true);
+    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, true);
 }
 
 EXPORT(SceInt32, _sceKernelSetEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt) {
@@ -1367,7 +1367,7 @@ EXPORT(SceInt32, _sceKernelTryReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const 
     const auto msgpipe = check_msg_pipe_try(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_TRY_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->try_receive(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result);
+    return (*msgpipe)->try_receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result);
 }
 
 EXPORT(SceInt32, _sceKernelTrySendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1376,7 +1376,7 @@ EXPORT(SceInt32, _sceKernelTrySendMsgPipeVector, SceUID msgPipeId, Ptr<const Msg
     const auto msgpipe = check_msg_pipe_try(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_TRY_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->try_send(*emuenv.kernel.get_thread(thread_id), emuenv.mem, opt.mode, vectors, count, opt.result);
+    return (*msgpipe)->try_send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result);
 }
 
 EXPORT(SceInt32, _sceKernelUnlockLwMutex, Ptr<SceKernelLwMutexWork> workarea, SceInt32 unlock_count) {
@@ -1384,7 +1384,7 @@ EXPORT(SceInt32, _sceKernelUnlockLwMutex, Ptr<SceKernelLwMutexWork> workarea, Sc
     Ref<LwMutex> mutex;
     if (const SceInt32 error = find_lw_mutex(emuenv, workarea, mutex))
         return RET_ERROR(error);
-    return mutex->unlock(emuenv.mem, *emuenv.kernel.get_thread(thread_id), unlock_count);
+    return mutex->unlock(*emuenv.kernel.get_thread(thread_id), unlock_count);
 }
 
 EXPORT(SceInt32, _sceKernelWaitCond, SceUID condId, SceUInt32 *pTimeout) {
@@ -1393,7 +1393,7 @@ EXPORT(SceInt32, _sceKernelWaitCond, SceUID condId, SceUInt32 *pTimeout) {
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_COND_ID);
     SceUInt32 time_left = pTimeout ? *pTimeout : 0;
-    const SceInt32 result = condvar->wait(emuenv.mem, *emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, false);
+    const SceInt32 result = condvar->wait(*emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, false);
     if (pTimeout)
         *pTimeout = time_left;
     return result;
@@ -1405,7 +1405,7 @@ EXPORT(SceInt32, _sceKernelWaitCondCB, SceUID condId, SceUInt32 *pTimeout) {
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_COND_ID);
     SceUInt32 time_left = pTimeout ? *pTimeout : 0;
-    const SceInt32 result = condvar->wait(emuenv.mem, *emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, true);
+    const SceInt32 result = condvar->wait(*emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, true);
     if (pTimeout)
         *pTimeout = time_left;
     return result;
@@ -1487,7 +1487,7 @@ EXPORT(int, _sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, SceUInt32 *
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
     SceUInt32 time_left = timeout ? *timeout : 0;
-    const SceInt32 result = condvar->wait(emuenv.mem, *emuenv.kernel.get_thread(thread_id), timeout ? &time_left : nullptr, false);
+    const SceInt32 result = condvar->wait(*emuenv.kernel.get_thread(thread_id), timeout ? &time_left : nullptr, false);
     if (timeout)
         *timeout = time_left;
     return result;
@@ -1500,7 +1500,7 @@ EXPORT(SceInt32, _sceKernelWaitLwCondCB, Ptr<SceKernelLwCondWork> pWork, SceUInt
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
     SceUInt32 time_left = pTimeout ? *pTimeout : 0;
-    const SceInt32 result = condvar->wait(emuenv.mem, *emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, true);
+    const SceInt32 result = condvar->wait(*emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, true);
     if (pTimeout)
         *pTimeout = time_left;
     return result;

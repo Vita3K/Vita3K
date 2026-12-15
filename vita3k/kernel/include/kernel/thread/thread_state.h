@@ -127,6 +127,8 @@ public:
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
+    // The guest memory its calls read and write
+    MemState &mem;
     // The priority and the cores it was created with, which each start goes back to
     const int init_priority;
     const SceInt32 init_affinity_mask;
@@ -390,7 +392,6 @@ private:
 
     // Fixed when the thread is created
     KernelState &kernel;
-    MemState &mem;
 
     mutable std::mutex thread_mutex;
     // The one condition variable. The thread's waits, its dormant park and its holds wait on it,
