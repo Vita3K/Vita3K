@@ -177,7 +177,7 @@ private:
 
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(const char *name, SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt);
+    static SceInt32 check_create(SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt);
 
     // Pulses bits of an event the kernel made, which aren't limited to the user defined ones, and
     // notifies the registered callbacks with notify_arg
@@ -210,7 +210,7 @@ public:
 
     // Returns the error for arguments a create can't use, or 0. opt_size is the option's size word, 0
     // without an option.
-    static SceInt32 check_create(const char *name, SceUInt32 attr, SceSize opt_size);
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     // Arms a set or pulse event, replacing the one armed before.
     SceInt32 set_event(bool pulse, SceKernelSysClock interval, SceInt32 repeats);
@@ -301,7 +301,7 @@ public:
     const SceInt32 max;
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
+    static SceInt32 check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
 
     // The caller refuses a count below 1, or below 0 for a signal, before the class lookup.
     SceInt32 wait(ThreadState &thread, SceInt32 need_count, SceUInt32 *timeout, bool callbacks);
@@ -371,7 +371,7 @@ public:
     const int ceiling;
 
     // Returns the error for arguments the caller can't use, or 0. Kernel callers may use more attributes.
-    static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel);
+    static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel);
 
     SceInt32 acquire(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
     SceInt32 try_acquire(ThreadState &thread, SceInt32 count);
@@ -430,7 +430,7 @@ public:
     const Ptr<SceKernelLwMutexWork> workarea;
 
     // Returns the error for arguments a create can't use, or 0.
-    static SceInt32 check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
+    static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
 
     SceInt32 lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
     SceInt32 unlock(MemState &mem, ThreadState &thread, SceInt32 count);
@@ -475,7 +475,7 @@ public:
     IntrusiveLink<RWLock> held_link;
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(const char *name, SceUInt32 attr);
+    static SceInt32 check_create(SceUInt32 attr);
 
     SceInt32 acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
@@ -531,7 +531,7 @@ public:
     const SceUInt32 init_pattern;
 
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(const char *name, SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
+    static SceInt32 check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
     // Returns ILLEGAL_MODE for a wait mode a poll or wait can't use, or SCE_KERNEL_OK
     static SceInt32 check_mode(SceUInt32 wait_mode);
 
@@ -603,8 +603,8 @@ public:
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
-    // Returns the error for arguments a create can't use, or 0.
-    static SceInt32 check_create(const char *name, SceUInt32 attr);
+    // Returns the error for arguments a create can't use, or 0. opt_size is 0 with no option.
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 signal(SignalTarget target);
@@ -722,7 +722,7 @@ private:
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
     // word of the option, 0 without one.
-    static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
+    static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call

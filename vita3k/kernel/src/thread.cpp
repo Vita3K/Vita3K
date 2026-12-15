@@ -212,7 +212,9 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     if (argp && arglen > 0) {
         data_addr = ctx.get_sp() - align(arglen, 16);
         ctx.set_sp(data_addr);
-        memcpy(Ptr<uint8_t>(data_addr).get(mem), argp.get(mem), arglen);
+        // The argument data is copied before anything of the thread changes
+        if (!copy_from_guest(mem, Ptr<uint8_t>(data_addr).get(mem), argp.address(), arglen))
+            return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
     } else {
         arglen = 0;
     }

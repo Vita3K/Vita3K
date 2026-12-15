@@ -317,8 +317,8 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
 // object has its name.
 SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
 // Opens the openable block with this name, which gives the app the UID of a new block at the address
-// of the original. It has no pages of its own, so it takes no memory and its free leaves the original
-// as it is. Gives the error that stopped it.
+// of the original, with flags MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It has no pages of its own, so it
+// takes no memory and its free leaves the original as it is. Gives the error that stopped it.
 std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
