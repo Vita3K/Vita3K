@@ -644,7 +644,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_lookup                     fail     # opening gives the object's own UID
+name_lookup                     pass
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -669,7 +669,7 @@ opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
 opened_info_size_rules          pass
 opened_last_close_waiter        pass
-opened_outlives_delete          fail     # a delete ends an object that is still open
+opened_outlives_delete          pass
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              pass
 opened_waiters                  pass

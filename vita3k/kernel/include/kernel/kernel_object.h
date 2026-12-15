@@ -170,14 +170,7 @@ public:
     // Returns the openable object with this name, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find_openable(std::string_view name) const {
         const std::lock_guard<std::mutex> lock(mutex);
-        if (Ref<KernelObject> obj = find_openable_locked(name))
-            return obj;
-        // A retained object remains discoverable until its final opened UID closes.
-        for (const auto &[_, obj] : opened) {
-            if (obj->creator_deleter && name == obj->name)
-                return obj;
-        }
-        return nullptr;
+        return find_openable_locked(name);
     }
 
     // Returns the T with this UID, or null.
@@ -276,6 +269,11 @@ private:
     Ref<KernelObject> find_openable_locked(std::string_view name) const {
         for (const auto &[_, obj] : objects) {
             if (obj->is_openable() && name == obj->name)
+                return obj;
+        }
+        // A retained object remains discoverable until its final opened UID closes.
+        for (const auto &[_, obj] : opened) {
+            if (obj->creator_deleter && name == obj->name)
                 return obj;
         }
         return nullptr;
