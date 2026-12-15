@@ -92,10 +92,7 @@ SceInt32 Waitable::queue(ThreadState &thread, SceUInt32 type, const WaitRequest 
     thread.wait_node.priority = thread.priority;
     waiter_added(thread);
     // The thread shows the wait from here, and its link and its target change together
-    thread.wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
-    thread.wait_state.deadline = deadline;
-    thread.wait_state.object = this;
-    thread.enter_wait({ type, uid });
+    thread.begin_wait({ type, uid }, this, deadline, timeout);
     if (attr & SCE_KERNEL_ATTR_TH_PRIO)
         insert_waiter_by_priority(thread.wait_node);
     else
