@@ -25,49 +25,14 @@
 
 #include <atomic>
 #include <initializer_list>
-#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
-#include <unordered_map>
-
-// Guest-visible import stubs keep their Vita instructions. The instruction
-// fetch path uses this table to dispatch a registered stub to HLE.
-class ImportStubs {
-    mutable std::shared_mutex mutex;
-    std::unordered_map<Address, uint32_t> nids;
-
-public:
-    void add(Address address, uint32_t nid) {
-        const std::lock_guard lock(mutex);
-        nids.insert_or_assign(address, nid);
-    }
-
-    void remove(Address address) {
-        const std::lock_guard lock(mutex);
-        nids.erase(address);
-    }
-
-    void clear() {
-        const std::lock_guard lock(mutex);
-        nids.clear();
-    }
-
-    std::optional<uint32_t> find(Address address) const {
-        const std::shared_lock lock(mutex);
-        const auto it = nids.find(address);
-        if (it != nids.end())
-            return it->second;
-        return std::nullopt;
-    }
-};
 
 // The CPU of one guest thread, which a backend like DynarmicCPU implements. It runs the thread's
 // guest code when its ThreadState lets it. The executor is the host thread that runs it.
 struct CPUState {
     const SceUID thread_id;
     MemState &mem;
-    const ImportStubs *import_stubs = nullptr;
     // The core number the kernel gave the thread
     const std::size_t processor_id;
     DisasmState disasm;

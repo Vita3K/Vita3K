@@ -96,12 +96,14 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+static constexpr Dynarmic::HaltReason HALT_FETCH_FAULT = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
     DynarmicCPU &cpu;
 
 public:
+    Address fetch_fault_pc = 0;
     explicit ArmDynarmicCallback(DynarmicCPU &cpu)
         : cpu(cpu) {}
 
@@ -112,18 +114,7 @@ public:
         // freed, and the fetch ends the app
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
-        const uint32_t instruction = MemoryRead32(addr);
-        if (cpu.import_stubs) {
-            if (instruction == arm::ARM_IMPORT_STUB_BASE && cpu.import_stubs->find(addr))
-                return arm::ARM_SVC;
-            if (instruction == arm::ARM_MOV_PC_ZERO && addr >= arm::ARM_INSTRUCTION_SIZE) {
-                const Address start = addr - arm::ARM_INSTRUCTION_SIZE;
-                if (cpu.import_stubs->find(start) && is_valid_addr_len(cpu.mem, start, sizeof(uint32_t))
-                    && MemoryRead32(start) == arm::ARM_IMPORT_STUB_BASE)
-                    return arm::ARM_MOV_PC_LR;
-            }
-        }
-        return instruction;
+        return MemoryRead32(addr);
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {
@@ -252,8 +243,8 @@ public:
             cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
             break;
         case Dynarmic::A32::Exception::NoExecuteFault:
-            LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", pc, cpu.thread_id, cpu.get_context().description());
-            cpu.jit->HaltExecution(HALT_FAULT);
+            fetch_fault_pc = pc;
+            cpu.jit->HaltExecution(HALT_FETCH_FAULT);
             break;
         case Dynarmic::A32::Exception::WaitForInterrupt:
             cpu.jit->HaltExecution(HALT_RETURN);
@@ -342,18 +333,10 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
-    if (Dynarmic::Has(reason, HALT_IMPORT)) {
-        const Address pc = get_pc();
-        if (import_stubs && pc >= arm::ARM_INSTRUCTION_SIZE) {
-            const Address start = pc - arm::ARM_INSTRUCTION_SIZE;
-            const auto nid = import_stubs->find(start);
-            if (nid && is_valid_addr_len(mem, start, sizeof(uint32_t))
-                && *Ptr<uint32_t>(start).get(mem) == arm::ARM_IMPORT_STUB_BASE)
-                return { GuestExit::Kind::import, *nid, step };
-        }
-        // Emulator-generated tables still store their NID after the return instruction.
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(pc + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
-    }
+    if (Dynarmic::Has(reason, HALT_FETCH_FAULT))
+        return { GuestExit::Kind::fetch_fault, cb->fetch_fault_pc, step };
+    if (Dynarmic::Has(reason, HALT_IMPORT))
+        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };

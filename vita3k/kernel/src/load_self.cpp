@@ -177,14 +177,17 @@ static bool is_unlinked(const uint32_t *stub) {
     return stub[0] == arm::ARM_IMPORT_STUB_BASE && stub[1] == arm::ARM_MOV_PC_ZERO;
 }
 
+static void write_unlinked_stub(uint32_t *stub, uint32_t tail) {
+    stub[0] = arm::ARM_IMPORT_STUB_BASE;
+    stub[1] = arm::ARM_MOV_PC_ZERO;
+    stub[2] = tail;
+}
+
 // Points an import stub at a function, or at the HLE function of its NID for address 0
 static void write_stub(uint32_t *stub, Address address) {
     if (!address) {
-        if (!is_unlinked(stub)) {
-            stub[0] = arm::ARM_IMPORT_STUB_BASE;
-            stub[1] = arm::ARM_MOV_PC_ZERO;
-            stub[2] = arm::ARM_BX | arm::REG_IP;
-        }
+        if (!is_unlinked(stub))
+            write_unlinked_stub(stub, arm::ARM_BX | arm::REG_IP);
     } else {
         stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(address), arm::REG_IP);
         stub[1] = arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(address >> 16), arm::REG_IP);
@@ -241,9 +244,7 @@ static bool load_func_imports(const ImportEntry &import, const SegmentInfosForRe
         }
 
         uint32_t *const stub = entry.get(mem);
-        stub[0] = arm::ARM_IMPORT_STUB_BASE;
-        stub[1] = arm::ARM_MOV_PC_ZERO;
-        stub[2] = 0xE1A00000U; // mov r0, r0, used before the first link
+        write_unlinked_stub(stub, arm::ARM_MOV_R0_R0);
         kernel.import_stubs.add(entry.address(), nid);
         if (stub[3]) { // if function's associated reftable exists
             void *references;

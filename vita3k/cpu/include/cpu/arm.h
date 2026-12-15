@@ -67,6 +67,7 @@ inline constexpr uint32_t THUMB_MOVT = 0xF2C00000U;
 inline constexpr uint32_t THUMB_BLX_IMM = 0xF000C000U;
 inline constexpr uint32_t ARM_BKPT = 0xE1200070U;
 inline constexpr uint32_t ARM_SVC = 0xEF000000U;
+inline constexpr uint32_t ARM_MOV_R0_R0 = 0xE1A00000U;
 inline constexpr uint32_t ARM_MOV_IMM = 0xE3A00000U;
 inline constexpr uint32_t ARM_MOVW = 0xE3000000U;
 inline constexpr uint32_t ARM_MOVT = 0xE3400000U;

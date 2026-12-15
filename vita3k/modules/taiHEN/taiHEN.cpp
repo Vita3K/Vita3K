@@ -34,10 +34,13 @@ TRACY_MODULE_NAME(taiHEN);
 // substitute library for instruction relocation (from comex/substitute, LGPLv2.1+)
 #include <substitute_api.h>
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -236,31 +239,28 @@ static SceUID create_hook(EmuEnvState &emuenv, TaihenState *state, SceUID thread
     Address target_addr, Address hook_func) {
     uint32_t *stub = Ptr<uint32_t>(target_addr).get(emuenv.mem);
 
-    // Determine what the "original function" address is
-    Address original_func;
-    if (is_svc_stub(stub)) {
-        // HLE: the SVC stub IS the function entry. We copy it as trampoline.
-        original_func = 0; // Will be set to trampoline_addr below
-    } else {
-        // LLE: decode the jump target from MOVW+MOVT
-        original_func = decode_lle_stub_target(stub);
-    }
+    // Keep the guest instructions for unhooking. An unlinked native import
+    // dispatches by its registered address, so a copy at a different address
+    // needs its own SVC stub with the same NID.
+    const std::array<uint32_t, 3> original{ stub[0], stub[1], stub[2] };
+    const auto native_nid = stub[0] == arm::ARM_IMPORT_STUB_BASE && stub[1] == arm::ARM_MOV_PC_ZERO
+        ? emuenv.kernel.import_stubs.find(target_addr)
+        : std::nullopt;
 
-    // Allocate trampoline: copy of original stub (12 bytes)
-    Address trampoline_addr = alloc(emuenv.mem, 12, "taihen_trampoline");
+    const Address trampoline_addr = alloc(emuenv.mem, sizeof(original), "taihen_trampoline");
     if (!trampoline_addr) {
         LOG_ERROR("taiHEN hook: failed to allocate trampoline");
         return SCE_KERNEL_ERROR_NO_MEMORY;
     }
-    uint32_t *trampoline = Ptr<uint32_t>(trampoline_addr).get(emuenv.mem);
-    trampoline[0] = stub[0];
-    trampoline[1] = stub[1];
-    trampoline[2] = stub[2];
-
-    // For SVC stubs, the trampoline IS the original function
-    if (is_svc_stub(stub)) {
-        original_func = trampoline_addr;
+    auto *trampoline = Ptr<uint32_t>(trampoline_addr).get(emuenv.mem);
+    std::ranges::copy(original, trampoline);
+    if (native_nid) {
+        trampoline[0] = arm::ARM_SVC;
+        trampoline[1] = arm::ARM_MOV_PC_LR;
+        trampoline[2] = *native_nid;
     }
+
+    const Address original_func = native_nid || is_svc_stub(stub) ? trampoline_addr : decode_lle_stub_target(stub);
 
     // Allocate _tai_hook_user in emulated memory (12 bytes)
     Address hook_user_addr = alloc(emuenv.mem, sizeof(TaiHookUser), "taihen_hook_user");
@@ -289,8 +289,8 @@ static SceUID create_hook(EmuEnvState &emuenv, TaihenState *state, SceUID thread
     hook->pid = thread_id;
     hook->type = TAI_HOOK_IMPORT;
     hook->target_addr = target_addr;
-    hook->saved_bytes.assign(reinterpret_cast<uint8_t *>(trampoline),
-        reinterpret_cast<uint8_t *>(trampoline) + 12);
+    const auto *original_bytes = reinterpret_cast<const uint8_t *>(original.data());
+    hook->saved_bytes.assign(original_bytes, original_bytes + sizeof(original));
     hook->hook_func = hook_func;
     hook->trampoline = trampoline_addr;
     hook->hook_user_addr = hook_user_addr;

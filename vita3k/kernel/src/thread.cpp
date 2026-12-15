@@ -445,6 +445,25 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             break;
         case GuestExit::Kind::returned:
             break;
+        case GuestExit::Kind::fetch_fault: {
+            // An unlinked Vita import puts the stub address in ip and jumps
+            // to 0. Other faults, including ordinary null jumps, remain faults.
+            if (exit.value == 0 && !cpu->is_thumb_mode()) {
+                const Address address = cpu->get_reg(arm::REG_IP);
+                std::array<uint32_t, 2> prefix{};
+                const auto nid = kernel.import_stubs.find(address);
+                if (nid && copy_from_guest(mem, prefix.data(), address, sizeof(prefix))
+                    && prefix[0] == arm::ARM_IMPORT_STUB_BASE && prefix[1] == arm::ARM_MOV_PC_ZERO) {
+                    cpu->set_pc(cpu->get_lr());
+                    cpu->write_call_result(kernel.call_import(*cpu, *nid, id));
+                    cpu->clear_exclusive();
+                    after_kernel_call = true;
+                    break;
+                }
+            }
+            LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", exit.value, id, cpu->get_context().description());
+            [[fallthrough]];
+        }
         case GuestExit::Kind::fault:
             // A fault in guest code ends the app, and the loop top then ends this thread
             kernel.request_process_exit(0);
