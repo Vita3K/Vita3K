@@ -3405,18 +3405,35 @@ static int display_queue_init(EmuEnvState &emuenv, SceUID thread_id, uint32_t ma
     queue.callback = callback;
     queue.callback_data_size = callback_data_size;
     queue.exit = false;
-    queue.ready_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), emuenv.kernel.get_next_uid());
-    queue.complete_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), emuenv.kernel.get_next_uid());
+    auto &objects = emuenv.kernel.objects;
+    const SceUID ready = objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), emuenv.kernel.get_next_uid());
+    if (ready < 0)
+        return ready;
+    const SceUID complete = objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), emuenv.kernel.get_next_uid());
+    if (complete < 0) {
+        objects.remove<EventFlag>(ready, thread_id);
+        return complete;
+    }
+    const auto remove_flags = [&] {
+        objects.remove<EventFlag>(complete, thread_id);
+        objects.remove<EventFlag>(ready, thread_id);
+        queue.complete_event = 0;
+        queue.ready_event = 0;
+    };
     const HostEntry entry = [&emuenv](ThreadState &queue_thread) { return display_queue_thread(emuenv, queue_thread); };
     const auto thread = emuenv.kernel.create_thread(emuenv.mem, "SceGxmDisplayQueue", entry, SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
     if (!thread) {
-        emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
-        emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
+        remove_flags();
         return thread.error();
     }
-    queue.thread = (*thread)->id;
-    if (const int err = (*thread)->start(0, Ptr<void>()))
+    queue.ready_event = ready;
+    queue.complete_event = complete;
+    if (const int err = (*thread)->start(0, Ptr<void>())) {
+        (*thread)->remove_dormant();
+        remove_flags();
         return err;
+    }
+    queue.thread = (*thread)->id;
     // The thread is running once it signals
     wait_event_flag(emuenv.kernel, *emuenv.kernel.get_thread(thread_id), queue.complete_event, 1);
     return 0;
@@ -3431,6 +3448,7 @@ static int display_queue_create(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
         return SCE_GXM_ERROR_OUT_OF_MEMORY;
     if (const int err = display_queue_init(emuenv, thread_id, max_pending_count, entry_count, callback, callback_data_size)) {
         deallocate(emuenv.mem, queue.callback_data);
+        queue.callback_data = {};
         return err;
     }
     return 0;
