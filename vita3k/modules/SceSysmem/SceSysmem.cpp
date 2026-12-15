@@ -126,7 +126,7 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
     // A size of 0 gets past this, and the allocation fails on it
     if (size % MiB(1))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_SIZE);
-    if (size > MiB(16) - state->vm_space_used)
+    if (size > VM_SPACE_SIZE || state->vm_space_used + size > VM_SPACE_SIZE)
         return RET_ERROR(SCE_KERNEL_ERROR_MEMBLOCK_OVERFLOW);
     state->vm_space_used += size;
     lock.unlock();
@@ -140,7 +140,9 @@ EXPORT(SceUID, sceKernelAllocMemBlockForVM, const char *pName, SceSize size) {
         state->vm_space_used -= size;
         return RET_ERROR(block ? SCE_KERNEL_ERROR_INVALID_UID : block.error());
     }
-    state->vm_blocks.emplace((*block)->uid, size);
+    // With every slot taken the block has none, and sceKernelFreeMemBlockForVM doesn't find it
+    if (const auto slot = std::ranges::find(state->vm_blocks, -1, &VmBlock::uid); slot != state->vm_blocks.end())
+        *slot = { (*block)->uid, size };
     return (*block)->uid;
 }
 
@@ -203,13 +205,14 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
         const auto guard = std::lock_guard<std::mutex>(state->mutex);
-        const auto block = state->vm_blocks.find(uid);
-        if (block == state->vm_blocks.end())
+        const auto slot = std::ranges::find(state->vm_blocks, uid, &VmBlock::uid);
+        if (slot == state->vm_blocks.end())
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        state->vm_space_used -= block->second;
-        state->vm_blocks.erase(block);
+        // The UID -1 finds the first free slot, and the size that slot keeps is taken off again
+        state->vm_space_used -= slot->size;
+        slot->uid = -1;
     }
-    return CALL_EXPORT(ksceKernelFreeMemBlock, uid);
+    return CALL_EXPORT(sceKernelFreeMemBlock, uid);
 }
 
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {

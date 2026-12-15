@@ -176,6 +176,16 @@ public:
 
 using MemBlockRef = Ref<MemBlock>;
 
+// A slot for a block for code. A free one has the UID -1 and keeps the size of the block it had.
+struct VmBlock {
+    SceUID uid = -1;
+    SceSize size = 0;
+};
+
+// The slots an app has for its blocks for code, and the address space the blocks share
+constexpr size_t VM_BLOCK_SLOTS = 32;
+constexpr SceSize VM_SPACE_SIZE = MiB(16);
+
 struct SysmemState;
 
 // A lock ref on a memory block, given back when it goes
@@ -213,9 +223,10 @@ struct SysmemState {
     // The GameCdram units the blocks hold
     std::bitset<GAME_CDRAM_UNITS> game_cdram_units;
 
-    // The address space of each block for code, kept until sceKernelFreeMemBlockForVM
-    std::map<SceUID, SceSize> vm_blocks;
-    // The address space they take, of the 16 MiB they share
+    // The blocks for code, each in the first slot that was free
+    std::array<VmBlock, VM_BLOCK_SLOTS> vm_blocks;
+    // The address space they take. A free with the UID -1 takes a size off it that isn't held, so it
+    // can wrap below 0.
     SceSize vm_space_used = 0;
     bool vm_domain_open = false;
 

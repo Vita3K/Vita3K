@@ -11,9 +11,9 @@ affinity_waiting_change         fail     # threads ignore their core, so a waite
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
 app0_names                      pass
-app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
-app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
-app_memory_ranges               fail     # the app's own memory isn't in memory blocks
+app_free_sizes                  fail     # libfiber doesn't load without firmware
+app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr holds
+app_memory_ranges               fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
@@ -461,8 +461,8 @@ memblock_find_ranges            fail     # an opened block has the address of it
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
-memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
-memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
+memblock_for_vm_free_minus_one  pass
+memblock_for_vm_free_minus_one_twice pass
 memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm_refree          pass
 memblock_for_vm_space           pass
@@ -472,10 +472,10 @@ memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
-memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages of their UIDs aren't charged
+memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
 memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
 memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
-memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
+memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
@@ -517,7 +517,7 @@ memblock_uncache_budget         pass
 memblock_uncache_big            pass
 memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
-misc_edges                      fail     # two openable objects with the same name
+misc_edges                      pass
 module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
@@ -527,7 +527,7 @@ module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
 module_states                   pass
-module_text_padding             fail     # the app's code isn't a memory block
+module_text_padding             pass
 module_thread_param_affinity    pass
 module_thread_params            pass
 motion_sampling_state           pass
@@ -644,7 +644,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_lookup                     fail     # opening gives the object's own UID, openable names aren't unique, a condition variable takes the openable attribute
+name_lookup                     fail     # opening gives the object's own UID
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -657,7 +657,7 @@ object_limits                   fail     # no limit on the number of objects
 open                            pass
 open_close_kinds                fail     # an open returns the creating UID, close does nothing
 open_flag_checks                pass
-open_name_rules                 fail     # a second openable semaphore takes a live openable name, an opened block has the address of its original
+open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_name_limit_each_kind   pass
 opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
