@@ -590,24 +590,6 @@ private:
 using EventFlagRef = Ref<EventFlag>;
 
 class Condvar : public Waitable {
-public:
-    struct SignalTarget {
-        enum class Type {
-            Any, // signal any one waiting thread
-            Specific, // signal a specific waiting thread (target_thread)
-            All, // signal all waiting threads
-        } type;
-
-        SceUID thread_id; // for Type::One
-
-        explicit SignalTarget(Type type)
-            : type(type)
-            , thread_id(0) {}
-        SignalTarget(Type type, SceUID thread_id)
-            : type(type)
-            , thread_id(thread_id) {}
-    };
-
 protected:
     // Kept for the condition variable's whole life, so it can always leave the mutex's list
     const Ref<CondMutex> associated_mutex;
@@ -620,7 +602,13 @@ public:
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks);
-    SceInt32 signal(SignalTarget target);
+    // Wakes the first waiter in queue order, if there is one
+    SceInt32 signal_one();
+    // Wakes every waiter
+    SceInt32 signal_all();
+    // Wakes the thread thread_id, or returns ILLEGAL_THREAD_ID if it doesn't wait on the condition
+    // variable
+    SceInt32 signal_to(SceUID thread_id);
     // Returns how many threads wait on the condition variable, 0 once it was deleted.
     SceUInt32 num_waiters() const;
 

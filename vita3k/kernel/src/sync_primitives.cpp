@@ -1847,25 +1847,31 @@ SceInt32 Condvar::wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, b
     return result;
 }
 
-SceInt32 Condvar::signal(SignalTarget target) {
+SceInt32 Condvar::signal_one() {
     const std::lock_guard<std::mutex> guard(mutex);
     if (deleted)
         return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID : SCE_KERNEL_ERROR_UNKNOWN_COND_ID;
-
-    if (target.type == SignalTarget::Type::Specific) {
-        // Search for specified waiting thread
-        auto *waiter = find_waiter([&](auto &w) { return w.id == target.thread_id; });
-        if (!waiter)
-            return SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID;
+    if (ThreadState *const waiter = first_waiter())
         wake_waiter(*waiter);
-    } else if (target.type == SignalTarget::Type::Any) {
-        // Wakes the first waiter in queue order
-        if (ThreadState *const waiter = first_waiter())
-            wake_waiter(*waiter);
-    } else {
-        wake_all();
-    }
+    return SCE_KERNEL_OK;
+}
 
+SceInt32 Condvar::signal_all() {
+    const std::lock_guard<std::mutex> guard(mutex);
+    if (deleted)
+        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID : SCE_KERNEL_ERROR_UNKNOWN_COND_ID;
+    wake_all();
+    return SCE_KERNEL_OK;
+}
+
+SceInt32 Condvar::signal_to(SceUID thread_id) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    if (deleted)
+        return lightweight() ? SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID : SCE_KERNEL_ERROR_UNKNOWN_COND_ID;
+    ThreadState *const waiter = find_waiter([&](auto &w) { return w.id == thread_id; });
+    if (!waiter)
+        return SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID;
+    wake_waiter(*waiter);
     return SCE_KERNEL_OK;
 }
 
