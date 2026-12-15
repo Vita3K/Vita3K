@@ -25,6 +25,7 @@
 #include <util/log.h>
 #include <util/tracy.h>
 
+#include <renderer/gl/state.h>
 #include <renderer/vulkan/state.h>
 
 // keywords.h must be after tracy.h for msvc compiler
@@ -351,20 +352,26 @@ COMMAND(handle_transfer_fill) {
     const auto bpp = gxm::get_bits_per_pixel(dest->format);
 
     const uint32_t bytes_per_pixel = (bpp + 7) >> 3;
-    for (uint32_t y = 0; y < dest->height; y++) {
-        for (uint32_t x = 0; x < dest->width; x++) {
-            // Set offset of destination
-            const auto dest_offset = ((x + dest->x) * bytes_per_pixel) + ((y + dest->y) * dest->stride);
-
-            // Set pointer of destination
-            auto dest_ptr = reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset;
-
-            // Fill color in destination
-            memcpy(dest_ptr, &fill_color, bytes_per_pixel);
+    if (fill_color == 0) {
+        const size_t row_bytes = static_cast<size_t>(dest->width) * bytes_per_pixel;
+        for (uint32_t y = 0; y < dest->height; y++) {
+            const auto dest_offset = (dest->x * bytes_per_pixel) + ((y + dest->y) * dest->stride);
+            memset(reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset, 0, row_bytes);
+        }
+    } else {
+        for (uint32_t y = 0; y < dest->height; y++) {
+            for (uint32_t x = 0; x < dest->width; x++) {
+                const auto dest_offset = ((x + dest->x) * bytes_per_pixel) + ((y + dest->y) * dest->stride);
+                auto dest_ptr = reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset;
+                memcpy(dest_ptr, &fill_color, bytes_per_pixel);
+            }
         }
     }
 
-    // TODO: handle case where dest is a cached surface
+    if (renderer.current_backend == Backend::OpenGL) {
+        auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
+        gl_state.surface_cache.transfer_fill(gl_state, *dest, fill_color);
+    }
 
     delete dest;
 }

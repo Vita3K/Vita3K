@@ -296,6 +296,7 @@ enum SceKernelErrorCode : uint32_t {
     SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR = 0x80024B09,
     SCE_KERNEL_ERROR_MEMBLOCK_TYPE_FOR_UPDATER_OR_SAFEMODE = 0x80024B0A,
     SCE_KERNEL_ERROR_MEMBLOCK_OVERFLOW = 0x80024B0B,
+    SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_PERMISSION = 0x80024B0C,
     SCE_KERNEL_ERROR_SYSMEM_PHYMEMLOW_ERROR = 0x80024C00,
     SCE_KERNEL_ERROR_CANNOT_ALLOC_PHYMEMLOW = 0x80024C01,
     SCE_KERNEL_ERROR_UNKNOWN_PHYMEMLOW_TYPE = 0x80024C02,
@@ -756,8 +757,11 @@ struct SceKernelSegmentInfo {
 
 static_assert(sizeof(SceKernelSegmentInfo) == 0x18);
 
-// The perms bit of a segment the guest can write
+// The perms bits of a segment, the one of a segment the guest can write, and the bits of a segment
+// of code, which the guest can read and execute
+#define MODULE_SEGMENT_PERM_MASK 0x7
 #define MODULE_SEGMENT_PERM_W 0x2
+#define MODULE_SEGMENT_PERM_TEXT 0x5
 
 struct SceKernelModuleInfo {
     SceSize size; //!< 0x1B8 for Vita 1.x

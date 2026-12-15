@@ -67,8 +67,9 @@ uint32_t host_run_len(const MemState &state, Address addr, uint32_t size);
 bool copy_from_guest(const MemState &state, void *dst, Address src, uint32_t size);
 // Copies size bytes to the guest up to the first page it may not write, false when it stops there
 bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t size);
-// Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser.
-// Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
+// Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser. dst holds max
+// bytes, and the bytes after the terminator are copied too up to the end of its page. Gives the length
+// of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 // Copies like copy_from_guest for a thread that isn't the guest's, like a debugger. Nothing frees or
 // unmaps the pages meanwhile, and the copy takes no fault.
