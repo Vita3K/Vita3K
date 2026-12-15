@@ -30,9 +30,6 @@ struct ThreadState;
 // A kernel object threads can wait on, with the lock that guards its fields and its waiters
 class Waitable : public WithClass<Waitable, Cache> {
 public:
-    // Returns the error for a name the guest can't use, or 0.
-    static SceInt32 check_name(const char *name, SceUInt32 attr);
-
     // The attributes given at create, guarded by the lock. A message pipe rewrites its order bit.
     SceUInt32 attr;
 

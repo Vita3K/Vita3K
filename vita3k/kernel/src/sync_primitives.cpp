@@ -171,14 +171,6 @@ SceInt32 Waitable::finish_wait(std::unique_lock<std::mutex> &lock, ThreadState &
     return result;
 }
 
-SceInt32 Waitable::check_name(const char *name, SceUInt32 attr) {
-    if (!name)
-        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
-    if ((strlen(name) > SCE_UID_NAMELEN) && (attr & SCE_KERNEL_ATTR_OPENABLE))
-        return SCE_KERNEL_ERROR_UID_NAME_TOO_LONG;
-    return SCE_KERNEL_OK;
-}
-
 // *****************
 // * Simple events *
 // *****************
@@ -200,9 +192,7 @@ RegisterCallback::~RegisterCallback() {
 SimpleEvent::SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator)
     : WithClass(attr, name, init_pattern, system_event_user_data(creator)) {}
 
-SceInt32 SimpleEvent::check_create(const char *name, SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt) {
     // The notify attribute is accepted and reported, nothing reads it
     if (attr & ~(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
@@ -685,9 +675,7 @@ Timer::Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID
     : WithClass(attr, name, 0, system_event_user_data(creator))
     , timers(timers) {}
 
-SceInt32 Timer::check_create(const char *name, SceUInt32 attr, SceSize opt_size) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 Timer::check_create(SceUInt32 attr, SceSize opt_size) {
     if (attr & ~(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     // The option is only its size word
@@ -1012,9 +1000,7 @@ HeavyMutex::HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_coun
         set_owner(*thread);
 }
 
-SceInt32 Mutex::check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 Mutex::check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel) {
     if (!kernel && attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE | SCE_KERNEL_MUTEX_ATTR_CEILING | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     // A smaller option struct is still read whole
@@ -1302,15 +1288,13 @@ LwMutex::LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr
     , init_count(init_count)
     , workarea(workarea) {}
 
-SceInt32 LwMutex::check_create(const char *name, SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt) {
+SceInt32 LwMutex::check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt) {
     if (attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE | SCE_KERNEL_ATTR_TH_PRIO))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     if (opt && opt->size > sizeof(*opt))
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     if (init_count < 0 || (init_count > 1 && !(attr & SCE_KERNEL_MUTEX_ATTR_RECURSIVE)))
         return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
-    if (!name)
-        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     return SCE_KERNEL_OK;
 }
 
@@ -1476,9 +1460,7 @@ SceInt32 HeavyMutex::info(SceKernelMutexInfo &info) const {
 RWLock::RWLock(SceUInt32 attr, std::string_view name)
     : WithClass(attr, name) {}
 
-SceInt32 RWLock::check_create(const char *name, SceUInt32 attr) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 RWLock::check_create(SceUInt32 attr) {
     if (attr & ~(SCE_KERNEL_RW_LOCK_ATTR_RECURSIVE | SCE_KERNEL_RW_LOCK_ATTR_CEILING | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     return SCE_KERNEL_OK;
@@ -1692,9 +1674,7 @@ Semaphore::Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, S
     , max(max_val)
     , val(init_val) {}
 
-SceInt32 Semaphore::check_create(const char *name, SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 Semaphore::check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt) {
     if (attr & ~(SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     if (init_val < 0 || max_val <= 0 || init_val > max_val)
@@ -1818,11 +1798,12 @@ Condvar::~Condvar() {
     associated_mutex->remove_condition(*this);
 }
 
-SceInt32 Condvar::check_create(const char *name, SceUInt32 attr) {
-    if (!name)
-        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+SceInt32 Condvar::check_create(SceUInt32 attr, SceSize opt_size) {
     if (attr & ~SCE_KERNEL_ATTR_TH_PRIO)
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    // The option is only its size word
+    if (opt_size > sizeof(SceSize))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     return SCE_KERNEL_OK;
 }
 
@@ -1963,9 +1944,7 @@ EventFlag::EventFlag(SceUInt32 attr, std::string_view name, SceUInt32 init_patte
     , init_pattern(init_pattern)
     , flags(init_pattern) {}
 
-SceInt32 EventFlag::check_create(const char *name, SceUInt32 attr, const SceKernelEventFlagOptParam *opt) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 EventFlag::check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt) {
     if (attr & ~(SCE_EVENT_WAITMULTIPLE | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     if (opt && opt->size > sizeof(*opt))
@@ -2200,9 +2179,7 @@ MsgPipe::~MsgPipe() {
         held_pages->uncharge(pages_charge);
 }
 
-SceInt32 MsgPipe::check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
-    if (const SceInt32 error = check_name(name, attr))
-        return error;
+SceInt32 MsgPipe::check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
     if (attr & ~(SCE_KERNEL_MSG_PIPE_ATTR_TH_MASK | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
     if (opt_size > sizeof(SceKernelCreateMsgPipeOpt))
