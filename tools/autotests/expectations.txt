@@ -211,7 +211,7 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_check_orders             crash    # a bad attr is checked before an unknown mutex, and sceKernelCreateThreadForUser with no block crashes
+create_check_orders             fail     # a bad attr is checked before an unknown mutex, an option larger than its struct is taken, a data entry and an unmapped argp at start are not refused
 create_modes                    pass
 create_modes_system             pass
 create_option_unreadable        pass
@@ -647,7 +647,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_copy_check_order           fail     # a lightweight condition variable checks its NULL mutex before it reads its name
+name_copy_check_order           pass
 name_lookup                     fail     # opening gives the object's own UID
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
@@ -778,7 +778,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
-sema_16xx                       crash    # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000, and crashes with no block
+sema_16xx                       fail     # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass
@@ -1083,7 +1083,7 @@ uid_class                       pass
 uid_class_kinds                 pass
 uid_raw_bits                    pass
 uid_semantics                   fail     # opening gives a new UID
-unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
+unmapped_in                     crash    # a thread started with its arguments at an unmapped address crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 user_buffer_faults              pass
 user_size_zero                  pass
