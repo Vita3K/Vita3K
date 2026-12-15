@@ -142,7 +142,7 @@ SceInt32 Waitable::run_wait_callbacks(std::unique_lock<std::mutex> &lock, Thread
     lock.unlock();
     SceInt32 r = thread.run_callbacks();
     lock.lock();
-    if (r == SCE_KERNEL_OK && deleted)
+    if (r == SCE_KERNEL_OK && deleted && !preserve_waits_on_delete)
         r = SCE_KERNEL_ERROR_WAIT_DELETE;
     return r;
 }
@@ -807,6 +807,7 @@ void Timer::on_creator_delete(SceUID deleter) {
     // Existing waits for timer events still expire through their own timeouts.
     timers.disarm(*this);
     deleted = true;
+    preserve_waits_on_delete = true;
     notify_delete(deleter, guard);
 }
 

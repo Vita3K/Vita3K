@@ -1771,11 +1771,12 @@ static bool close_opened(EmuEnvState &emuenv, SceUID uid, SceUID thread_id) {
     auto [object, creator_deleter] = emuenv.kernel.objects.close<T>(uid, std::same_as<T, Timer>);
     if (!object)
         return false;
+    SceInt32 result = SCE_KERNEL_OK;
     if constexpr (std::derived_from<T, Event>)
-        object->set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(thread_id));
+        result = object->set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(thread_id));
     if (creator_deleter)
         object->on_delete(creator_deleter);
-    return true;
+    return result == SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceKernelCloseEventFlag, SceUID evfId) {
