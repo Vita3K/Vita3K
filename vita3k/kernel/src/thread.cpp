@@ -675,14 +675,11 @@ int ThreadState::stack_free_size() const {
     return static_cast<int>(cpu->get_sp() - stack->mapped_base());
 }
 
-ThreadState::HostWait::HostWait(ThreadState &thread, std::optional<WaitTarget> shown)
+ThreadState::HostWait::HostWait(ThreadState &thread)
     : thread(thread) {
     const std::lock_guard<std::mutex> lock(thread.thread_mutex);
     thread.host_waiting = true;
-    if (shown)
-        thread.enter_wait(*shown);
-    else
-        thread.cv.notify_all();
+    thread.enter_wait({});
 }
 
 ThreadState::HostWait::~HostWait() {

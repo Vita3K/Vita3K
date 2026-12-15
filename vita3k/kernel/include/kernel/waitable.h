@@ -100,7 +100,7 @@ protected:
     virtual void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {}
 
     // The places of the waiting threads in queue order, borrowed, guarded by the lock and each
-    // thread's lock. Only queue() and requeue() link one.
+    // thread's lock. Only queue() and requeue() link one, and an event's multiple waits their own.
     IntrusiveList<WaitNode, MemberLink<&WaitNode::link>> waiters;
     // Guards the object's fields. Its methods check deleted with it held.
     mutable std::mutex mutex;
