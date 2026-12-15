@@ -432,6 +432,12 @@ public class Emulator extends SDLActivity
             overlay.setOpacity(opacity);
     }
 
+    public void setControllerOverlayHaptics(boolean enabled) {
+        InputOverlay overlay = getmOverlay();
+        if (overlay != null)
+            overlay.setHapticFeedbackEnabled(enabled);
+    }
+
     public void releaseControllerOverlayInputs() {
         InputOverlay overlay = getmOverlay();
         if (overlay != null)

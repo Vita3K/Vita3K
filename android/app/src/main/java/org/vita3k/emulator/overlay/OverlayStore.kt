@@ -22,6 +22,7 @@ object OverlayStore {
     private const val KEY_OVERLAY_SCALE = "overlay_scale"
     private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
     private const val KEY_HIDE_ON_CONTROLLER = "hide_overlay_on_controller"
+    private const val KEY_HAPTIC_FEEDBACK = "overlay_haptic_feedback"
     private const val KEY_CONFIG_PREFIX = "config"
     private const val KEY_LAYOUT_PREFIX = "layout"
     private const val KEY_POSITION_X_SUFFIX = ":x"
@@ -208,6 +209,10 @@ object OverlayStore {
                 configKey(normalizedScopeId, KEY_HIDE_ON_CONTROLLER),
                 normalizedState.config.hideOverlayWhenControllerConnected
             )
+            putBoolean(
+                configKey(normalizedScopeId, KEY_HAPTIC_FEEDBACK),
+                normalizedState.config.hapticFeedback
+            )
             saveLayoutEntries(this, normalizedScopeId, normalizedState.layout)
             if (markOverride && normalizedScopeId.isNotEmpty()) {
                 putBoolean(overrideEnabledKey(normalizedScopeId), true)
@@ -234,7 +239,8 @@ object OverlayStore {
             overlayMask = prefs.getInt(keys[0], fallback.overlayMask),
             overlayScale = prefs.getInt(keys[1], fallback.overlayScale),
             overlayOpacity = prefs.getInt(keys[2], fallback.overlayOpacity),
-            hideOverlayWhenControllerConnected = prefs.getBoolean(keys[3], fallback.hideOverlayWhenControllerConnected)
+            hideOverlayWhenControllerConnected = prefs.getBoolean(keys[3], fallback.hideOverlayWhenControllerConnected),
+            hapticFeedback = prefs.getBoolean(configKey(scopeId, KEY_HAPTIC_FEEDBACK), fallback.hapticFeedback)
         ).normalized()
     }
 

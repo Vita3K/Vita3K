@@ -196,6 +196,18 @@ internal fun OverlaySettingsRows(
             ),
             onShowHelp = onShowHelp
         )
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_controls_haptics),
+            checked = overlayConfig.hapticFeedback,
+            onCheckedChange = { onOverlayConfigChange(overlayConfig.copy(hapticFeedback = it)) },
+            enabled = overlayConfig.controlsVisible,
+            help = SettingsHelpEntry(
+                title = stringResource(R.string.settings_controls_haptics),
+                body = stringResource(R.string.settings_controls_haptics_desc),
+                scope = SettingsScope.Global
+            ),
+            onShowHelp = onShowHelp
+        )
         SettingsSliderRow(
             title = stringResource(R.string.settings_controls_opacity),
             valueLabel = stringResource(R.string.settings_controls_percent_value, overlayConfig.overlayOpacity),
