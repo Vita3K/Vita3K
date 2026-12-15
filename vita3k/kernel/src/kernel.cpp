@@ -37,6 +37,19 @@
 #include <limits>
 #include <utility>
 
+SceInt32 copy_uid_name(const MemState &mem, Ptr<const char> name, SceUInt32 attr, UidName &out) {
+    if (!name)
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    // Only the first 32 bytes are read, so a name that fills them may end at a page the app can't read
+    const int length = strncpy_from_guest(mem, out.data(), name.address(), out.size());
+    if (length < 0)
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (length < static_cast<int>(out.size()))
+        return SCE_KERNEL_OK;
+    out.back() = '\0';
+    return (attr & SCE_KERNEL_ATTR_OPENABLE) ? SCE_KERNEL_ERROR_UID_NAME_TOO_LONG : SCE_KERNEL_OK;
+}
+
 int CorenumAllocator::new_corenum() {
     const std::lock_guard<std::mutex> guard(lock);
 
