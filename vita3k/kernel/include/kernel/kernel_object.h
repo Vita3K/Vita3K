@@ -90,6 +90,8 @@ public:
 
     SceUID uid{};
     char name[SCE_UID_NAMELEN + 1] = {};
+    // The UIDs on the object, guarded by the lock of the table they are in
+    SceUInt32 handles = 0;
 
 protected:
     explicit KernelObject(std::string_view name) {
@@ -149,6 +151,9 @@ protected:
     using WithClass::WithClass;
 };
 
+// The attribute of a UID an open made, which info calls through it report
+constexpr SceUInt32 UID_ATTR_OPENED = 0x00080000;
+
 // The kernel objects by UID. UIDs are shared by objects of all classes.
 class KernelObjects {
 public:
@@ -160,7 +165,8 @@ public:
         if (obj->is_openable() && find_openable_locked(obj->name))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
         obj->uid = uid;
-        objects.emplace(uid, std::move(obj));
+        ++obj->handles;
+        objects.emplace(uid, Entry{ std::move(obj) });
         return uid;
     }
 
@@ -168,7 +174,7 @@ public:
     [[nodiscard]] Ref<KernelObject> find(SceUID uid) const {
         const std::lock_guard<std::mutex> lock(mutex);
         const auto it = objects.find(uid);
-        return it == objects.end() ? nullptr : it->second;
+        return it == objects.end() ? nullptr : it->second.object;
     }
 
     // Returns the openable object with this name, of any class, or null.
@@ -183,31 +189,37 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         // The reference is taken with the table locked, so the object can't go away before it
         const auto it = objects.find(uid);
-        return it == objects.end() ? nullptr : ref_cast<T>(it->second);
+        return it == objects.end() ? nullptr : ref_cast<T>(it->second.object);
     }
 
-    // Removes the T with this UID, so no later lookup finds it, then runs its on_delete() for the
-    // thread deleter. Returns false if there is none.
+    // Removes the UID of a T, so no later lookup finds it, then runs the object's on_delete() for
+    // the thread deleter if that was its last UID. Returns false if there is none.
     template <KernelObjectClass T>
     bool remove(SceUID uid, SceUID deleter) {
         Ref<KernelObject> obj;
         {
             const std::lock_guard<std::mutex> lock(mutex);
             const auto it = objects.find(uid);
-            if (it == objects.end() || !it->second->template is<T>())
+            if (it == objects.end() || !it->second.object->template is<T>())
                 return false;
-            obj = std::move(objects.extract(it).mapped());
+            obj = std::move(objects.extract(it).mapped().object);
+            if (--obj->handles != 0)
+                return true;
         }
         // Without the table lock, so lookups never wait for on_delete()
         obj->on_delete(deleter);
         return true;
     }
 
-    // Takes the object with this UID out of the table without its on_delete(), for an object whose
-    // delete ends elsewhere
+    // Takes the UID out of the table without its object's on_delete(), for an object whose delete
+    // ends elsewhere
     void erase(SceUID uid) {
         const std::lock_guard<std::mutex> lock(mutex);
-        objects.erase(uid);
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return;
+        --it->second.object->handles;
+        objects.erase(it);
     }
 
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
@@ -228,13 +240,19 @@ public:
     }
 
 private:
-    using Map = std::map<SceUID, Ref<KernelObject>>;
+    // A UID and what it names
+    struct Entry {
+        Ref<KernelObject> object;
+        // UID_ATTR_OPENED for a UID an open made
+        SceUInt32 attr = 0;
+    };
+    using Map = std::map<SceUID, Entry>;
 
     // Returns the openable object with this name, or null, with the mutex held.
     Ref<KernelObject> find_openable_locked(std::string_view name) const {
-        for (const auto &[_, obj] : objects) {
-            if (obj->is_openable() && name == obj->name)
-                return obj;
+        for (const auto &[_, entry] : objects) {
+            if (entry.object->is_openable() && name == entry.object->name)
+                return entry.object;
         }
         return nullptr;
     }
@@ -244,8 +262,8 @@ private:
     Ref<KernelObject> next(SceUID last) const {
         const std::lock_guard<std::mutex> lock(mutex);
         for (auto it = objects.upper_bound(last); it != objects.end(); ++it) {
-            if (it->second->template is<T>())
-                return it->second;
+            if (it->second.object->template is<T>())
+                return it->second.object;
         }
         return nullptr;
     }
