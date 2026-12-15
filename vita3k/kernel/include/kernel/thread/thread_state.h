@@ -347,12 +347,12 @@ private:
     // that a waiting thread must move in its queue with take_priority_place(). Called with the
     // mutex's lock held.
     [[nodiscard]] bool free_mutex(Mutex &mutex);
-    // Runs step on the object the thread is queued on, or on null when it is queued on none, with
-    // thread_mutex held through lock and no object's lock held. Returns with lock dropped, and whether
-    // the step ran, which it doesn't when the wait moved to another object meanwhile. A caller that
-    // changes the thread first can ignore that, since a wait begun while no lock is held sees the
-    // change at its start. The step checks again what it changes, since the same object may be
-    // waited on again.
+    // Runs step with thread_mutex held through lock, and the lock of the object the thread is queued
+    // on if there is one, which step finds in wait_state.object. Called with no object's lock held.
+    // Returns with lock dropped, and whether the step ran, which it doesn't when the wait moved to
+    // another object meanwhile. A caller that changes the thread first can ignore that, since a wait
+    // begun while no lock is held sees the change at its start. The step checks again what it
+    // changes, since the same object may be waited on again.
     template <typename Step>
     bool change_wait(std::unique_lock<std::mutex> &lock, Step step);
     // Sleeps WAITING until whoever ends the wait does, or ends it itself at the deadline with 0 for a
@@ -494,7 +494,7 @@ bool Waitable::change_wait(ThreadState &thread, std::unique_lock<std::mutex> &th
     // The wait may have ended, or moved to another object, while no lock was held
     const bool waits_here = thread.wait_state.object == this;
     if (waits_here)
-        step(this);
+        step();
     // Serving wakes other threads, so the thread's lock goes first
     thread_lock.unlock();
     // A deleted object has nothing to give
@@ -507,7 +507,7 @@ template <typename Step>
 bool ThreadState::change_wait(std::unique_lock<std::mutex> &lock, Step step) {
     // A delay or no wait has no object
     if (!wait_state.object) {
-        step(nullptr);
+        step();
         lock.unlock();
         return true;
     }

@@ -271,7 +271,7 @@ void ThreadState::remove() {
         cpu->request_stop();
     // A kernel wait ends here with THREAD_STOPPED, a host wait with its host call
     else if (status == ThreadStatus::waiting && !host_waiting) {
-        change_wait(lock, [&](Waitable *) {
+        change_wait(lock, [&] {
             // The wait may end while the lock is let go, and a host wait begun then ends with its
             // host call
             if (status == ThreadStatus::waiting && !host_waiting)
@@ -736,7 +736,7 @@ SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock, Deadline deadlin
         // while the lock was dropped
         const bool delay = (wait_state.target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
         const SceInt32 result = delay ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT;
-        change_wait(lock, [&](Waitable *) {
+        change_wait(lock, [&] {
             if (status == ThreadStatus::waiting)
                 Waitable::end_wait(*this, result);
         });
@@ -770,7 +770,7 @@ void ThreadState::notify_callback(Callback &cb, SceInt32 arg, SceUID notifier_id
     const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
     // A thread that doesn't wait with callbacks only keeps the notification
     if (waits_for_callback())
-        change_wait(lock, [&](Waitable *) {
+        change_wait(lock, [&] {
             if (waits_for_callback())
                 Waitable::end_wait(*this, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
@@ -1041,10 +1041,10 @@ void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
     }
     // A wait that moved to another object meanwhile moves there. The priority is read in the step,
     // since a newer change may come in while no lock is held, and the last one wins.
-    while (!change_wait(lock, [&](Waitable *queue) {
-        if (queue) {
+    while (!change_wait(lock, [&] {
+        if (wait_state.object) {
             wait_node.priority = priority;
-            queue->requeue(*this);
+            wait_state.object->requeue(*this);
         }
     }))
         lock.lock();
