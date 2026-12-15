@@ -213,6 +213,7 @@ create_attributes               pass
 create_attrs                    pass
 create_check_orders             crash    # a bad attr is checked before an unknown mutex, and sceKernelCreateThreadForUser with no block crashes
 create_modes                    pass
+create_modes_system             pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
@@ -465,6 +466,7 @@ memblock_for_vm_free_minus_one  pass
 memblock_for_vm_free_minus_one_twice pass
 memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm_refree          pass
+memblock_for_vm_slots_full      pass
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
@@ -637,6 +639,7 @@ mutex_ceiling                   skip     # threads ignore their priority, so whe
 mutex_ceiling_options           pass
 mutex_count_check_order         pass
 mutex_create_unmapped_options   pass
+mutex_duplicate_name_owned      pass
 mutex_errors                    pass
 mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
 mutex_owner_relock_waiters      pass
@@ -644,6 +647,7 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
+name_copy_check_order           crash    # a name at an address the app can't read crashes
 name_lookup                     fail     # opening gives the object's own UID
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
@@ -682,6 +686,7 @@ owner_end                       pass
 owner_end_more                  pass
 path_call_orders                fail     # sceIoSync by path is not implemented
 path_copy_in                    pass
+path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
 path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
