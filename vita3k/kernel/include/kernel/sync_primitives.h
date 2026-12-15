@@ -384,7 +384,7 @@ public:
     SceInt32 try_acquire(ThreadState &thread, SceInt32 count);
     SceInt32 release(ThreadState &thread, SceInt32 unlock_count);
     SceInt32 cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_wait_threads);
-    // Gives a heavy mutex to its next waiter if thread, which is ending, still owns it.
+    // Gives a heavy mutex to its next waiter if thread still owns it, for an ending thread or a mutex that isn't added.
     void release_if_owned_by(ThreadState &thread);
 
 protected:

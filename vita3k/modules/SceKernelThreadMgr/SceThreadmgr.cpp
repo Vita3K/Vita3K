@@ -348,7 +348,11 @@ EXPORT(int, _sceKernelCreateMutex, const char *name, SceUInt attr, int init_coun
     }
 
     const auto mutex = Ref<HeavyMutex>::make(attr, uid_name(name), init_count, thread, ceiling);
-    return emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
+    // A mutex that isn't added is given back by its creator
+    if (uid < 0)
+        mutex->release_if_owned_by(*thread);
+    return uid;
 }
 
 EXPORT(SceUID, _sceKernelCreateRWLock, const char *name, SceUInt32 attr, SceKernelMutexOptParam *opt_param) {

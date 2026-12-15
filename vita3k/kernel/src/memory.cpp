@@ -306,13 +306,11 @@ void open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &bloc
 }
 
 SceInt32 open_named_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
-    // Under the state's mutex, so no other block takes the name between the check and the UID
+    // Under the state's mutex, so a lookup sees the block with its UID or without it
     const std::lock_guard<std::mutex> guard(state.mutex);
-    if (kernel.objects.find_openable(block->name))
-        return SCE_KERNEL_ERROR_DUPLICATE_NAME;
     block->openable = true;
-    kernel.objects.add(block, kernel.get_next_uid());
-    return 0;
+    const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
+    return uid < 0 ? uid : 0;
 }
 
 std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
