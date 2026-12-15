@@ -396,6 +396,17 @@ bool ThreadState::finish_run(std::unique_lock<std::mutex> &lock) {
     return true;
 }
 
+// Whether the pc is at the second word of an unlinked import's stub, where a thread is while it is in
+// the import's call
+static bool is_in_unlinked_stub(KernelState &kernel, MemState &mem, CPUState &cpu) {
+    if (cpu.is_thumb_mode())
+        return false;
+    const Address stub = cpu.get_pc() - sizeof(uint32_t);
+    std::array<uint32_t, 2> words{};
+    return kernel.import_stubs.find(stub) && copy_from_guest(mem, words.data(), stub, sizeof(words))
+        && words[0] == arm::ARM_IMPORT_STUB_BASE && words[1] == arm::ARM_MOV_PC_ZERO;
+}
+
 std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &lock, bool from_kernel_call) {
     // Guest code runs with this CPU as the current CPU state, and a nested call puts the outer one
     // back when it returns
@@ -403,8 +414,6 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
     // Whether this level's guest code last stopped right after a kernel call, which a ForVM hold
     // before its next guest code reports. Each level has its own, a nested call doesn't change it.
     bool after_kernel_call = from_kernel_call;
-    // Where a thread waits in the call of an unlinked import, in the stub, from which it goes on to lr
-    std::optional<Address> import_return;
     while (true) {
         // Park until the thread runs: dormant between starts, or busy elsewhere for a call that
         // another host thread makes
@@ -422,10 +431,10 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         if (exiting())
             return std::nullopt;
         const bool step = step_requested;
-        // Unless the call changed the pc, the stub returns to lr
-        if (import_return && cpu->get_pc() == *import_return)
+        // A thread in an unlinked import's call has its pc in the stub, as do registers saved during one,
+        // like a fiber's, and one that runs on from there goes back to lr
+        if (is_in_unlinked_stub(kernel, mem, *cpu))
             cpu->set_pc(cpu->get_lr());
-        import_return.reset();
 
         lock.unlock();
         const GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
@@ -464,8 +473,7 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
                     && prefix[0] == arm::ARM_IMPORT_STUB_BASE && prefix[1] == arm::ARM_MOV_PC_ZERO) {
                     // As on a Vita, the thread is in the stub in ARM state while it is in the call,
                     // and goes back to lr only when its guest code runs again
-                    import_return = address + sizeof(uint32_t);
-                    cpu->set_pc(*import_return);
+                    cpu->set_pc(address + sizeof(uint32_t));
                     // IP is caller-saved. Consume the veneer address so a
                     // later unrelated jump to zero cannot reuse this import.
                     cpu->set_reg(arm::REG_IP, 0);
