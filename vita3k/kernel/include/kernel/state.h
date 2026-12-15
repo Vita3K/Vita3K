@@ -20,6 +20,7 @@
 #include <cpu/common.h>
 #include <kernel/callback.h>
 #include <kernel/debugger.h>
+#include <kernel/memory.h>
 #include <kernel/object_store.h>
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
@@ -84,6 +85,8 @@ struct ExportLibrary {
 
 struct KernelModule {
     SceKernelModuleInfo info;
+    // The memory block of each segment, null for a segment the module doesn't have
+    std::array<MemBlockRef, MODULE_INFO_NUM_SEGMENTS> segment_blocks;
     ModuleState state;
     Ptr<const uint8_t> info_segment_address;
     uint32_t info_offset;
@@ -261,7 +264,7 @@ struct KernelState {
     void load_process_param(MemState &mem, Ptr<uint32_t> ptr);
     // Creates a dormant thread and its memory with these creation arguments, attr without
     // SCE_KERNEL_THREAD_ATTR_USER, or gives the error that stopped it
-    std::expected<ThreadStateRef, SceInt32> create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
+    std::expected<ThreadStateRef, SceInt32> create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
 
     ThreadStateRef get_thread(SceUID thread_id);
 

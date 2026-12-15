@@ -37,6 +37,19 @@
 #include <limits>
 #include <utility>
 
+SceInt32 copy_uid_name(const MemState &mem, Ptr<const char> name, SceUInt32 attr, UidName &out) {
+    if (!name)
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    // Only the first 32 bytes are read, so a name that fills them may end at a page the app can't read
+    const int length = strncpy_from_guest(mem, out.data(), name.address(), out.size());
+    if (length < 0)
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (length < static_cast<int>(out.size()))
+        return SCE_KERNEL_OK;
+    out.back() = '\0';
+    return (attr & SCE_KERNEL_ATTR_OPENABLE) ? SCE_KERNEL_ERROR_UID_NAME_TOO_LONG : SCE_KERNEL_OK;
+}
+
 int CorenumAllocator::new_corenum() {
     const std::lock_guard<std::mutex> guard(lock);
 
@@ -109,10 +122,9 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
+    halt_instruction = alloc(mem, 4, "halt_instruction");
     if (!halt_instruction)
         return false;
-    map_to_guest(mem, halt_instruction, 4, MemPerm::ReadWrite);
     const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
     halt_ptr[0] = arm::THUMB_NOP;
     halt_ptr[1] = arm::THUMB_WFI;
@@ -128,6 +140,7 @@ void KernelState::load_process_param(MemState &mem, Ptr<uint32_t> ptr) {
         return;
     }
     process_param = ptr.cast<SceProcessParam>();
+    objects.any_uid_kind = param->fw_version < 0x03100000;
     // VAR_NID(__sce_libcparam, 0xDF084DFA)
     // no memory leak because we don't allocate memory for this variable intially
     export_nids[0xDF084DFA] = process_param.get(mem)->sce_libc_param.address();
@@ -169,7 +182,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)
@@ -340,6 +353,7 @@ void KernelState::deinit(MemState &mem) {
         deallocate(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
+    objects.any_uid_kind = false;
     client_vtable = Ptr<void>(0);
     shellsvc_client = Ptr<Address>(0);
     libc_dso_handle_main = Ptr<void>(0);

@@ -110,6 +110,16 @@ inline time_t rtc_timegm(struct tm *tm) {
 
 std::uint64_t rtc_base_ticks();
 std::uint64_t rtc_get_ticks(uint64_t base_tick);
+bool rtc_is_leap_year(int year);
+// The days of a month, 1 to 12
+int rtc_days_in_month(int year, int month);
+// The day of the week of a tick, 0 for Sunday
+int rtc_day_of_week(std::uint64_t ticks);
+// 0 for a valid date of years 1 to 9999, else the error of its first invalid field, in the order of
+// the fields. The RFC 3339 parser takes second 60.
+int rtc_check_date(const SceDateTime *date, bool allow_leap_second = false);
+// The minutes the host's local time is ahead of UTC, summer time included
+int rtc_local_offset_minutes();
 void __RtcPspTimeToTm(tm *val, const SceDateTime *pt);
 void __RtcTicksToPspTime(SceDateTime *t, std::uint64_t ticks);
 std::uint64_t __RtcPspTimeToTicks(const SceDateTime *pt);

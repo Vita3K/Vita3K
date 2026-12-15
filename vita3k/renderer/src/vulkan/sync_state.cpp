@@ -106,6 +106,16 @@ void sync_depth_bias(VKContext &context) {
     context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope));
 }
 
+// clears must stay inside the render area, which the framebuffer can make smaller than the render target
+static vk::Rect2D framebuffer_rect(const VKContext &context) {
+    vk::Extent2D extent{ context.render_target->width, context.render_target->height };
+    if (context.current_framebuffer_extent.width) {
+        extent.width = std::min(extent.width, context.current_framebuffer_extent.width);
+        extent.height = std::min(extent.height, context.current_framebuffer_extent.height);
+    }
+    return { { 0, 0 }, extent };
+}
+
 void sync_depth_data(VKContext &context) {
     if (context.record.depth_stencil_surface.force_load)
         return;
@@ -118,9 +128,7 @@ void sync_depth_data(VKContext &context) {
         .clearValue = { .depthStencil = clear_value }
     };
     vk::ClearRect clear_rect{
-        .rect = vk::Rect2D{
-            .offset = { 0, 0 },
-            .extent = { context.render_target->width, context.render_target->height } },
+        .rect = framebuffer_rect(context),
         .baseArrayLayer = 0,
         .layerCount = 1
     };
@@ -139,9 +147,7 @@ void sync_stencil_data(VKContext &context, const MemState &mem) {
         .clearValue = { .depthStencil = clear_value }
     };
     vk::ClearRect clear_rect{
-        .rect = vk::Rect2D{
-            .offset = { 0, 0 },
-            .extent = { context.render_target->width, context.render_target->height } },
+        .rect = framebuffer_rect(context),
         .baseArrayLayer = 0,
         .layerCount = 1
     };
