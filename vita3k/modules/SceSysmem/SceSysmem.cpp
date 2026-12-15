@@ -56,8 +56,13 @@ struct SceKernelAllocMemBlockOpt {
     SceSize alignment;
     SceUInt32 uidBaseBlock;
     Ptr<const char> strBaseBlockName;
-    int flags;
-    int reserved[10];
+    // With SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20, the open flags the block allows and the
+    // capabilities an opener must have
+    SceUInt32 openFlags;
+    SceUInt32 capabilities[8];
+    // Only in the largest option
+    SceSize roundupUnitSize;
+    SceUInt32 extAttr;
 };
 static_assert(sizeof(SceKernelAllocMemBlockOpt) == 0x40);
 
@@ -118,7 +123,7 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
         if (!copy_from_guest(emuenv.mem, &opt, optp.address(), opt.size))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         // The last word of the largest option takes only its two clear bits
-        if (opt.size == sizeof(SceKernelAllocMemBlockOpt) && static_cast<SceUInt32>(opt.reserved[9]) > 3)
+        if (opt.size == sizeof(SceKernelAllocMemBlockOpt) && opt.extAttr > 3)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         if (opt.attr & ~allowed_attrs)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
@@ -127,9 +132,13 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         kernel_opt.attr = opt.attr;
         kernel_opt.alignment = opt.alignment;
+        if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) {
+            kernel_opt.openFlags = opt.openFlags;
+            std::ranges::copy(opt.capabilities, kernel_opt.capabilities);
+        }
         // Only the largest option has the word for the unit the size is rounded up to
         if (opt.size == sizeof(SceKernelAllocMemBlockOpt))
-            kernel_opt.roundupUnitSize = opt.reserved[8];
+            kernel_opt.roundupUnitSize = opt.roundupUnitSize;
     }
     const SceSize alignment = kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? kernel_opt.alignment : 0;
     if (const SceInt32 error = check_user_alignment(*info, alignment))
