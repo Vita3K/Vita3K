@@ -168,6 +168,8 @@ public:
     int stack_free_size() const;
     // Takes the thread's kernel stack, stack and TLS from main memory and fills them, or takes nothing
     SceInt32 make_memory();
+    // Gives back what make_memory took, for a thread that wasn't added to the process
+    void free_memory();
     // A word of the thread's TLS, by its TLS_* index
     int &tls_slot(int index) const { return Ptr<int>(tls->vbase).get(mem)[index]; }
     // The address of a TLS key's word, or null once the thread is deleted

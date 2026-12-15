@@ -21,6 +21,7 @@
 #include <util/ref.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <concepts>
 #include <cstring>
@@ -146,20 +147,71 @@ protected:
     using WithClass::WithClass;
 };
 
+// The message pipe buffer pages a process holds, which a pipe gives back when it goes
+class PipePages {
+public:
+    // The pages a Vita lets a process hold, 32 MiB, and the ones its system modules already hold
+    static constexpr SceUInt32 LIMIT = 0x2000;
+    static constexpr SceUInt32 SYSTEM = 28;
+
+    // Takes count pages, or returns false when there isn't room for them
+    bool charge(SceUInt32 count) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (count > LIMIT - held)
+            return false;
+        held += count;
+        return true;
+    }
+    void uncharge(SceUInt32 count) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        // A pipe that outlived a reset of the process gives back none
+        held -= std::min(count, held - std::min(held, SYSTEM));
+    }
+    void reset() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        held = SYSTEM;
+    }
+
+private:
+    std::mutex mutex;
+    SceUInt32 held = SYSTEM;
+};
+
 // The kernel objects by UID. UIDs are shared by objects of all classes.
 class KernelObjects {
 public:
+    // How many objects a Vita lets a process have at once. Thread manager objects take room from one of
+    // two pools, a plain one and one for openable objects, and threads have a limit of their own.
+    static constexpr unsigned PLAIN_LIMIT = 0x800;
+    static constexpr unsigned OPENABLE_LIMIT = 0x100;
+    static constexpr unsigned THREAD_LIMIT = 128;
+    // The room the system modules of every process already take, with objects Vita3K doesn't make
+    static constexpr unsigned SYSTEM_PLAIN = 16;
+    static constexpr unsigned SYSTEM_OPENABLE = 20;
+    // How many times one object can be opened, measured on a Vita, unless its create sets a limit
+    static constexpr SceUInt32 DEFAULT_OPEN_LIMIT = 238;
+
     // Adds obj under uid and returns uid. An openable object with the name of an openable one that is
-    // here isn't added, and gets DUPLICATE_NAME.
+    // here isn't added, and gets DUPLICATE_NAME. One whose pool is full isn't added, and gets
+    // UID_RL_OVERFLOW.
     SceUID add(Ref<KernelObject> obj, SceUID uid) {
         assert(uid > 0);
         const std::lock_guard<std::mutex> lock(mutex);
         if (obj->is_openable() && find_openable_locked(obj->name))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
+        const Pool pool = pool_of(*obj);
+        if (pool != Pool::none) {
+            if (counts[pool] >= LIMITS[pool])
+                return SCE_KERNEL_ERROR_UID_RL_OVERFLOW;
+            ++counts[pool];
+        }
         obj->uid = uid;
         objects.emplace(uid, std::move(obj));
         return uid;
     }
+
+    // The message pipe buffer pages the process holds
+    PipePages pipe_pages;
 
     // Returns the object with this UID, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find(SceUID uid) const {
@@ -193,7 +245,7 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         if (!objects.contains(object->uid) && object->opened_count == 0)
             return SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME;
-        if (limit && object->opened_count >= *limit)
+        if (object->opened_count >= limit.value_or(DEFAULT_OPEN_LIMIT))
             return SCE_KERNEL_ERROR_UID_MAX_OPEN;
         opened.emplace(uid, object);
         ++object->opened_count;
@@ -232,6 +284,7 @@ public:
             if (it == objects.end() || !it->second->template is<T>())
                 return false;
             obj = std::move(objects.extract(it).mapped());
+            release_room(*obj);
             retained = obj->opened_count != 0;
             if (retained)
                 obj->creator_deleter = deleter;
@@ -248,7 +301,11 @@ public:
     // delete ends elsewhere
     void erase(SceUID uid) {
         const std::lock_guard<std::mutex> lock(mutex);
-        objects.erase(uid);
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return;
+        release_room(*it->second);
+        objects.erase(it);
     }
 
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
@@ -267,10 +324,44 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         opened.clear();
         objects.clear();
+        counts = INITIAL_COUNTS;
+        pipe_pages.reset();
     }
 
 private:
     using Map = std::map<SceUID, Ref<KernelObject>>;
+
+    enum Pool : unsigned { plain,
+        openable,
+        thread,
+        none };
+    static constexpr std::array<unsigned, 3> LIMITS = { PLAIN_LIMIT, OPENABLE_LIMIT, THREAD_LIMIT };
+    static constexpr std::array<unsigned, 3> INITIAL_COUNTS = { SYSTEM_PLAIN, SYSTEM_OPENABLE, 0 };
+
+    // The pool an object takes room from. Memory blocks and thread event handlers take none.
+    static Pool pool_of(const KernelObject &obj) {
+        switch (obj.get_uid_class()) {
+        case UidClass::none:
+        case UidClass::thread_event:
+            return Pool::none;
+        case UidClass::thread:
+            return Pool::thread;
+        default:
+            return obj.is_openable() ? Pool::openable : Pool::plain;
+        }
+    }
+
+    // Gives back the room of an object that leaves the table, with the mutex held
+    void release_room(const KernelObject &obj) {
+        const Pool pool = pool_of(obj);
+        if (pool != Pool::none) {
+            assert(counts[pool] > 0);
+            --counts[pool];
+        }
+    }
+
+    // The room each pool has taken, guarded by the mutex
+    std::array<unsigned, 3> counts = INITIAL_COUNTS;
 
     // Returns the openable object with this name, or null, with the mutex held.
     Ref<KernelObject> find_openable_locked(std::string_view name) const {

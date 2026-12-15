@@ -2189,6 +2189,11 @@ MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID
     , capacity(align(buf_size, 0x1000))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 
+MsgPipe::~MsgPipe() {
+    if (held_pages)
+        held_pages->uncharge(pages_for(capacity));
+}
+
 SceInt32 MsgPipe::check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
     if (const SceInt32 error = check_name(name, attr))
         return error;

@@ -133,6 +133,9 @@ EXPORT(int, __sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, const 
 
     const auto mutex = Ref<LwMutex>::make(attr, uid_name(name), init_count, workarea);
     const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
+    // A create the object limit refuses leaves the work area alone
+    if (uid < 0)
+        return RET_ERROR(uid);
     // The whole work area is written, with the creator as the owner of a count above 0
     const SceKernelLwMutexWork work = { .owner = init_count ? static_cast<std::uint32_t>(thread_id) : 0, .waitCount = 0, .lockCount = static_cast<std::uint32_t>(init_count), .attr = attr, .uid = uid, .unknown1 = {} };
     if (!copy_out(emuenv.mem, workarea, work)) {
@@ -286,9 +289,14 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, const cha
     const auto condvar = Ref<LwCond>::make(attr, uid_name(name), mutex, workarea);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
+    const SceUID uid = emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
+    // A create the object limit refuses leaves the work area alone. The condition variable leaves the
+    // mutex's list as it goes.
+    if (uid < 0)
+        return RET_ERROR(uid);
     SceKernelLwCondWork *work = workarea.get(emuenv.mem);
     *work = {};
-    work->uid = emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
+    work->uid = uid;
     work->lwMutexUid = assoc_mutex_uid;
     return SCE_KERNEL_OK;
 }
@@ -316,8 +324,19 @@ EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 ty
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_OPEN_LIMIT);
         open_limit = opt.openLimit;
     }
+    // A Vita takes the buffer's pages from the process's 32 MiB before it looks for room for the pipe,
+    // and a create the object limit refuses keeps them
+    KernelObjects &objects = emuenv.kernel.objects;
+    const SceUInt32 pages = MsgPipe::pages_for(block.size);
+    if (!objects.pipe_pages.charge(pages))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     const auto msgpipe = Ref<MsgPipe>::make(attr, host_name, block.size, thread_id, open_limit);
-    return emuenv.kernel.objects.add(msgpipe, emuenv.kernel.get_next_uid());
+    const SceUID uid = objects.add(msgpipe, emuenv.kernel.get_next_uid());
+    if (uid >= 0)
+        msgpipe->hold_pages(objects.pipe_pages);
+    else if (uid != SCE_KERNEL_ERROR_UID_RL_OVERFLOW)
+        objects.pipe_pages.uncharge(pages);
+    return uid;
 }
 
 // The priority a thread priority argument stands for, the caller's for 0, or ILLEGAL_PRIORITY

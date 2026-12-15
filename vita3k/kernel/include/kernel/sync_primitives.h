@@ -729,9 +729,15 @@ private:
 public:
     const std::optional<SceUInt32> open_limit;
 
+    ~MsgPipe() override;
+
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
     // word of the option, 0 without one.
     static SceInt32 check_create(const char *name, SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
+    // The 4 KiB pages of a pipe of buf_size bytes
+    static SceUInt32 pages_for(SceSize buf_size) { return static_cast<SceUInt32>((static_cast<uint64_t>(buf_size) + 0xFFF) >> 12); }
+    // Makes the pipe give its pages back to pages when it goes. They were taken at its create.
+    void hold_pages(PipePages &pages) { held_pages = &pages; }
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
@@ -780,6 +786,9 @@ private:
     SceSize available() const;
     // Returns whether a new call with request goes ahead of the calls already waiting on its side
     bool goes_first(const WaitRequest &request, int priority);
+
+    // The process's pipe pages, which get this pipe's back when it goes, or null for none to give back
+    PipePages *held_pages = nullptr;
 
     // Guarded by the lock. The ring of capacity bytes holds held bytes from read_pos, and a send
     // writes at write_pos.
