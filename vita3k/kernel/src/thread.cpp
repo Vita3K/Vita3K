@@ -455,6 +455,9 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
                 if (nid && copy_from_guest(mem, prefix.data(), address, sizeof(prefix))
                     && prefix[0] == arm::ARM_IMPORT_STUB_BASE && prefix[1] == arm::ARM_MOV_PC_ZERO) {
                     cpu->set_pc(cpu->get_lr());
+                    // IP is caller-saved. Consume the veneer address so a
+                    // later unrelated jump to zero cannot reuse this import.
+                    cpu->set_reg(arm::REG_IP, 0);
                     cpu->write_call_result(kernel.call_import(*cpu, *nid, id));
                     cpu->clear_exclusive();
                     after_kernel_call = true;
