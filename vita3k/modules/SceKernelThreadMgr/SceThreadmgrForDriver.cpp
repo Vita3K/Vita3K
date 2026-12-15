@@ -90,7 +90,7 @@ EXPORT(int, ksceKernelCreateMutex, const char *name, SceUInt attr, int init_coun
 
     // The ceilings of kernel mutexes aren't applied
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-    const auto mutex = Ref<HeavyMutex>::make(attr, uid_name(name), init_count, thread, SCE_KERNEL_LOWEST_PRIORITY_KERNEL);
+    const auto mutex = Ref<Mutex>::make(attr, uid_name(name), init_count, thread, SCE_KERNEL_LOWEST_PRIORITY_KERNEL);
     const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
     // A mutex that isn't added is given back by its creator
     if (uid < 0)

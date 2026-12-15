@@ -195,7 +195,7 @@ EXPORT(SceInt32, _sceKernelCancelMutex, SceUID mutexId, SceInt32 newCount, SceUI
     // The count reads 0 if the cancel fails
     if (pNumWaitThreads)
         *pNumWaitThreads = 0;
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexId);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return mutex->cancel(*emuenv.kernel.get_thread(thread_id), newCount, pNumWaitThreads);
@@ -253,7 +253,7 @@ EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceU
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
     // The mutex is looked up before the other arguments are checked
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexId);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     if (const SceInt32 error = Condvar::check_create(attr, option.size))
@@ -366,7 +366,7 @@ EXPORT(int, _sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_PRIORITY);
     }
 
-    const auto mutex = Ref<HeavyMutex>::make(attr, name_copy.data(), init_count, thread, ceiling);
+    const auto mutex = Ref<Mutex>::make(attr, name_copy.data(), init_count, thread, ceiling);
     const SceUID uid = emuenv.kernel.objects.add(mutex, emuenv.kernel.get_next_uid());
     // A mutex that isn't added is given back by its creator
     if (uid < 0)
@@ -711,7 +711,7 @@ EXPORT(int, _sceKernelGetMutexInfo, SceUID mutexId, Ptr<SceKernelMutexInfo> pInf
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (size > sizeof(SceKernelMutexInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-    const Ref<HeavyMutex> mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexId);
+    const Ref<Mutex> mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     SceKernelMutexInfo info;
     if (!mutex || mutex->info(info) != SCE_KERNEL_OK)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
@@ -1016,7 +1016,7 @@ EXPORT(int, _sceKernelLockLwMutex, Ptr<SceKernelLwMutexWork> workarea, int lock_
 
 EXPORT(int, _sceKernelLockMutex, SceUID mutexid, int lock_count, unsigned int *timeout) {
     TRACY_FUNC(_sceKernelLockMutex, mutexid, lock_count, timeout);
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexid);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     SceUInt32 time_left = timeout ? *timeout : 0;
@@ -1028,7 +1028,7 @@ EXPORT(int, _sceKernelLockMutex, SceUID mutexid, int lock_count, unsigned int *t
 
 EXPORT(SceInt32, _sceKernelLockMutexCB, SceUID mutexId, SceInt32 lockCount, SceUInt32 *pTimeout) {
     TRACY_FUNC(_sceKernelLockMutexCB, mutexId, lockCount, pTimeout);
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexId);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     SceUInt32 time_left = pTimeout ? *pTimeout : 0;
@@ -1775,7 +1775,7 @@ EXPORT(SceInt32, sceKernelCloseMsgPipe, SceUID msgPipeId) {
 EXPORT(int, sceKernelCloseMutex, SceUID mutexId) {
     TRACY_FUNC(sceKernelCloseMutex, mutexId);
     // Opens return the creating UID, so a close of a known object does nothing
-    if (!emuenv.kernel.objects.find<HeavyMutex>(mutexId))
+    if (!emuenv.kernel.objects.find<Mutex>(mutexId))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return SCE_KERNEL_OK;
 }
@@ -1996,7 +1996,7 @@ EXPORT(SceInt32, sceKernelDeleteMsgPipe, SceUID msgPipeId) {
 
 EXPORT(int, sceKernelDeleteMutex, SceUID mutexid) {
     TRACY_FUNC(sceKernelDeleteMutex, mutexid);
-    if (!emuenv.kernel.objects.remove<HeavyMutex>(mutexid, thread_id))
+    if (!emuenv.kernel.objects.remove<Mutex>(mutexid, thread_id))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
 
     return SCE_KERNEL_OK;
@@ -2208,7 +2208,7 @@ EXPORT(SceUID, sceKernelOpenMsgPipe, Ptr<const char> pName) {
 
 EXPORT(SceUID, sceKernelOpenMutex, Ptr<const char> pName) {
     TRACY_FUNC(sceKernelOpenMutex, pName);
-    return open_by_name<HeavyMutex>(emuenv, export_name, pName);
+    return open_by_name<Mutex>(emuenv, export_name, pName);
 }
 
 EXPORT(int, sceKernelOpenMutex_089) {
@@ -2393,7 +2393,7 @@ EXPORT(int, sceKernelSuspendThreadForVM, SceUID threadId) {
 
 EXPORT(int, sceKernelTryLockMutex, SceUID mutexid, int lock_count) {
     TRACY_FUNC(sceKernelTryLockMutex, mutexid, lock_count);
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexid);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return mutex->try_acquire(*emuenv.kernel.get_thread(thread_id), lock_count);
@@ -2417,7 +2417,7 @@ EXPORT(SceInt32, sceKernelTryLockWriteRWLock, SceUID lock_id) {
 
 EXPORT(int, sceKernelUnlockMutex, SceUID mutexid, int unlock_count) {
     TRACY_FUNC(sceKernelUnlockMutex, mutexid, unlock_count);
-    const MutexRef mutex = emuenv.kernel.objects.find<HeavyMutex>(mutexid);
+    const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexid);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
     return mutex->release(*emuenv.kernel.get_thread(thread_id), unlock_count);

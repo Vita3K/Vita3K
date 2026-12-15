@@ -362,16 +362,22 @@ private:
     void remove_condition(Condvar &condition);
 };
 
-class Mutex : public CondMutex {
+class Mutex final : public WithClass<Mutex, CondMutex> {
 public:
+    static constexpr UidClass uid_class = UidClass::mutex;
+
     // The mutex's place in its owner's list
     IntrusiveLink<Mutex> held_link;
 
-protected:
+private:
+    friend class Ref<Mutex>;
+
+    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+
     const SceInt32 init_count;
 
 public:
-    // The ceiling priority a heavy mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
+    // The ceiling priority the mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
     // Its owner runs at least at it.
     const int ceiling;
 
@@ -382,28 +388,26 @@ public:
     SceInt32 try_acquire(ThreadState &thread, SceInt32 count);
     SceInt32 release(ThreadState &thread, SceInt32 unlock_count);
     SceInt32 cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_wait_threads);
-    // Gives a heavy mutex to its next waiter if thread still owns it, for an ending thread or a mutex that isn't added.
+    // Gives the mutex to its next waiter if thread still owns it, for an ending thread or a mutex that isn't added.
     void release_if_owned_by(ThreadState &thread);
+    // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
+    SceInt32 info(SceKernelMutexInfo &info) const;
 
-protected:
-    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+private:
+    // Guarded by the lock, read by the info
+    SceInt32 lock_count;
+    // The UID of the thread that holds it, or 0
+    SceUID owner;
+    // The owner, which lists the mutex, or null
+    ThreadState *owner_thread = nullptr;
 
-    // Makes thread the owner, and lists a heavy mutex in what it holds, which raises it to a ceiling.
+    // Makes thread the owner, and lists the mutex in what it holds, which raises it to a ceiling.
     // The lock must be held, except while the mutex is created.
     void set_owner(ThreadState &thread);
     // Leaves the mutex with no owner and unlists it, which drops the owner's ceiling. The lock must be
     // held. Returns the old owner if its priority changed, so that it moves in the queue it waits on
     // with take_priority_place() once no object's lock is held.
     [[nodiscard]] ThreadStateRef clear_owner();
-
-    // Guarded by the lock, read by the info
-    SceInt32 lock_count;
-    // The UID of the thread that holds it, or 0
-    SceUID owner;
-
-private:
-    // The owner of a heavy mutex, which lists it, or null
-    ThreadState *owner_thread = nullptr;
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
@@ -413,6 +417,8 @@ private:
     // Gives a free mutex to the first waiter, if there is one.
     void serve() override;
 };
+
+using MutexRef = Ref<Mutex>;
 
 // Words 0 and 1 of a lightweight mutex work area, the owner in the low half and the wait count in
 // the high half, as one atomic.
@@ -450,22 +456,6 @@ private:
     // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
-
-class HeavyMutex final : public WithClass<HeavyMutex, Mutex> {
-public:
-    static constexpr UidClass uid_class = UidClass::mutex;
-
-private:
-    friend class Ref<HeavyMutex>;
-
-    HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
-
-public:
-    // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
-    SceInt32 info(SceKernelMutexInfo &info) const;
-};
-
-using MutexRef = Ref<Mutex>;
 
 class RWLock final : public WithClass<RWLock, Waitable> {
 public:
