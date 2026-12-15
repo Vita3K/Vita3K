@@ -396,10 +396,8 @@ public:
 private:
     // Guarded by the lock, read by the info
     SceInt32 lock_count;
-    // The UID of the thread that holds it, or 0
-    SceUID owner;
-    // The owner, which lists the mutex, or null
-    ThreadState *owner_thread = nullptr;
+    // The thread that holds the mutex and lists it, or null. It gives the mutex back when it ends.
+    ThreadState *owner = nullptr;
 
     // Makes thread the owner, and lists the mutex in what it holds, which raises it to a ceiling.
     // The lock must be held, except while the mutex is created.
