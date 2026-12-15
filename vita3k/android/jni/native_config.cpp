@@ -64,6 +64,8 @@ struct EmulatorConfigFields {
     jfieldID audioVolume = nullptr;
     jfieldID ngsEnable = nullptr;
     jfieldID disableMotion = nullptr;
+    jfieldID triggerTilt = nullptr;
+    jfieldID triggerTiltSensitivity = nullptr;
     jfieldID controllerAnalogMultiplier = nullptr;
     jfieldID controllerBinds = nullptr;
     jfieldID controllerAxisBinds = nullptr;
@@ -149,6 +151,8 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.audioVolume = env->GetFieldID(fields.cls, "audioVolume", "I");
     fields.ngsEnable = env->GetFieldID(fields.cls, "ngsEnable", "Z");
     fields.disableMotion = env->GetFieldID(fields.cls, "disableMotion", "Z");
+    fields.triggerTilt = env->GetFieldID(fields.cls, "triggerTilt", "Z");
+    fields.triggerTiltSensitivity = env->GetFieldID(fields.cls, "triggerTiltSensitivity", "I");
     fields.controllerAnalogMultiplier = env->GetFieldID(fields.cls, "controllerAnalogMultiplier", "F");
     fields.controllerBinds = env->GetFieldID(fields.cls, "controllerBinds", "[I");
     fields.controllerAxisBinds = env->GetFieldID(fields.cls, "controllerAxisBinds", "[I");
@@ -337,6 +341,8 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     env->SetIntField(obj, fields.audioVolume, static_cast<jint>(current_config.audio_volume));
     env->SetBooleanField(obj, fields.ngsEnable, current_config.ngs_enable);
     env->SetBooleanField(obj, fields.disableMotion, config.disable_motion);
+    env->SetBooleanField(obj, fields.triggerTilt, config.android_trigger_tilt);
+    env->SetIntField(obj, fields.triggerTiltSensitivity, config.android_trigger_tilt_sensitivity);
     env->SetFloatField(obj, fields.controllerAnalogMultiplier, config.controller_analog_multiplier);
     set_int_array_field(env, obj, fields.controllerBinds, normalized_controller_binds(config));
     set_int_array_field(env, obj, fields.controllerAxisBinds, normalized_controller_axis_binds(config));
@@ -483,6 +489,8 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     current_config.audio_volume = static_cast<int>(env->GetIntField(obj, fields.audioVolume));
     current_config.ngs_enable = env->GetBooleanField(obj, fields.ngsEnable) != JNI_FALSE;
     config.disable_motion = env->GetBooleanField(obj, fields.disableMotion) != JNI_FALSE;
+    config.android_trigger_tilt = env->GetBooleanField(obj, fields.triggerTilt) != JNI_FALSE;
+    config.android_trigger_tilt_sensitivity = std::clamp(static_cast<int>(env->GetIntField(obj, fields.triggerTiltSensitivity)), 10, 100);
     config.controller_analog_multiplier = env->GetFloatField(obj, fields.controllerAnalogMultiplier);
     read_int_array_field(env, obj, fields.controllerBinds, config.controller_binds);
     read_int_array_field(env, obj, fields.controllerAxisBinds, config.controller_axis_binds);

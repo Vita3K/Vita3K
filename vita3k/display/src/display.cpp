@@ -18,6 +18,9 @@
 #include <display/functions.h>
 
 #include <cheat/functions.h>
+#ifdef __ANDROID__
+#include <config/state.h>
+#endif
 #include <ctrl/functions.h>
 #include <dialog/state.h>
 #include <display/state.h>
@@ -27,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <motion/functions.h>
 #include <touch/functions.h>
 #include <util/log.h>
@@ -74,7 +78,17 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             // Before the count goes up, so a read that waited for this vblank gets its samples
             if (native_vblank) {
                 touch_vsync_update(emuenv);
-                refresh_motion(emuenv.motion, emuenv.ctrl);
+                std::optional<float> trigger_acceleration;
+#ifdef __ANDROID__
+                if (emuenv.cfg.android_trigger_tilt) {
+                    trigger_acceleration = ctrl_get_trigger_balance(emuenv);
+                    if (trigger_acceleration) {
+                        const float sensitivity = std::clamp(emuenv.cfg.android_trigger_tilt_sensitivity, 10, 100) / 100.0f;
+                        *trigger_acceleration *= sensitivity;
+                    }
+                }
+#endif
+                refresh_motion(emuenv.motion, emuenv.ctrl, trigger_acceleration);
             }
 
             bool has_frame = false;
