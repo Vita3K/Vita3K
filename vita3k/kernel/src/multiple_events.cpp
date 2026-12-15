@@ -139,11 +139,8 @@ SceInt32 MultipleEventWait::run_passes(KernelState &kernel, SceUInt32 *timeout, 
             return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
         }
         // The thread waits on no queue, its entries' nodes are in their events' queues
-        thread.wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
-        thread.wait_state.deadline = deadline;
-        thread.wait_state.object = nullptr;
         scanning = false;
-        thread.enter_wait({ wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID });
+        thread.begin_wait({ wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID }, nullptr, deadline, timeout);
         result = thread.sleep(lock, deadline);
         lock.unlock();
         clean_up();

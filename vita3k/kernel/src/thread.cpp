@@ -99,8 +99,11 @@ void VfpArea::give_back(CPUContext &context) const {
     std::ranges::copy(callee_saved(std::span(regs)), callee_saved(std::span(context.fpu_registers)).begin());
 }
 
-void ThreadState::enter_wait(WaitTarget target) {
+void ThreadState::begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout) {
     wait_state.target = target;
+    wait_state.object = object;
+    wait_state.deadline = deadline;
+    wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
     vfp_area.save(cpu->get_context());
     update_status(ThreadStatus::waiting);
 }
@@ -597,9 +600,7 @@ SceInt32 ThreadState::wait_for_signal(SceUInt32 *timeout, bool callbacks) {
             if (exiting())
                 return SCE_KERNEL_ERROR_THREAD_STOPPED;
             // A signal wait sleeps with a callback pending, only a notify during the sleep ends it
-            wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
-            wait_state.deadline = deadline;
-            enter_wait({ wait_type(SCE_KERNEL_WAITTYPE_SIGNAL, callbacks), SCE_KERNEL_SIGNAL_WAIT_ID });
+            begin_wait({ wait_type(SCE_KERNEL_WAITTYPE_SIGNAL, callbacks), SCE_KERNEL_SIGNAL_WAIT_ID }, nullptr, deadline, timeout);
             r = sleep(lock, deadline);
         }
         // A signal sent during the sleep ends it with 0, a notify runs the callbacks and waits again
@@ -679,7 +680,7 @@ ThreadState::HostWait::HostWait(ThreadState &thread)
     : thread(thread) {
     const std::lock_guard<std::mutex> lock(thread.thread_mutex);
     thread.host_waiting = true;
-    thread.enter_wait({});
+    thread.begin_wait({}, nullptr, Deadline::max(), nullptr);
 }
 
 ThreadState::HostWait::~HostWait() {
@@ -722,7 +723,7 @@ SceInt32 ThreadState::wait(WaitTarget target, Deadline deadline) {
     // timeout ends it at once
     if ((target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending && std::chrono::steady_clock::now() < deadline)
         return SCE_KERNEL_ERROR_NOTIFY_CALLBACK;
-    enter_wait(target);
+    begin_wait(target, nullptr, deadline, nullptr);
     return sleep(lock, deadline);
 }
 

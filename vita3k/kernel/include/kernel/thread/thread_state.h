@@ -300,9 +300,11 @@ private:
     // Marks the thread deleted, takes its UID out of the object table, so no guest call finds it, and
     // gives back its memory
     void set_deleted();
-    // Shows the thread WAITING on the target, which switches it out in its call, so its VFP state goes
-    // to the save area first. The lock must be held.
-    void enter_wait(WaitTarget target);
+    // Begins a wait on target until the deadline, linked in the queue of object or of none. Whoever
+    // ends it writes the time left to timeout, unless the wait has no deadline. Shows the thread
+    // WAITING, which switches it out in its call, so its VFP state goes to the save area first. The
+    // lock must be held.
+    void begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout);
     // Clears the target and shows the thread READY, as whoever ends the wait does. The lock must be held.
     void make_ready();
     // Gives the thread its VFP state back as it runs again in its call, and shows it RUNNING. The lock
