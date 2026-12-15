@@ -170,6 +170,7 @@ static void protect_surface(VKState &state, MemState &mem, ColorSurfaceCacheInfo
         const uint32_t protect_size = addr_end - addr_start;
         resolve = [&state, &mem, need_sync, on_access, addr_start, protect_size, surface_address](Address, bool write) {
             if (!write && state.disable_surface_sync) {
+                *need_sync = true;
                 add_protect(mem, addr_start, protect_size, MemPerm::ReadOnly, on_access);
                 return;
             }
