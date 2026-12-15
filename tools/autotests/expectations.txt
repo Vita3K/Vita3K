@@ -11,10 +11,10 @@ affinity_waiting_change         fail     # threads ignore their core, so a waite
 affinity_widen                  fail     # threads are never READY or STANDBY and ignore their core
 app0_and_drive_roots            fail     # the picture, music and similar ux0: folders are plain directories, not the photo0: and music0: roots
 app0_names                      pass
-app_free_sizes                  fail     # the app's code, data, stack and TLS aren't memory blocks, free sizes to the page
-app_memory_blocks               fail     # the app's code, data, stacks and TLS aren't memory blocks with their types
-app_memory_ranges               fail     # the app's own memory isn't in memory blocks
-app_start_free                  fail     # the app's code, data, stack and TLS aren't memory blocks, and the reported free size isn't the Vita's
+app_free_sizes                  fail     # libfiber doesn't load without firmware
+app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr holds
+app_memory_ranges               fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
+app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
@@ -48,7 +48,7 @@ callback_cancel_flag            pass
 callback_cancel_sets_waited_bits pass
 callback_changes                pass
 callback_clobbers_registers     pass
-callback_create_check_order     fail     # a callback create takes a function at a data address, the Vita refuses one that isn't executable
+callback_create_check_order     pass
 callback_delete_in_run          pass
 callback_deleted_nested_wait_notify skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the object is read, so its count right after the notify is a race
 callback_deleted_object         pass
@@ -62,7 +62,7 @@ callback_exit_check             pass
 callback_exit_delay             pass
 callback_exit_delete_check      pass
 callback_exit_delete_delay      pass
-callback_function_memory        fail     # a callback create takes a function in a USER_RW block or on the stack
+callback_function_memory        pass
 callback_info                   pass
 callback_info_fields            pass
 callback_info_size_order        pass
@@ -211,8 +211,9 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_check_orders             crash    # a bad attr is checked before an unknown mutex, and sceKernelCreateThreadForUser with no block crashes
+create_check_orders             pass
 create_modes                    pass
+create_modes_system             pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
@@ -232,7 +233,7 @@ descriptor_access               pass
 devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space query the test expects refused
 directories                     pass
 display                         pass
-display_framebuf_blocks         fail     # a GXM map of a block for code isn't refused
+display_framebuf_blocks         pass
 display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
 display_framebuf_set_freed      pass
 display_setframebuf_cb_notify   pass
@@ -326,25 +327,27 @@ gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
 gxm_initialize_twice            pass
-gxm_map_alias_close             crash    # an opened block is its original, the unmap of a freed block's range crashes
-gxm_map_alias_pages             crash    # an opened block is its original, the unmap of a freed block's range crashes
-gxm_map_app_memory              fail     # the app's code maps
-gxm_map_attrib_bits             fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses 0x100 alone, READ with 0x8 or 0x10, and 0x102
-gxm_map_attrib_more_bits        fail     # sceGxmMapMemory accepts any attribute bits, the Vita refuses READ with 0x4, 0x20, 0x40 or 0x80 and WRITE with 0x8 or 0x10
-gxm_map_block_types             crash    # read only and device blocks and blocks for code map, the unmap of a freed block crashes
-gxm_map_enclose                 fail     # a map over others gives INVALID_POINTER instead of DRIVER
-gxm_map_many                    fail     # a map over others gives INVALID_POINTER instead of DRIVER
-gxm_map_memory                  fail     # attribute, alignment and overlap checks, a map before sceGxmInitialize
+gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
+gxm_map_alias_pages             fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
+gxm_map_app_memory              pass
+gxm_map_attrib_bits             pass
+gxm_map_attrib_more_bits        pass
+gxm_map_block_types             pass
+gxm_map_enclose                 pass
+gxm_map_lock_count              pass
+gxm_map_many                    pass
+gxm_map_memory                  pass
 gxm_map_no_block                pass
-gxm_map_opened                  fail     # an opened block is its original, so the two don't map at once
-gxm_map_original_free           crash    # an opened block is its original, the unmap of a freed block's range crashes
-gxm_map_pin_count               crash    # a block freed while GPU mapped isn't kept by a pin count, its find gives another error and a later access faults the host
-gxm_map_size_zero               fail     # unmaps by an address inside a mapping, size 0 maps
-gxm_map_size_zero_order         fail     # sceGxmMapMemory keeps one mapping per base, a second map at the same base fails, and unmaps go in another order
-gxm_map_thread_stack_delete     crash    # a deleted thread's mapped stack is freed, and the unmap crashes
-gxm_map_uninitialized           fail     # the map calls don't check that libgxm is initialized
-gxm_map_usse_free               fail     # a USSE mapping doesn't keep its block, so the free of the block goes through
-gxm_map_zombie_range            crash    # a free of a GPU mapped block unmaps its memory at once, so a later read of that range faults the host
+gxm_map_old_app_overlap         pass
+gxm_map_opened                  fail     # an opened block has the address of its original, so the two don't map at once
+gxm_map_original_free           fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
+gxm_map_pin_count               pass
+gxm_map_size_zero               pass
+gxm_map_size_zero_order         pass
+gxm_map_thread_stack_delete     pass
+gxm_map_uninitialized           pass
+gxm_map_usse_free               pass
+gxm_map_zombie_range            pass
 gxm_parameter_buffer_block      pass
 gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
 gxm_render_target_block_access  pass
@@ -359,13 +362,15 @@ gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
 gxm_texture_memory              fail     # texture data, stride and palette alignment checks
 gxm_texture_strided             pass
-gxm_unmap_kind_mix              fail     # the USSE unmaps keep no records, so one never removes a sceGxmMapMemory mapping at a shared base and always gives 0
-gxm_usse_map                    fail     # USSE map size, alignment and overlap checks
-gxm_usse_map_arg_order          fail     # the USSE map and unmap calls check no initialization, alignment or size, a NULL base gives INVALID_POINTER even before sceGxmInitialize
-gxm_usse_map_ranges             fail     # sceGxmMapVertexUsseMemory and the fragment one check no block under the range, any range or size maps
-gxm_usse_offset_bits            fail     # the USSE map offset is the host address of the base, not a heap offset with a kind byte, freed offsets are not reused
-gxm_usse_remap_offset           fail     # the USSE map offset is the base address, not a heap offset, so C equals A and never lands after B
-gxm_usse_terminate              fail     # the USSE unmaps keep no records, so after sceGxmTerminate they give 0 instead of DRIVER
+gxm_unmap_kind_mix              pass
+gxm_unmap_list_order            pass
+gxm_usse_map                    pass
+gxm_usse_map_arg_order          pass
+gxm_usse_map_ranges             pass
+gxm_usse_offset_bits            pass
+gxm_usse_old_app_size           pass
+gxm_usse_remap_offset           pass
+gxm_usse_terminate              pass
 gxm_wait_errors                 fail     # no notification region or display queue thread checks, a finish of a deferred context gives 0x805B0004
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
@@ -431,13 +436,13 @@ lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
 memblock                        pass
-memblock_access_by_type         fail     # writes to read only memory block types succeed where the Vita gives 0x80022005
-memblock_alias_33               fail     # opened memory blocks don't keep their original's lifetime rules
-memblock_alias_close_orders     fail     # a find of a closed alias still finds its block, the Vita gives 0x80022007
-memblock_alias_edges            fail     # a 0x10 open of a USER_RW_UNCACHE block succeeds where the Vita gives 0x80024B01
-memblock_alias_gaps             fail     # an opened block is the original block, not an alias with an address of its own
-memblock_alias_holes_more       fail     # opened memory blocks don't keep their original's lifetime rules
-memblock_alias_write_through    fail     # a 0x10 alias open succeeds where the Vita refuses it with 0x80024B01
+memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable
+memblock_alias_33               fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_alias_close_orders     fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_alias_edges            fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_alias_gaps             fail     # an opened block has the address of its original, not one of its own
+memblock_alias_holes_more       fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_alias_write_through    pass
 memblock_alignment              pass
 memblock_alignment_free_size    pass
 memblock_alignment_zero         pass
@@ -449,18 +454,19 @@ memblock_cdram_first_fit        pass
 memblock_cdram_fragmented       pass
 memblock_contents               pass
 memblock_device_partition       pass
-memblock_dup_name_free          fail     # ENABLE_OPEN names aren't unique
+memblock_dup_name_free          pass
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the code isn't a block
-memblock_find_ranges            pass
+memblock_find_node_sizes        fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
+memblock_find_ranges            fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
-memblock_for_vm_free_minus_one  fail     # sceKernelFreeMemBlockForVM(-1) doesn't take a stale size off the VM block total
-memblock_for_vm_free_minus_one_twice fail     # after two frees of the for VM block with -1, a 2 MiB block next to the live 16 MiB one is refused with 0x80024B0B
-memblock_for_vm_names           pass
-memblock_for_vm_refree          fail     # a block for code opens by its name, sceKernelCloseMemBlock does nothing
+memblock_for_vm_free_minus_one  pass
+memblock_for_vm_free_minus_one_twice pass
+memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_for_vm_refree          pass
+memblock_for_vm_slots_full      pass
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
@@ -468,52 +474,52 @@ memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
-memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages of their UIDs aren't charged
-memblock_freed_range_access     fail     # an open gives its original's UID, sceKernelCloseMemBlock does nothing
-memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
-memblock_info_check_order       fail     # Vita3K maps the kernel address of the info struct, so the size check gives 0x80020005, not 0x80022005
+memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
+memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
+memblock_freed_range_probe      fail     # an opened block has the address of its original, so a closed or freed one is still found there
+memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
-memblock_many                   fail     # blocks take only their own size and all of it comes back
+memblock_many                   fail     # blocks take only their own size and all of it comes back, an opened block has the address of its original
 memblock_native_layout          fail     # blocks aren't placed first fit and aren't aligned to their power of two size
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
-memblock_open                   fail     # every flag is taken, and an open gives the original block at its address instead of a new mapping
-memblock_open_count             fail     # an open returns its original's UID
-memblock_open_failed_free       fail     # opens of CDRAM and uncached blocks and opens with flags 0 aren't refused
-memblock_open_lifetime          fail     # an open returns its original's UID, sceKernelCloseMemBlock does nothing
-memblock_open_name_case         pass
-memblock_open_name_reuse        fail     # an open returns its original's UID, sceKernelCloseMemBlock does nothing
-memblock_open_names             fail     # ENABLE_OPEN names aren't unique or cut to 31 characters
-memblock_open_other_class       fail     # sceKernelOpenMemBlock doesn't check the flags first or tell other kinds of objects from unknown names
-memblock_open_types             fail     # every block type opens
-memblock_opt3c_roundup          fail     # the option word for the size rounding isn't supported
+memblock_open                   fail     # an opened block has the address of its original, so a find and the info by it give the original
+memblock_open_count             fail     # an opened block has the address of its original, not one of its own
+memblock_open_failed_free       pass
+memblock_open_lifetime          fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_open_name_case         fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_open_name_reuse        fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_open_names             fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_open_other_class       pass
+memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
+memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
-memblock_opt_effects            fail     # memory block UIDs aren't process UIDs, sceKernelOpenMemBlock, what PHYCONT takes
-memblock_opt_unused_fields      pass
-memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
-memblock_phycont_open           fail     # an alias opened with 0x10 keeps the type and access of its original
+memblock_opt_effects            fail     # an opened block has the address of its original
+memblock_opt_unused_fields      fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_phycont_charge         pass
+memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
 memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
-memblock_readonly_out           fail     # opened blocks are writable, no write check on output parameters
+memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
 memblock_region_live_reuse      pass
-memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
+memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
 memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
 memblock_sync_kinds             pass
 memblock_thread_stack           pass
-memblock_threads                fail     # thread stacks don't count in the free sizes, sceKernelCloseMemBlock does nothing
+memblock_threads                fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_types_all              pass
-memblock_uid_kinds              fail     # sceKernelCloseMemBlock does nothing, an open gives its original's UID
-memblock_uid_no_reuse           fail     # an opened block gets its original's UID, so an alias reuses a closed alias's UID
+memblock_uid_kinds              fail     # an opened block has the address of its original, so a find by it after its close gives the original
+memblock_uid_no_reuse           pass
 memblock_unaligned_access       pass
 memblock_uncache_budget         pass
 memblock_uncache_big            pass
 memblock_uncache_first_fit      pass
 memblock_vaddr_paddr            pass
-misc_edges                      fail     # two openable objects with the same name
+misc_edges                      pass
 module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
@@ -523,7 +529,7 @@ module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
 module_states                   pass
-module_text_padding             fail     # the app's code isn't a memory block
+module_text_padding             pass
 module_thread_param_affinity    pass
 module_thread_params            pass
 motion_sampling_state           pass
@@ -560,7 +566,7 @@ msgpipe_mixed_queue             pass
 msgpipe_mixed_sides_sender_order pass
 msgpipe_modes                   pass
 msgpipe_notify_walk_senders     pass
-msgpipe_open_close_bits         fail     # an opened UID doesn't keep the pipe alive after the creating UID's delete
+msgpipe_open_close_bits         pass
 msgpipe_open_limit              fail     # the open limit option of sceKernelCreateMsgPipe is ignored, opens never stop and 0x80 isn't refused
 msgpipe_order                   pass
 msgpipe_partial_head_order      pass
@@ -623,7 +629,7 @@ multi_events_same_event         pass
 multi_events_set_walk           pass
 multi_events_suspend            pass
 multi_events_timer_and          pass
-multi_events_two_handles        fail     # an opened event's UID is its creating one
+multi_events_two_handles        pass
 multi_events_uid_map            pass
 multi_events_unknown_uid        pass
 multi_events_waits              pass
@@ -633,6 +639,7 @@ mutex_ceiling                   skip     # threads ignore their priority, so whe
 mutex_ceiling_options           pass
 mutex_count_check_order         pass
 mutex_create_unmapped_options   pass
+mutex_duplicate_name_owned      pass
 mutex_errors                    pass
 mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
 mutex_owner_relock_waiters      pass
@@ -640,7 +647,8 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_lookup                     fail     # opening gives the object's own UID, openable names aren't unique, a condition variable takes the openable attribute
+name_copy_check_order           pass
+name_lookup                     pass
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -651,24 +659,24 @@ nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yi
 object_limit_source             fail     # no object limit, Vita3K makes 4096 semaphores where the Vita stops plain objects at 2028 and openable ones at 236
 object_limits                   fail     # no limit on the number of objects
 open                            pass
-open_close_kinds                fail     # an open returns the creating UID, close does nothing
+open_close_kinds                pass
 open_flag_checks                pass
-open_name_rules                 fail     # openable names, NAME_TOO_LONG at 32 characters
+open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_name_limit_each_kind   pass
-opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
+opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
 opened_cancel_mutex_rwlock      pass
 opened_cancel_sema_evflag       pass
 opened_cancel_simple_event      pass
 opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
-opened_info_size_rules          fail     # info calls through opened UIDs, rwlock info doesn't take them
-opened_last_close_waiter        fail     # a delete ends an object that is still open
-opened_outlives_delete          fail     # a delete ends an object that is still open
+opened_info_size_rules          pass
+opened_last_close_waiter        pass
+opened_outlives_delete          pass
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
-opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
-opened_waiters                  fail     # a delete ends an object that is still open
+opened_uid_reports              pass
+opened_waiters                  pass
 out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
@@ -678,6 +686,7 @@ owner_end                       pass
 owner_end_more                  pass
 path_call_orders                fail     # sceIoSync by path is not implemented
 path_copy_in                    pass
+path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
 path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
@@ -715,7 +724,7 @@ readonly_in                     fail     # setting a timer's time from read only
 readonly_out_info               fail     # no write check on output parameters
 readonly_out_values             fail     # no write check on output parameters
 readonly_timeouts               fail     # no write check on timeouts
-readonly_waits                  fail     # an opened block is its original, so the read only view is writable
+readonly_waits                  fail     # an opened block has the address of its original, so the read only view is writable
 ready_changes                   fail     # threads ignore their core and priority
 ready_cpu_field                 fail     # the CPU fields of thread info, threads ignore their core
 ready_order_cores_1_2           skip     # threads ignore their core and priority, so started threads run at once in host order while the gate spins
@@ -743,10 +752,10 @@ restart_handler_sees_init       pass
 restart_keeps_create_priority   pass
 restart_keeps_stack_bounds      pass
 restart_resets_affinity         pass
-rtc                             crash    # RTC date range checks, a NULL tick
-rtc_format_limits               fail     # the RFC 3339 and RFC 2822 formatters leave the buffer unwritten and refuse no zone or field limit
-rtc_local_time                  fail     # the clocks of other time zones are not the current time shifted by the zone
-rtc_parse_forms                 fail     # the RFC 3339 parser takes and refuses other forms and gives other errors
+rtc                             pass
+rtc_format_limits               pass
+rtc_local_time                  pass
+rtc_parse_forms                 pass
 run_clocks_ready_time           fail     # run clocks don't grow while a thread runs, and M reports DORMANT after T ends
 running_mask_change_targets     fail     # a running thread moved off its core isn't moved to READY or STANDBY
 rwlock                          pass
@@ -769,7 +778,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
-sema_16xx                       crash    # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000, and crashes with no block
+sema_16xx                       fail     # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass
@@ -868,13 +877,13 @@ syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
 syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
-sysmem_model_budget_unmap_calls fail     # the model capability, subbudget and unmap block calls are stubs that return 0 with no argument checks
+sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
 sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
-system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and opens don't check their flags
+system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and an opened block has the address of its original
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the active CPU mask, size checks and per-core counters
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
@@ -898,7 +907,7 @@ thread_cpu_fields               fail     # the CPU fields of thread info, thread
 thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
-thread_create_entry_check_order fail     # sceKernelCreateThread checks attr, priority and stack before the entry address, and takes a data address as entry
+thread_create_entry_check_order pass
 thread_create_no_memory         pass
 thread_create_option_unreadable pass
 thread_create_prio0_ceiling     pass
@@ -911,11 +920,11 @@ thread_end_mutex_089            fail     # sceKernelWaitThreadEnd gives 0 for th
 thread_end_restart              pass
 thread_end_wait_more            pass
 thread_end_waits                pass
-thread_entry_block_types        fail     # app data and USER_RW addresses are accepted as thread or callback entries
+thread_entry_block_types        pass
 thread_errors                   pass
 thread_event_handler            pass
-thread_event_handler_check_order fail     # no execute permission tracking, so a handler at a data address is accepted
-thread_event_handler_check_order_more fail     # sceKernelRegisterThreadEventHandler takes a data address as handler, the Vita returns ILLEGAL_ADDR
+thread_event_handler_check_order pass
+thread_event_handler_check_order_more pass
 thread_event_handler_context    pass
 thread_event_handler_delete_refused pass
 thread_event_handler_delete_self pass
@@ -1014,7 +1023,7 @@ timer                           pass
 timer_argument_order            pass
 timer_base_remaining            pass
 timer_callback                  pass
-timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
+timer_callback_lifecycle_args   pass
 timer_callback_other_wait       pass
 timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
@@ -1030,13 +1039,13 @@ timer_event_retype_started      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
-timer_info_opened_attr          fail     # a timer opened by name gets the creating UID and its info lacks the opened attribute bit
+timer_info_opened_attr          pass
 timer_info_stop_fire_cancel     pass
 timer_interval_extremes         pass
 timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
-timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
+timer_open_close_bits           pass
 timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
@@ -1071,10 +1080,10 @@ tls_start_slots                 pass
 touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
 uid                             pass
 uid_class                       pass
-uid_class_kinds                 fail     # sceKernelCloseMemBlock does nothing, so a closed block keeps its UID
+uid_class_kinds                 pass
 uid_raw_bits                    pass
-uid_semantics                   fail     # opening gives a new UID
-unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
+uid_semantics                   pass
+unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
 unmapped_out                    pass
 user_buffer_faults              pass
 user_size_zero                  pass

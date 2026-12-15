@@ -423,11 +423,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         last_frame_time = now;
 
         if (TracyIsConnected) {
-            uint64_t total_mapped = 0;
-            {
-                const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-                total_mapped = (static_cast<uint64_t>(mem.allocator.max_offset) * 4096U) - mem_available(mem);
-            }
+            const uint64_t total_mapped = GiB(4) - mem_available(mem);
 
             TracyPlotConfig("Frame Time (ms)", tracy::PlotFormatType::Number, false, true, 0);
             TracyPlotConfig("VBlanks / Frame", tracy::PlotFormatType::Number, true, false, 0);

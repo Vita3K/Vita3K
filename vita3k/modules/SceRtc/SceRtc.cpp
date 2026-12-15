@@ -21,11 +21,6 @@
 #include <rtc/rtc.h>
 #include <util/tracy.h>
 
-#include <util/safe_time.h>
-
-#include <chrono>
-#include <ctime>
-
 TRACY_MODULE_NAME(SceRtc);
 
 EXPORT(int, _sceRtcConvertLocalTimeToUtc, const SceRtcTick *pLocalTime, SceRtcTick *pUtc) {
@@ -33,17 +28,9 @@ EXPORT(int, _sceRtcConvertLocalTimeToUtc, const SceRtcTick *pLocalTime, SceRtcTi
     if (pUtc == nullptr || pLocalTime == nullptr) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
-    std::time_t t = std::time(nullptr);
-
-    tm local_tm = {};
-    tm gmt_tm = {};
-
-    SAFE_LOCALTIME(&t, &local_tm);
-    SAFE_GMTIME(&t, &gmt_tm);
-
-    std::time_t local = std::mktime(&local_tm);
-    std::time_t gmt = std::mktime(&gmt_tm);
-    pUtc->tick = pLocalTime->tick - (local - gmt) * VITA_CLOCKS_PER_SEC;
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
+    // The tick wraps like a 64 bit sum, with no clamp at tick 0
+    pUtc->tick = pLocalTime->tick - offset;
 
     return 0;
 }
@@ -54,17 +41,8 @@ EXPORT(int, _sceRtcConvertUtcToLocalTime, const SceRtcTick *pUtc, SceRtcTick *pL
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    std::time_t t = std::time(nullptr);
-
-    tm local_tm = {};
-    tm gmt_tm = {};
-
-    SAFE_LOCALTIME(&t, &local_tm);
-    SAFE_GMTIME(&t, &gmt_tm);
-
-    std::time_t local = std::mktime(&local_tm);
-    std::time_t gmt = std::mktime(&gmt_tm);
-    pLocalTime->tick = pUtc->tick + (local - gmt) * VITA_CLOCKS_PER_SEC;
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
+    pLocalTime->tick = pUtc->tick + offset;
     return 0;
 }
 
@@ -99,7 +77,8 @@ EXPORT(int, _sceRtcGetCurrentClock, SceDateTime *datePtr, int iTimeZone) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + iTimeZone * 60 * 60 * VITA_CLOCKS_PER_SEC;
+    // The zone counts minutes and isn't range checked
+    const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + static_cast<SceInt64>(iTimeZone) * 60 * VITA_CLOCKS_PER_SEC;
     __RtcTicksToPspTime(datePtr, tick);
 
     return 0;
@@ -111,17 +90,8 @@ EXPORT(int, _sceRtcGetCurrentClockLocalTime, SceDateTime *datePtr) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    std::time_t t = std::time(nullptr);
-
-    tm local_tm = {};
-    tm gmt_tm = {};
-
-    SAFE_LOCALTIME(&t, &local_tm);
-    SAFE_GMTIME(&t, &gmt_tm);
-
-    std::time_t local = std::mktime(&local_tm);
-    std::time_t gmt = std::mktime(&gmt_tm);
-    uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + (local - gmt) * VITA_CLOCKS_PER_SEC;
+    const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
+    const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + offset;
     __RtcTicksToPspTime(datePtr, tick);
     return 0;
 }

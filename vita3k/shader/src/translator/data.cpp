@@ -521,6 +521,18 @@ bool USSETranslatorVisitor::vpck(
     }
 
     store(inst.opr.dest, source, dest_mask, dest_repeat_offset);
+    // Packing only the low half of a register to 16 bits zeroes its high half. Killzone: Mercenary
+    // indexes a 32-bit multiply with such a value right after the register held a float.
+    const bool is_u16 = inst.opr.dest.type == DataType::UINT16;
+    const bool packed_bank = inst.opr.dest.bank != RegisterBank::INDEX && inst.opr.dest.bank != RegisterBank::PREDICATE
+        && inst.opr.dest.bank != RegisterBank::FPINTERNAL;
+    if (packed_bank && (is_u16 || inst.opr.dest.type == DataType::INT16)) {
+        const spv::Id zero = is_u16 ? m_b.makeUintConstant(0) : m_b.makeIntConstant(0);
+        for (int i = 0; i < 4; i += 2) {
+            if ((dest_mask & (1 << i)) && !(dest_mask & (2 << i)))
+                store(inst.opr.dest, zero, static_cast<std::uint8_t>(2 << i), dest_repeat_offset);
+        }
+    }
     END_REPEAT()
 
     reset_repeat_multiplier();
