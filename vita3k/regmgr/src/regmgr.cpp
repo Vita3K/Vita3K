@@ -126,6 +126,7 @@ static void init_reg_template(RegMgrState &regmgr, const std::string &reg) {
                     case REG_TYPE_BIN:
                         if (valueDefault != "0")
                             initValueData.assign(valueDefault.begin(), valueDefault.end());
+                        initValueData.resize(valueSize); // Preserve the fixed binary/string field size.
                         break;
                     default: break;
                     }
@@ -316,14 +317,22 @@ static std::string set_default_value(RegMgrState &regmgr, const std::string &cat
     return std::string(reg->init_value.begin(), reg->init_value.end());
 }
 
-void get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize) {
-    if (reg_category_or_name_is_empty(regmgr, category, name))
-        return;
+std::size_t get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize) {
+    const std::lock_guard lock(regmgr.mutex);
+    if (reg_category_or_name_is_empty(regmgr, category, name) || (!buf && bufSize != 0))
+        return 0;
 
-    std::lock_guard<std::mutex> lock(regmgr.mutex);
-    const auto &sys = regmgr.system_dreg[fix_category(category)][name];
+    const auto cat = regmgr.system_dreg.find(fix_category(category));
+    if (cat == regmgr.system_dreg.end())
+        return 0;
+    const auto value = cat->second.find(name);
+    if (value == cat->second.end() || value->second.size() < bufSize)
+        return 0;
 
-    memcpy(buf, sys.data(), bufSize);
+    const auto &sys = value->second;
+    if (bufSize != 0)
+        memcpy(buf, sys.data(), bufSize);
+    return sys.size();
 }
 
 void set_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, const void *buf, const uint32_t bufSize) {
@@ -381,6 +390,11 @@ void set_str_value(RegMgrState &regmgr, const std::string &category, const std::
 }
 
 void init_regmgr(RegMgrState &regmgr, const fs::path &vita_fs_path) {
+    // Never retain another storage root's account when firmware is missing.
+    regmgr.system_dreg.clear();
+    regmgr.system_dreg_path.clear();
+    regmgr.reg_category_template.clear();
+    regmgr.reg_template.clear();
     // Load the registry template
     const auto reg = decryptRegistryFile(vita_fs_path / "os0/kd/registry.db0");
     if (reg.empty()) {

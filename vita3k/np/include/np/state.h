@@ -18,6 +18,7 @@
 #pragma once
 
 #include <np/common.h>
+#include <np/fake_auth.h>
 #include <np/trophy/context.h>
 
 #include <mem/util.h> // Address.
@@ -89,6 +90,8 @@ struct NpAuthRequest {
     Address ticket_cb = 0;
     Address cb_arg = 0;
     bool pending = true;
+    bool fake_authentication = false;
+    std::optional<np::FakePsnTicket> ticket;
 };
 
 struct NpAuthState {

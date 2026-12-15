@@ -96,8 +96,12 @@ EXPORT(int, sceNpCheckCallback) {
                 continue;
             request = it->second;
         }
-        // No real ticket is issued; report a 1-byte ticket as success.
-        thread->call_guest(request.ticket_cb, { static_cast<uint32_t>(id), 1, request.cb_arg });
+        // The ticket (or failure) is fixed when the request is created.
+        // Outside fake authentication, retain the existing 1-byte success stub.
+        const int result = request.fake_authentication
+            ? (request.ticket ? static_cast<int>(request.ticket->size()) : -1)
+            : 1;
+        thread->call_guest(request.ticket_cb, { static_cast<uint32_t>(id), static_cast<uint32_t>(result), request.cb_arg });
     }
 
     return STUBBED("Stub");
@@ -150,13 +154,17 @@ EXPORT(int, sceNpManagerGetContentRatingFlag, SceInt *isRestricted, SceInt *age)
 
 EXPORT(int, sceNpManagerGetNpId, np::SceNpId *id) {
     TRACY_FUNC(sceNpManagerGetNpId, id);
-    if (emuenv.io.user_name.length() > SCE_NP_ONLINEID_MAX_LENGTH) {
-        LOG_ERROR("Your online ID has over 16 characters, try again with shorter name");
+    if (!id)
+        return SCE_NP_MANAGER_ERROR_INVALID_ARGUMENT;
+    const auto &online_id = emuenv.io.user_name;
+    if (online_id.empty() || online_id.length() > SCE_NP_ONLINEID_MAX_LENGTH
+        || online_id.find('\0') != std::string::npos) {
+        LOG_ERROR("Your profile name must contain 1 to 16 bytes without embedded NULs to be used as an Online ID");
         return SCE_NP_MANAGER_ERROR_ID_NOT_AVAIL;
     }
     // Fill the unused stuffs to 0 (prevent some weird things happen)
     memset(id, 0, sizeof(np::SceNpId));
-    strcpy(id->handle.data, emuenv.io.user_name.c_str());
+    memcpy(id->handle.data, online_id.data(), online_id.size());
     id->isIdValid = true;
     id->opt.platformType[0] = 'p';
     id->opt.platformType[1] = 's';

@@ -19,6 +19,7 @@
 
 #include <regmgr/state.h>
 
+#include <cstddef>
 #include <string>
 
 namespace regmgr {
@@ -26,7 +27,9 @@ namespace regmgr {
 void init_regmgr(RegMgrState &regmgr, const fs::path &vita_fs_path);
 
 // Getters and setters for binary values
-void get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize);
+// Return the stored value size, or zero when the value is missing or too small.
+// Existing callers may ignore the result; identity callers can require an exact size.
+std::size_t get_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, void *buf, uint32_t bufSize);
 void set_bin_value(RegMgrState &regmgr, const std::string &category, const std::string &name, const void *buf, uint32_t bufSize);
 
 // Getters and setters for int values
