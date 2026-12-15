@@ -75,22 +75,22 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     const MemBlockTypeInfo *info = find_type_info(type);
     if (!info)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_TYPE);
-    SceSize alignment = 0;
-    Address fixed_base = 0;
+    SceKernelAllocMemBlockOptKernel kernel_opt{};
     if (opt) {
         constexpr SceUInt32 IMPLEMENTED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
         if (const SceUInt32 ignored = opt->attr & ~IMPLEMENTED_ATTRS)
             LOG_WARN("ksceKernelAllocMemBlock: ignoring attributes {} of block {}", log_hex(ignored), name);
-        if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE)
-            fixed_base = opt->vbase.address();
-        if (opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) {
-            if (opt->alignment && !std::has_single_bit(opt->alignment))
-                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-            alignment = opt->alignment;
-        }
+        if ((opt->attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) && opt->alignment && !std::has_single_bit(opt->alignment))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+        // Only the fields the implemented attrs name are read, so a shorter option isn't read past its end
+        kernel_opt.attr = opt->attr & IMPLEMENTED_ATTRS;
+        if (kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE)
+            kernel_opt.vbase = opt->vbase;
+        if (kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT)
+            kernel_opt.alignment = opt->alignment;
     }
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto block = alloc_block(emuenv.mem, *state, uid_name(name), *info, size, alignment, fixed_base, 0);
+    const auto block = alloc_block(emuenv.mem, *state, uid_name(name), *info, size, kernel_opt);
     if (!block)
         return RET_ERROR(block.error());
     open_block(emuenv.kernel, *state, *block);

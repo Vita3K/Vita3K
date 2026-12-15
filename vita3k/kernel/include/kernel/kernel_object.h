@@ -21,6 +21,7 @@
 #include <util/ref.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <concepts>
 #include <cstring>
@@ -96,11 +97,21 @@ protected:
     }
 };
 
-// The name behind a pointer from the app, up to the SCE_UID_NAMELEN characters an object keeps of it,
-// so a name with no terminator isn't read past them
+// The name behind a pointer from kernel code, up to the SCE_UID_NAMELEN characters an object keeps
+// of it, so a name with no terminator isn't read past them
 inline std::string_view uid_name(const char *name) {
     return { name, strnlen(name, SCE_UID_NAMELEN) };
 }
+
+struct MemState;
+
+// The name an object keeps, its first SCE_UID_NAMELEN characters and a terminator
+using UidName = std::array<char, SCE_UID_NAMELEN + 1>;
+
+// Copies a name from the app to out. NULL gives ILLEGAL_ADDR and a byte the app can't read gives
+// INVALID_MEMORY_ACCESS. A name of 32 or more characters gives UID_NAME_TOO_LONG with
+// SCE_KERNEL_ATTR_OPENABLE in attr, and is cut to its first 31 characters without it.
+SceInt32 copy_uid_name(const MemState &mem, Ptr<const char> name, SceUInt32 attr, UidName &out);
 
 // A reference to object as a T, or nothing if it is of another class or there is no object
 template <KernelObjectClass T>

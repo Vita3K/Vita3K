@@ -243,13 +243,11 @@ int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t m
         const uint32_t count = page_chunk(addr, max - copied);
         if (!is_valid_addr_len(state, addr, count))
             return -1;
-        const char *const chunk = Ptr<const char>(addr).get(state);
-        if (const void *const end = std::memchr(chunk, '\0', count)) {
-            const uint32_t length = static_cast<uint32_t>(static_cast<const char *>(end) - chunk);
-            std::memcpy(dst + copied, chunk, length + 1);
-            return static_cast<int>(copied + length);
-        }
-        std::memcpy(dst + copied, chunk, count);
+        // The terminator is looked for in the copy, so another thread writing the string meanwhile can't
+        // leave the copy without one
+        std::memcpy(dst + copied, Ptr<const char>(addr).get(state), count);
+        if (const void *const end = std::memchr(dst + copied, '\0', count))
+            return static_cast<int>(static_cast<const char *>(end) - dst);
         copied += count;
     }
     return static_cast<int>(max);

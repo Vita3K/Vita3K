@@ -80,7 +80,12 @@ EXPORT(int, ksceKernelCreateMsgPipe) {
 EXPORT(int, ksceKernelCreateMutex, const char *name, SceUInt attr, int init_count, SceKernelMutexOptParam *opt_param) {
     TRACY_FUNC(ksceKernelCreateMutex, name, attr, init_count, opt_param);
     // Kernel modules use attributes games can't, like 0x8000 for SceSysmodule's mutex
-    if (const SceInt32 error = Mutex::check_create(name, attr, init_count, opt_param, true))
+    if (!name)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    // An openable mutex can't have a name it would be cut to, like one from an app
+    if ((attr & SCE_KERNEL_ATTR_OPENABLE) && strnlen(name, SCE_UID_NAMELEN + 1) > SCE_UID_NAMELEN)
+        return RET_ERROR(SCE_KERNEL_ERROR_UID_NAME_TOO_LONG);
+    if (const SceInt32 error = Mutex::check_create(attr, init_count, opt_param, true))
         return RET_ERROR(error);
 
     // The ceilings of kernel mutexes aren't applied

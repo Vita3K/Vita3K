@@ -751,10 +751,10 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 // the file than in memory, or when a module with fixed addresses asks for the first page
                 const bool fits = block_end <= (UINT64_C(1) << 32) && seg_header.p_filesz <= seg_header.p_memsz && (block_base || isRelocatable);
                 const SceSize block_size = fits ? static_cast<SceSize>(block_end - block_base) : 0;
-                auto block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, 0, block_base, 0);
+                auto block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE, .vbase = Ptr<void>(block_base) });
                 // A relocatable module goes anywhere when it can't have the address it asks for
                 if (!block && isRelocatable)
-                    block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, 0, 0, 0);
+                    block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, {});
                 if (!block) {
                     LOG_CRITICAL("Loading {} ELF {} failed: Could not allocate {} bytes @ {} for segment {}.", (isRelocatable) ? "relocatable" : "fixed", self_path, log_hex(seg_header.p_memsz), log_hex(seg_header.p_vaddr), seg_index);
                     free_all_segments();
