@@ -70,9 +70,6 @@ enum class ThreadStatus : SceUInt32 {
     suspended = SCE_KERNEL_THREAD_STATUS_SUSPENDED, // Held by a ForVM suspend, only reported
 };
 
-// A thread, which its end waiters wait on like on any waitable object, and which is itself linked
-// in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
-// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes.
 // Where a thread's display waits count from: the vblank count its last display wait ended on, one
 // for each depth of display waits inside callbacks
 struct DisplayWaitBases {
@@ -99,6 +96,9 @@ struct VfpArea {
     void give_back(CPUContext &context) const;
 };
 
+// A thread, which its end waiters wait on like on any waitable object, and which is itself linked
+// in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
+// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes.
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
@@ -204,11 +204,10 @@ public:
     // Returns THREAD_STOPPED if the thread exits or is deleted meanwhile.
     [[nodiscard]] SceInt32 run_callbacks();
     // A host call that blocks the thread inside an export, like an audio output, during which the
-    // thread counts as stopped. It shows WAITING on shown while it lives, or stays RUNNING without
-    // a target.
+    // thread counts as stopped. It shows WAITING with no wait object while it lives.
     class HostWait {
     public:
-        explicit HostWait(ThreadState &thread, std::optional<WaitTarget> shown = WaitTarget{});
+        explicit HostWait(ThreadState &thread);
         ~HostWait();
         HostWait(const HostWait &) = delete;
         HostWait &operator=(const HostWait &) = delete;
