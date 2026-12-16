@@ -833,7 +833,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
-sema_16xx                       fail     # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000
+sema_16xx                       pass
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass

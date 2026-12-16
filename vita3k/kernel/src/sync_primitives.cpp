@@ -1667,6 +1667,17 @@ SceInt32 Semaphore::check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max
     return SCE_KERNEL_OK;
 }
 
+// It also takes the attribute that ends waits on a suspend, and a maximum of 0
+SceInt32 Semaphore::check_create_16xx(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt) {
+    if (attr & ~(SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS))
+        return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    if (init_val < 0 || init_val > max_val)
+        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+    if (opt && opt->size > sizeof(*opt))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
+    return SCE_KERNEL_OK;
+}
+
 void Semaphore::end_waits(SceUID, std::unique_lock<std::mutex> &) {
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
 }

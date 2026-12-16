@@ -401,8 +401,9 @@ EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr
     return emuenv.kernel.objects.add(rwlock, emuenv.kernel.get_next_uid());
 }
 
-EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
-    TRACY_FUNC(_sceKernelCreateSema, name, attr, initVal, opt);
+// Creates a semaphore, its arguments checked by check
+static SceUID create_sema(EmuEnvState &emuenv, const char *export_name, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt,
+    SceInt32 (*check)(SceUInt32, SceInt32, SceInt32, const SceKernelSemaOptParam *)) {
     // The block of arguments past the third is copied before any check
     SceKernelCreateSema_opt block;
     if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
@@ -414,16 +415,21 @@ EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVa
     UidName name_copy;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, name, attr, name_copy))
         return RET_ERROR(error);
-    if (const SceInt32 error = Semaphore::check_create(attr, initVal, max_val, option.get(emuenv.mem)))
+    if (const SceInt32 error = check(attr, initVal, max_val, option.get(emuenv.mem)))
         return RET_ERROR(error);
 
     const auto semaphore = Ref<Semaphore>::make(attr, name_copy.data(), initVal, max_val);
     return emuenv.kernel.objects.add(semaphore, emuenv.kernel.get_next_uid());
 }
 
+EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
+    TRACY_FUNC(_sceKernelCreateSema, name, attr, initVal, opt);
+    return create_sema(emuenv, export_name, name, attr, initVal, opt, Semaphore::check_create);
+}
+
 EXPORT(int, _sceKernelCreateSema_16XX, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
     TRACY_FUNC(_sceKernelCreateSema_16XX, name, attr, initVal, opt);
-    return CALL_EXPORT(_sceKernelCreateSema, name, attr, initVal, opt);
+    return create_sema(emuenv, export_name, name, attr, initVal, opt, Semaphore::check_create_16xx);
 }
 
 EXPORT(SceUID, _sceKernelCreateSimpleEvent, Ptr<const char> name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam) {
