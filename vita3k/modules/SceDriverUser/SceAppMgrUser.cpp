@@ -172,10 +172,39 @@ EXPORT(int, sceAppMgrContentInstallPeriodStop) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrConvertVs0UserDrivePath, char *source_path, char *dest_path, int dest_len) {
-    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path, dest_len);
-    STUBBED("Using strncpy");
-    strncpy(dest_path, source_path, dest_len);
+EXPORT(int, sceAppMgrConvertVs0UserDrivePath, Ptr<const char> source_path, Ptr<char> dest_path, SceSize dest_len) {
+    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path.address(), dest_len);
+    constexpr SceSize max_path = 0x124;
+    // The path is read first and its terminator has to be in its first 0x124 bytes
+    std::array<char, max_path> path{};
+    if (source_path) {
+        const int length = strncpy_from_guest(emuenv.mem, path.data(), source_path.address(), max_path);
+        if (length < 0)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        if (length == static_cast<int>(max_path))
+            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    }
+    if (!dest_path)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    // A path that doesn't fit in the capacity fails, and only the bytes up to the terminator are copied out
+    const SceSize capacity = std::min(dest_len, max_path);
+    std::array<char, max_path> output{};
+    SceInt32 result = SCE_APPMGR_ERROR_INVALID_PARAMETER;
+    if (source_path && capacity >= 0x40) {
+        // The external drives under vs0 aren't mounted, so their paths are copied as they are
+        const std::string_view source(path.data());
+        source.copy(output.data(), capacity);
+        if (source.starts_with("vs0:sys/external") || source.starts_with("vs0:/sys/external") || source.starts_with("vs0:data/external") || source.starts_with("vs0:/data/external"))
+            output[capacity - 1] = 0;
+        result = output[capacity - 1] ? SCE_APPMGR_ERROR_INVALID_PARAMETER : 0;
+    }
+
+    const SceSize length = std::min<SceSize>(strnlen(output.data(), max_path) + 1, max_path);
+    if (!copy_to_guest(emuenv.mem, dest_path.address(), output.data(), length))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (result < 0)
+        return RET_ERROR(result);
     return 0;
 }
 
