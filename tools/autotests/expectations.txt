@@ -1155,7 +1155,7 @@ uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass
 uid_entry_pages                 fail     # UIDs take no memory from the main partition
-uid_kinds_old_app               fail     # an app made for system software 2.00 can't make an openable condition variable
+uid_kinds_old_app               pass
 uid_raw_bits                    pass
 uid_semantics                   pass
 unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes

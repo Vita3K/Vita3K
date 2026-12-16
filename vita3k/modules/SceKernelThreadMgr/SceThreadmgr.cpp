@@ -261,7 +261,13 @@ EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceU
     const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    if (const SceInt32 error = Condvar::check_create(attr, option.size))
+    // Only an app built for system software older than 2.10 can make an openable condition variable
+    if (attr & SCE_KERNEL_ATTR_OPENABLE) {
+        const SceProcessParam *const param = emuenv.kernel.process_param.get(emuenv.mem);
+        if (!param || param->fw_version >= 0x02100000)
+            return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
+    }
+    if (const SceInt32 error = Condvar::check_create(attr & ~SCE_KERNEL_ATTR_OPENABLE, option.size))
         return RET_ERROR(error);
 
     const auto condvar = Ref<HeavyCond>::make(attr, name.data(), mutex);
