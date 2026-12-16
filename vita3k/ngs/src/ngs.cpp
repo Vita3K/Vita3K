@@ -341,7 +341,9 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
         }
     }
 
-    if (!table || subindex >= static_cast<int32_t>((*table)[index].size())) {
+    // A negative subindex is a caller error; reject it before it indexes the table. (subindex == -1
+    // means "find a free slot" and stays -1 when none was found, so it is caught here too.)
+    if (!table || subindex < 0 || subindex >= static_cast<int32_t>((*table)[index].size())) {
         return {};
     }
 
