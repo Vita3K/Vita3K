@@ -55,47 +55,39 @@ using HostKey = uintptr_t;
 
 // The side tables below stand in for members that cannot live inside guest memory.
 //
-// LIFETIME CONTRACT -- the accessors return references into these maps, and a reference is not
-// kept alive by the mutex that was held while looking it up. Once the accessor returns, another
-// thread inserting a new key can rehash the map and invalidate the reference. What makes this
-// safe today is not the mutex but the fact that every access happens inside NGS calls that are
-// serialised per system:
+// OWNERSHIP -- entries are held by shared_ptr, and the lookup accessors hand that shared_ptr to
+// the caller. release_host_state() only erases the map's entry: an entry a caller still holds
+// stays alive until that caller's handle goes away, so a concurrent teardown cannot destroy a
+// table entry while it is in use. std::unordered_map is node-based -- rehashing keeps references
+// and pointers to elements valid, so only erase (teardown) or the handle's own release end an
+// entry's life.
 //
-//   - Voice::init(), Voice::datas() and Rack::patch_table_for() are reached only from NGS entry
-//     points, which run with voice_scheduler().mutex held (see the sceNgsVoice* exports and
-//     VoiceScheduler::update).
-//   - Teardown (release_rack, release_system) is documented to run outside an NGS update and
-//     with that same mutex held, so it cannot race the readers above.
-//   - Nothing else on the host touches these maps: no worker thread refers to them.
-//
-// If a future change reads any of them without voice_scheduler().mutex, the reference can dangle.
-// Returning by value or holding a shared_ptr would remove the hazard; neither is done now because
-// the accessors are on the per-sample path and the constraint above already holds.
-std::unordered_map<HostKey, Rack::PatchTable> patch_tables;
+// Creation is separate from lookup: init paths call the ensure_* functions, everything else uses
+// the lookup accessors, which return null when the entry is absent instead of creating one.
+std::unordered_map<HostKey, std::shared_ptr<Rack::PatchTable>> patch_tables;
 std::unordered_map<HostKey, std::shared_ptr<std::mutex>> voice_mutexes;
-std::unordered_map<HostKey, std::vector<ModuleData>> voice_datas;
-
-struct SystemHostState {
-    std::vector<Rack *> racks;
-    VoiceScheduler scheduler;
-};
-std::unordered_map<HostKey, std::unique_ptr<SystemHostState>> system_states;
+std::unordered_map<HostKey, std::shared_ptr<Voice::ModuleDatas>> voice_datas;
+std::unordered_map<HostKey, std::shared_ptr<SystemHostState>> system_states;
 
 HostKey key_of(const void *host_ptr) {
     return reinterpret_cast<HostKey>(host_ptr);
 }
 } // namespace
 
-Rack::PatchTable &Rack::patch_table_for(const Ptr<Voice> voice, const MemState &mem) {
-    const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    return patch_tables[key_of(voice.get(mem))];
-}
-
-Rack::PatchTable *Rack::find_patch_table(const Ptr<Voice> voice, const MemState &mem) {
+std::shared_ptr<Rack::PatchTable> Rack::patch_table_for(const Ptr<Voice> voice, const MemState &mem) {
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto it = patch_tables.find(key_of(voice.get(mem)));
-    return it == patch_tables.end() ? nullptr : &it->second;
+    return it == patch_tables.end() ? nullptr : it->second;
 }
+
+std::shared_ptr<Rack::PatchTable> Rack::ensure_patch_table(const Ptr<Voice> voice, const MemState &mem) {
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto &slot = patch_tables[key_of(voice.get(mem))];
+    if (!slot)
+        slot = std::make_shared<PatchTable>();
+    return slot;
+}
+
 
 // [vita3k-ngs] Release every host-side entry belonging to one voice.
 //
@@ -126,55 +118,56 @@ void System::release_host_state() {
     system_states.erase(k);
 }
 
-std::vector<Rack *> &System::racks() {
+std::shared_ptr<SystemHostState> System::host_state() {
+    const auto k = key_of(this);
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto it = system_states.find(k);
+    return it == system_states.end() ? nullptr : it->second;
+}
+
+std::shared_ptr<SystemHostState> System::ensure_host_state() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto &slot = system_states[k];
     if (!slot)
-        slot = std::make_unique<SystemHostState>();
-    return slot->racks;
+        slot = std::make_shared<SystemHostState>();
+    return slot;
 }
 
-VoiceScheduler &System::voice_scheduler() {
-    const auto k = key_of(this);
-    const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    auto &slot = system_states[k];
-    if (!slot)
-        slot = std::make_unique<SystemHostState>();
-    return slot->scheduler;
-}
 
-std::mutex &Voice::mutex() {
-    const auto k = key_of(this);
-    std::shared_ptr<std::mutex> mtx;
-    {
-        const std::lock_guard<std::mutex> guard(host_tables_mutex);
-        auto &slot = voice_mutexes[k];
-        if (!slot)
-            slot = std::make_shared<std::mutex>();
-        mtx = slot;
-    }
-    return *mtx;
-}
-
-std::mutex *Voice::find_mutex() {
+std::shared_ptr<std::mutex> Voice::mutex() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
     auto it = voice_mutexes.find(k);
-    return it == voice_mutexes.end() ? nullptr : it->second.get();
+    return it == voice_mutexes.end() ? nullptr : it->second;
 }
 
-Voice::ModuleDatas &Voice::datas() {
+std::shared_ptr<std::mutex> Voice::ensure_mutex() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    return voice_datas[k];
+    auto &slot = voice_mutexes[k];
+    if (!slot)
+        slot = std::make_shared<std::mutex>();
+    return slot;
 }
 
-const Voice::ModuleDatas &Voice::datas() const {
+
+std::shared_ptr<Voice::ModuleDatas> Voice::datas() {
     const auto k = key_of(this);
     const std::lock_guard<std::mutex> guard(host_tables_mutex);
-    return voice_datas[k];
+    auto it = voice_datas.find(k);
+    return it == voice_datas.end() ? nullptr : it->second;
 }
+
+std::shared_ptr<Voice::ModuleDatas> Voice::ensure_datas() {
+    const auto k = key_of(this);
+    const std::lock_guard<std::mutex> guard(host_tables_mutex);
+    auto &slot = voice_datas[k];
+    if (!slot)
+        slot = std::make_shared<ModuleDatas>();
+    return slot;
+}
+
 
 System::System(const Ptr<void> memspace, const uint32_t memspace_size)
     : MempoolObject(memspace, memspace_size)
@@ -261,7 +254,7 @@ ModuleData::ModuleData()
 }
 
 SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
-    const std::lock_guard<std::mutex> guard(parent->mutex());
+    VoiceLock guard(parent);
 
     // Save a copy of previous set of data
     if (flags & PARAMS_LOCK) {
@@ -278,7 +271,7 @@ SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
 }
 
 bool ModuleData::unlock_params(const MemState &mem) {
-    const std::lock_guard<std::mutex> guard(parent->mutex());
+    VoiceLock guard(parent);
 
     parent->rack->modules[index]->on_param_change(mem, *this);
 
@@ -303,16 +296,16 @@ void Voice::init(Rack *mama) {
     is_paused = false;
     is_keyed_off = false;
 
-    datas().resize(mama->modules.size());
+    ensure_datas()->resize(mama->modules.size());
 
     // [vita3k-ngs] the routing table is registered host-side by init_rack, not stored here
 
     inputs.init(rack->system->granularity, 1);
-    mutex(); // pre-create the host-side mutex
+    ensure_mutex(); // pre-create the host-side mutex
 }
 
 Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subindex, int32_t dest_index, Ptr<Voice> source, Ptr<Voice> dest) {
-    const std::lock_guard<std::mutex> guard(mutex());
+    VoiceLock guard(*this);
 
     if (index >= MAX_OUTPUT_PORT) {
         // We don't have enough port for you!
@@ -320,33 +313,33 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     }
 
     // [vita3k-ngs] routing table lives host-side, keyed by this voice's guest address
-    auto &patches = rack->patch_table_for(Ptr<Voice>(this, mem), mem);
+    auto table = rack->patch_table_for(Ptr<Voice>(this, mem), mem);
 
     // Look if another patch has already been there
-    if (subindex == -1) {
-        for (int32_t i = 0; i < static_cast<int32_t>(patches[index].size()); i++) {
-            if (!patches[index][i] || (patches[index])[i].get(mem)->output_sub_index == -1) {
+    if (subindex == -1 && table) {
+        for (int32_t i = 0; i < static_cast<int32_t>((*table)[index].size()); i++) {
+            if (!(*table)[index][i] || ((*table)[index])[i].get(mem)->output_sub_index == -1) {
                 subindex = i;
                 break;
             }
         }
     }
 
-    if (subindex >= static_cast<int32_t>(patches[index].size())) {
+    if (!table || subindex >= static_cast<int32_t>((*table)[index].size())) {
         return {};
     }
 
-    if (patches[index][subindex] && patches[index][subindex].get(mem)->output_sub_index != -1) {
+    if ((*table)[index][subindex] && (*table)[index][subindex].get(mem)->output_sub_index != -1) {
         // You just hit an occupied subindex! You won't get to eat, stay in detention.
         return {};
     }
 
-    if (!patches[index][subindex]) {
+    if (!(*table)[index][subindex]) {
         // Create the patch incase it's not yet existed
-        patches[index][subindex] = rack->alloc_and_init<Patch>(mem);
+        (*table)[index][subindex] = rack->alloc_and_init<Patch>(mem);
     }
 
-    Patch *patch = patches[index][subindex].get(mem);
+    Patch *patch = (*table)[index][subindex].get(mem);
 
     patch->output_sub_index = subindex;
     patch->output_index = index;
@@ -357,15 +350,15 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
     // Initialize the matrix
     memset(patch->volume_matrix, 0, sizeof(patch->volume_matrix));
 
-    return patches[index][subindex];
+    return (*table)[index][subindex];
 }
 
 bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
     if (!patch || !rack) {
         return false;
     }
-    const std::lock_guard<std::mutex> guard(mutex());
-    auto *table = rack->find_patch_table(Ptr<Voice>(this, mem), mem);
+    VoiceLock guard(*this);
+    auto table = rack->patch_table_for(Ptr<Voice>(this, mem), mem);
     if (!table) {
         return false;
     }
@@ -386,19 +379,23 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
 }
 
 ModuleData *Voice::module_storage(const uint32_t index) {
-    if (index >= datas().size()) {
+    auto datas_ptr = datas();
+    if (!datas_ptr || index >= datas_ptr->size()) {
         return nullptr;
     }
 
-    return &datas()[index];
+    return &(*datas_ptr)[index];
 }
 
 void Voice::transition(const MemState &mem, const VoiceState new_state) {
     const VoiceState old = state;
     state = new_state;
 
-    for (size_t i = 0; i < datas().size(); i++) {
-        rack->modules[i]->on_state_change(mem, datas()[i], old);
+    auto datas_ptr = datas();
+    if (!datas_ptr)
+        return;
+    for (size_t i = 0; i < datas_ptr->size(); i++) {
+        rack->modules[i]->on_state_change(mem, (*datas_ptr)[i], old);
     }
 }
 
@@ -525,7 +522,8 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     sys = new (sys) System(memspace, memspace_size);
 
 
-    sys->racks().resize(parameters->max_racks);
+    auto host = sys->ensure_host_state();
+    host->racks.resize(parameters->max_racks);
 
     sys->max_voices = parameters->max_voices;
     sys->granularity = parameters->granularity;
@@ -544,19 +542,21 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
 
 void release_system(State &ngs, const MemState &mem, System *system) {
     // this function assumes no ngs mutex is being held
-    for (Rack *rack : system->racks()) {
-        if (!rack)
-            continue;
-        for (const auto &voice : rack->voices) {
-            system->voice_scheduler().deque_voice(voice.get(mem));
-            Voice *v = voice.get(mem);
-            Voice::release_host_state(v);
-            v->~Voice();
+    auto host = system->host_state();
+    if (host) {
+        for (Rack *rack : host->racks) {
+            if (!rack)
+                continue;
+            for (const auto &voice : rack->voices) {
+                host->scheduler.deque_voice(voice.get(mem));
+                Voice *v = voice.get(mem);
+                Voice::release_host_state(v);
+                v->~Voice();
+            }
+            rack->~Rack();
         }
-        rack->~Rack();
+        host->racks.clear();
     }
-
-    system->racks().clear();
 
     vector_utils::erase_first(ngs.systems, system);
     // Drop this system's host-side scheduler and rack list, keyed by its guest address.
@@ -565,6 +565,9 @@ void release_system(State &ngs, const MemState &mem, System *system) {
 }
 
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
+    auto host = system->host_state();
+    if (!host)
+        return false;
     Rack *rack = init_info->data.cast<Rack>().get(mem);
     rack = new (rack) Rack(system, init_info->data, init_info->size);
 
@@ -605,27 +608,28 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
 
         // [vita3k-ngs] register this voice's routing table host-side (it used to be a Voice member,
         // and Voice lives in guest memory whose size games are billed for).
-        auto &table = rack->patch_table_for(voice, mem);
-        for (auto &patches : table)
+        auto table = rack->ensure_patch_table(voice, mem);
+        for (auto &patches : *table)
             patches.clear();
         for (uint32_t port = 0; port < MAX_OUTPUT_PORT; port++)
-            table[port].resize(rack->patches_per_output);
+            (*table)[port].resize(rack->patches_per_output);
 
         // Allocate parameter buffer info for each voice
+        auto vdatas = v->datas();
         for (size_t i = 0; i < rack->modules.size(); i++) {
-            v->datas()[i].info.size = rack->modules[i]->get_buffer_parameter_size();
-            v->datas()[i].info.data = rack->alloc_raw(v->datas()[i].info.size);
+            (*vdatas)[i].info.size = rack->modules[i]->get_buffer_parameter_size();
+            (*vdatas)[i].info.data = rack->alloc_raw((*vdatas)[i].info.size);
             // from the behavior of games, it looks like the other info buffer (there are two copies because of VoiceLock) is located right after the first
             // one, so copy this behavior, to avoid a game overwriting some important ngs struct
-            rack->alloc_raw(v->datas()[i].info.size);
+            rack->alloc_raw((*vdatas)[i].info.size);
 
-            v->datas()[i].parent = v;
-            v->datas()[i].index = static_cast<uint32_t>(i);
-            rack->modules[i]->initialize_voice_data(v->datas()[i]);
+            (*vdatas)[i].parent = v;
+            (*vdatas)[i].index = static_cast<uint32_t>(i);
+            rack->modules[i]->initialize_voice_data((*vdatas)[i]);
         }
     }
 
-    system->racks().push_back(rack);
+    host->racks.push_back(rack);
 
     return true;
 }
@@ -635,14 +639,17 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
     if (!rack)
         return;
 
+    auto host = system->host_state();
     // remove all queued voices
     for (const auto &voice : rack->voices) {
         Voice *v = voice.get(mem);
-        system->voice_scheduler().deque_voice(voice.get(mem));
+        if (host)
+            host->scheduler.deque_voice(voice.get(mem));
         // clean up host resources per voice before destroying
-        for (size_t i = 0; i < rack->modules.size() && i < v->datas().size(); i++) {
+        auto vdatas = v->datas();
+        for (size_t i = 0; i < rack->modules.size() && vdatas && i < vdatas->size(); i++) {
             if (rack->modules[i])
-                rack->modules[i]->cleanup_voice_state(v->datas()[i]);
+                rack->modules[i]->cleanup_voice_state((*vdatas)[i]);
         }
         // Drop the host-side tables keyed by this voice's guest address. Doing it here rather
         // than leaving it to the guest object's destructor is deliberate: the side tables are
@@ -653,7 +660,8 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
     }
 
     // remove from system
-    vector_utils::erase_first(system->racks(), rack);
+    if (host)
+        vector_utils::erase_first(host->racks, rack);
 
     // free pointer memory
     rack->~Rack();

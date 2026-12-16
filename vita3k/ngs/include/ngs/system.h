@@ -293,11 +293,15 @@ struct Voice {
     using Patches = std::vector<Ptr<Patch>>;
     using ModuleDatas = std::vector<ModuleData>;
 
-    ModuleDatas &datas();
-    const ModuleDatas &datas() const;
+    /// Shared ownership of this voice's module data. Null when the entry has been released.
+    std::shared_ptr<ModuleDatas> datas();
+    /// Registers the host-side module data for this voice (init only).
+    std::shared_ptr<ModuleDatas> ensure_datas();
 
-    std::mutex &mutex();
-    std::mutex *find_mutex();
+    /// Shared ownership of this voice's mutex. Null when the entry has been released.
+    std::shared_ptr<std::mutex> mutex();
+    /// Registers the host-side mutex for this voice (init only).
+    std::shared_ptr<std::mutex> ensure_mutex();
 
     VoiceInputManager inputs;
 
@@ -334,6 +338,37 @@ struct Voice {
     static void release_host_state(const Voice *self);
 };
 
+/**
+ * @brief Locks a voice and keeps the mutex alive for the duration of the lock.
+ *
+ * Voice::mutex() hands back shared ownership so the mutex cannot outlive the map entry that
+ * holds it. This holds the shared_ptr and the lock together, so a caller does not have to
+ * remember to keep the owner alive after locking.
+ */
+class VoiceLock {
+public:
+    explicit VoiceLock(Voice &voice) { open(&voice); }
+    explicit VoiceLock(Voice *voice) { open(voice); }
+
+    VoiceLock(const VoiceLock &) = delete;
+    VoiceLock &operator=(const VoiceLock &) = delete;
+
+    /// True when a mutex was found and locked.
+    bool owns_lock() const { return held.owns_lock(); }
+
+private:
+    void open(Voice *voice) {
+        if (!voice)
+            return;
+        owner = voice->mutex();
+        if (owner)
+            held = std::unique_lock<std::mutex>(*owner);
+    }
+
+    std::shared_ptr<std::mutex> owner; ///< Declared first: must outlive `held`.
+    std::unique_lock<std::mutex> held;
+};
+
 struct System;
 
 struct Rack : public MempoolObject {
@@ -352,8 +387,10 @@ struct Rack : public MempoolObject {
     // [vita3k-ngs] Per-voice patch routing tables live host-side, keyed by the voice's host address.
     // Both Rack and Voice sit in guest memory, so these cannot be members there. Entries are
     // released by Voice::release_host_state(), so no separate drop function is needed.
-    PatchTable &patch_table_for(const Ptr<Voice> voice, const MemState &mem);
-    PatchTable *find_patch_table(const Ptr<Voice> voice, const MemState &mem);
+    /// Shared ownership of this voice's patch routing table. Null when the entry has been released.
+    std::shared_ptr<PatchTable> patch_table_for(const Ptr<Voice> voice, const MemState &mem);
+    /// Registers the routing table for this voice (init only).
+    std::shared_ptr<PatchTable> ensure_patch_table(const Ptr<Voice> voice, const MemState &mem);
 
     explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
 
@@ -362,7 +399,8 @@ struct Rack : public MempoolObject {
 
 struct System : public MempoolObject {
     // [vita3k-ngs] `racks` and VoiceScheduler (which embeds recursive_mutex and
-    // condition_variable_any) live host-side too -- see system_host_state() in ngs.cpp.
+    // condition_variable_any) live host-side too -- in a SystemHostState held by shared_ptr,
+    // see host_state() / ensure_host_state().
     int32_t max_voices;
     int32_t granularity;
     int32_t sample_rate;
@@ -370,8 +408,10 @@ struct System : public MempoolObject {
     explicit System(const Ptr<void> memspace, const uint32_t memspace_size);
     static uint32_t get_required_memspace_size(SceNgsSystemInitParams *parameters);
 
-    std::vector<Rack *> &racks();
-    VoiceScheduler &voice_scheduler();
+    /// Shared ownership of this system's host-side state (rack list + scheduler).
+    std::shared_ptr<SystemHostState> host_state();
+    /// Registers the host-side state for this system (init only).
+    std::shared_ptr<SystemHostState> ensure_host_state();
 
     /// Drop the host-side state owned by this system (its rack list and scheduler).
     void release_host_state();

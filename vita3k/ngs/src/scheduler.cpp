@@ -40,7 +40,7 @@ void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
 
     // Check its dependencies position
     // [vita3k-ngs] the routing table is host-side now, keyed by the guest voice address
-    auto *table = voice->rack ? voice->rack->find_patch_table(Ptr<Voice>(voice, mem), mem) : nullptr;
+    auto table = voice->rack ? voice->rack->patch_table_for(Ptr<Voice>(voice, mem), mem) : nullptr;
     if (table) {
         for (auto &patches : *table) {
             for (const auto patch : patches) {
@@ -151,7 +151,11 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
 
     for (ngs::Voice *voice : queue_copy) {
         // Modify the state, in peace....
-        std::unique_lock<std::mutex> voice_lock(voice->mutex());
+        auto voice_mutex = voice->mutex();
+        auto vdatas = voice->datas();
+        if (!voice_mutex || !vdatas)
+            continue;
+        std::unique_lock<std::mutex> voice_lock(*voice_mutex);
         memset(voice->products, 0, sizeof(voice->products));
 
         const bool keyed_off = voice->state == VOICE_STATE_FINALIZING;
@@ -160,7 +164,7 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
 
         for (size_t i = 0; !keyed_off && i < voice->rack->modules.size(); i++) {
             if (voice->rack->modules[i]) {
-                if (voice->rack->modules[i]->process(kern, mem, thread_id, voice->datas()[i], scheduler_lock, voice_lock)) {
+                if (voice->rack->modules[i]->process(kern, mem, thread_id, (*vdatas)[i], scheduler_lock, voice_lock)) {
                     finished = true;
                     finished_module = voice->rack->modules[i]->module_id();
                 }
@@ -224,7 +228,7 @@ bool VoiceScheduler::resort_to_respect_dependencies(const MemState &mem, Voice *
     }
 
     // Check all dependencies, could be optimized- @sunho suggested dfs topological sort
-    auto *dep_table = source->rack ? source->rack->find_patch_table(Ptr<Voice>(source, mem), mem) : nullptr;
+    auto dep_table = source->rack ? source->rack->patch_table_for(Ptr<Voice>(source, mem), mem) : nullptr;
     if (dep_table) {
         for (size_t i = 0; i < dep_table->size(); i++) {
             for (const auto &patch : (*dep_table)[i]) {

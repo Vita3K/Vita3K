@@ -32,7 +32,7 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
     // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
     if (!source->rack || output_port >= MAX_OUTPUT_PORT)
         return false;
-    auto *table = source->rack->find_patch_table(Ptr<Voice>(source, mem), mem);
+    auto table = source->rack->patch_table_for(Ptr<Voice>(source, mem), mem);
     if (!table)
         return false;
 
@@ -46,7 +46,10 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
         if (!dest || !std::ranges::contains(voice_queue, dest))
             continue;
 
-        const std::lock_guard<std::mutex> guard(dest->mutex());
+        auto dest_mutex = dest->mutex();
+        if (!dest_mutex)
+            continue;
+        const std::lock_guard<std::mutex> guard(*dest_mutex);
         dest->inputs.receive(mem, patch, data_to_deliver);
     }
 
