@@ -164,7 +164,7 @@ cond_callback_rejoin            pass
 cond_callback_takes_mutex       pass
 cond_delete_relock              fail     # threads ignore their core and priority, so a signaled waiter usually relocks before the delete the test orders first, and a lightweight waiter whose mutex was deleted returns instead of staying blocked
 cond_error_time_left            pass
-cond_errors                     fail     # signal to a thread errors
+cond_errors                     pass
 cond_final_check_kinds          fail     # threads ignore their core and priority, so the waiter runs as soon as its wait ends, returns before the notify and runs the callback only at its check
 cond_info_after_mutex_delete    pass
 cond_mutex_cancel_during_wait   pass
@@ -187,7 +187,7 @@ cond_semantics                  pass
 cond_signal                     pass
 cond_signal_all_order           pass
 cond_signal_before_relock       fail     # a signaled waiter runs at once on its host thread, so it is in its relock before the main thread reads
-cond_signal_to_bad_thread_with_bad_cond fail     # the condition variable is looked up before thread 0 is refused
+cond_signal_to_bad_thread_with_bad_cond pass
 cond_signal_to_deleted_thread   pass
 cond_signal_to_mixed_priority   pass
 cond_signal_to_race             pass
