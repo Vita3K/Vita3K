@@ -196,17 +196,18 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low)
+    MemBlock(std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low, SceSize extra_high)
         : WithClass(name)
         , type(type)
         , part(part)
         , vbase(vbase)
         , size(size)
-        , extra_low(extra_low) {}
+        , extra_low(extra_low)
+        , extra_high(extra_high) {}
 
-    // The range above the extra low bytes, which has pages
+    // The range between the extra low and the extra high bytes, which has pages
     Address mapped_base() const { return vbase + extra_low; }
-    SceSize mapped_size() const { return size - extra_low; }
+    SceSize mapped_size() const { return size - extra_low - extra_high; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
     // The bytes its pages take from its part, with its mutex held or before it is listed
@@ -216,11 +217,13 @@ public:
     const SceKernelMemBlockType type;
     // The part its pages are charged to
     const PhyMemPart part;
-    // The whole range, with the extra low bytes
+    // The whole range, with the extra bytes
     const Address vbase;
     const SceSize size;
     // The bytes at the start that have no pages, like the guard page below a thread's stack
     const SceSize extra_low;
+    // The bytes at the end that have no pages
+    const SceSize extra_high;
     // Guards the attributes and the lock refs. The free holds it, so a lock ref is taken before the
     // free or not at all.
     std::mutex mutex;
@@ -311,7 +314,7 @@ struct SysmemState {
 
 // Allocates a block of the row's type of size bytes with the options the attr of opt names: at its
 // vbase, or else at the lowest address of its partition that fits and is a multiple of its alignment,
-// the first extraLow of them with no pages, openable with ENABLE_OPEN. The app has no UID for it until
+// the first extraLow and the last extraHigh of them with no pages, openable with ENABLE_OPEN. The app has no UID for it until
 // open_block. Gives the error that stopped it.
 std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, const SceKernelAllocMemBlockOptKernel &opt);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later

@@ -13,7 +13,7 @@ app0_and_drive_roots            fail     # the picture, music and similar ux0: f
 app0_names                      pass
 app_free_sizes                  fail     # libfiber doesn't load without firmware
 app_memory_blocks               fail     # what the stub of sceKernelGetTLSAddr holds
-app_memory_ranges               fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
+app_memory_ranges               pass
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           fail     # mount id 101 is refused, a second mount gives 0 and sceAppMgrUmount always gives 0
@@ -479,7 +479,7 @@ memblock_device_partition       pass
 memblock_dup_name_free          pass
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
-memblock_find_node_sizes        fail     # the app's code starts at the base of its block, so the find of the code's whole range finds the block
+memblock_find_node_sizes        pass
 memblock_find_ranges            fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
@@ -499,7 +499,7 @@ memblock_free_sizes             pass
 memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
 memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
 memblock_freed_range_probe      fail     # an opened block has the address of its original, so a closed or freed one is still found there
-memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
+memblock_info_check_order       pass
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
@@ -525,7 +525,7 @@ memblock_opt_unused_fields      fail     # an opened block has the address of it
 memblock_phycont_charge         pass
 memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
-memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
+memblock_probe_edges            fail     # Vita3K maps 0x80000000 outside any block, so its lookups give 0x80020001, not 0x80022007
 memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated

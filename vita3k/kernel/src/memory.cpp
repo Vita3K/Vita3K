@@ -296,6 +296,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     const Address fixed_base = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE ? opt.vbase.address() : 0;
     SceSize alignment = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? opt.alignment : 0;
     const SceSize extra_low = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW ? opt.extraLow : 0;
+    const SceSize extra_high = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH ? opt.extraHigh : 0;
     // The size is rounded up to a unit of 4 KiB, 64 KiB, 1 MiB or 16 MiB, and the block is aligned to it
     if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP) {
         constexpr SceSize UNITS[] = { KiB(4), KiB(64), MiB(1), MiB(16) };
@@ -307,14 +308,15 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     const PhyMemPart part = part_of(info);
     const bool phycont = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
     const std::lock_guard<std::mutex> guard(state.mutex);
-    // A block takes its size from its part, but for its extra low bytes
-    const SceSize charge = phycont ? phycont_run_size(size - extra_low) : size - extra_low;
+    // A block takes its size from its part, but for its extra bytes
+    const SceSize mapped_size = size - extra_low - extra_high;
+    const SceSize charge = phycont ? phycont_run_size(mapped_size) : mapped_size;
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base, charge);
     if (!base)
         return std::unexpected(base.error());
-    // The extra low bytes stay with no pages for the app
-    map_to_guest(mem, *base + extra_low, size - extra_low, guest_perm(info.type));
-    const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low);
+    // The extra bytes stay with no pages for the app
+    map_to_guest(mem, *base + extra_low, mapped_size, guest_perm(info.type));
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low, extra_high);
     if (phycont)
         block->attr |= MEMBLOCK_ATTR_PHYCONT;
     block->openable = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN;
@@ -335,7 +337,7 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     if (!base)
         return std::unexpected(base.error());
     map_to_guest(mem, *base, size, guest_perm(info.type));
-    const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0);
+    const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0, 0);
     list_block(state, block);
     return block;
 }
@@ -348,7 +350,7 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
     if (!base)
         return nullptr;
     map_to_guest(mem, base, size, MemPerm::ReadOnly);
-    const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0);
+    const MemBlockRef block = MemBlockRef::make(name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R, PhyMemPart::Other, base, size, 0, 0);
     // An app opens it by its name
     block->openable = true;
     block->open_flags = MEMBLOCK_OPEN_RW;
@@ -418,7 +420,7 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemSta
 
     char client_name[SCE_UID_NAMELEN + 1];
     const auto name_end = fmt::format_to_n(client_name, SCE_UID_NAMELEN, "SceClient:{}", name).out;
-    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low);
+    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low, original->extra_high);
     return kernel.objects.add(client, kernel.get_next_uid());
 }
 
@@ -489,13 +491,13 @@ bool is_executable_range(SysmemState &state, Address addr, SceSize size) {
     // Each block that holds a part of the range, from its start
     for (Address cur = addr;;) {
         const MemBlockRef block = state.find_containing(cur);
-        if (!block || cur < block->mapped_base() || !(block->attr & MEMBLOCK_ATTR_MAPPED))
+        if (!block || cur - block->mapped_base() >= block->mapped_size() || !(block->attr & MEMBLOCK_ATTR_MAPPED))
             return false;
         const SceUInt32 access = (block->type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
         if (access != (SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_X))
             return false;
-        // The bytes of the block from cur on, the rest of the range goes on in the next block
-        const SceSize left = block->size - (cur - block->vbase);
+        // The mapped bytes of the block from cur on, the rest of the range goes on in the next block
+        const SceSize left = block->mapped_size() - (cur - block->mapped_base());
         if (last - cur < left)
             return true;
         cur += left;

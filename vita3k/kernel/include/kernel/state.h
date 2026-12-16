@@ -231,6 +231,8 @@ struct KernelState {
     // Returns the process time at a time of the host clock that timers count with
     uint64_t process_time_at(uint64_t clock_time) const;
     Ptr<SceProcessParam> process_param;
+    // Keeps the pages with no memory away from the app's code block. Only PCSG00307 has it.
+    bool no_code_extras = false;
     // The addresses libkernel registers, each one keeps the first address it gets
     std::array<Address, LIBKERNEL_ADDRESS_COUNT> libkernel_addresses{};
     Ptr<void> client_vtable = Ptr<void>(0);
