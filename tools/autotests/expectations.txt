@@ -20,7 +20,7 @@ appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NU
 appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
 appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the NUL and the errors
 appmgr_convert_vs0              crash    # sceAppMgrConvertVs0UserDrivePath is a stub with no size or vs0 checks, a NULL src or dst kills Vita3K
-appmgr_get_app_state            crash    # _sceAppMgrGetAppState has no size, version or NULL checks, a NULL state is memset by the host and kills Vita3K
+appmgr_get_app_state            pass
 appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks, a NULL path throws a host exception
 appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
