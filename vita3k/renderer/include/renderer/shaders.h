@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <gxm/types.h>
 #include <shader/spirv_recompiler.h>
 #include <util/fs.h>
 #include <util/hash.h>
@@ -42,6 +43,15 @@ void update_shader_hashes(Context &context, const MemState &mem);
 
 // Keep generated depth-replacement variants distinct in memory and on disk.
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement);
+// Keep the fragment shaders which blend (see shader::Hints::shader_blend) distinct in memory and on disk. They are made for the
+// base format of the color surface (SceGxmColorBaseFormat): which clamp and rounding they apply to the source depends on it.
+Sha256Hash get_blend_variant_hash(const Sha256Hash &hash, uint32_t shader_blend, SceGxmColorFormat color_format);
+// the hash of the variant of a fragment shader that interpolates from the corners of the triangle
+Sha256Hash get_iterator_variant_hash(const Sha256Hash &hash, bool vita_iterators);
+// the fragment shaders which pick the pixels of lines are variants of the program too
+Sha256Hash get_line_variant_hash(const Sha256Hash &hash, bool vita_lines);
+// and those which write the depth a Vita computes (see shader::Hints::vita_depth)
+Sha256Hash get_vita_depth_variant_hash(const Sha256Hash &hash, bool vita_depth);
 
 // What a shader was translated from. The cache keeps it next to the generated shaders, so that a
 // backend can translate the shaders the other one listed in the manifest before the game loads them.

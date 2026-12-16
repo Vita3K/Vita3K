@@ -120,6 +120,10 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             context.curr_frag_ublock.base_block.surface_mask |= bit;
         else
             context.curr_frag_ublock.base_block.surface_mask &= ~bit;
+        // a surface has the levels the host made for it, and the anisotropic filter needs the gradients
+        const bool host_lod = lookup_result.has_value() || context.state.texture_cache.anisotropic_filtering > 1;
+        renderer::texture::set_bilinear_bits(context.curr_frag_ublock.base_block.bilinear_mask, context.curr_frag_ublock.base_block.level_filter_mask, index, texture, base_format, host_lod);
+        renderer::texture::set_lod_bits(context.curr_frag_ublock.base_block.lod_info, index, texture, host_lod);
     }
 
     if (lookup_result.has_value()) {

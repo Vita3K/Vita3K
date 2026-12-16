@@ -267,6 +267,12 @@ struct ShaderProgram {
 };
 
 struct FragmentProgram : ShaderProgram {
+    // When not 0, the SceGxmBlendInfo the shader blends with instead of the host, see shader::Hints::shader_blend
+    uint32_t shader_blend = 0;
+    // The inputs the shader interpolates as a Vita does, from the corners of a triangle, see shader::Hints::vita_iterators
+    std::vector<uint32_t> vita_iterator_locations;
+    // the locations of all the inputs it interpolates, which the geometry shader drawing lines passes on
+    std::vector<uint32_t> input_locations;
 };
 
 struct VertexProgram : ShaderProgram {

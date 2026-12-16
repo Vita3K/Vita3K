@@ -37,6 +37,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace renderer::gl {
@@ -62,6 +63,19 @@ struct DownscaleTarget {
     GLuint framebuffer;
 };
 
+// Where the primitives of a draw are counted, to tell whether any two of them overlap (see primitives_overlap in
+// draw.cpp): a framebuffer with the formats of the one the draw is for, which is all that it shares with it
+struct GLOverlapTarget {
+    GLuint framebuffer = 0;
+    GLuint color = 0;
+    GLuint depth_stencil = 0;
+    GLuint query = 0;
+    GLint color_format = 0;
+    GLint depth_stencil_format = 0;
+    GLint width = 0;
+    GLint height = 0;
+};
+
 struct GLState : public renderer::State {
     // OpenGL ES can't read most of the formats back, so guest memory never holds the pixels of a surface and there is no surface sync
 #ifdef __ANDROID__
@@ -70,7 +84,13 @@ struct GLState : public renderer::State {
     static constexpr bool can_store_surfaces = true;
 #endif
 
+    GLOverlapTarget overlap_target;
     ShaderCache fragment_shader_cache;
+    // the geometry shaders giving the fragment shaders the corners of the triangles: for the inputs they take,
+    // with the depth of the depth replacement or not, as SPIR-V or not
+    std::map<std::tuple<std::vector<uint32_t>, bool, bool>, SharedGLObject> vita_iterator_shaders;
+    // and those turning lines into the quads their pixels are picked from
+    std::map<std::tuple<std::vector<uint32_t>, bool, bool, bool>, SharedGLObject> vita_line_shaders;
     ShaderCache vertex_shader_cache;
     ProgramCache program_cache;
     // per-pixel tests that may discard disable early depth, so shaders only get them once the game needs them
@@ -104,7 +124,12 @@ struct GLState : public renderer::State {
             // always set too: the vertex shaders read where to snap the vertices from the uniform block
             | 32u
             // and the size of the corners of TRIANGLE_POINT triangles
-            | 64u;
+            | 64u
+            | (features.emulate_vita_depth ? 256u : 0u)
+            // always set: the uniform blocks tell how lines are drawn and textures filtered, which moves what follows
+            | 512u
+            // the vertex shaders write nothing for the geometry shaders of high accuracy then
+            | (features.emulate_vita_precision && !features.support_vita_iterators ? 1024u : 0u);
     }
 
     // the limits of the viewports of the context

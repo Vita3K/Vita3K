@@ -108,6 +108,62 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
     }
 }
 
+void set_bilinear_bits(uint32_t &bilinear_mask, uint32_t &level_filter_mask, const size_t index, const SceGxmTexture &texture, const SceGxmTextureBaseFormat base_format, const bool host_lod) {
+    const uint32_t bit = 1U << index;
+    bilinear_mask &= ~(bit | (bit << 16));
+    level_filter_mask &= ~bit;
+
+    // a gamma texture is stored as sRGB, which the sampler decodes: its values are not the 8 bits the shader filters
+    if (texture.gamma_mode)
+        return;
+    // the sampler picks the magnifying or minifying filter with the lod after its minimum, which the shader doesn't have
+    if (texture.true_lod_min() > 0)
+        return;
+
+    // the shader filters with the precision of 8-bit components
+    switch (base_format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+        break;
+    default:
+        return;
+    }
+
+    const auto is_linear = [](uint32_t filter) {
+        return filter == SCE_GXM_TEXTURE_FILTER_LINEAR || filter == SCE_GXM_TEXTURE_FILTER_MIPMAP_LINEAR;
+    };
+    if (is_linear(texture.mag_filter))
+        bilinear_mask |= bit;
+    // linear strided textures use the mag filter as the min filter too
+    const uint32_t min_filter = (texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) ? texture.mag_filter : texture.min_filter;
+    // With several levels, the shader rounds their blend when it picks them (see set_lod_bits), and filters their
+    // texels when the minifying filter is linear
+    if (texture.true_mip_count() == 1 ? is_linear(min_filter) : !host_lod)
+        bilinear_mask |= bit << 16;
+    if (texture.true_mip_count() > 1 && !host_lod && is_linear(min_filter))
+        level_filter_mask |= bit;
+}
+
+void set_lod_bits(uint32_t *lod_info, const size_t index, const SceGxmTexture &texture, const bool host_lod) {
+    const uint32_t shift = (index % 4) * 8;
+    uint32_t &word = lod_info[index / 4];
+    word &= ~(0xFFU << shift);
+
+    if (host_lod || texture.true_mip_count() == 1)
+        return;
+
+    uint32_t info = 0x80 | texture.lod_bias;
+    if (texture.mip_filter)
+        info |= 0x40;
+    word |= info << shift;
+}
+
 SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order) {
     switch (order) {
     case SCE_GXM_TEXTURE_SWIZZLE4_RGBA:
