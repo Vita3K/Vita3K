@@ -64,6 +64,12 @@ using HostKey = uintptr_t;
 //
 // Creation is separate from lookup: init paths call the ensure_* functions, everything else uses
 // the lookup accessors, which return null when the entry is absent instead of creating one.
+//
+// SCOPE -- this only keeps the host-side containers alive. It does not extend the lifetime of the
+// guest-memory objects (Voice, Rack, Patch, System): a shared_ptr<PatchTable> holds Ptr<Patch>
+// handles, not the Patch objects themselves. Guest-object lifetime is a separate proof boundary
+// governed by the API contract and the existing scheduler/voice mutexes; ownership does not claim
+// to make concurrent teardown-versus-use of guest objects safe.
 std::unordered_map<HostKey, std::shared_ptr<Rack::PatchTable>> patch_tables;
 std::unordered_map<HostKey, std::shared_ptr<std::mutex>> voice_mutexes;
 std::unordered_map<HostKey, std::shared_ptr<Voice::ModuleDatas>> voice_datas;
@@ -255,6 +261,9 @@ ModuleData::ModuleData()
 
 SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
     VoiceLock guard(parent);
+    if (!guard.owns_lock()) {
+        return nullptr;
+    }
 
     // Save a copy of previous set of data
     if (flags & PARAMS_LOCK) {
@@ -272,6 +281,9 @@ SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
 
 bool ModuleData::unlock_params(const MemState &mem) {
     VoiceLock guard(parent);
+    if (!guard.owns_lock()) {
+        return false;
+    }
 
     parent->rack->modules[index]->on_param_change(mem, *this);
 
@@ -306,6 +318,9 @@ void Voice::init(Rack *mama) {
 
 Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subindex, int32_t dest_index, Ptr<Voice> source, Ptr<Voice> dest) {
     VoiceLock guard(*this);
+    if (!guard.owns_lock()) {
+        return {};
+    }
 
     if (index >= MAX_OUTPUT_PORT) {
         // We don't have enough port for you!
@@ -358,6 +373,9 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
         return false;
     }
     VoiceLock guard(*this);
+    if (!guard.owns_lock()) {
+        return false;
+    }
     auto table = rack->patch_table_for(Ptr<Voice>(this, mem), mem);
     if (!table) {
         return false;
@@ -378,15 +396,6 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
     return true;
 }
 
-ModuleData *Voice::module_storage(const uint32_t index) {
-    auto datas_ptr = datas();
-    if (!datas_ptr || index >= datas_ptr->size()) {
-        return nullptr;
-    }
-
-    return &(*datas_ptr)[index];
-}
-
 void Voice::transition(const MemState &mem, const VoiceState new_state) {
     const VoiceState old = state;
     state = new_state;
@@ -400,19 +409,19 @@ void Voice::transition(const MemState &mem, const VoiceState new_state) {
 }
 
 bool Voice::parse_params(const MemState &mem, const SceNgsModuleParamHeader *header) {
-    ModuleData *storage = module_storage(header->module_id);
-
-    if (!storage)
+    auto datas = this->datas();
+    if (!datas || header->module_id >= datas->size())
         return false;
+    ModuleData &storage = (*datas)[header->module_id];
 
-    if (storage->flags & ModuleData::PARAMS_LOCK)
+    if (storage.flags & ModuleData::PARAMS_LOCK)
         return false;
 
     const auto *descr = reinterpret_cast<const SceNgsParamsDescriptor *>(header + 1);
-    if (descr->size > storage->info.size)
+    if (descr->size > storage.info.size)
         return false;
 
-    memcpy(storage->info.data.get(mem), descr, descr->size);
+    memcpy(storage.info.data.get(mem), descr, descr->size);
 
     return true;
 }
@@ -450,13 +459,13 @@ bool Voice::set_preset(const MemState &mem, const SceNgsVoicePreset *preset) {
     }
 
     if (preset->bypass_flags_offset) {
+        auto datas = this->datas();
         const auto *bypass_flags = reinterpret_cast<const SceUInt32 *>(data_origin + preset->bypass_flags_offset);
         // should we disable bypass on all modules first?
         for (SceUInt32 i = 0; i < preset->bypass_flags_nb; i++) {
-            ModuleData *module_data = module_storage(*bypass_flags);
-            if (!module_data)
+            if (!datas || *bypass_flags >= datas->size())
                 return false;
-            module_data->is_bypassed = true;
+            (*datas)[*bypass_flags].is_bypassed = true;
 
             bypass_flags++;
         }
@@ -544,6 +553,8 @@ void release_system(State &ngs, const MemState &mem, System *system) {
     // this function assumes no ngs mutex is being held
     auto host = system->host_state();
     if (host) {
+        // The rack list is protected by the owning system's scheduler mutex.
+        std::lock_guard<std::recursive_mutex> host_lock(host->scheduler.mutex);
         for (Rack *rack : host->racks) {
             if (!rack)
                 continue;
@@ -568,6 +579,8 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     auto host = system->host_state();
     if (!host)
         return false;
+    // The rack list is protected by the owning system's scheduler mutex.
+    std::lock_guard<std::recursive_mutex> host_lock(host->scheduler.mutex);
     Rack *rack = init_info->data.cast<Rack>().get(mem);
     rack = new (rack) Rack(system, init_info->data, init_info->size);
 
@@ -640,6 +653,10 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
         return;
 
     auto host = system->host_state();
+    // The rack list is protected by the owning system's scheduler mutex.
+    std::unique_lock<std::recursive_mutex> host_lock;
+    if (host)
+        host_lock = std::unique_lock<std::recursive_mutex>(host->scheduler.mutex);
     // remove all queued voices
     for (const auto &voice : rack->voices) {
         Voice *v = voice.get(mem);

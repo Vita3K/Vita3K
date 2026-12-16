@@ -70,6 +70,8 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
         if (!host) {
             continue;
         }
+        // The rack list is protected by the owning system's scheduler mutex.
+        std::lock_guard<std::recursive_mutex> host_lock(host->scheduler.mutex);
 
         for (ngs::Rack *rack : host->racks) {
             if (!rack) {
@@ -503,13 +505,12 @@ EXPORT(SceInt32, sceNgsVoiceBypassModule, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     // no need to lock a mutex for this
-    storage->is_bypassed = (bypass_flag & SCE_NGS_MODULE_FLAG_BYPASSED);
+    (*datas)[module].is_bypassed = (bypass_flag & SCE_NGS_MODULE_FLAG_BYPASSED);
 
     return SCE_NGS_OK;
 }
@@ -745,12 +746,11 @@ EXPORT(SceInt32, sceNgsVoiceGetModuleBypass, ngs::Voice *voice, const SceUInt32 
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    if (storage->is_bypassed)
+    if ((*datas)[module].is_bypassed)
         *bypass_flag = SCE_NGS_MODULE_FLAG_BYPASSED;
     else
         *bypass_flag = SCE_NGS_MODULE_FLAG_NOT_BYPASSED;
@@ -828,13 +828,14 @@ EXPORT(SceInt32, sceNgsVoiceGetStateData, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
+    const auto &storage = (*datas)[module];
 
     if (mem) {
         memset(mem, 0, mem_size);
-        memcpy(mem, storage->guest_state_data.data(), std::min<std::size_t>(mem_size, storage->guest_state_data.size()));
+        memcpy(mem, storage.guest_state_data.data(), std::min<std::size_t>(mem_size, storage.guest_state_data.size()));
     }
 
     return SCE_NGS_OK;
@@ -950,12 +951,12 @@ EXPORT(SceUInt32, sceNgsVoiceLockParams, ngs::Voice *voice, SceUInt32 module, Sc
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    ngs::ModuleData *data = voice->module_storage(module);
-    if (!data) {
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    SceNgsBufferInfo *info = data->lock_params(emuenv.mem);
+    SceNgsBufferInfo *info = (*datas)[module].lock_params(emuenv.mem);
     if (!info) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
@@ -1094,13 +1095,13 @@ EXPORT(SceInt32, sceNgsVoiceSetModuleCallback, ngs::Voice *voice, const SceUInt3
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-    if (!storage) {
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    storage->callback = callback;
-    storage->user_data = user_data;
+    (*datas)[module].callback = callback;
+    (*datas)[module].user_data = user_data;
 
     return 0;
 }
@@ -1157,13 +1158,12 @@ EXPORT(SceInt32, sceNgsVoiceUnlockParams, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *data = voice->module_storage(module_index);
-
-    if (!data) {
+    auto datas = voice->datas();
+    if (!datas || module_index >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    if (!data->unlock_params(emuenv.mem)) {
+    if (!(*datas)[module_index].unlock_params(emuenv.mem)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
