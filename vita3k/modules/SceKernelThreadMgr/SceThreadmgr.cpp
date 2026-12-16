@@ -1815,9 +1815,9 @@ EXPORT(int, sceKernelCloseMutex, SceUID mutexId) {
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelCloseMutex_089) {
-    TRACY_FUNC(sceKernelCloseMutex_089);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelCloseMutex_089, SceUID mutexId) {
+    TRACY_FUNC(sceKernelCloseMutex_089, mutexId);
+    return CALL_EXPORT(sceKernelCloseMutex, mutexId);
 }
 
 EXPORT(int, sceKernelCloseRWLock, SceUID rwLockId) {
@@ -2248,9 +2248,9 @@ EXPORT(SceUID, sceKernelOpenMutex, Ptr<const char> pName) {
     return open_by_name<Mutex>(emuenv, export_name, pName);
 }
 
-EXPORT(int, sceKernelOpenMutex_089) {
-    TRACY_FUNC(sceKernelOpenMutex_089);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceKernelOpenMutex_089, Ptr<const char> pName) {
+    TRACY_FUNC(sceKernelOpenMutex_089, pName);
+    return CALL_EXPORT(sceKernelOpenMutex, pName);
 }
 
 EXPORT(SceUID, sceKernelOpenRWLock, Ptr<const char> pName) {
@@ -2503,12 +2503,12 @@ EXPORT(SceInt32, sceKernelUnregisterThreadEventHandler, SceUID uid) {
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelWaitThreadEndCB_089) {
-    TRACY_FUNC(sceKernelWaitThreadEndCB_089);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelWaitThreadEndCB_089, SceUID thid, int *stat, SceUInt *timeout) {
+    TRACY_FUNC(sceKernelWaitThreadEndCB_089, thid, stat, timeout);
+    return CALL_EXPORT(_sceKernelWaitThreadEndCB, thid, stat, timeout);
 }
 
-EXPORT(int, sceKernelWaitThreadEnd_089) {
-    TRACY_FUNC(sceKernelWaitThreadEnd_089);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelWaitThreadEnd_089, SceUID thid, int *stat, SceUInt *timeout) {
+    TRACY_FUNC(sceKernelWaitThreadEnd_089, thid, stat, timeout);
+    return CALL_EXPORT(_sceKernelWaitThreadEnd, thid, stat, timeout);
 }

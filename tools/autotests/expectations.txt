@@ -978,7 +978,7 @@ thread_creator_ends             pass
 thread_delete_lookup            pass
 thread_edges                    pass
 thread_end_handler_wake         skip     # threads ignore their core and priority, so whether the end waiter above T runs before the END handler returns is a race
-thread_end_mutex_089            fail     # sceKernelWaitThreadEnd gives 0 for thread 0 and unknown threads, no timeout error on a live thread
+thread_end_mutex_089            pass
 thread_end_restart              pass
 thread_end_wait_more            pass
 thread_end_waits                pass
