@@ -33,6 +33,12 @@
 #include <util/log.h>
 #include <util/tracy.h>
 
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
+
 TRACY_MODULE_NAME(kubridge);
 
 // kubridge protection flags
@@ -55,9 +61,39 @@ struct KuKernelExceptionHandlerOpt {
     uint32_t size;
 };
 
+// The pages kubridge protects, from their start, with the flag their fault callback reads. A later
+// protect, commit or decommit of a page clears the flag, so the memory state neither keeps nor applies
+// again a permission the app has since replaced.
+struct KubridgeRange {
+    uint32_t size = 0;
+    MemPerm perm = MemPerm::None;
+    std::shared_ptr<std::atomic<bool>> live;
+};
+
+struct KubridgeState {
+    std::mutex mutex;
+    std::map<Address, KubridgeRange> ranges;
+};
+
+LIBRARY_INIT(SceKubridge) {
+    emuenv.kernel.obj_store.create<KubridgeState>();
+}
+
 // Page fault callback, called from a signal handler. It notes the abort on this host thread's CPU and
 // halts it, so the thread runs the registered abort handler, if any.
-static bool abort_aware_fault_callback(Address fault_addr, bool write, Address range_start, uint32_t range_size) {
+static bool abort_aware_fault_callback(Address fault_addr, bool write, Address range_start, uint32_t range_size, MemPerm perm, const std::atomic<bool> &live) {
+    // A later call replaced this permission: the protection goes, with no abort
+    if (!live.load())
+        return true;
+    // A protection merged with this one runs it for a fault in the other's pages too, and the Vita
+    // protects whole pages, so only a fault in this range's pages is its own
+    const Address pages_start = align_down(range_start, STANDARD_PAGE_SIZE);
+    const uint64_t pages_end = align(static_cast<uint64_t>(range_start) + range_size, STANDARD_PAGE_SIZE);
+    if (fault_addr < pages_start || fault_addr >= pages_end)
+        return false;
+    // A merge with a no access protection can make a read fault in a read only range, which allows it
+    if (perm == MemPerm::ReadOnly && !write)
+        return false;
     CPUState *cpu = get_current_cpu_state();
     if (cpu) {
         cpu->abort_fault_addr.store(fault_addr);
@@ -65,6 +101,49 @@ static bool abort_aware_fault_callback(Address fault_addr, bool write, Address r
         cpu->request_stop(); // Only sets an atomic, so it is signal safe
     }
     return true;
+}
+
+// Protects the pages at va with a kubridge permission, after they lose the one they had
+static void protect_range(EmuEnvState &emuenv, KubridgeState &state, Address va, uint32_t len, MemPerm perm) {
+    auto live = std::make_shared<std::atomic<bool>>(true);
+    add_protect(emuenv.mem, va, len, perm, [va, len, perm, live](Address fault_addr, bool write) {
+        return abort_aware_fault_callback(fault_addr, write, va, len, perm, *live);
+    });
+    state.ranges[va] = { len, perm, std::move(live) };
+}
+
+// Gives the pages from va the permission perm, which replaces what kubridge gave them before. A range
+// that also covers other pages keeps its permission on those.
+static void set_range_perm(EmuEnvState &emuenv, Address va, uint32_t len, MemPerm perm) {
+    KubridgeState &state = *emuenv.kernel.obj_store.get<KubridgeState>();
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    const Address begin = align_down(va, STANDARD_PAGE_SIZE);
+    const uint64_t end = align(static_cast<uint64_t>(va) + len, STANDARD_PAGE_SIZE);
+
+    // The ranges sharing a page with these, which start below their end
+    std::vector<std::pair<Address, KubridgeRange>> replaced;
+    for (auto it = state.ranges.begin(); it != state.ranges.end() && it->first < end;) {
+        if (static_cast<uint64_t>(it->first) + it->second.size > begin) {
+            it->second.live->store(false);
+            replaced.emplace_back(*it);
+            it = state.ranges.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (perm == MemPerm::None || perm == MemPerm::ReadOnly)
+        protect_range(emuenv, state, begin, static_cast<uint32_t>(end - begin), perm);
+    // For ReadWrite the old callback now permits the next access. Leave unrelated renderer protections in place.
+
+    // What the replaced ranges covered outside these pages keeps its permission
+    for (const auto &[start, range] : replaced) {
+        const uint64_t range_end = static_cast<uint64_t>(start) + range.size;
+        if (start < begin)
+            protect_range(emuenv, state, start, begin - start, range.perm);
+        if (range_end > end)
+            protect_range(emuenv, state, static_cast<Address>(end), static_cast<uint32_t>(range_end - end), range.perm);
+    }
 }
 
 // Convert kubridge protection flags to Vita3K MemPerm.
@@ -87,18 +166,10 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
 
     const MemPerm perm = ku_prot_to_memperm(prot);
 
-    if (perm == MemPerm::None || perm == MemPerm::ReadOnly) {
-        // Use add_protect so fault handler can catch violations gracefully.
-        // If an exception handler is registered, the fault callback halts
-        // the CPU and the thread then runs the ARM handler.
-        const Address va = addr.address();
-        add_protect(emuenv.mem, va, len, perm, [va, len](Address fault_addr, bool write) {
-            return abort_aware_fault_callback(fault_addr, write, va, len);
-        });
-    } else {
-        // ReadWrite or more permissive — just unprotect
-        remove_protect(emuenv.mem, addr.address(), len);
-    }
+    // A restrictive permission uses add_protect, so the fault handler catches a violation gracefully:
+    // if an exception handler is registered, the fault callback halts the CPU and the thread then runs
+    // the ARM handler. ReadWrite or more permissive just unprotects.
+    set_range_perm(emuenv, addr.address(), len, perm);
 
     LOG_DEBUG("kuKernelMemProtect: addr={} len={} prot=0x{:02X} -> perm={}",
         log_hex(addr.address()), len, prot, static_cast<int>(perm));
@@ -147,13 +218,7 @@ EXPORT(int, kuKernelMemCommit, Ptr<void> addr, SceSize len, uint32_t prot, Ptr<K
     const MemPerm perm = ku_prot_to_memperm(prot);
     const Address va = addr.address();
 
-    if (perm == MemPerm::None || perm == MemPerm::ReadOnly) {
-        add_protect(emuenv.mem, va, len, perm, [va, len](Address fault_addr, bool write) {
-            return abort_aware_fault_callback(fault_addr, write, va, len);
-        });
-    } else {
-        remove_protect(emuenv.mem, va, len);
-    }
+    set_range_perm(emuenv, va, len, perm);
 
     LOG_DEBUG("kuKernelMemCommit: addr={} len={} prot=0x{:02X} -> perm={}",
         log_hex(va), len, prot, static_cast<int>(perm));
@@ -169,9 +234,7 @@ EXPORT(int, kuKernelMemDecommit, Ptr<void> addr, SceSize len) {
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
 
     const Address va = addr.address();
-    add_protect(emuenv.mem, va, len, MemPerm::None, [va, len](Address fault_addr, bool write) {
-        return abort_aware_fault_callback(fault_addr, write, va, len);
-    });
+    set_range_perm(emuenv, va, len, MemPerm::None);
 
     LOG_DEBUG("kuKernelMemDecommit: addr={} len={}", log_hex(va), len);
     return 0;

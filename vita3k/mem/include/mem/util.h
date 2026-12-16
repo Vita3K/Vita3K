@@ -21,6 +21,7 @@
 #include <functional>
 
 using Address = uint32_t;
+// Return false for an unrelated fault to keep the protection where the retry permits it.
 using ProtectCallback = std::function<bool(Address, bool)>;
 // Called after the page was unprotected and without any lock of the memory state held, so it may wait
 // for other threads that access the protected memory. The access that triggered it is retried afterwards.

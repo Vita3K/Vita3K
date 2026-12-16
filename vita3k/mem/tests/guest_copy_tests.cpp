@@ -27,6 +27,10 @@
 #include <cstring>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+
 constexpr uint32_t PAGE_SIZE = KiB(4);
 
 // A two page block with the page after it unmapped
@@ -397,6 +401,139 @@ TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preser
     *byte = value;
     EXPECT_EQ(*byte, 0x89);
 }
+
+// A protection that spans from one protection into another takes in both. Left apart, the one the
+// spanning protection was merged with hid it past the other's end, and a write there wasn't seen.
+TEST_F(GuestCopyTest, a_protection_merges_every_protection_it_overlaps) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 8 * size, "pages", size);
+    bool first_called = false;
+    bool spanning_called = false;
+    bool last_called = false;
+    ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&](Address, bool) {
+        first_called = true;
+        return true;
+    }));
+    ASSERT_TRUE(add_protect(mem, pages + 5 * size, size, MemPerm::ReadOnly, [&](Address, bool) {
+        last_called = true;
+        return true;
+    }));
+    // Ends past the last protection, which starts where the first one's start plus this one's size ends
+    ASSERT_TRUE(add_protect(mem, pages + 2 * size, 5 * size, MemPerm::ReadOnly, [&](Address, bool) {
+        spanning_called = true;
+        return true;
+    }));
+
+    // A write past the end of the last protection, which only the spanning one holds
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + 6 * size)));
+    EXPECT_TRUE(spanning_called);
+    EXPECT_TRUE(first_called);
+    EXPECT_TRUE(last_called);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + 5 * size));
+    deallocate(mem, pages);
+}
+
+// On a host with large pages, an access to the untracked part of the page
+// also opens the tracked bytes. Both dirty callbacks must run before that.
+TEST_F(GuestCopyTest, a_neighboring_store_invalidates_every_trap_on_the_host_page) {
+    const uint32_t size = mem.host_page_size;
+    if (size < 3 * PAGE_SIZE)
+        GTEST_SKIP();
+    const Address pages = alloc(mem, 2 * size, "streams", size);
+    ASSERT_NE(pages, 0u);
+    int first = 0, second = 0, next = 0;
+    const auto track = [&](Address addr, int &calls) {
+        return add_protect(mem, addr, PAGE_SIZE, MemPerm::ReadOnly, [&calls](Address, bool) {
+            ++calls;
+            return true;
+        });
+    };
+    ASSERT_TRUE(track(pages, first));
+    ASSERT_TRUE(track(pages + 2 * PAGE_SIZE, second));
+    ASSERT_TRUE(track(pages + size, next));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + PAGE_SIZE)));
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 1);
+    EXPECT_EQ(next, 0);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + 2 * PAGE_SIZE));
+    EXPECT_TRUE(is_protecting(mem, pages + size));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + size)));
+    EXPECT_EQ(next, 1);
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, unrelated_write_keeps_a_declined_protection) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    int hits = 0;
+    ASSERT_TRUE(add_protect(mem, pages, 2 * size, MemPerm::ReadOnly, [](Address, bool) { return true; }));
+    ASSERT_TRUE(add_protect(mem, pages + size, size, MemPerm::ReadOnly, [&](Address addr, bool) {
+        if (addr < pages + size)
+            return false;
+        ++hits;
+        return true;
+    }));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages)));
+    EXPECT_FALSE(is_protecting(mem, pages));
+    EXPECT_TRUE(is_protecting(mem, pages + size));
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + size)));
+    EXPECT_EQ(hits, 1);
+    EXPECT_FALSE(is_protecting(mem, pages + size));
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, allowed_read_keeps_a_write_trap) {
+    const uint32_t size = mem.host_page_size;
+    const Address page = alloc(mem, size, "page", size);
+    bool written = false;
+    ASSERT_TRUE(add_protect(mem, page, size, MemPerm::None, [](Address, bool) { return true; }));
+    ASSERT_TRUE(add_protect(mem, page, size, MemPerm::ReadOnly, [&](Address, bool write) {
+        written = write;
+        return write;
+    }));
+    auto *ptr = reinterpret_cast<uint8_t *>(host(page));
+    uint8_t value = 0;
+    ASSERT_TRUE(read_guest(mem, &value, page, sizeof(value)));
+    EXPECT_TRUE(is_protecting(mem, page));
+    notify_write_access(ptr);
+    EXPECT_TRUE(written);
+    EXPECT_FALSE(is_protecting(mem, page));
+    deallocate(mem, page);
+}
+
+#ifndef _WIN32
+// An external mapping can place a guest page anywhere in a host page. A declined protection is kept
+// off the host page the access is retried on, which is found from the host address, so the retry
+// doesn't fault again.
+TEST(ExternalMappingTest, a_declined_protection_stays_off_the_retried_host_page) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t host_page = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * host_page, "pages", host_page);
+    auto *const other = static_cast<uint8_t *>(mmap(nullptr, 3 * host_page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    ASSERT_NE(other, MAP_FAILED);
+    // The mapping starts one guest page into a host page
+    uint8_t *const mapped = other + STANDARD_PAGE_SIZE;
+    add_external_mapping(mem, pages, 2 * host_page, mapped);
+    ASSERT_TRUE(add_protect(mem, pages, 2 * host_page, MemPerm::ReadOnly, [](Address, bool) { return false; }));
+
+    // The last guest page before the second guest host page, which starts a host page
+    const Address retried = pages + host_page - STANDARD_PAGE_SIZE;
+    notify_write_access(mapped + (retried - pages));
+
+    EXPECT_FALSE(is_protecting(mem, retried));
+    EXPECT_FALSE(is_protecting(mem, retried + host_page - STANDARD_PAGE_SIZE));
+    if (host_page > STANDARD_PAGE_SIZE)
+        EXPECT_TRUE(is_protecting(mem, pages));
+    EXPECT_TRUE(is_protecting(mem, retried + host_page));
+
+    mprotect(other, 3 * host_page, PROT_READ | PROT_WRITE);
+    remove_external_mapping(mem, mapped, 2 * host_page);
+    munmap(other, 3 * host_page);
+}
+#endif
 
 // The same block in page table mode, with its second page backed by other host memory
 struct SplitBackingTest : testing::Test {
