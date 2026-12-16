@@ -86,6 +86,13 @@ private:
     std::map<vk::Format, vk::RenderPass> shader_interlock_pass;
     vk::RenderPass mask_render_pass;
     vk::ShaderModule mask_test_shader;
+    // the fragment shaders of the triangles drawn without a fragment program which take the depth of a Vita,
+    // without and with the test of the mask (see shader::create_vita_depth_fragment_shader)
+    std::array<vk::ShaderModule, 2> vita_depth_shaders;
+    // the geometry shaders giving the fragment shaders the corners of the triangles, for the inputs they take
+    std::map<std::vector<uint32_t>, vk::ShaderModule> vita_iterator_shaders;
+    // and those turning lines into the quads their pixels are picked from
+    std::map<std::vector<uint32_t>, vk::ShaderModule> vita_line_shaders;
 
     // only used when accessing the shaders map
     std::mutex shaders_mutex;

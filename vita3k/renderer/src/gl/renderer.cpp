@@ -244,7 +244,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     glGetIntegerv(GL_NUM_EXTENSIONS, &total_extensions);
 
     bool support_amd_half_float = false;
+    bool support_shader_int64 = false;
     std::unordered_map<std::string, bool *> check_extensions = {
+        { "GL_ARB_gpu_shader_int64", &support_shader_int64 },
         { "GL_ARB_fragment_shader_interlock", &gl_state.features.support_shader_interlock },
         { "GL_ARB_texture_barrier", &gl_state.features.support_texture_barrier },
         { "GL_EXT_shader_framebuffer_fetch", &gl_state.features.direct_fragcolor },
@@ -293,13 +295,44 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         gl_state.features.support_zero_to_one_depth = false;
 #endif
 
+#ifndef __ANDROID__
+    // the fragment shader takes up to the location 27, with the corners of the triangle (see shader::VITA_CORNERS_BASE_LOCATION)
+    GLint fragment_inputs = 0, geometry_inputs = 0, geometry_outputs = 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_INPUT_COMPONENTS, &fragment_inputs);
+    glGetIntegerv(GL_MAX_GEOMETRY_INPUT_COMPONENTS, &geometry_inputs);
+    glGetIntegerv(GL_MAX_GEOMETRY_OUTPUT_COMPONENTS, &geometry_outputs);
+    gl_state.features.support_vita_iterators = fragment_inputs >= 128 && geometry_inputs >= 64 && geometry_outputs >= 128;
+
+    // With high accuracy the fragment shader computes the depth of triangles like the Vita, and writes it (see
+    // FeatureState::emulate_vita_depth). A shader that reads the surface with shader interlock has its depth test
+    // before it runs and would keep the depth of the host, which the passes of a game over the same triangles cannot
+    // mix: the surface is then read with the texture barrier instead, one primitive at a time
+    // the depth of a vertex goes to the geometry shader at shader::VITA_VERTEX_DEPTH_LOCATION
+    GLint vertex_outputs = 0;
+    glGetIntegerv(GL_MAX_VERTEX_OUTPUT_COMPONENTS, &vertex_outputs);
+    const GLint depth_components = 4 * (static_cast<GLint>(shader::VITA_VERTEX_DEPTH_LOCATION) + 1);
+    if (config.current_config.high_accuracy && gl_state.features.support_vita_iterators && support_shader_int64
+        && vertex_outputs >= depth_components && geometry_inputs >= depth_components) {
+        if (gl_state.features.direct_fragcolor || !gl_state.features.support_shader_interlock) {
+            gl_state.features.emulate_vita_depth = true;
+        } else if (gl_state.features.support_texture_barrier) {
+            LOG_INFO("High accuracy: the texture barrier is used instead of shader interlock, for the shaders to write the depth of the Vita");
+            gl_state.features.support_shader_interlock = false;
+            gl_state.features.emulate_vita_depth = true;
+        }
+    }
+#endif
+
     if (gl_state.features.direct_fragcolor) {
         LOG_INFO("Your GPU supports direct access to last fragment color. Your performance with programmable blending games will be optimized.");
     } else if (gl_state.features.support_shader_interlock) {
         LOG_INFO("Your GPU supports shader interlock, some games that use programmable blending will have better performance.");
     } else if (gl_state.features.support_texture_barrier) {
-        LOG_INFO("Your GPU only supports texture barrier, performance may not be good on programmable blending games.");
-        LOG_WARN("Consider upgrading to a GPU that has shader interlock.");
+        // with the depth of the Vita, the texture barrier is a choice (see above)
+        if (!gl_state.features.emulate_vita_depth) {
+            LOG_INFO("Your GPU only supports texture barrier, performance may not be good on programmable blending games.");
+            LOG_WARN("Consider upgrading to a GPU that has shader interlock.");
+        }
         if (config.current_config.high_accuracy)
             LOG_INFO("High accuracy: programmable blending is drawn one primitive at a time");
     } else {
@@ -473,6 +506,12 @@ bool create(std::unique_ptr<FragmentProgram> &fp, GLState &state, const SceGxmPr
         frag_program_gl->alpha_src = translate_blend_factor(blend->alphaSrc);
         frag_program_gl->alpha_dst = translate_blend_factor(blend->alphaDst);
     }
+
+    frag_program_gl->host_blend_enabled = frag_program_gl->blend_enabled;
+    // the shader blends itself
+    frag_program_gl->shader_blend = get_shader_blend(state, program, blend);
+    if (frag_program_gl->shader_blend != 0)
+        frag_program_gl->blend_enabled = false;
 
     return true;
 }

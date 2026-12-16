@@ -36,6 +36,8 @@
 
 #include <config/state.h>
 
+#include <cmath>
+
 namespace renderer {
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
@@ -57,9 +59,9 @@ COMMAND_SET_STATE(region_clip) {
 
     render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX));
     render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY));
-    // borders are inclusive
-    render_context->record.region_clip_max.x = static_cast<SceInt>(align(xMax, SCE_GXM_TILE_SIZEX)) - 1;
-    render_context->record.region_clip_max.y = static_cast<SceInt>(align(yMax, SCE_GXM_TILE_SIZEY)) - 1;
+    // The maximum is inside the region, and so is the whole tile it is in: 0 to 32 is two tiles on a Vita
+    render_context->record.region_clip_max.x = static_cast<SceInt>(align_down(xMax, SCE_GXM_TILE_SIZEX) + SCE_GXM_TILE_SIZEX) - 1;
+    render_context->record.region_clip_max.y = static_cast<SceInt>(align_down(yMax, SCE_GXM_TILE_SIZEY) + SCE_GXM_TILE_SIZEY) - 1;
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
@@ -166,12 +168,16 @@ COMMAND_SET_STATE(viewport) {
         const float yScale = helper.pop<float>() * factor;
         const float zScale = helper.pop<float>();
 
-        render_context->record.viewport_flip[0] = 1.0f;
+        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
+        render_context->record.viewport_flip[0] = xScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[2] = 1.0f;
         render_context->record.viewport_flip[3] = 1.0f;
         render_context->record.z_offset = zOffset;
         render_context->record.z_scale = zScale;
+        // the shaders that snap the vertices and cover the lines work with the transform of the Vita, a mirror for a
+        // negative width and a flip for a negative height. They turn it into pixels (see RenderVertUniformBlock::units_per_pixel)
+        render_context->record.viewport_xy = { xOffset, yOffset, xScale, yScale };
 
         switch (renderer.current_backend) {
         case Backend::OpenGL:
@@ -231,11 +237,16 @@ COMMAND_SET_STATE(viewport) {
 COMMAND_SET_STATE(depth_bias) {
     TRACY_FUNC_COMMANDS_SET_STATE(depth_bias);
     const bool is_front = helper.pop<bool>();
-    const int factor = helper.pop<int>();
-    const int unit = helper.pop<int>();
+    // the Vita only keeps 5 bits of each, as a signed value (16 is -16, 256 is 0)
+    const auto wrap_bias = [](int value) { return static_cast<int>(static_cast<int8_t>(static_cast<uint8_t>(value) << 3)) >> 3; };
+    const int factor = wrap_bias(helper.pop<int>());
+    const int unit = wrap_bias(helper.pop<int>());
 
-    render_context->record.depth_bias_unit = unit;
-    render_context->record.depth_bias_slope = factor;
+    // the host only has the bias of the front faces
+    if (is_front) {
+        render_context->record.depth_bias_unit = unit;
+        render_context->record.depth_bias_slope = factor;
+    }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:

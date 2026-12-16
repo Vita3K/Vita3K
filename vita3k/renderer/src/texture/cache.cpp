@@ -667,19 +667,16 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
 
         const void *upload_pixels = pixels;
-        if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5 && is_u5u5u5u1(fmt) == is_vulkan) {
-            // Vulkan uploads A1R5G5B5 (1-bit field in bit 15, always supported), OpenGL uses
-            // GL_UNSIGNED_SHORT_5_5_5_1 (1-bit field in bit 0, also available in GLES).
+        SceGxmTextureBaseFormat gpu_format = upload_format;
+        if (is_expanded_to_u8u8u8u8(base_format)) {
             // Only the upload is converted, exports keep the guest layout.
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 2);
-            if (is_vulkan)
-                convert_u5u5u5u1_to_u1u5u5u5(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            else
-                convert_u1u5u5u5_to_u5u5u5u1(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
+            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * 4);
+            convert_to_u8u8u8u8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             upload_pixels = texture_data_decompressed.data();
+            gpu_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
         }
 
-        upload_texture_impl(upload_format, width, height, mip_index, upload_pixels, upload_type, pixels_per_stride);
+        upload_texture_impl(gpu_format, width, height, mip_index, upload_pixels, upload_type, pixels_per_stride);
         if (export_textures) {
             if (is_etc && support_etc) {
                 // DDS has no ETC format, export the decoded texture

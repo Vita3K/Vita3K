@@ -656,12 +656,16 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
         // use these features (because they are used by the vita GPU) if they are available
         vk::PhysicalDeviceFeatures enabled_features{
+            .geometryShader = physical_device_features.geometryShader,
             .fillModeNonSolid = physical_device_features.fillModeNonSolid,
             .wideLines = physical_device_features.wideLines,
+            .largePoints = physical_device_features.largePoints,
             .samplerAnisotropy = physical_device_features.samplerAnisotropy,
             .occlusionQueryPrecise = physical_device_features.occlusionQueryPrecise,
             .fragmentStoresAndAtomics = physical_device_features.fragmentStoresAndAtomics,
+            .shaderTessellationAndGeometryPointSize = physical_device_features.shaderTessellationAndGeometryPointSize,
             .shaderStorageImageExtendedFormats = physical_device_features.shaderStorageImageExtendedFormats,
+            .shaderInt64 = physical_device_features.shaderInt64,
             .shaderInt16 = physical_device_features.shaderInt16,
         };
 
@@ -677,6 +681,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_depth_range_unrestricted = false;
         bool support_depth_clamp_zero_one = false;
         bool support_float_controls = false;
+        bool support_line_rasterization = false;
         const std::map<std::string_view, bool *> optional_extensions = {
             { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
             // can be used by vma to improve performance
@@ -706,6 +711,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             { vk::EXTDepthRangeUnrestrictedExtensionName, &support_depth_range_unrestricted },
             { vk::EXTDepthClampZeroOneExtensionName, &support_depth_clamp_zero_one },
             { vk::KHRDepthClampZeroOneExtensionName, &support_depth_clamp_zero_one },
+            // lines the way a Vita draws them
+            { vk::EXTLineRasterizationExtensionName, &support_line_rasterization },
 #ifdef __APPLE__
             // Needed to create the MoltenVK device
             { vk::KHRPortabilitySubsetExtensionName, &temp_bool },
@@ -749,6 +756,15 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                     || extension == vk::KHRDepthClampZeroOneExtensionName;
             });
         }
+
+        if (support_line_rasterization) {
+            auto line_features = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceLineRasterizationFeatures>();
+            support_bresenham_lines = line_features.get<vk::PhysicalDeviceLineRasterizationFeatures>().bresenhamLines;
+        }
+        if (!support_bresenham_lines)
+            std::erase_if(device_extensions, [](const char *name) {
+                return std::string_view(name) == vk::EXTLineRasterizationExtensionName;
+            });
 
         bool support_memory_mapping = true;
         if (support_buffer_device_address) {
@@ -838,6 +854,13 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             support_shader_interlock = false;
         }
 
+        // the fragment shader takes up to the location 27, with the corners of the triangle (see shader::VITA_CORNERS_BASE_LOCATION)
+        const auto &limits = physical_device_properties.limits;
+        features.support_vita_iterators = physical_device_features.geometryShader && limits.maxGeometryInputComponents >= 64
+            && limits.maxGeometryOutputComponents >= 128 && limits.maxFragmentInputComponents >= 128;
+        // for the corners of triangles drawn as points, which are squares as wide as the points and lines
+        features.support_geometry_point_size = physical_device_features.largePoints && physical_device_features.shaderTessellationAndGeometryPointSize;
+
         support_shader_interlock &= static_cast<bool>(physical_device_features.fragmentStoresAndAtomics);
         if (support_shader_interlock && !support_image_view_usage) {
             LOG_WARN("Shader interlock disabled: VK_KHR_maintenance2 is required for separate sRGB attachment and UNORM storage views");
@@ -856,7 +879,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT,
             vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT,
             vk::PhysicalDeviceDepthClipEnableFeaturesEXT,
-            vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT>
+            vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT,
+            vk::PhysicalDeviceLineRasterizationFeatures>
             device_info{
                 vk::DeviceCreateInfo{
                     .pEnabledFeatures = &enabled_features },
@@ -874,7 +898,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                 vk::PhysicalDeviceDepthClipEnableFeaturesEXT{
                     .depthClipEnable = VK_TRUE },
                 vk::PhysicalDeviceDepthClampZeroOneFeaturesEXT{
-                    .depthClampZeroOne = VK_TRUE }
+                    .depthClampZeroOne = VK_TRUE },
+                vk::PhysicalDeviceLineRasterizationFeatures{
+                    .bresenhamLines = VK_TRUE }
             };
         device_info.get().setQueueCreateInfos(queue_infos);
         device_info.get().setPEnabledExtensionNames(device_extensions);
@@ -898,6 +924,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
         if (!support_shader_interlock)
             device_info.unlink<vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT>();
+
+        if (!support_bresenham_lines)
+            device_info.unlink<vk::PhysicalDeviceLineRasterizationFeatures>();
 
         try {
             device = physical_device.createDevice(device_info.get());
@@ -1056,6 +1085,13 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     LOG_INFO("Vulkan RGBA4444 render surfaces: {}",
         features.support_shader_interlock ? "RGBA8 fallback (typed storage image required by shader interlock)"
                                           : (support_native_rgba4_surface ? "native" : "RGBA8 fallback (native surface usages unsupported)"));
+
+    // the fragment shader computes the depth of triangles like the Vita, with 64-bit integers, from what a geometry shader gives it
+    // the depth of a vertex goes to the geometry shader at shader::VITA_VERTEX_DEPTH_LOCATION
+    const auto &limits = physical_device_properties.limits;
+    const uint32_t depth_components = 4 * (shader::VITA_VERTEX_DEPTH_LOCATION + 1);
+    features.emulate_vita_depth = use_high_accuracy && features.support_vita_iterators && physical_device_features.shaderInt64
+        && limits.maxVertexOutputComponents >= depth_components && limits.maxGeometryInputComponents >= depth_components;
 
     // texture viewport is faster but not entirely accurate
     if (support_standard_layout && !use_high_accuracy) {
@@ -1373,6 +1409,8 @@ uint32_t VKState::get_features_mask() {
             bool use_unclamped_depth : 1;
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
+            bool emulate_vita_depth : 1;
+            bool host_guard_band : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1388,6 +1426,10 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_unclamped_depth = support_unclamped_depth;
     features_mask.f16_float_controls = features.f16_float_controls;
     features_mask.emulate_vita_precision = features.emulate_vita_precision;
+    features_mask.emulate_vita_depth = features.emulate_vita_depth;
+    // always set: the vertex shaders shrink to a viewport larger by the guard band (renderer::HOST_GUARD_BAND), and
+    // those made before, which have no such bit, would draw that much larger
+    features_mask.host_guard_band = true;
 
     return features_mask.value;
 }

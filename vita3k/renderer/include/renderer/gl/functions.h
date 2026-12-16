@@ -56,7 +56,12 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
     const float xScale, const float yScale, const float zScale);
 
 void sync_clipping(const GLState &state, GLContext &context);
+// Sets the scissor to the region clip, less what is past the pixels of the guard band if any are given (see
+// get_guard_band_pixels)
+void sync_scissor(GLContext &context, const std::array<int32_t, 4> *band);
 void sync_cull(GLContext &context, const GxmRecordState &state);
+GLenum translate_stencil_op_gl(SceGxmStencilOp stencil_op);
+GLenum translate_stencil_func_gl(SceGxmStencilFunc stencil_func);
 void sync_depth_func(GLContext &context, const SceGxmDepthFunc func, const bool is_front);
 void sync_depth_write_enable(GLContext &context, const SceGxmDepthWriteMode mode, const bool is_front);
 void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state);
