@@ -61,6 +61,8 @@ struct SceNgsPatchDeliveryInfo {
 static_assert(sizeof(SceNgsPatchDeliveryInfo) == 20);
 
 static bool remove_patch_from_source(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch) {
+    // ngs.systems is protected by State::systems_mutex; lock order: systems_mutex -> scheduler mutex.
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     for (ngs::System *system : ngs.systems) {
         if (!system) {
             continue;

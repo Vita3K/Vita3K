@@ -517,6 +517,8 @@ bool init(State &ngs, MemState &mem) {
 }
 
 void deinit(State &ngs, MemState &mem) {
+    // Lock order: systems_mutex -> scheduler mutex. Recursive, so release_system() may lock it too.
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     while (!ngs.systems.empty()) {
         release_system(ngs, mem, ngs.systems.back());
     }
@@ -527,6 +529,8 @@ void deinit(State &ngs, MemState &mem) {
 }
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size) {
+    // Protect ngs.systems and serialise against System release (see State::systems_mutex).
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     // Reserve first memory allocation for our System struct
     System *sys = memspace.cast<System>().get(mem);
     sys = new (sys) System(memspace, memspace_size);
@@ -552,6 +556,8 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
 
 void release_system(State &ngs, const MemState &mem, System *system) {
     // this function assumes no ngs mutex is being held
+    // Protect ngs.systems and hold off init_rack()/init_system() while the System is torn down.
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     auto host = system->host_state();
     if (host) {
         // The rack list is protected by the owning system's scheduler mutex.
@@ -577,6 +583,10 @@ void release_system(State &ngs, const MemState &mem, System *system) {
 }
 
 bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
+    // Serialise the lookup -> scheduler lock -> use sequence against System teardown: release_system()
+    // holds the same lock, so the System* cannot be destroyed between host_state() and the rest of
+    // the initialisation. Lock order: systems_mutex -> scheduler mutex.
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     auto host = system->host_state();
     if (!host)
         return false;
