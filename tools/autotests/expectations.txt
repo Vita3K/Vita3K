@@ -109,7 +109,7 @@ callback_wait_requeue           pass
 cancel_calls                    pass
 cancel_calls_more               pass
 cancel_double_listed_wait_count pass
-cancel_rwlock_mixed_count_faults crash    # a rwlock cancel writes its counts through the host, so a count address with no block crashes Vita3K
+cancel_rwlock_mixed_count_faults pass
 cancel_unknown_counts           pass
 case_and_spaces                 fail     # ux0 names are case sensitive on a case sensitive host
 cb_wait_callback_writes_timeout pass
