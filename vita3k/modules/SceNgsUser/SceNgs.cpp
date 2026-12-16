@@ -390,7 +390,9 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         // but I don't think this is allowed (and if it is I don't know how to prevent this)
         LOG_WARN_ONCE("sceNgsRackRelease called in a synchronous way during a ngs update, contact devs if your game softlocks now.");
 
-        host->scheduler.condvar.wait(lock);
+        // Predicate wait: a spurious wakeup must not let the release proceed while an update
+        // is still in progress.
+        host->scheduler.condvar.wait(lock, [&host] { return !host->scheduler.is_updating; });
         ngs::release_rack(emuenv.ngs, emuenv.mem, rack->system, rack);
     } else {
         // destroy rack asynchronously
@@ -460,7 +462,9 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
         if (host->scheduler.is_updating) {
             LOG_WARN_ONCE("sceNgsSystemRelease called during a ngs update, contact devs if your game softlocks now.");
 
-            host->scheduler.condvar.wait(lock);
+            // Predicate wait: a spurious wakeup must not let the release proceed while an update
+            // is still in progress.
+            host->scheduler.condvar.wait(lock, [&host] { return !host->scheduler.is_updating; });
         }
     }
 
