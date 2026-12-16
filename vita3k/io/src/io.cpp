@@ -429,7 +429,8 @@ static bool is_bad_name_char(const char c) {
 }
 
 // Skips the "./" names in front of a device name, as in "./app0:/a", which Lua's require makes from
-// "./?.lua". The device name must be followed by a separator or end the path, else nothing is skipped.
+// "./?.lua". On firmware 3.65 a device name other than ux0 must be followed by a separator or end the
+// path, else nothing is skipped: ./ux0:data is found, but not ./app0:sce_sys.
 static const char *skip_dot_names(const char *path) {
     const char *rest = path;
     while (rest[0] == '.' && is_path_separator(rest[1])) {
@@ -444,7 +445,7 @@ static const char *skip_dot_names(const char *path) {
     // A prefixed device name is case-sensitive, even on a case-insensitive host.
     if (std::ranges::any_of(text.substr(0, colon), [](char c) { return is_path_separator(c) || (c >= 'A' && c <= 'Z'); }))
         return path;
-    if (colon + 1 < text.size() && !is_path_separator(text[colon + 1]))
+    if (colon + 1 < text.size() && !is_path_separator(text[colon + 1]) && text.substr(0, colon) != "ux0")
         return path;
     return rest;
 }
