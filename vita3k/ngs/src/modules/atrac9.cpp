@@ -249,6 +249,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         state->current_byte_position_in_buffer += runtime->decoder->get_es_size();
     }
 
+    // a frame with a decode error can leave its data around, so silence it by filling with zeroes instead
+    if (got_decode_error && decoded_superframe_pos < runtime->decoded_superframe_samples.size()) {
+        std::memset(runtime->decoded_superframe_samples.data() + decoded_superframe_pos, 0,
+            runtime->decoded_superframe_samples.size() - decoded_superframe_pos);
+    }
+
     const int32_t sample_rate = data.parent->rack->system->sample_rate;
     if (params->playback_scalar != 1 || static_cast<int>(std::round(params->playback_frequency)) != sample_rate) {
         LOG_INFO_ONCE("The currently running game requests playback rate scaling when decoding audio. Audio might crackle.");

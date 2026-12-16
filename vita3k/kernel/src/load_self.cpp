@@ -36,6 +36,7 @@
 #include <miniz.h>
 #include <self.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <fstream>
@@ -742,10 +743,10 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 // the file than in memory, or when a module with fixed addresses asks for the first page
                 const bool fits = block_end <= (UINT64_C(1) << 32) && seg_header.p_filesz <= seg_header.p_memsz && (block_base || isRelocatable);
                 const SceSize block_size = fits ? static_cast<SceSize>(block_end - block_base) : 0;
-                auto block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, 0, block_base, 0);
+                auto block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE, .vbase = Ptr<void>(block_base) });
                 // A relocatable module goes anywhere when it can't have the address it asks for
                 if (!block && isRelocatable)
-                    block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, 0, 0, 0);
+                    block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, {});
                 if (!block) {
                     LOG_CRITICAL("Loading {} ELF {} failed: Could not allocate {} bytes @ {} for segment {}.", (isRelocatable) ? "relocatable" : "fixed", self_path, log_hex(seg_header.p_memsz), log_hex(seg_header.p_vaddr), seg_index);
                     free_all_segments();
@@ -759,6 +760,11 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                     uncompress_segment(seg_ptr.get(mem));
                 } else {
                     memcpy(seg_ptr.get(mem), seg_bytes, seg_header.p_filesz);
+                }
+                // The bytes of a code segment's block before and after the segment's file bytes hold 0xB6
+                if (is_text) {
+                    std::fill_n(seg_ptr.get(mem) - page_offset, page_offset, uint8_t{ 0xB6 });
+                    std::fill_n(seg_ptr.get(mem) + seg_header.p_filesz, block_size - page_offset - seg_header.p_filesz, uint8_t{ 0xB6 });
                 }
 
                 segment_reloc_info[seg_index] = { segment_address, seg_header.p_vaddr, seg_header.p_memsz };

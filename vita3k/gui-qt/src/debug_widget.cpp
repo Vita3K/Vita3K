@@ -256,7 +256,7 @@ void DebugWidget::refresh_threads() {
 void DebugWidget::refresh_mutexes() {
     m_mutexes_tree->clear();
 
-    emuenv.kernel.objects.for_each<HeavyMutex>([&](const HeavyMutex &mutex) {
+    emuenv.kernel.objects.for_each<Mutex>([&](const Mutex &mutex) {
         SceKernelMutexInfo info;
         if (mutex.info(info) != SCE_KERNEL_OK)
             return;
