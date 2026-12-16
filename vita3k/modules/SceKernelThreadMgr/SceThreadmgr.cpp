@@ -388,13 +388,13 @@ EXPORT(int, _sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_
 EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr<const SceKernelMutexOptParam> opt_param) {
     TRACY_FUNC(_sceKernelCreateRWLock, name, attr, opt_param);
     // The option's size word is copied before any check
-    SceSize opt_size;
+    SceSize opt_size = 0;
     if (opt_param && !copy_from_guest(emuenv.mem, &opt_size, opt_param.address(), sizeof(opt_size)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     UidName name_copy;
     if (const SceInt32 error = copy_uid_name(emuenv.mem, name, attr, name_copy))
         return RET_ERROR(error);
-    if (const SceInt32 error = RWLock::check_create(attr))
+    if (const SceInt32 error = RWLock::check_create(attr, opt_size))
         return RET_ERROR(error);
 
     const auto rwlock = Ref<RWLock>::make(attr, name_copy.data());

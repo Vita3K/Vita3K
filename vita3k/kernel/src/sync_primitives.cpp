@@ -1443,9 +1443,12 @@ SceInt32 Mutex::info(SceKernelMutexInfo &info) const {
 RWLock::RWLock(SceUInt32 attr, std::string_view name)
     : WithClass(attr, name) {}
 
-SceInt32 RWLock::check_create(SceUInt32 attr) {
+SceInt32 RWLock::check_create(SceUInt32 attr, SceSize opt_size) {
     if (attr & ~(SCE_KERNEL_RW_LOCK_ATTR_RECURSIVE | SCE_KERNEL_RW_LOCK_ATTR_CEILING | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
         return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    // The option is only its size word
+    if (opt_size > sizeof(SceSize))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     return SCE_KERNEL_OK;
 }
 

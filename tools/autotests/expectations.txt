@@ -677,7 +677,7 @@ mutex_errors                    pass
 mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
 mutex_owner_relock_waiters      pass
 mutex_recursive_partial_unlock_waiter pass
-mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
+mutex_rwlock_create_options     pass
 mutex_waiter_counts             pass
 mutex_waits                     pass
 name_copy_check_order           pass
