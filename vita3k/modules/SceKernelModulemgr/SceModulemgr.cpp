@@ -180,25 +180,38 @@ EXPORT(int, sceKernelGetModuleInfo, SceUID modid, SceKernelModuleInfo *info) {
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelGetModuleList, int flags, SceUID *modids, int *num) {
+EXPORT(int, sceKernelGetModuleList, int flags, Ptr<SceUID> modids, Ptr<SceSize> num) {
     TRACY_FUNC(sceKernelGetModuleList, flags, modids, num);
     const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+    // With no list the call returns the module count
+    if (!modids)
+        return static_cast<int>(emuenv.kernel.loaded_modules.size());
+
+    SceSize capacity = 0;
+    if (!copy_from_guest(emuenv.mem, &capacity, num.address(), sizeof(capacity)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+
     // for Maidump main module should be the last module
-    int i = 0;
+    SceSize count = 0;
     SceUID main_module_id = 0;
     for (auto &[module_id, module] : emuenv.kernel.loaded_modules) {
+        if (count == capacity)
+            break;
         if (module->info.path == "app0:" + emuenv.self_path) {
             main_module_id = module_id;
-        } else {
-            modids[i] = module_id;
-            i++;
+            continue;
         }
+        if (!copy_to_guest(emuenv.mem, modids.address() + count * sizeof(SceUID), &module_id, sizeof(module_id)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        count++;
     }
-    if (main_module_id != 0) {
-        modids[i] = main_module_id;
-        i++;
+    if (main_module_id != 0 && count < capacity) {
+        if (!copy_to_guest(emuenv.mem, modids.address() + count * sizeof(SceUID), &main_module_id, sizeof(main_module_id)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        count++;
     }
-    *num = i;
+    if (!copy_to_guest(emuenv.mem, num.address(), &count, sizeof(count)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }
 
