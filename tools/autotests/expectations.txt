@@ -504,7 +504,7 @@ memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
 memblock_many                   fail     # blocks take only their own size and all of it comes back, an opened block has the address of its original
-memblock_native_layout          fail     # blocks aren't placed first fit and aren't aligned to their power of two size
+memblock_native_layout          fail     # Vita3K's own allocations take the IO partition right after the timer block, so the first USER_MAIN_DEVICE_RW block isn't at 0x80020000
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
 memblock_open                   fail     # an opened block has the address of its original, so a find and the info by it give the original
@@ -525,7 +525,7 @@ memblock_opt_unused_fields      fail     # an opened block has the address of it
 memblock_phycont_charge         pass
 memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
-memblock_probe_edges            fail     # Vita3K maps 0x80000000 outside any block, so its lookups give 0x80020001, not 0x80022007
+memblock_probe_edges            pass
 memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
