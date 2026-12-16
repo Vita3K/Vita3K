@@ -1084,7 +1084,7 @@ uid_class_kinds                 pass
 uid_raw_bits                    pass
 uid_semantics                   pass
 unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
-unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
+unmapped_out                    pass
 user_buffer_faults              pass
 user_size_zero                  pass
 vblank_wake_core                fail     # threads ignore their core and priority
