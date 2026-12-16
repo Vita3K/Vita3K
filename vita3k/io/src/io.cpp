@@ -132,6 +132,8 @@ bool init(IOState &io, const fs::path &cache_path, const fs::path &log_path, con
     fs::create_directories(ux0 / "user");
     // The directories the AppMgr mounts hand out
     fs::create_directories(ux0 / "calendar");
+    fs::create_directories(ux0 / "book");
+    fs::create_directories(vita_fs_path / "tm0" / "nphome");
     fs::create_directories(ux0 / "mms" / "photo");
     fs::create_directories(ux0 / "mms" / "music");
     fs::create_directories(ux0 / "mms" / "video");
