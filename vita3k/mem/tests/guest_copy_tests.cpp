@@ -27,8 +27,6 @@
 #include <cstring>
 #include <vector>
 
-constexpr uint32_t PAGE_SIZE = KiB(4);
-
 // A two page block with the page after it unmapped
 struct GuestCopyTest : testing::Test {
     MemState mem;
@@ -37,11 +35,11 @@ struct GuestCopyTest : testing::Test {
 
     void SetUp() override {
         ASSERT_TRUE(init(mem, false));
-        block = alloc(mem, 2 * PAGE_SIZE, "block");
-        const Address after = alloc(mem, PAGE_SIZE, "after");
-        ASSERT_EQ(after, block + 2 * PAGE_SIZE);
+        block = alloc(mem, 2 * GUEST_PAGE_SIZE, "block");
+        const Address after = alloc(mem, GUEST_PAGE_SIZE, "after");
+        ASSERT_EQ(after, block + 2 * GUEST_PAGE_SIZE);
         deallocate(mem, after);
-        end = block + 2 * PAGE_SIZE;
+        end = block + 2 * GUEST_PAGE_SIZE;
     }
 
     char *host(Address addr) {
@@ -57,9 +55,9 @@ TEST_F(GuestCopyTest, string_ends_on_the_last_mapped_byte) {
 }
 
 TEST_F(GuestCopyTest, string_crosses_a_page) {
-    std::memcpy(host(block + PAGE_SIZE - 3), "abcdef", 7);
+    std::memcpy(host(block + GUEST_PAGE_SIZE - 3), "abcdef", 7);
     char copy[0x20];
-    EXPECT_EQ(strncpy_from_guest(mem, copy, block + PAGE_SIZE - 3, sizeof(copy)), 6);
+    EXPECT_EQ(strncpy_from_guest(mem, copy, block + GUEST_PAGE_SIZE - 3, sizeof(copy)), 6);
     EXPECT_STREQ(copy, "abcdef");
 }
 
@@ -96,8 +94,8 @@ TEST_F(GuestCopyTest, copy_to_guest_writes_up_to_the_unmapped_page) {
     std::memset(data, 0x66, sizeof(data));
     EXPECT_FALSE(copy_to_guest(mem, end - 8, data, sizeof(data)));
     EXPECT_EQ(host(end - 1)[0], 0x66);
-    EXPECT_TRUE(copy_to_guest(mem, block + PAGE_SIZE - 4, data, 8));
-    EXPECT_EQ(host(block + PAGE_SIZE + 3)[0], 0x66);
+    EXPECT_TRUE(copy_to_guest(mem, block + GUEST_PAGE_SIZE - 4, data, 8));
+    EXPECT_EQ(host(block + GUEST_PAGE_SIZE + 3)[0], 0x66);
 }
 
 TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
@@ -118,28 +116,28 @@ TEST_F(GuestCopyTest, unmapped_pages_keep_their_contents) {
 }
 
 TEST_F(GuestCopyTest, allocation_is_not_mapped_until_asked) {
-    const Address pages = allocate(mem, block, 0 - block, PAGE_SIZE, 0, "pages");
+    const Address pages = allocate(mem, block, 0 - block, GUEST_PAGE_SIZE, 0, "pages");
     ASSERT_NE(pages, 0U);
     EXPECT_FALSE(is_valid_addr(mem, pages));
-    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadWrite);
-    EXPECT_TRUE(is_valid_addr_len(mem, pages, PAGE_SIZE));
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadWrite);
+    EXPECT_TRUE(is_valid_addr_len(mem, pages, GUEST_PAGE_SIZE));
     deallocate(mem, pages);
     EXPECT_FALSE(is_valid_addr(mem, pages));
 }
 
 TEST_F(GuestCopyTest, allocate_at_refuses_a_size_past_the_address_space) {
     EXPECT_EQ(allocate_at(mem, 0x90000002, 0xFFFFFFFF, "wraps"), 0u);
-    EXPECT_EQ(allocate_at(mem, 0xFFFFF000, 2 * PAGE_SIZE, "past the end"), 0u);
-    const Address last = allocate_at(mem, 0xFFFFF000, PAGE_SIZE, "last page");
+    EXPECT_EQ(allocate_at(mem, 0xFFFFF000, 2 * GUEST_PAGE_SIZE, "past the end"), 0u);
+    const Address last = allocate_at(mem, 0xFFFFF000, GUEST_PAGE_SIZE, "last page");
     EXPECT_EQ(last, 0xFFFFF000u);
     deallocate(mem, last);
 }
 
 TEST_F(GuestCopyTest, read_only_pages_take_no_copy_to_guest) {
-    const Address pages = allocate(mem, block, 0 - block, PAGE_SIZE, 0, "pages");
-    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadOnly);
-    EXPECT_TRUE(is_valid_addr_len(mem, pages, PAGE_SIZE));
-    EXPECT_FALSE(is_writable_addr_len(mem, pages, PAGE_SIZE));
+    const Address pages = allocate(mem, block, 0 - block, GUEST_PAGE_SIZE, 0, "pages");
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadOnly);
+    EXPECT_TRUE(is_valid_addr_len(mem, pages, GUEST_PAGE_SIZE));
+    EXPECT_FALSE(is_writable_addr_len(mem, pages, GUEST_PAGE_SIZE));
 
     const uint32_t value = 0x12345678;
     EXPECT_FALSE(copy_to_guest(mem, pages, &value, sizeof(value)));
@@ -224,11 +222,11 @@ TEST_F(GuestCopyTest, read_guest_ends_a_protection_with_no_access_like_a_load) {
 }
 
 TEST_F(GuestCopyTest, read_guest_and_write_guest_refuse_what_is_not_mapped_to_the_guest) {
-    const Address pages = allocate(mem, 0x90000000, 0x100000, 2 * PAGE_SIZE, 0, "pages");
+    const Address pages = allocate(mem, 0x90000000, 0x100000, 2 * GUEST_PAGE_SIZE, 0, "pages");
     ASSERT_NE(pages, 0u);
     uint32_t value = 0;
     EXPECT_FALSE(read_guest(mem, &value, pages, sizeof(value)));
-    map_to_guest(mem, pages, PAGE_SIZE, MemPerm::ReadOnly);
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadOnly);
     EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
     // A host tool writes what the guest may only read
     value = 0x12345678;
@@ -237,8 +235,8 @@ TEST_F(GuestCopyTest, read_guest_and_write_guest_refuse_what_is_not_mapped_to_th
     EXPECT_TRUE(read_guest(mem, &value, pages, sizeof(value)));
     EXPECT_EQ(value, 0x12345678u);
     // Not across the end of what is mapped, and not the null pages
-    EXPECT_FALSE(read_guest(mem, &value, pages + PAGE_SIZE - 2, sizeof(value)));
-    EXPECT_FALSE(write_guest(mem, pages + PAGE_SIZE - 2, &value, sizeof(value)));
+    EXPECT_FALSE(read_guest(mem, &value, pages + GUEST_PAGE_SIZE - 2, sizeof(value)));
+    EXPECT_FALSE(write_guest(mem, pages + GUEST_PAGE_SIZE - 2, &value, sizeof(value)));
     EXPECT_FALSE(read_guest(mem, &value, 0x20, sizeof(value)));
     deallocate(mem, pages);
 }
@@ -249,20 +247,20 @@ TEST_F(GuestCopyTest, next_allocation_walks_the_allocations_in_address_order) {
     MemAllocation none;
     EXPECT_FALSE(next_allocation(no_memory, 0, none));
 
-    const Address first = allocate_at(mem, 0x90000000, 2 * PAGE_SIZE, "first");
-    const Address second = allocate_at(mem, 0x90004000, PAGE_SIZE, "second");
+    const Address first = allocate_at(mem, 0x90000000, 2 * GUEST_PAGE_SIZE, "first");
+    const Address second = allocate_at(mem, 0x90004000, GUEST_PAGE_SIZE, "second");
     ASSERT_NE(first, 0u);
     ASSERT_NE(second, 0u);
 
     MemAllocation allocation;
     ASSERT_TRUE(next_allocation(mem, first, allocation));
     EXPECT_EQ(allocation.address, first);
-    EXPECT_EQ(allocation.size, 2 * PAGE_SIZE);
+    EXPECT_EQ(allocation.size, 2 * GUEST_PAGE_SIZE);
     // Past its start the next one comes
     ASSERT_TRUE(next_allocation(mem, first + 1, allocation));
     EXPECT_EQ(allocation.address, second);
-    EXPECT_EQ(allocation.size, PAGE_SIZE);
-    EXPECT_FALSE(next_allocation(mem, second + PAGE_SIZE, allocation));
+    EXPECT_EQ(allocation.size, GUEST_PAGE_SIZE);
+    EXPECT_FALSE(next_allocation(mem, second + GUEST_PAGE_SIZE, allocation));
     deallocate(mem, second);
     deallocate(mem, first);
 }
@@ -381,7 +379,7 @@ TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preser
     *byte = 0x89;
     bool callback_called = false;
     bool callback_was_write = false;
-    ASSERT_TRUE(add_protect(mem, block, PAGE_SIZE, MemPerm::None,
+    ASSERT_TRUE(add_protect(mem, block, GUEST_PAGE_SIZE, MemPerm::None,
         [&](Address, bool write) {
             callback_called = true;
             callback_was_write = write;
@@ -403,14 +401,14 @@ struct SplitBackingTest : testing::Test {
     MemState mem;
     Address block = 0;
     Address second = 0;
-    std::array<uint8_t, PAGE_SIZE> other{};
+    std::array<uint8_t, GUEST_PAGE_SIZE> other{};
 
     void SetUp() override {
         ASSERT_TRUE(init(mem, true));
-        block = alloc(mem, 2 * PAGE_SIZE, "block");
-        second = block + PAGE_SIZE;
+        block = alloc(mem, 2 * GUEST_PAGE_SIZE, "block");
+        second = block + GUEST_PAGE_SIZE;
         // A table entry is the host base the guest address is added to
-        mem.page_table[second / PAGE_SIZE] = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(other.data()) - second);
+        mem.page_table[second / GUEST_PAGE_SIZE] = reinterpret_cast<uint8_t *>(reinterpret_cast<uintptr_t>(other.data()) - second);
     }
 
     uint8_t *host(Address addr) {
@@ -419,9 +417,9 @@ struct SplitBackingTest : testing::Test {
 };
 
 TEST_F(SplitBackingTest, run_ends_at_the_other_memory) {
-    EXPECT_EQ(host_run_len(mem, block, 2 * PAGE_SIZE), PAGE_SIZE);
-    EXPECT_EQ(host_run_len(mem, block + 16, 2 * PAGE_SIZE - 16), PAGE_SIZE - 16);
-    EXPECT_EQ(host_run_len(mem, second, PAGE_SIZE), PAGE_SIZE);
+    EXPECT_EQ(host_run_len(mem, block, 2 * GUEST_PAGE_SIZE), GUEST_PAGE_SIZE);
+    EXPECT_EQ(host_run_len(mem, block + 16, 2 * GUEST_PAGE_SIZE - 16), GUEST_PAGE_SIZE - 16);
+    EXPECT_EQ(host_run_len(mem, second, GUEST_PAGE_SIZE), GUEST_PAGE_SIZE);
     EXPECT_EQ(host_run_len(mem, block, 8), 8u);
 }
 
