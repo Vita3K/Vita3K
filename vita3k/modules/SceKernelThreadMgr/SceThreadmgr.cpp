@@ -423,7 +423,29 @@ EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVa
 
 EXPORT(int, _sceKernelCreateSema_16XX, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
     TRACY_FUNC(_sceKernelCreateSema_16XX, name, attr, initVal, opt);
-    return CALL_EXPORT(_sceKernelCreateSema, name, attr, initVal, opt);
+    // The block of arguments past the third is copied before any check
+    SceKernelCreateSema_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const SceInt32 max_val = block.maxVal;
+    // Then the option's size word
+    SceSize opt_size = 0;
+    if (block.option && !copy_from_guest(emuenv.mem, &opt_size, block.option.address(), sizeof(opt_size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    UidName name_copy;
+    if (const SceInt32 error = copy_uid_name(emuenv.mem, name, attr, name_copy))
+        return RET_ERROR(error);
+    // This create also takes SUSPEND_ENDS_WAITS and a maximum of 0, and checks the option size before
+    // the counts
+    if (attr & ~(SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
+    if (opt_size > sizeof(SceKernelSemaOptParam))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+    if (initVal < 0 || max_val < 0 || initVal > max_val)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_COUNT);
+
+    const auto semaphore = Ref<Semaphore>::make(attr, name_copy.data(), initVal, max_val);
+    return emuenv.kernel.objects.add(semaphore, emuenv.kernel.get_next_uid());
 }
 
 EXPORT(SceUID, _sceKernelCreateSimpleEvent, Ptr<const char> name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam) {
