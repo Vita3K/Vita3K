@@ -307,26 +307,23 @@ static void sdslot_import_legacy(EmuEnvState &emuenv, std::vector<uint8_t> &buf,
     // On the first save most apps have no legacy files. List the directory
     // once instead of opening all 256 possible names and logging each miss.
     std::bitset<SDSLOT_MAX_SLOTS> slots;
-    const auto dir = open_dir(emuenv.io, construct_savedata0_path("").c_str(), emuenv.vita_fs_path, export_name);
-    int result = dir;
-    if (dir >= 0) {
-        constexpr std::string_view prefix = "slotparam_";
-        constexpr std::string_view suffix = ".bin";
-        SceIoDirent entry{};
-        while ((result = read_dir(emuenv.io, dir, &entry, emuenv.vita_fs_path, export_name)) > 0) {
-            const auto name = string_utils::tolower(entry.d_name);
-            if (!name.starts_with(prefix) || !name.ends_with(suffix))
-                continue;
-            uint32_t id;
-            const auto end = name.data() + name.size() - suffix.size();
-            const auto [ptr, error] = std::from_chars(name.data() + prefix.size(), end, id);
-            if (error == std::errc{} && ptr == end && id < slots.size())
-                slots.set(id);
-        }
-        close_dir(emuenv.io, dir, export_name);
+    constexpr std::string_view prefix = "slotparam_";
+    constexpr std::string_view suffix = ".bin";
+    std::error_code error;
+    const fs::path save_dir = expand_path(emuenv.io, construct_savedata0_path("").c_str(), emuenv.vita_fs_path);
+    for (fs::directory_iterator it(save_dir, error), end; !error && it != end; it.increment(error)) {
+        const std::string name = string_utils::tolower(fs_utils::path_to_utf8(it->path().filename()));
+        if (!name.starts_with(prefix) || !name.ends_with(suffix))
+            continue;
+        uint32_t id;
+        const char *const id_end = name.data() + name.size() - suffix.size();
+        const auto [ptr, parse_error] = std::from_chars(name.data() + prefix.size(), id_end, id);
+        if (parse_error == std::errc{} && ptr == id_end && id < slots.size())
+            slots.set(id);
     }
-    // A failed listing must not leave existing slots out of sdslot.dat.
-    if (result < 0)
+    // A failed listing must not leave existing slots out of sdslot.dat, so every name is tried. A
+    // directory that isn't there holds no slots.
+    if (error && error != std::errc::no_such_file_or_directory)
         slots.set();
 
     for (uint32_t i = 0; i < SDSLOT_MAX_SLOTS; i++) {
