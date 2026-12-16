@@ -531,7 +531,7 @@ memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
 memblock_size_alignment         pass
 memblock_size_granule           pass
-memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
+memblock_size_wrap              pass
 memblock_sync_kinds             pass
 memblock_thread_stack           pass
 memblock_threads                fail     # an opened block has the address of its original, so a find by it gives the original

@@ -21,6 +21,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 struct MemState;
 
@@ -86,6 +87,11 @@ void notify_write_access(uint8_t *address) noexcept;
 Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name);
+// allocate_at with the state's mutex held
+Address allocate_at_locked(MemState &state, Address address, uint32_t size, std::string_view name);
+// The lowest run of free pages in [base, end), as its address and size, with a size of 0 when there is
+// none, with the state's mutex held. base is a multiple of a page, and the page of end's last byte is in.
+std::pair<Address, uint32_t> free_range_locked(const MemState &state, Address base, Address end);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
 // Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
