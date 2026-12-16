@@ -112,17 +112,6 @@ struct MemPartition {
     SceSize size;
 };
 
-// The index of a user partition in a code
-enum UserPartitionIndex : SceUInt32 {
-    SCE_KERNEL_USER_CDRAM = 9,
-    SCE_KERNEL_USER_SHARED = 10,
-    SCE_KERNEL_USER_IO = 11,
-    SCE_KERNEL_USER_MAIN = 12,
-    SCE_KERNEL_USER_UNCACHE = 13,
-    SCE_KERNEL_USER_CDIALOG = 14,
-    SCE_KERNEL_USER_CDIALOG_NC = 15,
-};
-
 // The user partitions by their index, empty for those no block goes in
 static constexpr auto USER_PARTITIONS = [] {
     std::array<MemPartition, 16> partitions{};
@@ -135,16 +124,6 @@ static constexpr auto USER_PARTITIONS = [] {
     partitions[SCE_KERNEL_USER_CDIALOG_NC] = { USER_CDIALOG_NC_BASE, MiB(128) };
     return partitions;
 }();
-
-// The slot of a physical part in a code
-enum PhyMemPartSlot : SceUInt32 {
-    // ScePhyMemPartGame, for USER_MAIN_GAME_RW
-    SCE_PHYMEMPART_GAME_RW = 5,
-    SCE_PHYMEMPART_PHYCONT = 8,
-    SCE_PHYMEMPART_GAME_CDIALOG = 10,
-    SCE_PHYMEMPART_GAME = 11,
-    SCE_PHYMEMPART_GAME_CDRAM = 12,
-};
 
 // Returns the partition blocks of the row's type go in
 static const MemPartition &partition_of(const MemBlockTypeInfo &info) {

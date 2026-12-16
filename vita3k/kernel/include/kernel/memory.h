@@ -64,6 +64,29 @@ constexpr SceUInt32 MEMBLOCK_CODE_PARTITION_INDEX_SHIFT = 24;
 // The slot of the physical part its pages come from
 constexpr SceUInt32 MEMBLOCK_CODE_PHYMEMPART_SHIFT = 20;
 
+// The index of a user partition in a code
+enum UserPartitionIndex : SceUInt32 {
+    SCE_KERNEL_USER_CDRAM = 9,
+    SCE_KERNEL_USER_SHARED = 10,
+    SCE_KERNEL_USER_IO = 11,
+    SCE_KERNEL_USER_MAIN = 12,
+    SCE_KERNEL_USER_UNCACHE = 13,
+    SCE_KERNEL_USER_CDIALOG = 14,
+    SCE_KERNEL_USER_CDIALOG_NC = 15,
+};
+
+// The slot of a physical part in a code
+enum PhyMemPartSlot : SceUInt32 {
+    // No physical part
+    SCE_PHYMEMPART_NONE = 1,
+    // ScePhyMemPartGame, for USER_MAIN_GAME_RW
+    SCE_PHYMEMPART_GAME_RW = 5,
+    SCE_PHYMEMPART_PHYCONT = 8,
+    SCE_PHYMEMPART_GAME_CDIALOG = 10,
+    SCE_PHYMEMPART_GAME = 11,
+    SCE_PHYMEMPART_GAME_CDRAM = 12,
+};
+
 // Attributes of a memory block type
 // The find and info calls show its blocks to an app
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
@@ -71,8 +94,14 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_TOOL_ONLY = 0x00000020;
 // CDRAM, in 256 KiB units
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
+// At given physical pages, of the kernel
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_PADDR_KERNEL = 0x00040000;
 // Whole MiB sections
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
+// No checks of a given physical part or a mirror
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_UNCHECKED = 0x01000000;
+// Not cleared when allocated
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_NO_CLEAR = 0x20000000;
 
 struct SceKernelAllocMemBlockOptKernel {
     SceSize size;
