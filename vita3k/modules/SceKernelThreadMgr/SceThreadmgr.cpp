@@ -201,23 +201,28 @@ EXPORT(SceInt32, _sceKernelCancelMutex, SceUID mutexId, SceInt32 newCount, SceUI
     return mutex->cancel(*emuenv.kernel.get_thread(thread_id), newCount, pNumWaitThreads);
 }
 
-EXPORT(SceInt32, _sceKernelCancelRWLock, SceUID rwLockId, SceUInt32 *pNumReadWaitThreads, SceUInt32 *pNumWriteWaitThreads, SceInt32 flag) {
+EXPORT(SceInt32, _sceKernelCancelRWLock, SceUID rwLockId, Ptr<SceUInt32> pNumReadWaitThreads, Ptr<SceUInt32> pNumWriteWaitThreads, SceInt32 flag) {
     TRACY_FUNC(_sceKernelCancelRWLock, rwLockId, pNumReadWaitThreads, pNumWriteWaitThreads, flag);
-    // The counts read 0 if the cancel fails
-    if (pNumReadWaitThreads)
-        *pNumReadWaitThreads = 0;
-    if (pNumWriteWaitThreads)
-        *pNumWriteWaitThreads = 0;
+    // The counts read 0 if the cancel fails, and are written after the cancel
+    SceUInt32 read_count = 0;
+    SceUInt32 write_count = 0;
+    SceInt32 result;
     // The flag is checked once the UID names an object, before its class is
     if (!emuenv.kernel.objects.find(rwLockId))
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID);
+        result = RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID);
     // Only 0 and 1 are flags, compared as unsigned
-    if (static_cast<SceUInt32>(flag) > SCE_KERNEL_RW_LOCK_CANCEL_WITH_WRITE_LOCK)
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_FLAGS);
-    const RWLockRef rwlock = emuenv.kernel.objects.find<RWLock>(rwLockId);
-    if (!rwlock)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID);
-    return rwlock->cancel(*emuenv.kernel.get_thread(thread_id), pNumReadWaitThreads, pNumWriteWaitThreads, flag);
+    else if (static_cast<SceUInt32>(flag) > SCE_KERNEL_RW_LOCK_CANCEL_WITH_WRITE_LOCK)
+        result = RET_ERROR(SCE_KERNEL_ERROR_INVALID_FLAGS);
+    else if (const RWLockRef rwlock = emuenv.kernel.objects.find<RWLock>(rwLockId))
+        result = rwlock->cancel(*emuenv.kernel.get_thread(thread_id), &read_count, &write_count, flag);
+    else
+        result = RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID);
+    // A read count that can't be written ends the call before the write count is written
+    if (pNumReadWaitThreads && !copy_to_guest(emuenv.mem, pNumReadWaitThreads.address(), &read_count, sizeof(read_count)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (pNumWriteWaitThreads && !copy_to_guest(emuenv.mem, pNumWriteWaitThreads.address(), &write_count, sizeof(write_count)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return result;
 }
 
 EXPORT(int, _sceKernelCancelSema, SceUID semaId, SceInt32 setCount, Ptr<SceUInt32> pNumWaitThreads) {
@@ -256,7 +261,13 @@ EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceU
     const MutexRef mutex = emuenv.kernel.objects.find<Mutex>(mutexId);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    if (const SceInt32 error = Condvar::check_create(attr, option.size))
+    // Only an app built for system software older than 2.10 can make an openable condition variable
+    if (attr & SCE_KERNEL_ATTR_OPENABLE) {
+        const SceProcessParam *const param = emuenv.kernel.process_param.get(emuenv.mem);
+        if (!param || param->fw_version >= 0x02100000)
+            return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ATTR);
+    }
+    if (const SceInt32 error = Condvar::check_create(attr & ~SCE_KERNEL_ATTR_OPENABLE, option.size))
         return RET_ERROR(error);
 
     const auto condvar = Ref<HeavyCond>::make(attr, name.data(), mutex);
@@ -2460,6 +2471,11 @@ EXPORT(int, sceKernelUnlockWriteRWLock, SceUID lock_id) {
 
 EXPORT(SceInt32, sceKernelUnregisterCallbackFromEvent, SceUID event_id, SceUID callback_id) {
     TRACY_FUNC(sceKernelUnregisterCallbackFromEvent, event_id, callback_id);
+    // Both UIDs must name an object before the event's class is checked
+    if (!emuenv.kernel.objects.find(event_id))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
+    if (!emuenv.kernel.objects.find(callback_id))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_CALLBACK_ID);
     const Ref<RegisterCallback> event = emuenv.kernel.objects.find<RegisterCallback>(event_id);
     if (!event)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
