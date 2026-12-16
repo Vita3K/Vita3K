@@ -776,9 +776,12 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)
         return IO_ERROR(error);
-    // A prefixed ux0 root can be queried with getstat, but open returns ENODEV.
-    if (prefixed && clean_path == "ux0:/")
+    // A device root isn't a file. On firmware 3.65 opening ux0:'s gives ENODEV, and app0:'s gives
+    // ENOENT, or ENODEV with "./" in front.
+    if (clean_path == "ux0:/" || (prefixed && clean_path == "app0:/"))
         return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
+    if (clean_path == "app0:/")
+        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     path = clean_path.c_str();
     auto device = device::get_device(path);
     auto device_for_icase = device;
@@ -1396,9 +1399,13 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
         // A null path is refused by the lookup
         if (!file)
             return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-        file = skip_dot_names(skip_spaces(file));
+        const char *trimmed = skip_spaces(file);
+        file = skip_dot_names(trimmed);
         if (const int error = check_path_names(file, clean_file); error != 0)
             return IO_ERROR(error);
+        // With "./" in front, app0:'s root gives ENODEV, though ux0:'s is found
+        if (file != trimmed && clean_file == "app0:/")
+            return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
         file = clean_file.c_str();
         auto device = device::get_device(file);
         auto device_for_icase = device;
@@ -1522,7 +1529,7 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    path = skip_spaces(path);
+    path = skip_dot_names(skip_spaces(path));
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)
         return IO_ERROR(error);
@@ -1655,7 +1662,7 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
     // A null path is refused by the lookup
     if (!file)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    file = skip_spaces(file);
+    file = skip_dot_names(skip_spaces(file));
     std::string clean_file;
     if (const int error = check_path_names(file, clean_file); error != 0)
         return IO_ERROR(error);
@@ -1699,7 +1706,7 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     // A null path is refused by the lookup
     if (!old_name)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    old_name = skip_spaces(old_name);
+    old_name = skip_dot_names(skip_spaces(old_name));
     std::string clean_old_name;
     if (const int error = check_path_names(old_name, clean_old_name); error != 0)
         return IO_ERROR(error);
@@ -1707,7 +1714,7 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     // A null path is refused by the lookup
     if (!new_name)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    new_name = skip_spaces(new_name);
+    new_name = skip_dot_names(skip_spaces(new_name));
     std::string clean_new_name;
     if (const int error = check_path_names(new_name, clean_new_name); error != 0)
         return IO_ERROR(error);
@@ -1782,7 +1789,7 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    path = skip_spaces(path);
+    path = skip_dot_names(skip_spaces(path));
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)
         return IO_ERROR(error);
@@ -1900,7 +1907,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     // A null path is refused by the lookup
     if (!dir)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    dir = skip_spaces(dir);
+    dir = skip_dot_names(skip_spaces(dir));
     std::string clean_dir;
     if (const int error = check_path_names(dir, clean_dir); error != 0)
         return IO_ERROR(error);
@@ -1976,7 +1983,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
     // A null path is refused by the lookup
     if (!dir)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    dir = skip_spaces(dir);
+    dir = skip_dot_names(skip_spaces(dir));
     std::string clean_dir;
     if (const int error = check_path_names(dir, clean_dir); error != 0)
         return IO_ERROR(error);
