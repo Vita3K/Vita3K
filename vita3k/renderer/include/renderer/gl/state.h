@@ -36,6 +36,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace renderer::gl {
@@ -88,6 +89,11 @@ struct CpuReadWatch {
 
 struct GLState : public renderer::State {
     ShaderCache fragment_shader_cache;
+    // the geometry shaders giving the fragment shaders the corners of the triangles: for the inputs they take,
+    // with the depth of the depth replacement or not, as SPIR-V or not
+    std::map<std::tuple<std::vector<uint32_t>, bool, bool>, SharedGLObject> vita_iterator_shaders;
+    // and those turning lines into the quads their pixels are picked from
+    std::map<std::tuple<std::vector<uint32_t>, bool, bool>, SharedGLObject> vita_line_shaders;
     ShaderCache vertex_shader_cache;
     ProgramCache program_cache;
     // per-pixel tests that may discard disable early depth, so shaders only get them once the game needs them
@@ -113,7 +119,7 @@ struct GLState : public renderer::State {
 #endif
 
     uint32_t get_features_mask() override {
-        return (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u);
+        return (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u) | (features.emulate_vita_precision ? 4u : 0u);
     }
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?

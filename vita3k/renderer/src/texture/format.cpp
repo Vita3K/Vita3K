@@ -239,6 +239,125 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
     }
 }
 
+void set_low_byte_bits(uint32_t &low_byte_mask, const size_t index, const SceGxmTextureBaseFormat base_format) {
+    const uint32_t bit = 1U << index;
+    low_byte_mask &= ~(bit | (bit << 16));
+    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U16)
+        low_byte_mask |= bit;
+    else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S16)
+        low_byte_mask |= bit | (bit << 16);
+}
+
+void set_bilinear_bits(uint32_t &bilinear_mask, const size_t index, const SceGxmTexture &texture, const SceGxmTextureBaseFormat base_format, const bool host_lod) {
+    const uint32_t bit = 1U << index;
+    bilinear_mask &= ~(bit | (bit << 16));
+
+    // a gamma texture is stored as sRGB, which the sampler decodes: its values are not the 8 bits the shader filters
+    if (texture.gamma_mode)
+        return;
+    // the sampler picks the magnifying or minifying filter with the lod after its minimum, which the shader doesn't have
+    if (texture.true_lod_min() > 0)
+        return;
+
+    // the shader filters with the precision of 8-bit components
+    switch (base_format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+        break;
+    default:
+        return;
+    }
+
+    const auto is_linear = [](uint32_t filter) {
+        return filter == SCE_GXM_TEXTURE_FILTER_LINEAR || filter == SCE_GXM_TEXTURE_FILTER_MIPMAP_LINEAR;
+    };
+    if (is_linear(texture.mag_filter))
+        bilinear_mask |= bit;
+    // linear strided textures use the mag filter as the min filter too
+    const uint32_t min_filter = (texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) ? texture.mag_filter : texture.min_filter;
+    // the shader samples the first level only. With several levels it does not filter them, it rounds their
+    // blend when it picks them (see set_lod_bits)
+    if (texture.true_mip_count() == 1 ? is_linear(min_filter) : !host_lod)
+        bilinear_mask |= bit << 16;
+}
+
+void set_lod_bits(uint32_t *lod_info, const size_t index, const SceGxmTexture &texture, const bool host_lod) {
+    const uint32_t shift = (index % 4) * 8;
+    uint32_t &word = lod_info[index / 4];
+    word &= ~(0xFFU << shift);
+
+    if (host_lod || texture.true_mip_count() == 1)
+        return;
+
+    uint32_t info = 0x80 | texture.lod_bias;
+    if (texture.mip_filter)
+        info |= 0x40;
+    word |= info << shift;
+}
+
+bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format) {
+    return base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5;
+}
+
+SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format) {
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
+    if (!is_expanded_to_u8u8u8u8(base_format))
+        return format;
+
+    uint32_t swizzle = format & SCE_GXM_TEXTURE_SWIZZLE_MASK;
+    // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
+    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
+        swizzle = (swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB) ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR;
+    return static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | swizzle);
+}
+
+// How a Vita widens a field to 8 bits: its high bits are repeated in the low bits
+static uint32_t expand_to_u8(uint32_t value, uint32_t bits) {
+    uint32_t result = value << (8 - bits);
+    for (uint32_t filled = bits; filled < 8; filled += bits)
+        result |= result >> filled;
+    return result & 0xFF;
+}
+
+void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
+    auto dst = static_cast<uint32_t *>(dest);
+    auto src = static_cast<const uint16_t *>(data);
+
+    // the width of each field, from the least significant one, the order of the bytes of the result
+    uint32_t widths[4];
+    if (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5) {
+        widths[0] = 5;
+        widths[1] = 6;
+        widths[2] = 5;
+        widths[3] = 0;
+    } else if (is_u5u5u5u1(format)) {
+        widths[0] = 1;
+        widths[1] = widths[2] = widths[3] = 5;
+    } else {
+        widths[0] = widths[1] = widths[2] = 5;
+        widths[3] = 1;
+    }
+
+    for (uint32_t i = 0; i < width * height; ++i) {
+        uint32_t texel = src[i];
+        uint32_t value = 0;
+        for (int field = 0; field < 4; field++) {
+            const uint32_t bits = widths[field];
+            // a missing field reads as 1, the swizzle of the U5U6U5 formats replaces it anyway
+            const uint32_t channel = bits ? expand_to_u8(texel & ((1U << bits) - 1), bits) : 0xFF;
+            value |= channel << (field * 8);
+            texel >>= bits;
+        }
+        dst[i] = value;
+    }
+}
+
 bool is_u5u5u5u1(const SceGxmTextureFormat format) {
     if (gxm::get_base_format(format) != SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5)
         return false;
@@ -252,24 +371,6 @@ bool is_u5u5u5u1(const SceGxmTextureFormat format) {
     default:
         return false;
     }
-}
-
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    auto dst = static_cast<uint16_t *>(dest);
-    auto src = static_cast<const uint16_t *>(data);
-
-    // move the 1-bit field from bit 0 to bit 15, the 5-bit fields keep their order
-    for (uint32_t i = 0; i < width * height; ++i)
-        dst[i] = static_cast<uint16_t>((src[i] >> 1) | (src[i] << 15));
-}
-
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    auto dst = static_cast<uint16_t *>(dest);
-    auto src = static_cast<const uint16_t *>(data);
-
-    // move the 1-bit field from bit 15 to bit 0, the 5-bit fields keep their order
-    for (uint32_t i = 0; i < width * height; ++i)
-        dst[i] = static_cast<uint16_t>((src[i] << 1) | (src[i] >> 15));
 }
 
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height) {

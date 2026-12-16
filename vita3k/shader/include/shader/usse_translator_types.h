@@ -111,6 +111,9 @@ struct SpirvShaderParameters {
     // GLSL ES lacks textureQueryLod
     bool use_surface_lod = false;
 
+    // the shader reads the color of the surface, see shader::reads_frag_color
+    bool reads_frag_color = false;
+
     // When using shader interlock, specialization constant telling us if the texture is gamma corrected
     spv::Id is_srgb_constant;
 };

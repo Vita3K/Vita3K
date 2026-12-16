@@ -1604,6 +1604,21 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
     vk::Image image_to_copy = last_written_surface->texture.image;
     vk::ImageLayout image_layout = vk::ImageLayout::eGeneral;
 
+    // The copy reads what the scene drew. The render pass only orders its writes before the stages that draw, so
+    // without a barrier the copy can run before them and read the surface as it was, or half cleared.
+    const vk::ImageMemoryBarrier drawn_barrier{
+        .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite,
+        .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+        .oldLayout = image_layout,
+        .newLayout = image_layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image_to_copy,
+        .subresourceRange = vkutil::color_subresource_range,
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader,
+        vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, drawn_barrier);
+
     // this works for surface swizzles
     bool is_swizzle_identity = last_written_surface->swizzle.r == vk::ComponentSwizzle::eR;
     if (!is_swizzle_identity && !format_support_swizzle(last_written_surface->format)

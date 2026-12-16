@@ -29,6 +29,8 @@
 #include <SPIRV/GLSL.std.450.h>
 #include <SPIRV/SpvBuilder.h>
 
+#include <functional>
+
 using namespace shader;
 using namespace usse;
 
@@ -153,6 +155,164 @@ static spv::Id sample_upscaled_surface(spv::Builder &b, const spv::Id std_builti
     return b.createLoad(result, spv::NoPrecision);
 }
 
+// Sample a 2D texture as the Vita does: the coordinates have 6 fractional bits in texels, and when the uniforms
+// tell to, the texture with 8-bit components is filtered in the shader, rounded to 8 bits after each of the two
+// lerps, and its levels are picked with the level of detail of the Vita. These slow down a GPU bound game a lot,
+// so this is only done with high accuracy.
+static spv::Id sample_like_vita(spv::Builder &b, const spv::Id std_builtins, const SpirvShaderParameters &params, spv::Id tex, spv::Id coords, int texture_index,
+    const std::function<spv::Id(spv::Id, spv::Id, spv::Id)> &host_sample) {
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id v2f32 = b.makeVectorType(f32, 2);
+    const spv::Id v4f32 = b.makeVectorType(f32, 4);
+    const spv::Id v2i32 = b.makeVectorType(b.makeIntType(32), 2);
+    const spv::Id bool_type = b.makeBoolType();
+
+    const auto splat2 = [&](float value) {
+        const spv::Id constant = b.makeFloatConstant(value);
+        return b.makeCompositeConstant(v2f32, { constant, constant });
+    };
+    const auto splat4 = [&](float value) {
+        const spv::Id constant = b.makeFloatConstant(value);
+        return b.makeCompositeConstant(v4f32, { constant, constant, constant, constant });
+    };
+
+    if (b.getNumComponents(coords) > 2)
+        coords = b.createOp(spv::OpVectorShuffle, v2f32, { { true, coords }, { true, coords }, { false, 0 }, { false, 1 } });
+
+    const spv::Id image_type = b.makeImageType(f32, spv::Dim2D, false, false, false, 1, spv::ImageFormatUnknown);
+    const spv::Id image = b.createUnaryOp(spv::OpImage, image_type, tex);
+    const spv::Id size = b.createUnaryOp(spv::OpConvertSToF, v2f32, b.createOp(spv::OpImageQuerySizeLod, v2i32, { image, b.makeIntConstant(0) }));
+
+    // the coordinates in 1/64 of a texel of the first level
+    const spv::Id subtexels = b.createBinOp(spv::OpFMul, v2f32, size, splat2(64.0f));
+    spv::Id position = b.createBinOp(spv::OpFMul, v2f32, coords, subtexels);
+    // the coordinates are interpolated as a Vita does, which cuts them to the 1/64 below
+    position = b.createBuiltinCall(v2f32, std_builtins, GLSLstd450Floor, { position });
+    // the host samples just past the 1/64 of a texel: its filter weights have 8 bits at least
+    const spv::Id snapped = b.createBinOp(spv::OpFDiv, v2f32, b.createBinOp(spv::OpFAdd, v2f32, position, splat2(1.0f / 16.0f)), subtexels);
+
+    // the gradients are taken outside of the branches: the derivatives of a quad need all its fragments to run
+    // the same instruction, and the branches depend on the lod of each
+    const spv::Id ddx = b.createUnaryOp(spv::OpDPdx, v2f32, coords);
+    const spv::Id ddy = b.createUnaryOp(spv::OpDPdy, v2f32, coords);
+
+    // The Vita does not take the logarithm of the texels a pixel covers: its level of detail is the exponent of
+    // that float followed by the first 6 bits of its mantissa, so the weight between two levels follows the size
+    // of a texel. The bias is added to it, in eighths of a level. The texels covered are the differences of the
+    // coordinates in a quad of pixels, cut to 14 significant bits.
+    const spv::Id v2i32_bits = b.makeVectorType(i32, 2);
+    const spv::Id kept_bits = b.makeIntConstant(~0x3FF);
+    spv::Id cut_coords = b.createBinOp(spv::OpBitwiseAnd, v2i32_bits, b.createUnaryOp(spv::OpBitcast, v2i32_bits, coords), b.makeCompositeConstant(v2i32_bits, { kept_bits, kept_bits }));
+    cut_coords = b.createUnaryOp(spv::OpBitcast, v2f32, cut_coords);
+    const spv::Id across = b.createBuiltinCall(f32, std_builtins, GLSLstd450Length, { b.createBinOp(spv::OpFMul, v2f32, b.createUnaryOp(spv::OpDPdx, v2f32, cut_coords), size) });
+    const spv::Id down = b.createBuiltinCall(f32, std_builtins, GLSLstd450Length, { b.createBinOp(spv::OpFMul, v2f32, b.createUnaryOp(spv::OpDPdy, v2f32, cut_coords), size) });
+    const spv::Id texels_per_pixel = b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { across, down });
+    spv::Id vita_lod = b.createUnaryOp(spv::OpBitcast, i32, texels_per_pixel);
+    vita_lod = b.createBinOp(spv::OpISub, i32, b.createBinOp(spv::OpShiftRightArithmetic, i32, vita_lod, b.makeIntConstant(17)), b.makeIntConstant(127 << 6));
+    spv::Id lod_info = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_lod_info + texture_index / 4) });
+    lod_info = b.createBinOp(spv::OpShiftRightLogical, u32, b.createLoad(lod_info, spv::NoPrecision), b.makeUintConstant((texture_index % 4) * 8));
+    const spv::Id has_vita_lod = b.createBinOp(spv::OpINotEqual, bool_type, b.createBinOp(spv::OpBitwiseAnd, u32, lod_info, b.makeUintConstant(0x80)), b.makeUintConstant(0));
+    const spv::Id blends_levels = b.createBinOp(spv::OpINotEqual, bool_type, b.createBinOp(spv::OpBitwiseAnd, u32, lod_info, b.makeUintConstant(0x40)), b.makeUintConstant(0));
+    spv::Id lod_bias = b.createUnaryOp(spv::OpBitcast, i32, b.createBinOp(spv::OpBitwiseAnd, u32, lod_info, b.makeUintConstant(0x3F)));
+    lod_bias = b.createBinOp(spv::OpIMul, i32, b.createBinOp(spv::OpISub, i32, lod_bias, b.makeIntConstant(31)), b.makeIntConstant(8));
+    vita_lod = b.createBinOp(spv::OpIAdd, i32, vita_lod, lod_bias);
+
+    // a lod of 0 or less magnifies the texture
+    const spv::Id lod_query = b.createOp(spv::OpImageQueryLod, v2f32, { tex, coords });
+    // the level the sampler reaches, and the lod computed from the coordinates
+    const spv::Id level = b.createCompositeExtract(lod_query, f32, 0);
+    const spv::Id lod = b.createCompositeExtract(lod_query, f32, 1);
+    const spv::Id magnified = b.createTriOp(spv::OpSelect, bool_type, has_vita_lod,
+        b.createBinOp(spv::OpSLessThanEqual, bool_type, vita_lod, b.makeIntConstant(0)),
+        b.createBinOp(spv::OpFOrdLessThanEqual, bool_type, lod, b.makeFloatConstant(0.0f)));
+    const spv::Id unit_bit = b.createTriOp(spv::OpSelect, u32, magnified, b.makeUintConstant(1U << texture_index), b.makeUintConstant(1U << (texture_index + 16)));
+    spv::Id bilinear_mask = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_bilinear_mask) });
+    bilinear_mask = b.createLoad(bilinear_mask, spv::NoPrecision);
+    spv::Id emulate = b.createBinOp(spv::OpINotEqual, bool_type, b.createBinOp(spv::OpBitwiseAnd, u32, bilinear_mask, unit_bit), b.makeUintConstant(0));
+    // only the first level is gathered: when the sampler starts at a higher one, the host filters. A texture
+    // with the lod of the Vita is only filtered here when it is magnified, which is its first level
+    emulate = b.createBinOp(spv::OpLogicalAnd, bool_type, emulate,
+        b.createTriOp(spv::OpSelect, bool_type, has_vita_lod, magnified, b.createBinOp(spv::OpFOrdLessThanEqual, bool_type, level, b.makeFloatConstant(0.0f))));
+    // the bit of a minified texture with several levels tells to round the blend of its levels instead
+    spv::Id rounds_levels = b.createBinOp(spv::OpINotEqual, bool_type, b.createBinOp(spv::OpBitwiseAnd, u32, bilinear_mask, b.makeUintConstant(1U << (texture_index + 16))), b.makeUintConstant(0));
+    rounds_levels = b.createBinOp(spv::OpLogicalAnd, bool_type, rounds_levels, blends_levels);
+
+    const spv::Id result = b.createVariable(spv::NoPrecision, spv::StorageClassFunction, v4f32, "vita_filtered");
+    spv::Builder::If cond_builder(emulate, spv::SelectionControlMaskNone, b);
+
+    // position between the texel centers
+    const spv::Id between = b.createBinOp(spv::OpFSub, v2f32, b.createBinOp(spv::OpFMul, v2f32, position, splat2(1.0f / 64.0f)), splat2(0.5f));
+    const spv::Id first_texel = b.createBuiltinCall(v2f32, std_builtins, GLSLstd450Floor, { between });
+    const spv::Id weight = b.createBinOp(spv::OpFSub, v2f32, between, first_texel);
+
+    // gather the 2x2 texels around the corner between them, the sampler applies the address mode
+    const spv::Id corner = b.createBinOp(spv::OpFDiv, v2f32, b.createBinOp(spv::OpFAdd, v2f32, first_texel, splat2(1.0f)), size);
+    spv::Id gathered[4];
+    for (int component = 0; component < 4; component++) {
+        gathered[component] = b.createOp(spv::OpImageGather, v4f32, { tex, corner, b.makeIntConstant(component) });
+        // the components as integers
+        gathered[component] = b.createBuiltinCall(v4f32, std_builtins, GLSLstd450RoundEven, { b.createBinOp(spv::OpFMul, v4f32, gathered[component], splat4(255.0f)) });
+    }
+    // a gather returns the texels (0,1), (1,1), (1,0) and (0,0)
+    const auto texel = [&](int gather_index) {
+        std::vector<spv::Id> components(4);
+        for (int component = 0; component < 4; component++)
+            components[component] = b.createCompositeExtract(gathered[component], f32, gather_index);
+        return b.createCompositeConstruct(v4f32, components);
+    };
+    const auto lerp_rounded = [&](spv::Id from, spv::Id to, spv::Id t) {
+        const spv::Id value = b.createBuiltinCall(v4f32, std_builtins, GLSLstd450Fma, { b.createBinOp(spv::OpFSub, v4f32, to, from), t, from });
+        return b.createBuiltinCall(v4f32, std_builtins, GLSLstd450Floor, { b.createBinOp(spv::OpFAdd, v4f32, value, splat4(0.5f)) });
+    };
+    // the sampler adds its bias to the lod it is given
+    const auto sample_at_lod = [&](spv::Id lod_64ths) {
+        const spv::Id host_lod = b.createBinOp(spv::OpFMul, f32, b.createUnaryOp(spv::OpConvertSToF, f32, b.createBinOp(spv::OpISub, i32, lod_64ths, lod_bias)), b.makeFloatConstant(1.0f / 64.0f));
+        return b.createOp(spv::OpImageSampleExplicitLod, v4f32, { tex, snapped, spv::ImageOperandsLodMask, host_lod });
+    };
+    const spv::Id weight_x = b.createCompositeExtract(weight, f32, 0);
+    const spv::Id weight_y = b.createCompositeExtract(weight, f32, 1);
+    const spv::Id t_x = b.createCompositeConstruct(v4f32, { weight_x, weight_x, weight_x, weight_x });
+    const spv::Id t_y = b.createCompositeConstruct(v4f32, { weight_y, weight_y, weight_y, weight_y });
+    const spv::Id top = lerp_rounded(texel(3), texel(2), t_x);
+    const spv::Id bottom = lerp_rounded(texel(0), texel(1), t_x);
+    const spv::Id filtered = lerp_rounded(top, bottom, t_y);
+    b.createStore(b.createBinOp(spv::OpFMul, v4f32, filtered, splat4(1.0f / 255.0f)), result);
+
+    cond_builder.makeBeginElse();
+    {
+        spv::Builder::If lod_builder(has_vita_lod, spv::SelectionControlMaskNone, b);
+        {
+            spv::Builder::If round_builder(rounds_levels, spv::SelectionControlMaskNone, b);
+            // the Vita rounds each of the two levels to 8 bits, then their blend, which has 6 bits of weight
+            const spv::Id minified_lod = b.createBuiltinCall(i32, std_builtins, GLSLstd450SMax, { vita_lod, b.makeIntConstant(0) });
+            const spv::Id first_level = b.createBinOp(spv::OpBitwiseAnd, i32, minified_lod, b.makeIntConstant(~63));
+            spv::Id level_weight = b.createUnaryOp(spv::OpConvertSToF, f32, b.createBinOp(spv::OpBitwiseAnd, i32, minified_lod, b.makeIntConstant(63)));
+            level_weight = b.createBinOp(spv::OpFMul, f32, level_weight, b.makeFloatConstant(1.0f / 64.0f));
+            const auto as_bytes = [&](spv::Id color) {
+                return b.createBuiltinCall(v4f32, std_builtins, GLSLstd450RoundEven, { b.createBinOp(spv::OpFMul, v4f32, color, splat4(255.0f)) });
+            };
+            const spv::Id near_level = as_bytes(sample_at_lod(first_level));
+            const spv::Id far_level = as_bytes(sample_at_lod(b.createBinOp(spv::OpIAdd, i32, first_level, b.makeIntConstant(64))));
+            const spv::Id blended = lerp_rounded(near_level, far_level, b.createCompositeConstruct(v4f32, { level_weight, level_weight, level_weight, level_weight }));
+            b.createStore(b.createBinOp(spv::OpFMul, v4f32, blended, splat4(1.0f / 255.0f)), result);
+
+            round_builder.makeBeginElse();
+            // without the blend, the nearest level
+            const spv::Id nearest_level = b.createBinOp(spv::OpBitwiseAnd, i32, b.createBinOp(spv::OpIAdd, i32, vita_lod, b.makeIntConstant(32)), b.makeIntConstant(~63));
+            b.createStore(sample_at_lod(b.createTriOp(spv::OpSelect, i32, blends_levels, vita_lod, nearest_level)), result);
+            round_builder.makeEndIf();
+        }
+        lod_builder.makeBeginElse();
+        b.createStore(host_sample(snapped, ddx, ddy), result);
+        lod_builder.makeEndIf();
+    }
+    cond_builder.makeEndIf();
+
+    return b.createLoad(result, spv::NoPrecision);
+}
+
 spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex, int texture_index, const int dim, const Coord &coord, const DataType dest_type, const int lod_mode, const spv::Id extra1, const spv::Id extra2, const int gather4_comp) {
     auto coord_id = coord.first;
 
@@ -236,6 +396,20 @@ spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex,
         }
     }
 
+    const auto host_sample = [&]() {
+        return m_b.createOp(op, type_f32_v[4], params);
+    };
+    // with high accuracy, the 2D textures sampled with their lod in a fragment shader are sampled and filtered as the Vita does,
+    // the masks it reads are in the fragment uniforms only. It queries the lod, which GLSL ES cannot (see use_surface_lod)
+    const bool like_vita = m_features.emulate_vita_precision && m_program.is_fragment() && m_spirv_params.use_surface_lod && dim == 2 && op == spv::OpImageSampleImplicitLod && params.size() == 2 && !is_integer_data_type(dest_type);
+    const auto sample = [&]() {
+        if (!like_vita)
+            return host_sample();
+        return sample_like_vita(m_b, std_builtins, m_spirv_params, tex, coord_id, texture_index, [&](spv::Id coords, spv::Id ddx, spv::Id ddy) {
+            return m_b.createOp(spv::OpImageSampleExplicitLod, type_f32_v[4], { tex, coords, spv::ImageOperandsGradMask, ddx, ddy });
+        });
+    };
+
     if (m_spirv_params.use_surface_lod && dim == 2 && op == spv::OpImageSampleImplicitLod && params.size() == 2) {
         const spv::Id u32 = m_b.makeUintType(32);
         spv::Id surface_mask = utils::create_access_chain(m_b, spv::StorageClassUniform, m_spirv_params.render_info_id, { m_b.makeIntConstant(FRAG_UNIFORM_surface_mask) });
@@ -255,21 +429,79 @@ spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex,
         m_b.createStore(sample_upscaled_surface(m_b, std_builtins, m_spirv_params, tex, coord_xy, is_filter), result);
 
         cond_builder.makeBeginElse();
-        m_b.createStore(m_b.createOp(op, type_f32_v[4], params), result);
+        m_b.createStore(sample(), result);
         cond_builder.makeEndIf();
 
         image_sample = m_b.createLoad(result, spv::NoPrecision);
     } else {
-        image_sample = m_b.createOp(op, type_f32_v[4], params);
+        image_sample = sample();
     }
 
-    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16)
+    // the halves of a fragment shader are relaxed after the low byte of a 16 bit texel is taken (to_low_byte_if_16bit),
+    // which needs all the bits the host samples
+    const bool low_byte_follows = m_program.is_fragment() && dest_type == DataType::F16;
+    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16 && !low_byte_follows)
         m_b.setPrecision(image_sample, spv::DecorationRelaxedPrecision);
 
     if (is_integer_data_type(dest_type))
         image_sample = utils::convert_to_int(m_b, m_util_funcs, image_sample, dest_type, true);
 
     return image_sample;
+}
+
+spv::Id shader::usse::USSETranslatorVisitor::to_low_byte_if_16bit(spv::Id sample, const int texture_index) {
+    // A Vita samples a U16 or S16 texture into halves as the low byte of the texel, read as a U8 or S8.
+    // The format is only known at draw time, so the fragment uniforms say which units hold one.
+    // the vertex uniforms have no such mask
+    if (!m_program.is_fragment())
+        return sample;
+
+    const spv::Id u32 = m_b.makeUintType(32);
+    const spv::Id i32 = m_b.makeIntType(32);
+    const spv::Id i32_v4 = m_b.makeVectorType(i32, 4);
+    const spv::Id bool_type = m_b.makeBoolType();
+
+    const spv::Id mask = m_b.createLoad(utils::create_access_chain(m_b, spv::StorageClassUniform, m_spirv_params.render_info_id, { m_b.makeIntConstant(FRAG_UNIFORM_low_byte_mask) }), spv::NoPrecision);
+    const auto has_bit = [&](uint32_t bit) {
+        return m_b.createBinOp(spv::OpINotEqual, bool_type, m_b.createBinOp(spv::OpBitwiseAnd, u32, mask, m_b.makeUintConstant(bit)), m_b.makeUintConstant(0));
+    };
+    const auto splat = [&](spv::Id type, spv::Id value) {
+        return m_b.makeCompositeConstant(type, { value, value, value, value });
+    };
+
+    const spv::Id result = m_b.createVariable(spv::NoPrecision, spv::StorageClassFunction, type_f32_v[4], "low_byte_sample");
+    m_b.createStore(sample, result);
+
+    spv::Builder::If is_16bit(has_bit(1U << texture_index), spv::SelectionControlMaskNone, m_b);
+    {
+        spv::Builder::If is_signed(has_bit(0x10000U << texture_index), spv::SelectionControlMaskNone, m_b);
+        {
+            // a constant 1 of the swizzle stays 1
+            spv::Id value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], sample, splat(type_f32_v[4], m_b.makeFloatConstant(32767.0f)));
+            value = m_b.createUnaryOp(spv::OpConvertFToS, i32_v4, m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450Round, { value }));
+            value = m_b.createTriOp(spv::OpBitFieldSExtract, i32_v4, value, m_b.makeIntConstant(0), m_b.makeIntConstant(8));
+            value = m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value);
+            value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], value, splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 127.0f)));
+            value = m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450FMax, { value, splat(type_f32_v[4], m_b.makeFloatConstant(-1.0f)) });
+            const spv::Id one = splat(type_f32_v[4], m_b.makeFloatConstant(1.0f));
+            const spv::Id is_one = m_b.createBinOp(spv::OpFOrdEqual, m_b.makeVectorType(bool_type, 4), sample, one);
+            m_b.createStore(m_b.createTriOp(spv::OpSelect, type_f32_v[4], is_one, one, value), result);
+        }
+        is_signed.makeBeginElse();
+        {
+            // 0 and a constant 1 of the swizzle map to themselves
+            spv::Id value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], sample, splat(type_f32_v[4], m_b.makeFloatConstant(65535.0f)));
+            value = m_b.createUnaryOp(spv::OpConvertFToS, i32_v4, m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450Round, { value }));
+            value = m_b.createBinOp(spv::OpBitwiseAnd, i32_v4, value, splat(i32_v4, m_b.makeIntConstant(0xFF)));
+            value = m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value);
+            value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], value, splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 255.0f)));
+            m_b.createStore(value, result);
+        }
+        is_signed.makeEndIf();
+    }
+    is_16bit.makeEndIf();
+
+    return m_b.setPrecision(m_b.createLoad(result, spv::NoPrecision), spv::DecorationRelaxedPrecision);
 }
 
 void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentTextureQueryCallInfos &texture_queries) {
@@ -288,12 +520,15 @@ void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentT
         shader::usse::Coord coord_inst = texture_query.coord;
 
         if (texture_query.prod_pos >= 0) {
-            spv::Id texture_coord = m_b.createLoad(texture_query.coord.first, spv::NoPrecision);
+            spv::Id texture_coord = m_b.isPointer(texture_query.coord.first) ? m_b.createLoad(texture_query.coord.first, spv::NoPrecision) : texture_query.coord.first;
             coord_inst.first = m_b.createOp(spv::OpVectorShuffle, type_f32_v[3], { { true, texture_coord }, { true, texture_coord }, { false, 0 }, { false, 1 }, { false, static_cast<uint32_t>(texture_query.prod_pos) } });
             proj = true;
         }
 
         spv::Id fetch_result = do_fetch_texture(m_b.createLoad(texture_query.sampler, spv::NoPrecision), texture_query.sampler_index, texture_query.dim, coord_inst, store_op.type, proj ? 4 : 0, 0);
+        if (store_op.type == DataType::F16)
+            fetch_result = to_low_byte_if_16bit(fetch_result, texture_query.sampler_index);
+
         store_op.num = texture_query.dest_offset;
 
         const Imm4 mask = (1U << texture_query.component_count) - 1;
@@ -527,6 +762,8 @@ bool USSETranslatorVisitor::smp(
                     inst.opr.dest.type = smp->component_type;
 
                 spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1);
+                if (inst.opr.dest.type == DataType::F16)
+                    result = to_low_byte_if_16bit(result, smp->index);
                 const Imm4 dest_mask = (1U << smp->component_count) - 1;
                 store(inst.opr.dest, result, dest_mask);
 
@@ -535,6 +772,8 @@ bool USSETranslatorVisitor::smp(
             m_b.endSwitch(segment_blocks);
         } else if (sb_mode == 0) {
             spv::Id result = do_fetch_texture(image_sampler, sampler.index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2);
+            if (inst.opr.dest.type == DataType::F16)
+                result = to_low_byte_if_16bit(result, sampler.index);
             const Imm4 dest_mask = (1U << sampler.component_count) - 1;
             store(inst.opr.dest, result, dest_mask);
         } else {

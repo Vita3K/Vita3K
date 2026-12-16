@@ -60,6 +60,8 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
 
 void sync_clipping(const GLState &state, GLContext &context);
 void sync_cull(GLContext &context, const GxmRecordState &state);
+GLenum translate_stencil_op_gl(SceGxmStencilOp stencil_op);
+GLenum translate_stencil_func_gl(SceGxmStencilFunc stencil_func);
 void sync_depth_func(GLContext &context, const SceGxmDepthFunc func, const bool is_front);
 void sync_depth_write_enable(GLContext &context, const SceGxmDepthWriteMode mode, const bool is_front);
 void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state);

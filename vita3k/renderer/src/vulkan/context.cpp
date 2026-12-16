@@ -288,6 +288,7 @@ void VKContext::start_recording(bool first_in_scene) {
     if (record.two_sided == SCE_GXM_TWO_SIDED_ENABLED) {
         sync_stencil_func(*this, true);
     }
+    back_stencil_from_front = false;
 }
 
 // we only need one descriptor per scene, so this does not need to be too big

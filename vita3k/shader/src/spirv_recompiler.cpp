@@ -36,8 +36,10 @@
 #include <spirv_glsl.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <list>
 #include <map>
 #include <sstream>
@@ -111,6 +113,8 @@ struct TranslationState {
     spv::Id default_frag_depth_id = spv::NoResult;
     spv::Id front_facing_id = spv::NoResult;
     spv::Id render_info_id = spv::NoResult;
+    // the color of the surface before the draw, for the shader to blend with (see Hints::shader_blend)
+    spv::Id blend_dst_id = spv::NoResult;
     std::vector<VarToReg> var_to_regs;
     std::vector<spv::Id> interfaces;
     bool is_maskupdate = false;
@@ -400,6 +404,300 @@ static spv::Id create_builtin_sampler_for_raw(spv::Builder &b, const FeatureStat
     return sampler;
 }
 
+// The Vita interpolates to 16 significant bits, cut toward zero. Drop the 8 lower bits of the value, after a step up
+// of 2^-21 so that a value the host computed a hair under its exact result is not cut a step lower
+static spv::Id to_vita_interpolation_precision(spv::Builder &b, spv::Id value) {
+    const spv::Id type = b.getTypeId(value);
+    const int comp_count = b.getNumComponents(value);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id utype = comp_count > 1 ? b.makeVectorType(u32, comp_count) : u32;
+    const spv::Id mask = b.makeUintConstant(0xFFFFFF00u);
+    const spv::Id nudge = b.makeFloatConstant(1.0f + 0x1p-21f);
+    value = comp_count > 1 ? b.createBinOp(spv::OpVectorTimesScalar, type, value, nudge) : b.createBinOp(spv::OpFMul, type, value, nudge);
+    value = b.createUnaryOp(spv::OpBitcast, utype, value);
+    value = b.createBinOp(spv::OpBitwiseAnd, utype, value, comp_count > 1 ? b.makeCompositeConstant(utype, std::vector<spv::Id>(comp_count, mask)) : mask);
+    return b.createUnaryOp(spv::OpBitcast, type, value);
+}
+
+// The location of a fragment program input, from its id in the varyings, or 0 for the position and the sprite
+// coordinate, which are not interpolated from the corners
+static uint32_t vita_iterator_location(uint32_t input_id) {
+    switch (input_id) {
+    case 0xA000: return 1; // v_Color0
+    case 0xB000: return 2; // v_Color1
+    case 0xC000: return 3; // v_Fog
+    default: return input_id <= 0x9000 ? 4 + input_id / 0x1000 : 0; // v_TexCoord0 to 9
+    }
+}
+
+// The locations of the inputs a fragment program interpolates, in order, and whether it takes the coordinate of a point sprite
+static std::vector<uint32_t> collect_input_locations(const SceGxmProgram &program, bool &point_sprite) {
+    std::vector<uint32_t> locations;
+    point_sprite = false;
+    const auto add = [&](uint32_t location) {
+        if (location != 0 && std::ranges::find(locations, location) == locations.end())
+            locations.push_back(location);
+    };
+    const auto *varyings = program.vertex_varyings();
+    const auto *descriptor = varyings->frag_attribute_descriptor();
+    for (size_t i = 0; i < varyings->varyings_count; i++, descriptor++) {
+        const uint32_t input_id = descriptor->attribute_info & 0x4000F000;
+        if (input_id & 0x40000000) {
+            point_sprite = true;
+            continue;
+        }
+        if (input_id != 0xF000)
+            add(vita_iterator_location(input_id));
+        const uint32_t tex_coord_index = descriptor->attribute_info & 0x40F;
+        if (tex_coord_index != 0xF && tex_coord_index != 0x400)
+            add(4 + tex_coord_index);
+    }
+    std::ranges::sort(locations);
+    return locations;
+}
+
+std::vector<uint32_t> get_vita_iterator_locations(const SceGxmProgram &program) {
+    bool point_sprite;
+    std::vector<uint32_t> locations = collect_input_locations(program, point_sprite);
+    if (point_sprite || locations.size() > MAX_VITA_ITERATORS)
+        return {};
+    return locations;
+}
+
+std::vector<uint32_t> get_fragment_input_locations(const SceGxmProgram &program) {
+    bool point_sprite;
+    return collect_input_locations(program, point_sprite);
+}
+
+// Rounds the floats of value to 16 significant bits, to the nearest and to even on a tie
+static spv::Id round_to_16_bits(spv::Builder &b, spv::Id value) {
+    const spv::Id type = b.getTypeId(value);
+    const int count = b.getNumComponents(value);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id utype = count > 1 ? b.makeVectorType(u32, count) : u32;
+    const auto splat = [&](uint32_t c) {
+        const spv::Id k = b.makeUintConstant(c);
+        return count > 1 ? b.makeCompositeConstant(utype, std::vector<spv::Id>(count, k)) : k;
+    };
+    spv::Id bits = b.createUnaryOp(spv::OpBitcast, utype, value);
+    const spv::Id odd = b.createBinOp(spv::OpBitwiseAnd, utype, b.createBinOp(spv::OpShiftRightLogical, utype, bits, splat(8)), splat(1));
+    bits = b.createBinOp(spv::OpIAdd, utype, bits, b.createBinOp(spv::OpIAdd, utype, odd, splat(0x7F)));
+    bits = b.createBinOp(spv::OpBitwiseAnd, utype, bits, splat(0xFFFFFF00u));
+    return b.createUnaryOp(spv::OpBitcast, type, bits);
+}
+
+// Cuts the floats of value to 16 significant bits, toward zero
+static spv::Id cut_to_16_bits(spv::Builder &b, spv::Id value) {
+    const spv::Id type = b.getTypeId(value);
+    const int count = b.getNumComponents(value);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id utype = count > 1 ? b.makeVectorType(u32, count) : u32;
+    const spv::Id mask = b.makeUintConstant(0xFFFFFF00u);
+    spv::Id bits = b.createUnaryOp(spv::OpBitcast, utype, value);
+    bits = b.createBinOp(spv::OpBitwiseAnd, utype, bits, count > 1 ? b.makeCompositeConstant(utype, std::vector<spv::Id>(count, mask)) : mask);
+    return b.createUnaryOp(spv::OpBitcast, type, bits);
+}
+
+// The corners of the triangle, which the geometry shader gives the fragment shader, to interpolate as a Vita does
+struct VitaCorners {
+    std::vector<uint32_t> locations;
+    // the value of each input at each corner, then the position of each corner
+    std::vector<std::array<spv::Id, 3>> values;
+    std::array<spv::Id, 3> positions{};
+};
+
+// A Vita interpolates an input over each 32x32 tile of the surface: from its value at the top left corner of
+// the tile, and its slopes across and down (the slopes rounded to 16 significant bits, the value at the corner not),
+// then it cuts the value to 16 significant bits. This does the same with the corners of the triangle, when they all have the same w. Else it
+// keeps the value the host interpolated, cut to 16 significant bits.
+static spv::Id interpolate_like_vita(spv::Builder &b, const utils::SpirvUtilFunctions &utils, const TranslationState &translation_state, const VitaCorners &corners, uint32_t location, spv::Id host_value) {
+    const auto it = std::ranges::find(corners.locations, location);
+    if (it == corners.locations.end())
+        return to_vita_interpolation_precision(b, host_value);
+    const auto &values = corners.values[it - corners.locations.begin()];
+
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id v2 = b.makeVectorType(f32, 2);
+    const spv::Id v4 = b.makeVectorType(f32, 4);
+    const spv::Id boolean = b.makeBoolType();
+    const auto x = [&](spv::Id v) { return b.createCompositeExtract(v, f32, 0); };
+    const auto y = [&](spv::Id v) { return b.createCompositeExtract(v, f32, 1); };
+    const auto w = [&](spv::Id v) { return b.createCompositeExtract(v, f32, 2); };
+    const auto mul = [&](spv::Id a, spv::Id c) { return b.createBinOp(spv::OpFMul, f32, a, c); };
+    const auto sub = [&](spv::Id a, spv::Id c) { return b.createBinOp(spv::OpFSub, f32, a, c); };
+    const auto scale = [&](spv::Id v, spv::Id k) { return b.createBinOp(spv::OpVectorTimesScalar, v4, v, k); };
+    const auto add4 = [&](spv::Id a, spv::Id c) { return b.createBinOp(spv::OpFAdd, v4, a, c); };
+    const auto sub4 = [&](spv::Id a, spv::Id c) { return b.createBinOp(spv::OpFSub, v4, a, c); };
+
+    // the center of the pixel on the surface
+    spv::Id res_multiplier = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_res_multiplier) }), spv::NoPrecision);
+    spv::Id pixel = b.createOp(spv::OpVectorShuffle, v2, { { true, b.createLoad(translation_state.frag_coord_id, spv::NoPrecision) }, { true, b.createLoad(translation_state.frag_coord_id, spv::NoPrecision) }, { false, 0 }, { false, 1 } });
+    pixel = b.createBinOp(spv::OpVectorTimesScalar, v2, pixel, b.createBinOp(spv::OpFDiv, f32, b.makeFloatConstant(1.0f), res_multiplier));
+
+    spv::Id p[3], u[3];
+    for (int i = 0; i < 3; i++) {
+        p[i] = b.createLoad(corners.positions[i], spv::NoPrecision);
+        u[i] = b.createLoad(values[i], spv::NoPrecision);
+    }
+    const spv::Id d1x = sub(x(p[1]), x(p[0])), d1y = sub(y(p[1]), y(p[0]));
+    const spv::Id d2x = sub(x(p[2]), x(p[0])), d2y = sub(y(p[2]), y(p[0]));
+    const spv::Id det = sub(mul(d1x, d2y), mul(d1y, d2x));
+    const spv::Id du1 = sub4(u[1], u[0]), du2 = sub4(u[2], u[0]);
+    const spv::Id det4 = b.createCompositeConstruct(v4, { det, det, det, det });
+    const spv::Id slope_x = b.createBinOp(spv::OpFDiv, v4, sub4(scale(du1, d2y), scale(du2, d1y)), det4);
+    const spv::Id slope_y = b.createBinOp(spv::OpFDiv, v4, sub4(scale(du2, d1x), scale(du1, d2x)), det4);
+
+    // the top left corner of the tile, and the value there
+    const spv::Id thirty_two = b.makeFloatConstant(32.0f);
+    const spv::Id tile = b.createBinOp(spv::OpVectorTimesScalar, v2, b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450Floor, { b.createBinOp(spv::OpVectorTimesScalar, v2, pixel, b.makeFloatConstant(1.0f / 32.0f)) }), thirty_two);
+    const spv::Id at_tile = add4(u[0], add4(scale(slope_x, sub(x(tile), x(p[0]))), scale(slope_y, sub(y(tile), y(p[0])))));
+    // the value at the corner of the tile is not rounded: a PS Vita's captures (render_cull, render_texture_sampling) match without
+    spv::Id value = add4(at_tile, add4(scale(round_to_16_bits(b, slope_x), sub(x(pixel), x(tile))), scale(round_to_16_bits(b, slope_y), sub(y(pixel), y(tile)))));
+    value = cut_to_16_bits(b, value);
+
+    // a perspective draw or a flat triangle keeps the value of the host
+    spv::Id affine = b.createBinOp(spv::OpLogicalAnd, boolean, b.createBinOp(spv::OpFOrdEqual, boolean, w(p[0]), w(p[1])), b.createBinOp(spv::OpFOrdEqual, boolean, w(p[1]), w(p[2])));
+    affine = b.createBinOp(spv::OpLogicalAnd, boolean, affine, b.createBinOp(spv::OpFOrdNotEqual, boolean, det, b.makeFloatConstant(0.0f)));
+    const spv::Id affine4 = b.createCompositeConstruct(b.makeVectorType(boolean, 4), { affine, affine, affine, affine });
+    return b.createTriOp(spv::OpSelect, v4, affine4, value, to_vita_interpolation_precision(b, host_value));
+}
+
+// Discards the fragment unless a Vita draws its pixel for the line the geometry shader gives (see VITA_LINE_LOCATION).
+// A Vita snaps the ends to 16ths of a pixel and walks the line along its major axis. Each end belongs to the pixel
+// whose diamond holds it (the open diamond, and its corners ahead on the major axis and back on the minor axis: the
+// right and top corners for a line along x). The line starts at the pixel of its start, or at the next one when the
+// start is outside any diamond and past the middle of its pixel, and stops before the pixel of its end, or at it when
+// the end is outside any diamond and past its middle. An end inside a diamond and past its middle, or on its corner
+// ahead on the major axis, is moved back half a pixel along the major axis and the half pixel step of the line along
+// the minor axis, that step being about floor(8 * slope + 1/4) in 16ths from the slope a Vita keeps (see below). Each
+// pixel along the major axis then draws the pixels of the minor axis whose centres are within half the width of the
+// moved line at the centre of that pixel, those on one edge drawn: the edge above (or left of) the line, but the one
+// below a line that goes down x major.
+static void discard_outside_vita_line(spv::Builder &b, const utils::SpirvUtilFunctions &utils, TranslationState &translation_state) {
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id boolean = b.makeBoolType();
+    const spv::Id v2 = b.makeVectorType(f32, 2);
+    const spv::Id iv4 = b.makeVectorType(i32, 4);
+
+    const spv::Id line_var = b.createVariable(spv::NoPrecision, spv::StorageClassInput, iv4, "vita_line");
+    b.addDecoration(line_var, spv::DecorationLocation, VITA_LINE_LOCATION);
+    b.addDecoration(line_var, spv::DecorationFlat);
+    translation_state.interfaces.push_back(line_var);
+    const spv::Id line = b.createLoad(line_var, spv::NoPrecision);
+
+    const auto c = [&](int value) { return b.makeIntConstant(value); };
+    const auto op = [&](spv::Op o, spv::Id type, spv::Id a, spv::Id v) { return b.createBinOp(o, type, a, v); };
+    const auto add = [&](spv::Id a, spv::Id v) { return op(spv::OpIAdd, i32, a, v); };
+    const auto sub = [&](spv::Id a, spv::Id v) { return op(spv::OpISub, i32, a, v); };
+    const auto mul = [&](spv::Id a, spv::Id v) { return op(spv::OpIMul, i32, a, v); };
+    const auto eq = [&](spv::Id a, spv::Id v) { return op(spv::OpIEqual, boolean, a, v); };
+    const auto lt = [&](spv::Id a, spv::Id v) { return op(spv::OpSLessThan, boolean, a, v); };
+    const auto ge = [&](spv::Id a, spv::Id v) { return op(spv::OpSGreaterThanEqual, boolean, a, v); };
+    const auto gt = [&](spv::Id a, spv::Id v) { return op(spv::OpSGreaterThan, boolean, a, v); };
+    const auto both = [&](spv::Id a, spv::Id v) { return op(spv::OpLogicalAnd, boolean, a, v); };
+    const auto either = [&](spv::Id a, spv::Id v) { return op(spv::OpLogicalOr, boolean, a, v); };
+    const auto no = [&](spv::Id a) { return b.createUnaryOp(spv::OpLogicalNot, boolean, a); };
+    const auto pick = [&](spv::Id cond, spv::Id a, spv::Id v) { return b.createTriOp(spv::OpSelect, b.getTypeId(a), cond, a, v); };
+    const auto iabs = [&](spv::Id a) { return b.createBuiltinCall(i32, utils.std_builtins, GLSLstd450SAbs, { a }); };
+    const auto isign = [&](spv::Id a) { return b.createBuiltinCall(i32, utils.std_builtins, GLSLstd450SSign, { a }); };
+    const auto shr = [&](spv::Id a, int bits) { return op(spv::OpShiftRightArithmetic, i32, a, c(bits)); };
+    const auto at = [&](int index) { return b.createCompositeExtract(line, i32, index); };
+
+    // the pixel, on the surface
+    const spv::Id res_multiplier = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_res_multiplier) }), spv::NoPrecision);
+    const spv::Id frag_coord = b.createLoad(translation_state.frag_coord_id, spv::NoPrecision);
+    spv::Id pixel = b.createOp(spv::OpVectorShuffle, v2, { { true, frag_coord }, { true, frag_coord }, { false, 0 }, { false, 1 } });
+    pixel = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450Floor, { b.createBinOp(spv::OpVectorTimesScalar, v2, pixel, op(spv::OpFDiv, f32, b.makeFloatConstant(1.0f), res_multiplier)) });
+    const spv::Id px = b.createUnaryOp(spv::OpConvertFToS, i32, b.createCompositeExtract(pixel, f32, 0));
+    const spv::Id py = b.createUnaryOp(spv::OpConvertFToS, i32, b.createCompositeExtract(pixel, f32, 1));
+
+    const spv::Id sx[2] = { at(0), at(2) }, sy[2] = { at(1), at(3) };
+    const spv::Id x_major = ge(iabs(sub(sx[1], sx[0])), iabs(sub(sy[1], sy[0])));
+    spv::Id m[2], n[2];
+    for (int i = 0; i < 2; i++) {
+        m[i] = pick(x_major, sx[i], sy[i]);
+        n[i] = pick(x_major, sy[i], sx[i]);
+    }
+    const spv::Id pm = pick(x_major, px, py), pn = pick(x_major, py, px);
+    const spv::Id d = pick(gt(m[1], m[0]), c(1), c(-1));
+    const spv::Id forward_dir = gt(d, c(0));
+
+    // the pixel along the major axis each end belongs to, whether it is inside a diamond, past the middle of its pixel,
+    // and whether it is on the corner of a diamond ahead on the major axis
+    spv::Id pixel_of[2], inside[2], forward[2], corner[2];
+    for (int i = 0; i < 2; i++) {
+        const spv::Id fm = op(spv::OpBitwiseAnd, i32, m[i], c(15)), fn = op(spv::OpBitwiseAnd, i32, n[i], c(15));
+        const spv::Id cm = shr(m[i], 4);
+        const spv::Id ahead = both(eq(fm, c(0)), eq(fn, c(8)));
+        const spv::Id side = both(eq(fm, c(8)), eq(fn, c(0)));
+        const spv::Id diamond = lt(add(iabs(sub(fm, c(8))), iabs(sub(fn, c(8)))), c(8));
+        inside[i] = either(ahead, either(side, diamond));
+        const spv::Id owned = pick(ahead, sub(cm, c(1)), cm);
+        const spv::Id unowned = pick(forward_dir, cm, sub(shr(add(m[i], c(15)), 4), c(1)));
+        pixel_of[i] = pick(inside[i], owned, unowned);
+        forward[i] = ge(mul(d, sub(m[i], add(mul(pixel_of[i], c(16)), c(8)))), c(0));
+        corner[i] = ahead;
+    }
+    const spv::Id first = pick(either(inside[0], no(forward[0])), pixel_of[0], add(pixel_of[0], d));
+    const spv::Id last = pick(either(inside[1], no(forward[1])), sub(pixel_of[1], d), pixel_of[1]);
+    // the moved ends: half a pixel back along the major axis, and the half pixel step of the line along the minor axis
+    const spv::Id dm0 = sub(m[1], m[0]), dn0 = sub(n[1], n[0]);
+    // the half pixel step along the minor axis, in 16ths, from the slope as a Vita keeps it: the run and the rise cut to
+    // 5 bits at the power of two of the run, the reciprocal of the run to 1/128, and the step floor(slope * 8 + 68/256)
+    // for a line going down the minor axis or floor(slope * 8 + 58/256) for one going up
+    const spv::Id run = iabs(dm0), rise = mul(dn0, d), size = iabs(rise);
+    const spv::Id top_bit = b.createBuiltinCall(i32, utils.std_builtins, GLSLstd450FindUMsb, { run });
+    const spv::Id long_run = ge(top_bit, c(4));
+    const auto to_5_bits = [&](spv::Id v) {
+        return pick(long_run, op(spv::OpShiftRightArithmetic, i32, v, sub(top_bit, c(4))), op(spv::OpShiftLeftLogical, i32, v, sub(c(4), top_bit)));
+    };
+    const spv::Id run_kept = to_5_bits(run), rise_kept = to_5_bits(size);
+    const spv::Id divisor = pick(gt(run_kept, c(0)), run_kept, c(1));
+    const spv::Id reciprocal = op(spv::OpSDiv, i32, add(c(2048), shr(divisor, 1)), divisor);
+    const spv::Id slope_256 = mul(rise_kept, reciprocal);
+    const spv::Id half_step = pick(gt(rise, c(0)), shr(add(slope_256, c(68)), 8), shr(sub(c(58), slope_256), 8));
+    const spv::Id minor_move = mul(sub(c(0), d), half_step);
+    spv::Id am[2], bn[2];
+    for (int i = 0; i < 2; i++) {
+        const spv::Id moved = both(inside[i], either(forward[i], corner[i]));
+        am[i] = sub(m[i], pick(moved, mul(d, c(8)), c(0)));
+        bn[i] = add(n[i], pick(moved, minor_move, c(0)));
+    }
+
+    spv::Id drawn = both(ge(mul(sub(pm, first), d), c(0)), ge(mul(sub(last, pm), d), c(0)));
+
+    // the minor axis, exactly: the integers wrap, but they are exact when the result is small, and the floats tell
+    // the sign when it is not
+    const spv::Id dm = sub(am[1], am[0]), dn = sub(bn[1], bn[0]);
+    const spv::Id s = isign(dm);
+    const spv::Id top_in = no(both(x_major, gt(mul(isign(dn), s), c(0))));
+    const spv::Id width = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_line_width) }), spv::NoPrecision);
+    const spv::Id half_width = b.createUnaryOp(spv::OpConvertFToS, i32, b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450Round, { op(spv::OpFMul, f32, width, b.makeFloatConstant(8.0f)) }));
+    const spv::Id centre_m = add(mul(pm, c(16)), c(8)), centre_n = add(mul(pn, c(16)), c(8));
+    const spv::Id a = sub(centre_n, bn[0]), e = sub(centre_m, am[0]);
+    const spv::Id v_int = mul(sub(mul(a, dm), mul(dn, e)), s);
+    const spv::Id h_int = mul(half_width, iabs(dm));
+    const auto to_f = [&](spv::Id v) { return b.createUnaryOp(spv::OpConvertSToF, f32, v); };
+    const spv::Id v_float = op(spv::OpFMul, f32, op(spv::OpFSub, f32, op(spv::OpFMul, f32, to_f(a), to_f(dm)), op(spv::OpFMul, f32, to_f(dn), to_f(e))), to_f(s));
+    const spv::Id h_float = op(spv::OpFMul, f32, to_f(half_width), to_f(iabs(dm)));
+    const auto sign_of = [&](spv::Id exact, spv::Id estimate) {
+        const spv::Id small = op(spv::OpFOrdLessThan, boolean, b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FAbs, { estimate }), b.makeFloatConstant(1073741824.0f));
+        return pick(small, isign(exact), b.createUnaryOp(spv::OpConvertFToS, i32, b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FSign, { estimate })));
+    };
+    const spv::Id low = sign_of(add(v_int, h_int), op(spv::OpFAdd, f32, v_float, h_float));
+    const spv::Id high = sign_of(sub(v_int, h_int), op(spv::OpFSub, f32, v_float, h_float));
+    drawn = both(drawn, either(gt(low, c(0)), both(eq(low, c(0)), top_in)));
+    drawn = both(drawn, either(lt(high, c(0)), both(eq(high, c(0)), no(top_in))));
+    drawn = both(drawn, no(eq(dm, c(0))));
+    // a line too far for these integers is drawn whole
+    drawn = either(drawn, eq(at(0), c(std::numeric_limits<int32_t>::min())));
+
+    spv::Builder::If outside(no(drawn), spv::SelectionControlMaskNone, b);
+    b.makeStatementTerminator(spv::OpKill, "discard");
+    outside.makeEndIf();
+}
+
 static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &parameters, utils::SpirvUtilFunctions &utils, const FeatureState &features, TranslationState &translation_state, NonDependentTextureQueryCallInfos &tex_query_infos, SamplerMap &samplers,
     const SceGxmProgram &program) {
     static const std::unordered_map<std::uint32_t, std::pair<std::string, std::uint32_t>> name_map = {
@@ -441,10 +739,41 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
     translation_state.interfaces.push_back(current_coord);
     translation_state.frag_coord_id = current_coord;
 
-    const spv::Id front_facing = b.createVariable(spv::NoPrecision, spv::StorageClassInput, b.makeBoolType(), "gl_FrontFacing");
-    b.addDecoration(front_facing, spv::DecorationBuiltIn, spv::BuiltInFrontFacing);
-    translation_state.interfaces.push_back(front_facing);
-    translation_state.front_facing_id = front_facing;
+    if (features.emulate_vita_precision && translation_state.hints->vita_lines) {
+        // a line is drawn as a quad, which may face either way, and a line faces the front: also for the program, which
+        // can read the facing
+        translation_state.front_facing_id = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, b.makeBoolType(), "line_front_facing", b.makeBoolConstant(true));
+    } else {
+        const spv::Id front_facing = b.createVariable(spv::NoPrecision, spv::StorageClassInput, b.makeBoolType(), "gl_FrontFacing");
+        b.addDecoration(front_facing, spv::DecorationBuiltIn, spv::BuiltInFrontFacing);
+        translation_state.interfaces.push_back(front_facing);
+        translation_state.front_facing_id = front_facing;
+    }
+
+    if (features.emulate_vita_precision && translation_state.hints->vita_lines)
+        discard_outside_vita_line(b, utils, translation_state);
+
+    VitaCorners corners;
+    if (features.emulate_vita_precision && translation_state.hints->vita_iterators) {
+        corners.locations = get_vita_iterator_locations(program);
+        const auto flat_input = [&](uint32_t location, const std::string &name) {
+            const spv::Id var = b.createVariable(spv::NoPrecision, spv::StorageClassInput, v4, name.c_str());
+            b.addDecoration(var, spv::DecorationLocation, location);
+            b.addDecoration(var, spv::DecorationFlat);
+            translation_state.interfaces.push_back(var);
+            return var;
+        };
+        const uint32_t count = static_cast<uint32_t>(corners.locations.size());
+        for (uint32_t k = 0; k < count; k++) {
+            std::array<spv::Id, 3> values;
+            for (uint32_t i = 0; i < 3; i++)
+                values[i] = flat_input(VITA_CORNERS_BASE_LOCATION + 3 * k + i, fmt::format("vita_value{}_{}", k, i));
+            corners.values.push_back(values);
+        }
+        if (count > 0)
+            for (uint32_t i = 0; i < 3; i++)
+                corners.positions[i] = flat_input(VITA_CORNERS_BASE_LOCATION + 3 * count + i, fmt::format("vita_corner{}", i));
+    }
 
     // It may actually be total fragments input
     for (size_t i = 0; i < vertex_varyings_ptr->varyings_count; i++, descriptor++) {
@@ -520,6 +849,9 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 b.addDecoration(pa_iter_var, spv::DecorationLocation, pa_loc);
 
                 translation_state.interfaces.push_back(pa_iter_var);
+
+                if (features.emulate_vita_precision)
+                    pa_iter_var = interpolate_like_vita(b, utils, translation_state, corners, pa_loc, b.createLoad(pa_iter_var, spv::NoPrecision));
             }
 
             translation_state.var_to_regs.push_back(
@@ -725,6 +1057,8 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 b.addDecoration(coords[query_info.coord_index].first, spv::DecorationLocation, TEXCOORD_BASE_LOCATION + query_info.coord_index);
 
             translation_state.interfaces.push_back(coords[query_info.coord_index].first);
+            if (features.emulate_vita_precision && query_info.coord_index != 10)
+                coords[query_info.coord_index].first = interpolate_like_vita(b, utils, translation_state, corners, TEXCOORD_BASE_LOCATION + query_info.coord_index, b.createLoad(coords[query_info.coord_index].first, spv::NoPrecision));
 
             coords[query_info.coord_index].second = static_cast<int>(DataType::F32);
         }
@@ -756,11 +1090,11 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
         if (features.use_mask_bit && (translation_state.hints->mask_test || translation_state.hints->masked_framebuffer_fetch))
             discard_masked_fragments(b, translation_state);
 
-        if (program.is_frag_color_used() && features.should_use_shader_interlock())
+        if (reads_frag_color(program, *translation_state.hints) && features.should_use_shader_interlock())
             b.createNoResultOp(spv::OpBeginInvocationInterlockEXT);
     }
 
-    if (program.is_frag_color_used()) {
+    if (reads_frag_color(program, *translation_state.hints)) {
         // There might be a chance that this shader also reads from OUTPUT bank. We will load last state frag data
         spv::Id source = spv::NoResult;
 
@@ -784,8 +1118,17 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             // a F16 cannot hold a INT16 or UINT16
             precision = spv::NoPrecision;
 
+        if (translation_state.hints->shader_blend != 0)
+            translation_state.blend_dst_id = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, v4, "blend_dst");
+
         auto store_source_result = [&](const bool direct_store = false) {
             if (source != spv::NoResult) {
+                // the raw values of the surface are only read back by the program
+                if (translation_state.blend_dst_id != spv::NoResult && !direct_store)
+                    b.createStore(source, translation_state.blend_dst_id);
+                if (!program.is_frag_color_used())
+                    return;
+
                 if (!direct_store && !is_float_data_type(target_to_store.type)) {
                     source = utils::convert_to_int(b, utils, source, target_to_store.type, true);
                 }
@@ -873,10 +1216,8 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 cond_builder.makeBeginElse();
                 color_attachment = color_attachment_raw;
                 source = b.createOp(spv::OpImageRead, uiv4, { b.createLoad(color_attachment, spv::NoPrecision), current_coord });
-                if (target_to_store.type == DataType::F16) {
-                    target_to_store.type = DataType::UINT16;
-                    store_source_result(true);
-                } else {
+                // the halves of the raw read, as floats
+                const auto decode_raw_halves = [&]() {
                     const spv::Id u32 = b.makeUintType(32);
                     const spv::Id v2 = b.makeVectorType(f32, 2);
                     const spv::Id mask = b.makeUintConstant(0xFFFFu);
@@ -889,7 +1230,16 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                     const spv::Id p1 = b.createBinOp(spv::OpBitwiseOr, u32, c2, c3);
                     const spv::Id xy = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450UnpackHalf2x16, { p0 });
                     const spv::Id zw = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450UnpackHalf2x16, { p1 });
-                    source = b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, zw }, { false, 0 }, { false, 1 }, { false, 2 }, { false, 3 } });
+                    return b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, zw }, { false, 0 }, { false, 1 }, { false, 2 }, { false, 3 } });
+                };
+                if (target_to_store.type == DataType::F16) {
+                    // the shader that blends needs the destination as numbers, besides the bits the program reads
+                    if (translation_state.blend_dst_id != spv::NoResult)
+                        b.createStore(decode_raw_halves(), translation_state.blend_dst_id);
+                    target_to_store.type = DataType::UINT16;
+                    store_source_result(true);
+                } else {
+                    source = decode_raw_halves();
                     store_source_result();
                 }
                 cond_builder.makeEndIf();
@@ -1085,7 +1435,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1110,6 +1460,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
         ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_scale);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_scale);
+        ADD_VERT_UNIFORM_MEMBER(line_width);
+        ADD_VERT_UNIFORM_MEMBER(units_per_pixel);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1135,7 +1491,9 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
+        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32), b.makeUintType(32), b.makeUintType(32), f32 };
+        // the words of lod_info are members of their own, an array would need the stride of std140
+        uniform_composition.insert(uniform_composition.end(), 4, b.makeUintType(32));
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1162,6 +1520,14 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(is_srgb);
         ADD_FRAG_UNIFORM_MEMBER(surface_lod);
         ADD_FRAG_UNIFORM_MEMBER(surface_mask);
+        ADD_FRAG_UNIFORM_MEMBER(low_byte_mask);
+        ADD_FRAG_UNIFORM_MEMBER(bilinear_mask);
+        ADD_FRAG_UNIFORM_MEMBER(line_width);
+        for (int word = 0; word < 4; word++) {
+            curr_field_id++;
+            b.addMemberDecoration(render_buf_type, FRAG_UNIFORM_lod_info + word, spv::DecorationOffset, static_cast<int>(offsetof(RenderFragUniformBlock, lod_info) + word * sizeof(uint32_t)));
+            b.addMemberName(render_buf_type, FRAG_UNIFORM_lod_info + word, fmt::format("lod_info{}", word).c_str());
+        }
 
 #undef ADD_FRAG_UNIFORM_MEMBER
         // the resolution multiplier does not require a high precision
@@ -1188,7 +1554,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         if (translation_state.is_vulkan)
             b.addDecoration(translation_state.render_info_id, spv::DecorationDescriptorSet, 0);
 
-        if (program.is_frag_color_used() && features.should_use_shader_interlock() && translation_state.is_vulkan) {
+        if (reads_frag_color(program, *translation_state.hints) && features.should_use_shader_interlock() && translation_state.is_vulkan) {
             // specialization constant for shader interlock:
             // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATION_ID) const bool is_srgb = false;
             spv_params.is_srgb_constant = b.makeBoolConstant(false, true);
@@ -1198,6 +1564,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     spv_params.render_info_id = translation_state.render_info_id;
+    spv_params.reads_frag_color = reads_frag_color(program, *translation_state.hints);
 
     for (const auto &buffer : program_input.uniform_buffers) {
         int host_idx = convert_buffer_idx_to_host(buffer.index);
@@ -1570,6 +1937,300 @@ static void discard_masked_fragments(spv::Builder &b, const TranslationState &tr
     cond_builder.makeEndIf();
 }
 
+GeneratedShader create_vita_iterator_geometry_shader(const std::vector<uint32_t> &locations, bool window_depth, Target target) {
+    spv::SpvBuildLogger logger;
+    spv::Builder b(spv::Spv_1_0, 0x1337 << 12, &logger);
+    b.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
+    b.addCapability(spv::CapabilityGeometry);
+    spv::Function *entry = b.makeEntryPoint("main_gs");
+
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id v2 = b.makeVectorType(f32, 2);
+    const spv::Id v4 = b.makeVectorType(f32, 4);
+    const spv::Id three = b.makeUintConstant(3);
+    std::vector<spv::Id> interfaces;
+
+    // gl_in[].gl_Position and gl_Position
+    const spv::Id in_block = b.makeStructType({ v4 }, "gl_PerVertex");
+    b.addDecoration(in_block, spv::DecorationBlock);
+    b.addMemberName(in_block, 0, "gl_Position");
+    b.addMemberDecoration(in_block, 0, spv::DecorationBuiltIn, spv::BuiltInPosition);
+    const spv::Id gl_in = b.createVariable(spv::NoPrecision, spv::StorageClassInput, b.makeArrayType(in_block, three, 0), "gl_in");
+    const spv::Id out_block = b.makeStructType({ v4 }, "gl_PerVertex_out");
+    b.addDecoration(out_block, spv::DecorationBlock);
+    b.addMemberName(out_block, 0, "gl_Position");
+    b.addMemberDecoration(out_block, 0, spv::DecorationBuiltIn, spv::BuiltInPosition);
+    const spv::Id gl_out = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, out_block, "");
+    interfaces.push_back(gl_in);
+    interfaces.push_back(gl_out);
+
+    const auto make_var = [&](spv::StorageClass storage, spv::Id type, uint32_t location, const std::string &name, spv::Decoration interpolation = spv::DecorationMax) {
+        const spv::Id var = b.createVariable(spv::NoPrecision, storage, type, name.c_str());
+        b.addDecoration(var, spv::DecorationLocation, location);
+        if (interpolation != spv::DecorationMax)
+            b.addDecoration(var, interpolation);
+        interfaces.push_back(var);
+        return var;
+    };
+
+    // the inputs the fragment shader takes, passed on, and their values at the corners
+    const uint32_t count = static_cast<uint32_t>(locations.size());
+    std::vector<std::pair<spv::Id, spv::Id>> passed;
+    for (const uint32_t location : locations)
+        passed.emplace_back(make_var(spv::StorageClassInput, b.makeArrayType(v4, three, 0), location, fmt::format("in{}", location)),
+            make_var(spv::StorageClassOutput, v4, location, fmt::format("out{}", location)));
+    std::pair<spv::Id, spv::Id> depth{ spv::NoResult, spv::NoResult };
+    if (window_depth)
+        depth = { make_var(spv::StorageClassInput, b.makeArrayType(v2, three, 0), 15, "in_depth", spv::DecorationNoPerspective),
+            make_var(spv::StorageClassOutput, v2, 15, "out_depth", spv::DecorationNoPerspective) };
+    const spv::Id position = make_var(spv::StorageClassInput, b.makeArrayType(v4, three, 0), VITA_POSITION_LOCATION, "vita_position");
+    std::vector<spv::Id> corners;
+    for (uint32_t k = 0; k <= count; k++)
+        for (uint32_t i = 0; i < 3; i++)
+            corners.push_back(make_var(spv::StorageClassOutput, v4, VITA_CORNERS_BASE_LOCATION + 3 * k + i, k < count ? fmt::format("vita_value{}_{}", k, i) : fmt::format("vita_corner{}", i), spv::DecorationFlat));
+
+    const auto load_at = [&](spv::Id array, int index) {
+        return b.createLoad(utils::create_access_chain(b, spv::StorageClassInput, array, { b.makeIntConstant(index) }), spv::NoPrecision);
+    };
+    for (int vertex = 0; vertex < 3; vertex++) {
+        b.createStore(b.createLoad(utils::create_access_chain(b, spv::StorageClassInput, gl_in, { b.makeIntConstant(vertex), b.makeIntConstant(0) }), spv::NoPrecision),
+            utils::create_access_chain(b, spv::StorageClassOutput, gl_out, { b.makeIntConstant(0) }));
+        for (const auto &[in, out] : passed)
+            b.createStore(load_at(in, vertex), out);
+        if (window_depth)
+            b.createStore(load_at(depth.first, vertex), depth.second);
+        for (uint32_t k = 0; k <= count; k++)
+            for (int i = 0; i < 3; i++)
+                b.createStore(load_at(k < count ? passed[k].first : position, i), corners[3 * k + i]);
+        b.createNoResultOp(spv::OpEmitVertex);
+    }
+    b.createNoResultOp(spv::OpEndPrimitive);
+
+    b.makeReturn(false);
+    b.leaveFunction();
+    auto *entry_point = b.addEntryPoint(spv::ExecutionModelGeometry, entry, "main_gs");
+    for (const spv::Id id : interfaces)
+        entry_point->addIdOperand(id);
+    b.addExecutionMode(entry, spv::ExecutionModeTriangles);
+    b.addExecutionMode(entry, spv::ExecutionModeOutputTriangleStrip);
+    b.addExecutionMode(entry, spv::ExecutionModeOutputVertices, 3);
+    b.addExecutionMode(entry, spv::ExecutionModeInvocations, 1);
+
+    GeneratedShader shader;
+    b.dump(shader.spirv);
+    if (target == Target::GLSLOpenGL) {
+        spirv_cross::CompilerGLSL glsl(std::move(shader.spirv));
+        spirv_cross::CompilerGLSL::Options options;
+#ifdef __ANDROID__
+        options.version = 320;
+        options.es = true;
+#else
+        options.version = 430;
+        options.es = false;
+        options.enable_420pack_extension = true;
+#endif
+        glsl.set_common_options(options);
+        shader.glsl = glsl.compile();
+        shader.spirv.clear();
+    }
+    return shader;
+}
+
+GeneratedShader create_vita_line_geometry_shader(const std::vector<uint32_t> &locations, bool window_depth, Target target) {
+    spv::SpvBuildLogger logger;
+    spv::Builder b(spv::Spv_1_0, 0x1337 << 12, &logger);
+    b.setMemoryModel(spv::AddressingModelLogical, spv::MemoryModelGLSL450);
+    b.addCapability(spv::CapabilityGeometry);
+    spv::Function *entry = b.makeEntryPoint("main_gs");
+    spv::Id std_builtins = b.import("GLSL.std.450");
+
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id boolean = b.makeBoolType();
+    const spv::Id v2 = b.makeVectorType(f32, 2);
+    const spv::Id v4 = b.makeVectorType(f32, 4);
+    const spv::Id iv2 = b.makeVectorType(i32, 2);
+    const spv::Id iv4 = b.makeVectorType(i32, 4);
+    const spv::Id two = b.makeUintConstant(2);
+    std::vector<spv::Id> interfaces;
+
+    const spv::Id in_block = b.makeStructType({ v4 }, "gl_PerVertex");
+    b.addDecoration(in_block, spv::DecorationBlock);
+    b.addMemberName(in_block, 0, "gl_Position");
+    b.addMemberDecoration(in_block, 0, spv::DecorationBuiltIn, spv::BuiltInPosition);
+    const spv::Id gl_in = b.createVariable(spv::NoPrecision, spv::StorageClassInput, b.makeArrayType(in_block, two, 0), "gl_in");
+    const spv::Id out_block = b.makeStructType({ v4 }, "gl_PerVertex_out");
+    b.addDecoration(out_block, spv::DecorationBlock);
+    b.addMemberName(out_block, 0, "gl_Position");
+    b.addMemberDecoration(out_block, 0, spv::DecorationBuiltIn, spv::BuiltInPosition);
+    const spv::Id gl_out = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, out_block, "");
+    interfaces.push_back(gl_in);
+    interfaces.push_back(gl_out);
+
+    const auto make_var = [&](spv::StorageClass storage, spv::Id type, uint32_t location, const std::string &name, spv::Decoration interpolation = spv::DecorationMax) {
+        const spv::Id var = b.createVariable(spv::NoPrecision, storage, type, name.c_str());
+        b.addDecoration(var, spv::DecorationLocation, location);
+        if (interpolation != spv::DecorationMax)
+            b.addDecoration(var, interpolation);
+        interfaces.push_back(var);
+        return var;
+    };
+    std::vector<std::pair<spv::Id, spv::Id>> passed;
+    for (const uint32_t location : locations)
+        passed.emplace_back(make_var(spv::StorageClassInput, b.makeArrayType(v4, two, 0), location, fmt::format("in{}", location)),
+            make_var(spv::StorageClassOutput, v4, location, fmt::format("out{}", location)));
+    std::pair<spv::Id, spv::Id> depth{ spv::NoResult, spv::NoResult };
+    if (window_depth)
+        depth = { make_var(spv::StorageClassInput, b.makeArrayType(v2, two, 0), 15, "in_depth", spv::DecorationNoPerspective),
+            make_var(spv::StorageClassOutput, v2, 15, "out_depth", spv::DecorationNoPerspective) };
+    const spv::Id position = make_var(spv::StorageClassInput, b.makeArrayType(v4, two, 0), VITA_POSITION_LOCATION, "vita_position");
+    const spv::Id line = make_var(spv::StorageClassOutput, iv4, VITA_LINE_LOCATION, "vita_line", spv::DecorationFlat);
+
+    const auto load_at = [&](spv::Id array, int index) {
+        return b.createLoad(utils::create_access_chain(b, spv::StorageClassInput, array, { b.makeIntConstant(index) }), spv::NoPrecision);
+    };
+    const auto fop = [&](spv::Op op, spv::Id type, spv::Id a, spv::Id c) { return b.createBinOp(op, type, a, c); };
+    const auto x = [&](spv::Id v) { return b.createCompositeExtract(v, f32, 0); };
+    const auto y = [&](spv::Id v) { return b.createCompositeExtract(v, f32, 1); };
+
+    spv::Id clip[2], surface[2];
+    for (int i = 0; i < 2; i++) {
+        clip[i] = b.createLoad(utils::create_access_chain(b, spv::StorageClassInput, gl_in, { b.makeIntConstant(i), b.makeIntConstant(0) }), spv::NoPrecision);
+        surface[i] = load_at(position, i);
+    }
+    // the ends on the surface, in 16ths of a pixel, as the vertex shader snapped them
+    spv::Id ends[2];
+    for (int i = 0; i < 2; i++) {
+        const spv::Id xy = b.createOp(spv::OpVectorShuffle, v2, { { true, surface[i] }, { true, surface[i] }, { false, 0 }, { false, 1 } });
+        const spv::Id half = b.makeFloatConstant(0.5f);
+        const spv::Id scaled = b.createBuiltinCall(v2, std_builtins, GLSLstd450Floor, { b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpVectorTimesScalar, v2, xy, b.makeFloatConstant(16.0f)), b.makeCompositeConstant(v2, { half, half })) });
+        ends[i] = b.createUnaryOp(spv::OpConvertFToS, iv2, scaled);
+    }
+    const spv::Id d = fop(spv::OpFSub, v2,
+        b.createOp(spv::OpVectorShuffle, v2, { { true, surface[1] }, { true, surface[1] }, { false, 0 }, { false, 1 } }),
+        b.createOp(spv::OpVectorShuffle, v2, { { true, surface[0] }, { true, surface[0] }, { false, 0 }, { false, 1 } }));
+    const spv::Id ad = b.createBuiltinCall(v2, std_builtins, GLSLstd450FAbs, { d });
+    const spv::Id x_major = fop(spv::OpFOrdGreaterThanEqual, boolean, x(ad), y(ad));
+    const spv::Id length = b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { x(ad), y(ad) });
+    // a line too far for the integers of the fragment shader is not tested there
+    const spv::Id limit = b.makeFloatConstant(1 << 20);
+    spv::Id reachable = b.makeBoolConstant(true);
+    for (int i = 0; i < 2; i++) {
+        const spv::Id far = b.createBuiltinCall(v2, std_builtins, GLSLstd450FAbs, { b.createOp(spv::OpVectorShuffle, v2, { { true, surface[i] }, { true, surface[i] }, { false, 0 }, { false, 1 } }) });
+        reachable = fop(spv::OpLogicalAnd, boolean, reachable, fop(spv::OpFOrdLessThan, boolean, b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { x(far), y(far) }), limit));
+    }
+    const spv::Id zero = b.makeFloatConstant(0.0f);
+    const spv::Id one = b.makeFloatConstant(1.0f);
+    const spv::Id w0 = b.createCompositeExtract(clip[0], f32, 3), w1 = b.createCompositeExtract(clip[1], f32, 3);
+    const spv::Id in_front[2] = { fop(spv::OpFOrdGreaterThan, boolean, w0, zero), fop(spv::OpFOrdGreaterThan, boolean, w1, zero) };
+    // a line with no end in front of the eye has no pixels
+    const spv::Id visible = fop(spv::OpLogicalAnd, boolean, fop(spv::OpFOrdGreaterThan, boolean, length, zero), fop(spv::OpLogicalOr, boolean, in_front[0], in_front[1]));
+    {
+        spv::Builder::If draw(visible, spv::SelectionControlMaskNone, b);
+        const auto pick = [&](spv::Id condition, spv::Id yes, spv::Id no) { return b.createTriOp(spv::OpSelect, f32, condition, yes, no); };
+        // the fragment shader tests the pixels of a line it can reach with both ends in front of the eye. Another line
+        // is drawn whole, as the host would: the part in front of the eye, as wide as the line
+        const spv::Id tested = fop(spv::OpLogicalAnd, boolean, reachable, fop(spv::OpLogicalAnd, boolean, in_front[0], in_front[1]));
+        const spv::Id ends_value = b.createCompositeConstruct(iv4, { b.createCompositeExtract(ends[0], i32, 0), b.createCompositeExtract(ends[0], i32, 1), b.createCompositeExtract(ends[1], i32, 0), b.createCompositeExtract(ends[1], i32, 1) });
+        const spv::Id whole = b.makeCompositeConstant(iv4, { b.makeIntConstant(std::numeric_limits<int32_t>::min()), b.makeIntConstant(0), b.makeIntConstant(0), b.makeIntConstant(0) });
+        const spv::Id tested4 = b.createCompositeConstruct(b.makeVectorType(boolean, 4), { tested, tested, tested, tested });
+        const spv::Id line_value = b.createTriOp(spv::OpSelect, iv4, tested4, ends_value, whole);
+
+        // how far the quad of a tested line goes on either side of it, in normalized device coordinates: half its
+        // width and a pixel and a half
+        const spv::Id margin = b.createBuiltinCall(v2, std_builtins, GLSLstd450UnpackHalf2x16, { b.createUnaryOp(spv::OpBitcast, u32, b.createCompositeExtract(surface[0], f32, 3)) });
+        // the quad of a line drawn whole only has the half width. The ends tell the size of a pixel along the major
+        // axis, so how much of the margin the pixel and a half are: one map takes both ends to the surface, also
+        // an end behind the eye
+        spv::Id ndc[2];
+        for (int i = 0; i < 2; i++) {
+            const spv::Id w = b.createCompositeExtract(clip[i], f32, 3);
+            ndc[i] = b.createBinOp(spv::OpFDiv, v2, b.createOp(spv::OpVectorShuffle, v2, { { true, clip[i] }, { true, clip[i] }, { false, 0 }, { false, 1 } }), b.createCompositeConstruct(v2, { w, w }));
+        }
+        const spv::Id ndc_length = b.createBuiltinCall(v2, std_builtins, GLSLstd450FAbs, { fop(spv::OpFSub, v2, ndc[1], ndc[0]) });
+        const spv::Id padding = fop(spv::OpFDiv, f32, fop(spv::OpFMul, f32, b.makeFloatConstant(1.5f), pick(x_major, x(ndc_length), y(ndc_length))),
+            fop(spv::OpFMul, f32, pick(x_major, x(margin), y(margin)), length));
+        const spv::Id width_share = fop(spv::OpFSub, f32, one, b.createBuiltinCall(f32, std_builtins, GLSLstd450NClamp, { padding, zero, one }));
+        spv::Id side = b.createTriOp(spv::OpSelect, v2, b.createCompositeConstruct(b.makeVectorType(boolean, 2), { x_major, x_major }),
+            b.createCompositeConstruct(v2, { zero, y(margin) }), b.createCompositeConstruct(v2, { x(margin), zero }));
+        side = b.createBinOp(spv::OpVectorTimesScalar, v2, side, pick(tested, one, width_share));
+
+        // The quad of a tested line goes a pixel and a half past its ends on the screen. A point at s between the ends
+        // on the screen is at t = s * w0 / (w1 - s * (w1 - w0)) between them in clip space, which is s when both ends
+        // have the same w. The point may be past where the line vanishes, then the quad stops short of it.
+        const spv::Id past = fop(spv::OpFDiv, f32, b.makeFloatConstant(1.5f), length);
+        const spv::Id dw = fop(spv::OpFSub, f32, w1, w0);
+        const auto to_clip_parameter = [&](spv::Id s, spv::Id least) {
+            spv::Id denominator = fop(spv::OpFSub, f32, w1, fop(spv::OpFMul, f32, s, dw));
+            denominator = b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { denominator, fop(spv::OpFMul, f32, least, b.makeFloatConstant(1.0f / 64.0f)) });
+            return fop(spv::OpFDiv, f32, fop(spv::OpFMul, f32, s, w0), denominator);
+        };
+        // The quad of a line drawn whole goes from end to end, or from where its w is small when the end is behind
+        // the eye: the host clips it from there.
+        const spv::Id w_near = fop(spv::OpFMul, f32, b.createBuiltinCall(f32, std_builtins, GLSLstd450FMax, { w0, w1 }), b.makeFloatConstant(1.0f / 4096.0f));
+        const spv::Id t_near = fop(spv::OpFDiv, f32, fop(spv::OpFSub, f32, w_near, w0), dw);
+        const spv::Id along[2] = {
+            pick(tested, to_clip_parameter(b.createUnaryOp(spv::OpFNegate, f32, past), w1), pick(in_front[0], zero, t_near)),
+            pick(tested, to_clip_parameter(fop(spv::OpFAdd, f32, one, past), w0), pick(in_front[1], one, t_near)),
+        };
+        for (int end = 0; end < 2; end++) {
+            const spv::Id t = along[end];
+            const spv::Id at = b.createBuiltinCall(v4, std_builtins, GLSLstd450FMix, { clip[0], clip[1], b.createCompositeConstruct(v4, { t, t, t, t }) });
+            const spv::Id w = b.createCompositeExtract(at, f32, 3);
+            const spv::Id offset = b.createBinOp(spv::OpVectorTimesScalar, v2, side, w);
+            const spv::Id at_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, at }, { true, at }, { false, 0 }, { false, 1 } });
+            for (int s = 0; s < 2; s++) {
+                const spv::Id xy = fop(s == 0 ? spv::OpFSub : spv::OpFAdd, v2, at_xy, offset);
+                const spv::Id corner = b.createCompositeConstruct(v4, { x(xy), y(xy), b.createCompositeExtract(at, f32, 2), w });
+                b.createStore(corner, utils::create_access_chain(b, spv::StorageClassOutput, gl_out, { b.makeIntConstant(0) }));
+                for (const auto &[in, out] : passed)
+                    b.createStore(b.createBuiltinCall(v4, std_builtins, GLSLstd450FMix, { load_at(in, 0), load_at(in, 1), b.createCompositeConstruct(v4, { t, t, t, t }) }), out);
+                if (window_depth) {
+                    // the depth is interpolated across the screen, not with w: the parameter along the line on the screen.
+                    // The w of a corner is above 0, the test only keeps the depth finite if it rounds to 0.
+                    const spv::Id divides = fop(spv::OpFOrdGreaterThan, boolean, w, b.makeFloatConstant(std::numeric_limits<float>::min()));
+                    const spv::Id s = pick(divides, fop(spv::OpFDiv, f32, fop(spv::OpFMul, f32, t, w1), w), t);
+                    b.createStore(b.createBuiltinCall(v2, std_builtins, GLSLstd450FMix, { load_at(depth.first, 0), load_at(depth.first, 1), b.createCompositeConstruct(v2, { s, s }) }), depth.second);
+                }
+                b.createStore(line_value, line);
+                b.createNoResultOp(spv::OpEmitVertex);
+            }
+        }
+        b.createNoResultOp(spv::OpEndPrimitive);
+        draw.makeEndIf();
+    }
+
+    b.makeReturn(false);
+    b.leaveFunction();
+    auto *entry_point = b.addEntryPoint(spv::ExecutionModelGeometry, entry, "main_gs");
+    for (const spv::Id id : interfaces)
+        entry_point->addIdOperand(id);
+    b.addExecutionMode(entry, spv::ExecutionModeInputLines);
+    b.addExecutionMode(entry, spv::ExecutionModeOutputTriangleStrip);
+    b.addExecutionMode(entry, spv::ExecutionModeOutputVertices, 4);
+    b.addExecutionMode(entry, spv::ExecutionModeInvocations, 1);
+
+    GeneratedShader shader;
+    b.dump(shader.spirv);
+    if (target == Target::GLSLOpenGL) {
+        spirv_cross::CompilerGLSL glsl(std::move(shader.spirv));
+        spirv_cross::CompilerGLSL::Options options;
+#ifdef __ANDROID__
+        options.version = 320;
+        options.es = true;
+#else
+        options.version = 430;
+        options.es = false;
+        options.enable_420pack_extension = true;
+#endif
+        glsl.set_common_options(options);
+        shader.glsl = glsl.compile();
+        shader.spirv.clear();
+    }
+    return shader;
+}
+
 usse::SpirvCode create_mask_test_shader() {
     spv::SpvBuildLogger logger;
     spv::Builder b(spv::Spv_1_0, 0x1337 << 12, &logger);
@@ -1675,6 +2336,121 @@ usse::SpirvCode create_visibility_reduce_shader() {
     return code;
 }
 
+// Blend the color of the fragment with the color of the surface as a Vita does with blend
+static spv::Id make_shader_blend(spv::Builder &b, utils::SpirvUtilFunctions &utils, spv::Id src, spv::Id dst, const SceGxmBlendInfo &blend, SceGxmColorBaseFormat base_format) {
+    const spv::Id f32 = b.makeFloatType(32);
+    const spv::Id v4 = b.makeVectorType(f32, 4);
+    const spv::Id zero = b.makeFloatConstant(0.0f);
+    const spv::Id one = b.makeFloatConstant(1.0f);
+
+    switch (base_format) {
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16U16: {
+        // the fragment color is clamped to the range of a normalized surface before it is blended
+        const spv::Id zeros = b.makeCompositeConstant(v4, { zero, zero, zero, zero });
+        const spv::Id ones = b.makeCompositeConstant(v4, { one, one, one, one });
+        src = b.createBuiltinCall(v4, utils.std_builtins, GLSLstd450FClamp, { src, zeros, ones });
+
+        if (base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8
+            || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8 || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8) {
+            // the color is already an 8 bit value when the Vita blends it, the half precision of the fragment color must not decide the rounding
+            const spv::Id scale = b.makeFloatConstant(255.0f);
+            const spv::Id half = b.makeFloatConstant(0.5f);
+            const spv::Id scales = b.makeCompositeConstant(v4, { scale, scale, scale, scale });
+            const spv::Id halves = b.makeCompositeConstant(v4, { half, half, half, half });
+            spv::Id scaled = b.createBinOp(spv::OpFMul, v4, src, scales);
+            scaled = b.createBinOp(spv::OpFAdd, v4, scaled, halves);
+            scaled = b.createBuiltinCall(v4, utils.std_builtins, GLSLstd450Floor, { scaled });
+            src = b.createBinOp(spv::OpFDiv, v4, scaled, scales);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+
+    const auto component = [&](spv::Id vec, int index) {
+        return b.createCompositeExtract(vec, f32, index);
+    };
+    const auto one_minus = [&](spv::Id value) {
+        return b.createBinOp(spv::OpFSub, f32, one, value);
+    };
+    const auto min = [&](spv::Id lhs, spv::Id rhs) {
+        return b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMin, { lhs, rhs });
+    };
+
+    const spv::Id src_alpha = component(src, 3);
+    const spv::Id dst_alpha = component(dst, 3);
+
+    const auto factor = [&](SceGxmBlendFactor blend_factor, int index) {
+        switch (blend_factor) {
+        case SCE_GXM_BLEND_FACTOR_ZERO: return zero;
+        case SCE_GXM_BLEND_FACTOR_ONE: return one;
+        case SCE_GXM_BLEND_FACTOR_SRC_COLOR: return component(src, index);
+        case SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return one_minus(component(src, index));
+        case SCE_GXM_BLEND_FACTOR_SRC_ALPHA: return src_alpha;
+        case SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return one_minus(src_alpha);
+        case SCE_GXM_BLEND_FACTOR_DST_COLOR: return component(dst, index);
+        case SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return one_minus(component(dst, index));
+        case SCE_GXM_BLEND_FACTOR_DST_ALPHA: return dst_alpha;
+        case SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return one_minus(dst_alpha);
+        case SCE_GXM_BLEND_FACTOR_SRC_ALPHA_SATURATE: return index == 3 ? one : min(src_alpha, one_minus(dst_alpha));
+        case SCE_GXM_BLEND_FACTOR_DST_ALPHA_SATURATE: return index == 3 ? one : min(dst_alpha, one_minus(src_alpha));
+        }
+        return one;
+    };
+
+    static constexpr SceGxmColorMask component_masks[4] = { SCE_GXM_COLOR_MASK_R, SCE_GXM_COLOR_MASK_G, SCE_GXM_COLOR_MASK_B, SCE_GXM_COLOR_MASK_A };
+    std::vector<spv::Id> result(4);
+    for (int i = 0; i < 4; i++) {
+        const spv::Id s = component(src, i);
+        const spv::Id d = component(dst, i);
+        if (!(blend.colorMask & component_masks[i])) {
+            // a component which is not written keeps the color of the surface
+            result[i] = d;
+            continue;
+        }
+
+        const SceGxmBlendFunc func = i == 3 ? blend.alphaFunc : blend.colorFunc;
+        const SceGxmBlendFactor src_factor = i == 3 ? blend.alphaSrc : blend.colorSrc;
+        const SceGxmBlendFactor dst_factor = i == 3 ? blend.alphaDst : blend.colorDst;
+        const auto weighted_src = [&]() { return b.createBinOp(spv::OpFMul, f32, s, factor(src_factor, i)); };
+        const auto weighted_dst = [&]() { return b.createBinOp(spv::OpFMul, f32, d, factor(dst_factor, i)); };
+        switch (func) {
+        case SCE_GXM_BLEND_FUNC_ADD:
+            result[i] = b.createBinOp(spv::OpFAdd, f32, weighted_src(), weighted_dst());
+            break;
+        case SCE_GXM_BLEND_FUNC_SUBTRACT:
+            result[i] = b.createBinOp(spv::OpFSub, f32, weighted_src(), weighted_dst());
+            break;
+        case SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT:
+            result[i] = b.createBinOp(spv::OpFSub, f32, weighted_dst(), weighted_src());
+            break;
+        case SCE_GXM_BLEND_FUNC_MIN:
+            result[i] = min(s, d);
+            break;
+        case SCE_GXM_BLEND_FUNC_MAX:
+            result[i] = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { s, d });
+            break;
+        default:
+            // no blending
+            result[i] = s;
+            break;
+        }
+    }
+
+    return b.createCompositeConstruct(v4, result);
+}
+
 static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvShaderParameters &parameters,
     const SceGxmProgram &program, utils::SpirvUtilFunctions &utils, const FeatureState &features, TranslationState &translate_state) {
     std::vector<std::vector<spv::Decoration>> decorations;
@@ -1725,10 +2501,17 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     if (!is_float_data_type(color_val_operand.type))
         color = utils::convert_to_float(b, utils, color, color_val_operand.type, true);
 
+    if (translate_state.blend_dst_id != spv::NoResult) {
+        const SceGxmBlendInfo blend = std::bit_cast<SceGxmBlendInfo>(translate_state.hints->shader_blend);
+        const spv::Id dst = b.createLoad(translate_state.blend_dst_id, spv::NoPrecision);
+        color = make_shader_blend(b, utils, color, dst, blend, gxm::get_base_format(translate_state.hints->color_format));
+    }
+
     const spv::Id linear_color = color;
 
     auto load_raw_u16_color = [&]() -> spv::Id {
-        if (orig_output_type == DataType::F16) {
+        // the register holds what the program wrote, bit for bit, but not what the shader blended it into
+        if (orig_output_type == DataType::F16 && translate_state.blend_dst_id == spv::NoResult) {
             color_val_operand.type = DataType::UINT16;
             return utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
         }
@@ -1748,7 +2531,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         return b.createCompositeConstruct(u4, { c0, c1, c2, c3 });
     };
 
-    if (program.is_frag_color_used() && features.should_use_shader_interlock()) {
+    if (reads_frag_color(program, *translate_state.hints) && features.should_use_shader_interlock()) {
         spv::Id signed_i32 = b.makeIntType(32);
         spv::Id coord_id = b.createLoad(translate_state.frag_coord_id, spv::NoPrecision);
         spv::Id translated_id = b.createUnaryOp(spv::OpConvertFToS, b.makeVectorType(signed_i32, 4), coord_id);
@@ -1918,9 +2701,57 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, one, zero, zero });
                 }
 
+                // A Vita snaps the x and y of a vertex on the surface to a sixteenth of a pixel
+                const spv::Id v2 = b.makeVectorType(f32, 2);
+                const spv::Id sixteen = b.makeCompositeConstant(v2, { b.makeFloatConstant(16.0f), b.makeFloatConstant(16.0f) });
+                const auto snap_to_subpixel = [&](spv::Id screen_xy) {
+                    // halves go up
+                    const spv::Id half = b.makeFloatConstant(0.5f);
+                    const spv::Id halves = b.makeCompositeConstant(v2, { half, half });
+                    const spv::Id shifted = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, screen_xy, sixteen), halves);
+                    const spv::Id scaled = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450Floor, { shifted });
+                    return b.createBinOp(spv::OpFDiv, v2, scaled, sixteen);
+                };
+                const auto with_xy = [&](spv::Id xy, spv::Id position) {
+                    return b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, position }, { false, 0 }, { false, 1 }, { false, 4 }, { false, 5 } });
+                };
+                const auto load_vertex_uniform = [&](VertUniformFieldId field) {
+                    return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(field) }), spv::NoPrecision);
+                };
+
+                // With high accuracy, the position of the vertex on the surface and its w, for the geometry shader
+                // which gives the fragment shader the corners of the triangle (see VITA_POSITION_LOCATION)
+                spv::Id vita_position = spv::NoResult;
+                if (features.emulate_vita_precision) {
+                    vita_position = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, v4, "vita_position");
+                    b.addDecoration(vita_position, spv::DecorationLocation, VITA_POSITION_LOCATION);
+                    translation_state.interfaces.push_back(vita_position);
+                }
+                // w carries, as two halves, how far the quad covering a line goes past it on either side in normalized
+                // device coordinates, in x and y: half the width of the line and a pixel and a half of the surface
+                const auto store_vita_position = [&](spv::Id xy, spv::Id w, spv::Id ndc_per_pixel) {
+                    if (vita_position == spv::NoResult)
+                        return;
+                    if (translation_state.render_info_id != spv::NoResult) {
+                        spv::Id margin = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_line_width) }), spv::NoPrecision);
+                        margin = b.createBinOp(spv::OpFAdd, f32, b.createBinOp(spv::OpFMul, f32, margin, b.makeFloatConstant(0.5f)), b.makeFloatConstant(1.5f));
+                        ndc_per_pixel = b.createBinOp(spv::OpVectorTimesScalar, v2, ndc_per_pixel, margin);
+                    }
+                    ndc_per_pixel = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450FAbs, { ndc_per_pixel });
+                    const spv::Id packed = b.createUnaryOp(spv::OpBitcast, f32, b.createBuiltinCall(b.makeUintType(32), utils.std_builtins, GLSLstd450PackHalf2x16, { ndc_per_pixel }));
+                    b.createStore(b.createCompositeConstruct(v4, { b.createCompositeExtract(xy, f32, 0), b.createCompositeExtract(xy, f32, 1), w, packed }), vita_position);
+                };
+
                 const spv::Id viewport_flag = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flag) });
                 const spv::Id pred = b.createOp(spv::OpFOrdLessThan, b.makeBoolType(), { b.createLoad(viewport_flag, spv::NoPrecision), half });
                 spv::Builder::If cond_builder(pred, spv::SelectionControlMaskNone, b);
+
+                // the vertex is on the surface already, in the units of screen_width: the pixels the fragment shader works in
+                // are units_per_pixel of them
+                const spv::Id units_per_pixel = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                const spv::Id window_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                const spv::Id window_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, window_xy, b.createCompositeConstruct(v2, { units_per_pixel, units_per_pixel })));
+                const spv::Id window_position = with_xy(b.createBinOp(spv::OpVectorTimesScalar, v2, window_snapped, units_per_pixel), o_val);
 
                 spv::Id screen_width = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_screen_width) });
                 screen_width = b.createLoad(screen_width, spv::NoPrecision);
@@ -1930,7 +2761,9 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 // o_val2 = (x,y,z,w) * (2/width, -2/height, 1, 1) + (-1,1,0,0)
                 const spv::Id screen_coords = b.createCompositeConstruct(v4, { screen_width, screen_height, one, one });
                 const spv::Id scale = b.createBinOp(spv::OpFDiv, v4, screen_scale, screen_coords);
-                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, o_val, scale);
+                store_vita_position(window_snapped, b.createCompositeExtract(o_val, f32, 3),
+                    b.createBinOp(spv::OpVectorTimesScalar, v2, b.createOp(spv::OpVectorShuffle, v2, { { true, scale }, { true, scale }, { false, 0 }, { false, 1 } }), units_per_pixel));
+                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, window_position, scale);
                 o_val2 = b.createBinOp(spv::OpFAdd, v4, o_val2, screen_offset);
 
                 // Window X/Y bypass perspective division on the Vita. Encode them
@@ -1976,6 +2809,29 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 b.createStore(clip_depth, z_ref);
 
                 cond_builder.makeBeginElse();
+
+                if (translation_state.render_info_id != spv::NoResult) {
+                    // through the viewport to the surface, in the pixels the fragment shader works in, snapped, and back
+                    const spv::Id w = b.createCompositeExtract(o_val, f32, 3);
+                    const spv::Id w_v2 = b.createCompositeConstruct(v2, { w, w });
+                    const spv::Id units = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                    const spv::Id units_v2 = b.createCompositeConstruct(v2, { units, units });
+                    const spv::Id viewport_offset = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_offset), load_vertex_uniform(VERT_UNIFORM_viewport_y_offset) });
+                    const spv::Id viewport_scale = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_scale), load_vertex_uniform(VERT_UNIFORM_viewport_y_scale) });
+                    const spv::Id clip_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                    spv::Id surface_xy = b.createBinOp(spv::OpFDiv, v2, clip_xy, w_v2);
+                    surface_xy = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, surface_xy, viewport_scale), viewport_offset);
+                    const spv::Id surface_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, surface_xy, units_v2));
+                    store_vita_position(surface_snapped, w, b.createBinOp(spv::OpFDiv, v2, units_v2, viewport_scale));
+                    spv::Id snapped_xy = b.createBinOp(spv::OpFSub, v2, b.createBinOp(spv::OpFMul, v2, surface_snapped, units_v2), viewport_offset);
+                    snapped_xy = b.createBinOp(spv::OpFMul, v2, b.createBinOp(spv::OpFDiv, v2, snapped_xy, viewport_scale), w_v2);
+                    // a vertex behind the eye is clipped, and a flat viewport has no pixels
+                    spv::Id can_snap = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), w, zero);
+                    const spv::Id area = b.createBinOp(spv::OpFMul, f32, b.createCompositeExtract(viewport_scale, f32, 0), b.createCompositeExtract(viewport_scale, f32, 1));
+                    can_snap = b.createBinOp(spv::OpLogicalAnd, b.makeBoolType(), can_snap, b.createBinOp(spv::OpFUnordNotEqual, b.makeBoolType(), area, zero));
+                    can_snap = b.createCompositeConstruct(b.makeVectorType(b.makeBoolType(), 2), { can_snap, can_snap });
+                    o_val = with_xy(b.createTriOp(spv::OpSelect, v2, can_snap, snapped_xy, clip_xy), o_val);
+                }
 
                 // Apply the viewport flip if opengl
                 if (!translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult) {
@@ -2072,6 +2928,7 @@ static spv::Function *make_frag_initialize_function(spv::Builder &b, Translation
 
     spv::Id front_disabled = utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_front_disabled) });
     spv::Id back_disabled = utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_back_disabled) });
+    // (true for a line drawn as a quad, which may face either way)
     const spv::Id front_facing = b.createLoad(translate_state.front_facing_id, spv::NoPrecision);
 
     spv::Id pred = b.createOp(spv::OpLogicalAnd, booltype, { b.createBinOp(spv::OpFOrdNotEqual, booltype, b.createLoad(front_disabled, spv::NoPrecision), zero), front_facing });
@@ -2185,8 +3042,10 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
         else
             b.addExecutionMode(spv_func_main, spv::ExecutionModeOriginLowerLeft);
 
-        if (program.is_frag_color_used() && features.should_use_shader_interlock()) {
+        if (reads_frag_color(program, *translation_state.hints) && features.should_use_shader_interlock()) {
             b.addExecutionMode(spv_func_main, spv::ExecutionModeSampleInterlockOrderedEXT);
+            // the padding of the quad that covers a line is discarded after these tests: a line that would write depth
+            // or stencil there is not drawn as a quad (see renderer::uses_vita_lines)
             b.addExecutionMode(spv_func_main, spv::ExecutionModeEarlyFragmentTests);
             b.addExtension("SPV_EXT_fragment_shader_interlock");
             b.addCapability(spv::CapabilityFragmentShaderSampleInterlockEXT);
@@ -2197,7 +3056,7 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
     }
 
     if (!translation_state.is_maskupdate) {
-        const bool early_depth = program.is_fragment() && program.is_frag_color_used() && features.should_use_shader_interlock();
+        const bool early_depth = program.is_fragment() && reads_frag_color(program, *translation_state.hints) && features.should_use_shader_interlock();
         if (!translation_state.is_vulkan && translation_state.hints->gl_depth_replacement && !early_depth) {
             const auto storage = program.is_fragment() ? spv::StorageClassInput : spv::StorageClassOutput;
             translation_state.window_depth_id = b.createVariable(spv::NoPrecision, storage, b.makeVectorType(b.makeFloatType(32), 2), "v_WindowDepth");

@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/functions.h>
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
@@ -535,7 +536,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     const bool maskupdate = gxm_fragment_program.is_maskupdate;
     const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(mem);
-    const bool uses_framebuffer_fetch = !maskupdate && fragment_program_gxp.is_frag_color_used()
+    // the program reads the surface or the shader blends this draw
+    const bool reads_surface = fragment_program_gxp.is_frag_color_used()
+        || renderer::get_draw_shader_blend(context.state, context.record, *gxm_fragment_program.renderer_data, fragment_program_gxp, type, maskupdate) != 0;
+    const bool uses_framebuffer_fetch = !maskupdate && reads_surface
         && context.record.front_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED && !fragment_program_gxp.has_no_effect();
     const bool masked_fetch = uses_framebuffer_fetch && context.state.features.should_use_shader_interlock()
         && context.state.features.use_mask_bit && context.render_target->mask_may_reject;
@@ -617,6 +621,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         // restart the render pass to act as a barrier
         context.end_visibility_query();
         context.render_cmd.endRenderPass();
+        // the interlock writes of the shader and the attachment accesses of the other kind of pass are not ordered by the render pass dependencies
+        const vk::MemoryBarrier pass_barrier{
+            .srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite
+                | vk::AccessFlagBits::eInputAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite
+        };
+        const auto fragment_stages = vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader
+            | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+        context.render_cmd.pipelineBarrier(fragment_stages, fragment_stages, vk::DependencyFlags(), pass_barrier, {}, {});
 
         if (uses_interlock && !context.current_color_base_image->has_storage && context.state.surface_cache.add_storage_to_rendered_surface()) {
             context.refresh_scene_framebuffers();
@@ -674,6 +687,22 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (context.current_pipeline == nullptr)
         return;
 
+    // The quads covering a line may face either way, and take the stencil operations of the front: they take its
+    // reference and masks too, which are dynamic. The next draw that is not one gets the back ones again.
+    const bool is_fragment_disabled = !maskupdate && (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || fragment_program_gxp.has_no_effect());
+    const bool lines_like_vita = !is_fragment_disabled && renderer::uses_vita_lines(context.state, context.record, type, maskupdate, reads_surface);
+    if (context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED && (lines_like_vita || context.back_stencil_from_front)) {
+        if (lines_like_vita) {
+            const auto &front = context.record.front_stencil_state_values;
+            context.render_cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eBack, front.compare_mask);
+            context.render_cmd.setStencilReference(vk::StencilFaceFlagBits::eBack, front.ref);
+            context.render_cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eBack, front.write_mask);
+        } else {
+            sync_stencil_func(context, true);
+        }
+        context.back_stencil_from_front = lines_like_vita;
+    }
+
     if (config.log_active_shaders) {
         const std::string hash_text_f = hex_string(context.record.fragment_program.get(mem)->renderer_data->hash);
         const std::string hash_text_v = hex_string(context.record.vertex_program.get(mem)->renderer_data->hash);
@@ -705,7 +734,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.viewport_x_offset = context.record.viewport_xy[0];
+    vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
+    vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
+    vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
+    vert_ublock.line_width = static_cast<float>(context.record.line_width);
+    // the surface is twice as large with MSAA and no downscale, see the resolution multiplier of the fragment shader below
+    const bool has_msaa = context.render_target->multisample_mode;
+    const bool has_downscale = context.record.color_surface.downscale;
+    vert_ublock.units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
@@ -720,8 +758,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     frag_ublock.writing_mask = context.record.writing_mask;
     frag_ublock.res_multiplier = context.state.res_multiplier;
     frag_ublock.surface_lod = std::log2(context.state.res_multiplier);
-    const bool has_msaa = context.render_target->multisample_mode;
-    const bool has_downscale = context.record.color_surface.downscale;
+    frag_ublock.line_width = static_cast<float>(context.record.line_width);
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)

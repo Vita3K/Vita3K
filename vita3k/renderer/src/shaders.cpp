@@ -19,6 +19,7 @@
 
 #include <renderer/vulkan/state.h>
 
+#include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
@@ -28,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <optional>
@@ -43,6 +45,36 @@ Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
     std::array<uint8_t, 33> key{};
     std::copy(hash.begin(), hash.end(), key.begin());
     key.back() = 1;
+    return sha256(key.data(), key.size());
+}
+
+Sha256Hash get_blend_variant_hash(const Sha256Hash &hash, uint32_t shader_blend, SceGxmColorFormat color_format) {
+    if (shader_blend == 0)
+        return hash;
+    std::array<uint8_t, 41> key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
+    memcpy(&key[32], &shader_blend, sizeof(shader_blend));
+    const uint32_t base_format = static_cast<uint32_t>(gxm::get_base_format(color_format));
+    memcpy(&key[36], &base_format, sizeof(base_format));
+    key.back() = 2;
+    return sha256(key.data(), key.size());
+}
+
+Sha256Hash get_iterator_variant_hash(const Sha256Hash &hash, bool vita_iterators) {
+    if (!vita_iterators)
+        return hash;
+    std::array<uint8_t, 33> key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
+    key.back() = 3;
+    return sha256(key.data(), key.size());
+}
+
+Sha256Hash get_line_variant_hash(const Sha256Hash &hash, bool vita_lines) {
+    if (!vita_lines)
+        return hash;
+    std::array<uint8_t, 33> key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
+    key.back() = 4;
     return sha256(key.data(), key.size());
 }
 
@@ -167,11 +199,11 @@ bool get_shaders_cache_hashs(State &renderer) {
     const size_t backend = static_cast<size_t>(renderer.current_backend);
     const uint32_t features_mask = renderer.get_features_mask();
     if (header.features[backend] != features_mask) {
-        bool removed = true;
-        if (header.features[backend] != NO_FEATURES) {
+        if (header.features[backend] != NO_FEATURES)
             LOG_WARN("Incompatible GPU features enabled, regenerating the shaders");
-            removed = remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
-        }
+        // A manifest without the features of this backend does not mean it has no shader: a session that ended
+        // before writing it leaves some, and the other backend then writes the manifest. Their features are not known.
+        const bool removed = remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
         if (removed) {
             header.features[backend] = features_mask;
             changed = true;
@@ -336,7 +368,10 @@ static R load_shader_generic(const fs::path &shader_path) {
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache) {
     // TODO: no need to recompute the hash here
-    const std::string hash_text = hex_string(get_depth_variant_hash(get_shader_hash(program), hints.gl_depth_replacement));
+    Sha256Hash variant_hash = get_depth_variant_hash(get_shader_hash(program), hints.gl_depth_replacement);
+    if (program.is_fragment())
+        variant_hash = get_line_variant_hash(get_iterator_variant_hash(get_blend_variant_hash(variant_hash, hints.shader_blend, hints.color_format), hints.vita_iterators), hints.vita_lines);
+    const std::string hash_text = hex_string(variant_hash);
     // Set Shader Hash with Version
     const std::string hash_hex_ver = fmt::format("{}-{}", shader_version, hash_text);
     const auto get_shader_path = [&](const char *ext) {

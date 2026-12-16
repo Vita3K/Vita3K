@@ -24,6 +24,7 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <renderer/functions.h>
 #include <renderer/shaders.h>
 #include <shader/spirv_recompiler.h>
 
@@ -417,6 +418,12 @@ void PipelineCache::cleanup() {
         mask_test_shaders.clear();
         state.device.destroy(mask_test_shader);
         mask_test_shader = nullptr;
+        for (auto &[locations, shader] : vita_iterator_shaders)
+            state.device.destroy(shader);
+        vita_iterator_shaders.clear();
+        for (auto &[locations, shader] : vita_line_shaders)
+            state.device.destroy(shader);
+        vita_line_shaders.clear();
     }
 
     for (int i = 0; i < 2; i++)
@@ -500,9 +507,14 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     const vk::ShaderModule shader_compiling = std::bit_cast<vk::ShaderModule>(~0ULL);
     const bool masked_fetch = !is_vertex && hints.masked_framebuffer_fetch;
     const bool mask_test = !is_vertex && !masked_fetch && hints.mask_test;
+    // the fragment shaders which blend are variants of the program
+    const uint32_t shader_blend = is_vertex ? 0 : hints.shader_blend;
+    const bool vita_iterators = !is_vertex && hints.vita_iterators;
+    const bool vita_lines = !is_vertex && hints.vita_lines;
+    const Sha256Hash variant_hash = get_line_variant_hash(get_iterator_variant_hash(get_blend_variant_hash(hash, shader_blend, hints.color_format), vita_iterators), vita_lines);
 
     const vk::SpecializationInfo *spec_info = nullptr;
-    if (!is_vertex && !masked_fetch && state.features.should_use_shader_interlock() && program->is_frag_color_used()) {
+    if (!is_vertex && !masked_fetch && state.features.should_use_shader_interlock() && shader::reads_frag_color(*program, hints)) {
         // if the specialization constant is used in the shader
         spec_info = is_srgb ? &srgb_info_true : &srgb_info_false;
     }
@@ -512,7 +524,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
         // look if it is in the cache
         std::unique_lock<std::mutex> lock(shaders_mutex);
         auto &cache = masked_fetch ? masked_fetch_shaders : (mask_test ? mask_test_shaders : shaders);
-        shader_module = &cache.insert({ hash, nullptr }).first->second;
+        shader_module = &cache.insert({ variant_hash, nullptr }).first->second;
         if (*shader_module == shader_compiling) {
             // another thread is compiling the same exact shader at the same time
             // it's no use re-compiling it, so just wait for the other thread being done
@@ -528,7 +540,8 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
             *shader_module = shader_compiling;
     }
 
-    const bool listed = manifest_lists(state, shaders_mutex, hash);
+    // the variants which blend are not listed in the manifest, they are not read back from the disk
+    const bool listed = shader_blend == 0 && !vita_iterators && !vita_lines && manifest_lists(state, shaders_mutex, hash);
 
     if (*shader_module == shader_compiling && !masked_fetch && !mask_test && listed) {
         precompile_shader(hash, false, false);
@@ -544,7 +557,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
         return shader_stage_info;
     }
 
-    const std::string hash_text = hex_string(hash);
+    const std::string hash_text = hex_string(variant_hash);
 
     LOG_INFO("Generating vulkan spv shader {}", hash_text);
     const std::string shader_version = fmt::format("vk{}", shader::CURRENT_VERSION);
@@ -690,6 +703,9 @@ vk::RenderPass PipelineCache::retrieve_render_pass(vk::Format format, bool force
     if (state.features.support_shader_interlock) {
         // Interlock writes must precede both attachment access and subsequent interlock draws.
         dependencies[1].srcAccessMask |= vk::AccessFlagBits::eShaderWrite;
+        // which includes the load of the attachment, and the interlock writes of the previous pass
+        dependencies[0].srcStageMask |= vk::PipelineStageFlagBits::eFragmentShader;
+        dependencies[0].srcAccessMask |= vk::AccessFlagBits::eShaderWrite;
         if (no_color) {
             dependencies[0].dstStageMask |= vk::PipelineStageFlagBits::eFragmentShader;
             dependencies[0].dstAccessMask |= vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
@@ -931,6 +947,10 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
     const bool maskupdate = fragment_program_gxm.is_maskupdate;
     const bool is_fragment_disabled = !maskupdate && (record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || gxm_fragment_shader->has_no_effect());
+    const bool vita_iterators = !is_fragment_disabled && uses_vita_iterators(state, fragment_program, type, record.front_polygon_mode, maskupdate);
+    // Known limitation: the fragment shader picks the pixels of a line, so lines drawn without one (depth and stencil only)
+    // are still the lines of the host
+    const bool vita_lines = !is_fragment_disabled && uses_vita_lines(state, record, type, maskupdate, shader::reads_frag_color(*gxm_fragment_shader, hints));
     const vk::PipelineShaderStageCreateInfo vertex_shader = retrieve_shader(vertex_program_gxm.program.get(mem), vertex_program.hash, true, false, mem, hints);
     vk::PipelineShaderStageCreateInfo fragment_shader;
     const bool test_mask = state.features.use_mask_bit && hints.mask_test;
@@ -950,7 +970,34 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
             .pName = "main_fs"
         };
     } else if (!is_fragment_disabled) {
-        fragment_shader = retrieve_shader(gxm_fragment_shader, fragment_program.hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
+        if (vita_iterators || vita_lines) {
+            shader::Hints fragment_hints = hints;
+            fragment_hints.vita_iterators = vita_iterators;
+            fragment_hints.vita_lines = vita_lines;
+            fragment_shader = retrieve_shader(gxm_fragment_shader, fragment_program.hash, false, maskupdate, mem, fragment_hints, record.is_gamma_corrected);
+        } else {
+            fragment_shader = retrieve_shader(gxm_fragment_shader, fragment_program.hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
+        }
+    }
+    vk::PipelineShaderStageCreateInfo geometry_shader;
+    if (vita_iterators) {
+        const std::lock_guard<std::mutex> lock(shaders_mutex);
+        vk::ShaderModule &module = vita_iterator_shaders[fragment_program.vita_iterator_locations];
+        if (!module) {
+            LOG_INFO_ONCE("Interpolating the inputs of triangles as the Vita does, with a geometry shader");
+            const auto code = shader::create_vita_iterator_geometry_shader(fragment_program.vita_iterator_locations, false, shader::Target::SpirVVulkan).spirv;
+            module = state.device.createShaderModule({ .codeSize = code.size() * sizeof(uint32_t), .pCode = code.data() });
+        }
+        geometry_shader = { .stage = vk::ShaderStageFlagBits::eGeometry, .module = module, .pName = "main_gs" };
+    } else if (vita_lines) {
+        const std::lock_guard<std::mutex> lock(shaders_mutex);
+        vk::ShaderModule &module = vita_line_shaders[fragment_program.input_locations];
+        if (!module) {
+            LOG_INFO_ONCE("Drawing lines as the Vita does, with a geometry shader");
+            const auto code = shader::create_vita_line_geometry_shader(fragment_program.input_locations, false, shader::Target::SpirVVulkan).spirv;
+            module = state.device.createShaderModule({ .codeSize = code.size() * sizeof(uint32_t), .pCode = code.data() });
+        }
+        geometry_shader = { .stage = vk::ShaderStageFlagBits::eGeometry, .module = module, .pName = "main_gs" };
     }
     {
         // The manifest is shared with the OpenGL renderer, which links programs, so the pair is listed
@@ -968,9 +1015,9 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         if (listed_now && is_fragment_disabled)
             save_untranslated_shader_record(state.shaders_path, *gxm_fragment_shader, hints, maskupdate);
     }
-    const vk::PipelineShaderStageCreateInfo shader_stages[] = { vertex_shader, fragment_shader };
     // Depth-only draws still need the mask test before depth/stencil updates.
-    const uint32_t shader_stage_count = is_fragment_disabled && !test_mask ? 1U : 2U;
+    const vk::PipelineShaderStageCreateInfo shader_stages[] = { vertex_shader, fragment_shader, geometry_shader };
+    const uint32_t shader_stage_count = is_fragment_disabled && !test_mask ? 1U : (vita_iterators || vita_lines ? 3U : 2U);
 
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly{
         .topology = translate_primitive(type)
@@ -978,17 +1025,24 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
     const bool two_sided = (record.two_sided == SCE_GXM_TWO_SIDED_ENABLED);
 
-    const bool use_shader_interlock = !maskupdate && !is_fragment_disabled && !hints.masked_framebuffer_fetch && state.features.support_shader_interlock && gxm_fragment_shader->is_frag_color_used();
+    const bool use_shader_interlock = !maskupdate && !is_fragment_disabled && !hints.masked_framebuffer_fetch && state.features.support_shader_interlock && shader::reads_frag_color(*gxm_fragment_shader, hints);
 
+    const vk::PipelineRasterizationLineStateCreateInfo line_state{
+        .lineRasterizationMode = vk::LineRasterizationMode::eBresenham
+    };
+    const void *line_state_next = state.support_bresenham_lines ? &line_state : nullptr;
     const vk::PipelineRasterizationDepthClipStateCreateInfoEXT depth_clip{
+        .pNext = line_state_next,
         .depthClipEnable = !record.unclamped_depth
     };
     const vk::PipelineRasterizationStateCreateInfo rasterizer{
-        .pNext = state.support_unclamped_depth ? &depth_clip : nullptr,
-        .polygonMode = translate_polygon_mode(record.front_polygon_mode),
-        .cullMode = translate_cull_mode(record.cull_mode),
+        .pNext = state.support_unclamped_depth ? &depth_clip : line_state_next,
+        // the quads covering lines are filled, and may face either way
+        .polygonMode = vita_lines ? vk::PolygonMode::eFill : translate_polygon_mode(record.front_polygon_mode),
+        .cullMode = vita_lines ? vk::CullModeFlagBits::eNone : translate_cull_mode(record.cull_mode),
         .frontFace = vk::FrontFace::eClockwise,
-        .depthBiasEnable = !maskupdate,
+        // depth bias is for polygons, and the quads covering lines stay lines
+        .depthBiasEnable = !maskupdate && !vita_lines,
         .lineWidth = 1.0f
     };
     const vk::PipelineMultisampleStateCreateInfo multisampling{
@@ -1003,11 +1057,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .depthBoundsTestEnable = VK_FALSE,
         .stencilTestEnable = !maskupdate,
         .front = convert_op_state(record.front_stencil_state_op),
-        .back = convert_op_state(two_sided ? record.back_stencil_state_op : record.front_stencil_state_op)
+        .back = convert_op_state(two_sided && !vita_lines ? record.back_stencil_state_op : record.front_stencil_state_op)
     };
 
     vk::PipelineColorBlendStateCreateInfo color_blending{};
-    if (!maskupdate && !is_fragment_disabled && support_coherent_framebuffer_fetch && gxm_fragment_shader->is_frag_color_used())
+    if (!maskupdate && !is_fragment_disabled && support_coherent_framebuffer_fetch && shader::reads_frag_color(*gxm_fragment_shader, hints))
         color_blending.flags = vk::PipelineColorBlendStateCreateFlagBits::eRasterizationOrderAttachmentAccessEXT;
 
     const bool frag_has_no_output = static_cast<bool>(gxm_fragment_shader->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED);
@@ -1026,7 +1080,8 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         };
         color_blending.setAttachments(blending);
     } else {
-        const vk::PipelineColorBlendAttachmentState &blending = fragment_program.blending;
+        // the host blends the draws the shader, which blends the others of the program, does not
+        const vk::PipelineColorBlendAttachmentState &blending = hints.shader_blend != fragment_program.shader_blend ? fragment_program.host_blending : fragment_program.blending;
         color_blending.setAttachments(blending);
     }
 
@@ -1092,7 +1147,11 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     SceGxmFragmentProgram &fragment_program_gxm = *record.fragment_program.get(mem);
     const VKFragmentProgram &fragment_program = *reinterpret_cast<VKFragmentProgram *>(
         fragment_program_gxm.renderer_data.get());
-    key ^= fragment_program.blending_hash;
+    const SceGxmProgram *gxm_fragment_shader = fragment_program_gxm.program.get(mem);
+    const bool maskupdate = fragment_program_gxm.is_maskupdate;
+    // the shaders which blend are variants of the fragment program
+    const uint32_t shader_blend = get_draw_shader_blend(state, record, fragment_program, *gxm_fragment_shader, type, maskupdate);
+    key ^= shader_blend != fragment_program.shader_blend ? fragment_program.host_blending_hash : fragment_program.blending_hash;
 
     // add the hash of the attribute and stream layout
     SceGxmVertexProgram &vertex_program_gxm = *record.vertex_program.get(mem);
@@ -1122,10 +1181,9 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     }
 
     // get the correct renderpass here
-    const SceGxmProgram *gxm_fragment_shader = fragment_program_gxm.program.get(mem);
-    const bool maskupdate = fragment_program_gxm.is_maskupdate;
     const bool is_fragment_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || gxm_fragment_shader->has_no_effect();
-    const bool use_shader_interlock = !maskupdate && !is_fragment_disabled && !context.shader_hints.masked_framebuffer_fetch && state.features.support_shader_interlock && gxm_fragment_shader->is_frag_color_used();
+    context.shader_hints.shader_blend = shader_blend;
+    const bool use_shader_interlock = !maskupdate && !is_fragment_disabled && !context.shader_hints.masked_framebuffer_fetch && state.features.support_shader_interlock && shader::reads_frag_color(*gxm_fragment_shader, context.shader_hints);
     const vk::RenderPass render_pass = maskupdate ? retrieve_mask_render_pass() : (use_shader_interlock ? context.current_shader_interlock_pass : context.current_render_pass);
     // update the shader hints
     context.shader_hints.color_format = record.color_surface.colorFormat;

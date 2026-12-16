@@ -64,7 +64,7 @@ static GLenum translate_depth_func(SceGxmDepthFunc depth_func) {
     return GL_ALWAYS;
 }
 
-static GLenum translate_stencil_op(SceGxmStencilOp stencil_op) {
+GLenum translate_stencil_op_gl(SceGxmStencilOp stencil_op) {
     R_PROFILE(__func__);
 
     switch (stencil_op) {
@@ -89,7 +89,7 @@ static GLenum translate_stencil_op(SceGxmStencilOp stencil_op) {
     return GL_KEEP;
 }
 
-static GLenum translate_stencil_func(SceGxmStencilFunc stencil_func) {
+GLenum translate_stencil_func_gl(SceGxmStencilFunc stencil_func) {
     R_PROFILE(__func__);
 
     switch (stencil_func) {
@@ -148,12 +148,13 @@ void sync_viewport_flat(const GLState &state, GLContext &context) {
     const GLsizei vh = static_cast<GLsizei>(display_h * state.res_multiplier);
 
     auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
+    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
         cache.viewport[0] = vx;
         cache.viewport[1] = vy;
         cache.viewport[2] = vw;
         cache.viewport[3] = vh;
+        cache.viewport_is_float = false;
         cache.viewport_valid = true;
     }
     if (!cache.depth_range_valid) {
@@ -169,18 +170,42 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
     const GLfloat x = xOffset - std::abs(xScale);
     const GLfloat y = yOffset - std::abs(yScale);
 
+    auto &cache = context.state_cache;
+#ifndef __ANDROID__
+    if (state.features.emulate_vita_precision) {
+        // the Vita puts the viewport between pixels too, which the integer viewport cannot
+        const GLfloat fx = x * state.res_multiplier, fy = y * state.res_multiplier;
+        const GLfloat fw = w * state.res_multiplier, fh = h * state.res_multiplier;
+        if (!cache.viewport_valid || !cache.viewport_is_float || cache.viewport_float[0] != fx || cache.viewport_float[1] != fy
+            || cache.viewport_float[2] != fw || cache.viewport_float[3] != fh) {
+            glViewportIndexedf(0, fx, fy, fw, fh);
+            cache.viewport_float[0] = fx;
+            cache.viewport_float[1] = fy;
+            cache.viewport_float[2] = fw;
+            cache.viewport_float[3] = fh;
+            cache.viewport_is_float = true;
+            cache.viewport_valid = true;
+        }
+        if (!cache.depth_range_valid) {
+            glDepthRangef(0.0f, 1.0f);
+            cache.depth_range_valid = true;
+        }
+        return;
+    }
+#endif
+
     const GLint vx = static_cast<GLint>(x * state.res_multiplier);
     const GLint vy = static_cast<GLint>(y * state.res_multiplier);
     const GLsizei vw = static_cast<GLsizei>(w * state.res_multiplier);
     const GLsizei vh = static_cast<GLsizei>(h * state.res_multiplier);
 
-    auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
+    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
         cache.viewport[0] = vx;
         cache.viewport[1] = vy;
         cache.viewport[2] = vw;
         cache.viewport[3] = vh;
+        cache.viewport_is_float = false;
         cache.viewport_valid = true;
     }
     if (!cache.depth_range_valid) {
@@ -211,19 +236,15 @@ void sync_clipping(const GLState &state, GLContext &context) {
     case SCE_GXM_REGION_CLIP_NONE:
         enable = false;
         break;
+    // a Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
     case SCE_GXM_REGION_CLIP_ALL:
-        enable = true;
-        break;
     case SCE_GXM_REGION_CLIP_OUTSIDE:
+    case SCE_GXM_REGION_CLIP_INSIDE:
         enable = true;
         sx = static_cast<GLint>(scissor_x * state.res_multiplier);
         sy = static_cast<GLint>(scissor_y * state.res_multiplier);
         sw = static_cast<GLsizei>(scissor_w * state.res_multiplier);
         sh = static_cast<GLsizei>(scissor_h * state.res_multiplier);
-        break;
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        enable = false;
-        LOG_WARN("Unimplemented region clip mode used: SCE_GXM_REGION_CLIP_INSIDE");
         break;
     }
 
@@ -326,10 +347,10 @@ void sync_stencil_func(GLContext &context, const GxmRecordState &state, const bo
     const GxmStencilStateOp &state_op = is_back_stencil ? state.back_stencil_state_op : state.front_stencil_state_op;
     const GxmStencilStateValues &state_vals = is_back_stencil ? state.back_stencil_state_values : state.front_stencil_state_values;
 
-    const GLenum sfail = translate_stencil_op(state_op.stencil_fail);
-    const GLenum dpfail = translate_stencil_op(state_op.depth_fail);
-    const GLenum dppass = translate_stencil_op(state_op.depth_pass);
-    const GLenum func = translate_stencil_func(state_op.func);
+    const GLenum sfail = translate_stencil_op_gl(state_op.stencil_fail);
+    const GLenum dpfail = translate_stencil_op_gl(state_op.depth_fail);
+    const GLenum dppass = translate_stencil_op_gl(state_op.depth_pass);
+    const GLenum func = translate_stencil_func_gl(state_op.func);
     const GLint ref = state_vals.ref;
     const GLuint cmp_mask = state_vals.compare_mask;
     const GLuint write_mask = state_vals.write_mask;
@@ -598,6 +619,11 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             context.current_frag_render_info.surface_mask |= bit;
         else
             context.current_frag_render_info.surface_mask &= ~bit;
+        renderer::texture::set_low_byte_bits(context.current_frag_render_info.low_byte_mask, index, base_format);
+        // a surface has the levels the host made for it, and the anisotropic filter needs the gradients
+        const bool host_lod = texture_as_surface != 0 || state.texture_cache.anisotropic_filtering > 1;
+        renderer::texture::set_bilinear_bits(context.current_frag_render_info.bilinear_mask, index, texture, base_format, host_lod);
+        renderer::texture::set_lod_bits(context.current_frag_render_info.lod_info, index, texture, host_lod);
     }
 
     // point-sampled reads of a color surface must use nearest filtering and stay on the base level
@@ -697,7 +723,10 @@ void sync_blending(GLContext &context, const GxmRecordState &state, const Featur
 
     auto &cache = context.state_cache;
 
-    if (features.should_use_shader_interlock() && gxm_fragment_program.program.get(mem)->is_frag_color_used()) {
+    // the host blends some draws of a program whose shader blends the others (see renderer::get_draw_shader_blend)
+    const bool host_blends = context.host_blends_draw && fragment_program.shader_blend != 0;
+    const bool reads_surface = gxm_fragment_program.program.get(mem)->is_frag_color_used() || (fragment_program.shader_blend != 0 && !host_blends);
+    if (features.should_use_shader_interlock() && reads_surface) {
         if (!cache.color_mask_valid || cache.color_mask[0] != GL_FALSE || cache.color_mask[1] != GL_FALSE
             || cache.color_mask[2] != GL_FALSE || cache.color_mask[3] != GL_FALSE) {
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -722,7 +751,7 @@ void sync_blending(GLContext &context, const GxmRecordState &state, const Featur
         cache.color_mask_valid = true;
     }
 
-    if (fragment_program.blend_enabled) {
+    if (host_blends ? fragment_program.host_blend_enabled : fragment_program.blend_enabled) {
         if (!cache.blend_state_valid || !cache.blend_enabled)
             glEnable(GL_BLEND);
         if (!cache.blend_state_valid || !cache.blend_enabled
