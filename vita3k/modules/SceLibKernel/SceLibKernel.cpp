@@ -1344,15 +1344,19 @@ EXPORT(SceInt32, sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCon
 EXPORT(int, sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info) {
     TRACY_FUNC(sceKernelGetLwMutexInfoById, lightweight_mutex_id, info);
     SceSize size = 0;
-    if (info) {
-        size = info.get(emuenv.mem)->size;
-    }
+    if (info && !copy_from_guest(emuenv.mem, &size, info.address(), sizeof(size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return CALL_EXPORT(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, size);
 }
 
 EXPORT(int, sceKernelGetLwMutexInfo, Ptr<SceKernelLwMutexWork> workarea, Ptr<SceKernelLwMutexInfo> info) {
     TRACY_FUNC(sceKernelGetLwMutexInfo, workarea, info);
-    return CALL_EXPORT(sceKernelGetLwMutexInfoById, workarea.get(emuenv.mem)->uid, info);
+    if (!workarea)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    SceKernelLwMutexWork work;
+    if (!copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(sceKernelGetLwMutexInfoById, work.uid, info);
 }
 
 EXPORT(int, sceKernelGetModuleInfoByAddr, Ptr<void> addr, SceKernelModuleInfo *info) {
@@ -1478,7 +1482,14 @@ EXPORT(int, sceKernelGetThreadId) {
 
 EXPORT(SceInt32, sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
     TRACY_FUNC(sceKernelGetThreadInfo, threadId, pInfo);
-    return CALL_EXPORT(_sceKernelGetThreadInfo, threadId, pInfo);
+    SceKernelInfoSizeOpt opt{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &opt.size, pInfo.address(), sizeof(opt.size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(opt));
+    const Ptr<SceKernelInfoSizeOpt> args(block.address());
+    if (!copy_to_guest(emuenv.mem, args.address(), &opt, sizeof(opt)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetThreadInfo, threadId, pInfo, args.cast<const SceKernelInfoSizeOpt>());
 }
 
 EXPORT(SceInt32, sceKernelGetThreadRunStatus, SceKernelThreadRunStatus *status) {

@@ -40,11 +40,26 @@ inline static uint64_t get_current_time() {
         .count();
 }
 
+// The kernel reads the requested prefix before looking up the object. A null
+// destination is different: the lookup decides whether to report an unknown UID first.
+template <typename T>
+static SceInt32 read_info_size(const MemState &mem, Ptr<T> info, SceSize &size) {
+    if (!info)
+        return SCE_KERNEL_OK;
+    if (!copy_from_guest(mem, &size, info.address(), sizeof(size)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (size > sizeof(T))
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    if (!is_valid_addr_len(mem, info.address(), size))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    return SCE_KERNEL_OK;
+}
+
 // Writes the first size bytes of an info struct with its size word set to the whole struct, false when
-// they aren't all mapped. A size past the struct must be refused first.
+// they aren't all writable. A size past the struct must be refused first.
 template <typename T>
 static bool write_info(const MemState &mem, Ptr<T> info, T full, SceSize size) {
-    if (!is_valid_addr_len(mem, info.address(), size))
+    if (!is_writable_addr_len(mem, info.address(), size))
         return false;
     full.size = sizeof(T);
     return copy_to_guest(mem, info.address(), &full, size);
@@ -540,21 +555,16 @@ EXPORT(SceInt32, _sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCall
 
 EXPORT(SceInt32, _sceKernelGetCondInfo, SceUID condId, Ptr<SceKernelCondInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetCondInfo, condId, pInfo);
+    SceSize size = 0;
+    if (const auto error = read_info_size(emuenv.mem, pInfo, size))
+        return RET_ERROR(error);
     const Ref<HeavyCond> condvar = emuenv.kernel.objects.find<HeavyCond>(condId);
     SceKernelCondInfo full;
     if (!condvar || condvar->info(full) != SCE_KERNEL_OK)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_COND_ID);
     full.condId = condId;
-
-    SceKernelCondInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
+    if (!pInfo)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     if (!write_info(emuenv.mem, pInfo, full, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
@@ -564,6 +574,9 @@ EXPORT(SceInt32, _sceKernelGetCondInfo, SceUID condId, Ptr<SceKernelCondInfo> pI
 
 EXPORT(SceInt32, _sceKernelGetEventFlagInfo, SceUID evfId, Ptr<SceKernelEventFlagInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetEventFlagInfo, evfId, pInfo);
+    SceSize size = 0;
+    if (const auto error = read_info_size(emuenv.mem, pInfo, size))
+        return RET_ERROR(error);
     SceUInt32 uid_attr = 0;
     const EventFlagRef eventflag = emuenv.kernel.objects.find<EventFlag>(evfId, uid_attr);
     SceKernelEventFlagInfo full;
@@ -571,16 +584,8 @@ EXPORT(SceInt32, _sceKernelGetEventFlagInfo, SceUID evfId, Ptr<SceKernelEventFla
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVF_ID);
     full.evfId = evfId;
     full.attr |= uid_attr;
-
-    SceKernelEventFlagInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
+    if (!pInfo)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     if (!write_info(emuenv.mem, pInfo, full, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
@@ -590,6 +595,9 @@ EXPORT(SceInt32, _sceKernelGetEventFlagInfo, SceUID evfId, Ptr<SceKernelEventFla
 
 EXPORT(SceInt32, _sceKernelGetEventInfo, SceUID eventId, Ptr<SceKernelEventInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetEventInfo, eventId, pInfo);
+    SceSize size = 0;
+    if (const auto error = read_info_size(emuenv.mem, pInfo, size))
+        return RET_ERROR(error);
     SceKernelEventInfo full;
     SceUInt32 uid_attr = 0;
     const EventRef event = emuenv.kernel.objects.find<Event>(eventId, uid_attr);
@@ -597,16 +605,8 @@ EXPORT(SceInt32, _sceKernelGetEventInfo, SceUID eventId, Ptr<SceKernelEventInfo>
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
     full.eventId = eventId;
     full.attr |= uid_attr;
-
-    SceKernelEventInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
+    if (!pInfo)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     if (!write_info(emuenv.mem, pInfo, full, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
@@ -632,26 +632,30 @@ EXPORT(SceInt32, _sceKernelGetEventPattern, SceUID event_id, SceUInt32 *get_patt
 
 EXPORT(SceInt32, _sceKernelGetLwCondInfo, Ptr<SceKernelLwCondWork> workarea, Ptr<SceKernelLwCondInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetLwCondInfo, workarea, pInfo);
-    const SceKernelLwCondWork *work = workarea.get(emuenv.mem);
-    if (!work)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    const Ref<LwCond> condvar = emuenv.kernel.objects.find<LwCond>(work->uid);
-    SceKernelLwCondInfo full;
-    if (!condvar || condvar->info(full) != SCE_KERNEL_OK)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
-
-    if (!pInfo)
+    if (!workarea)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
+    if (pInfo && !copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (size > sizeof(SceKernelLwCondInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
-    // The whole struct must be mapped, whatever size the game asked for
-    if (!is_valid_addr_len(emuenv.mem, pInfo.address(), sizeof(SceKernelLwCondInfo)) || !write_info(emuenv.mem, pInfo, full, size))
+
+    SceUID uid;
+    if (!copy_from_guest(emuenv.mem, &uid, workarea.address(), sizeof(uid)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    // The UID from the work area, whatever size the game asked for
-    copy_to_guest(emuenv.mem, pInfo.address() + offsetof(SceKernelLwCondInfo, uid), &work->uid, sizeof(work->uid));
+    const Ref<LwCond> condvar = emuenv.kernel.objects.find<LwCond>(uid);
+    SceKernelLwCondInfo full;
+    if (!condvar || condvar->info(full) != SCE_KERNEL_OK)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
+    if (!pInfo)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+
+    // The work-area call requires the full writable struct and always returns the UID,
+    // even when the requested prefix ends before that field.
+    if (!is_writable_addr_len(emuenv.mem, pInfo.address(), sizeof(full)) || !write_info(emuenv.mem, pInfo, full, size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!copy_to_guest(emuenv.mem, pInfo.address() + offsetof(SceKernelLwCondInfo, uid), &uid, sizeof(uid)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }
 
@@ -679,6 +683,10 @@ EXPORT(SceInt32, _sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCo
 
 EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info, SceSize size) {
     TRACY_FUNC(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, size);
+    if (info && size > sizeof(SceKernelLwMutexInfo))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    if (info && !is_valid_addr_len(emuenv.mem, info.address(), size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(lightweight_mutex_id);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
@@ -687,18 +695,10 @@ EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKe
     if (const SceInt32 error = mutex->info(emuenv.mem, full))
         return RET_ERROR(error);
 
-    SceKernelLwMutexInfo *info_data = info.get(emuenv.mem);
-    if (!info_data)
+    if (!info)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    SceSize info_size = 0;
-    if (!copy_from_guest(emuenv.mem, &info_size, info.address(), sizeof(info_size)))
+    if (!write_info(emuenv.mem, info, full, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (info_size > sizeof(*info_data))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-
-    if (!write_info(emuenv.mem, info, full, info_size))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-
     return SCE_KERNEL_OK;
 }
 
@@ -726,12 +726,9 @@ EXPORT(SceInt32, _sceKernelGetMsgPipeInfo, SceUID msgPipeId, Ptr<SceKernelMppInf
 
 EXPORT(int, _sceKernelGetMutexInfo, SceUID mutexId, Ptr<SceKernelMutexInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetMutexInfo, mutexId, pInfo);
-    // A NULL info is looked up first, then refused
     SceSize size = 0;
-    if (pInfo && !copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(SceKernelMutexInfo))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    if (const auto error = read_info_size(emuenv.mem, pInfo, size))
+        return RET_ERROR(error);
     SceUInt32 uid_attr = 0;
     const Ref<Mutex> mutex = emuenv.kernel.objects.find<Mutex>(mutexId, uid_attr);
     SceKernelMutexInfo info;
@@ -749,12 +746,9 @@ EXPORT(int, _sceKernelGetMutexInfo, SceUID mutexId, Ptr<SceKernelMutexInfo> pInf
 
 EXPORT(int, _sceKernelGetRWLockInfo, SceUID rwlockId, Ptr<SceKernelRWLockInfo> info) {
     TRACY_FUNC(_sceKernelGetRWLockInfo, rwlockId, info);
-    // A NULL info is looked up first, then refused
     SceSize size = 0;
-    if (info && !copy_from_guest(emuenv.mem, &size, info.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(SceKernelRWLockInfo))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    if (const auto error = read_info_size(emuenv.mem, info, size))
+        return RET_ERROR(error);
     SceUInt32 uid_attr = 0;
     const RWLockRef rwlock = emuenv.kernel.objects.find<RWLock>(rwlockId, uid_attr);
     SceKernelRWLockInfo full;
@@ -772,6 +766,9 @@ EXPORT(int, _sceKernelGetRWLockInfo, SceUID rwlockId, Ptr<SceKernelRWLockInfo> i
 
 EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetSemaInfo, semaId, pInfo);
+    SceSize size = 0;
+    if (const auto error = read_info_size(emuenv.mem, pInfo, size))
+        return RET_ERROR(error);
     SceUInt32 uid_attr = 0;
     const SemaphoreRef semaphore = emuenv.kernel.objects.find<Semaphore>(semaId, uid_attr);
     SceKernelSemaInfo full;
@@ -779,16 +776,8 @@ EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pI
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_SEMA_ID);
     full.semaId = semaId;
     full.attr |= uid_attr;
-
-    SceKernelSemaInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
+    if (!pInfo)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     if (!write_info(emuenv.mem, pInfo, full, size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
@@ -915,27 +904,28 @@ EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatu
     return 0;
 }
 
-EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
-    TRACY_FUNC(_sceKernelGetThreadInfo, threadId, pInfo);
-    STUBBED("STUB");
+EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt) {
+    TRACY_FUNC(_sceKernelGetThreadInfo, threadId, pInfo, pOpt);
+    SceKernelInfoSizeOpt opt{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &opt, pOpt.address(), sizeof(opt)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (opt.size > sizeof(SceKernelThreadInfo))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    if (!is_valid_addr_len(emuenv.mem, pInfo.address(), opt.size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(threadId ? threadId : thread_id);
     if (!thread)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
-
-    SceKernelThreadInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
+    if (!pInfo)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
 
+    // The syscall's size block bounds the transfer, even when the caller's
+    // size word requests a larger prefix.
     SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
+    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), std::min<SceSize>(opt.size, sizeof(size))))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-
-    // TODO: SCE_KERNEL_ERROR_ILLEGAL_CONTEXT check
-
-    if (!write_info(emuenv.mem, pInfo, thread->info(), size))
+    if (!write_info(emuenv.mem, pInfo, thread->info(), std::min(size, opt.size)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }
