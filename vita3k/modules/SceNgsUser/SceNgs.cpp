@@ -60,7 +60,7 @@ struct SceNgsPatchDeliveryInfo {
 
 static_assert(sizeof(SceNgsPatchDeliveryInfo) == 20);
 
-static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch) {
+static bool remove_patch_from_source(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch) {
     for (ngs::System *system : ngs.systems) {
         if (!system) {
             continue;
@@ -70,7 +70,9 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
         if (!host) {
             continue;
         }
-        // The rack list is protected by the owning system's scheduler mutex.
+        // The rack list is protected by the owning system's scheduler mutex, and so is the Voice
+        // pointer the search finds: both the lookup and remove_patch() happen under this lock, so
+        // the Voice cannot be released between them.
         std::lock_guard<std::recursive_mutex> host_lock(host->scheduler.mutex);
 
         for (ngs::Rack *rack : host->racks) {
@@ -91,7 +93,7 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
                 for (const auto &patches : *table) {
                     for (const Ptr<ngs::Patch> owned_patch : patches) {
                         if (owned_patch == patch) {
-                            return voice;
+                            return voice->remove_patch(mem, patch);
                         }
                     }
                 }
@@ -99,7 +101,7 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
         }
     }
 
-    return nullptr;
+    return false;
 }
 
 enum SceNgsErrorCode : uint32_t {
@@ -300,8 +302,7 @@ EXPORT(int, sceNgsPatchRemoveRouting, Ptr<ngs::Patch> patch) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    ngs::Voice *source = find_patch_source_voice(emuenv.ngs, emuenv.mem, patch);
-    if (!source || !source->remove_patch(emuenv.mem, patch)) {
+    if (!remove_patch_from_source(emuenv.ngs, emuenv.mem, patch)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 

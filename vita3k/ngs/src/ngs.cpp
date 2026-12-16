@@ -67,9 +67,10 @@ using HostKey = uintptr_t;
 //
 // SCOPE -- this only keeps the host-side containers alive. It does not extend the lifetime of the
 // guest-memory objects (Voice, Rack, Patch, System): a shared_ptr<PatchTable> holds Ptr<Patch>
-// handles, not the Patch objects themselves. Guest-object lifetime is a separate proof boundary
-// governed by the API contract and the existing scheduler/voice mutexes; ownership does not claim
-// to make concurrent teardown-versus-use of guest objects safe.
+// handles, not the Patch objects themselves. It does not make the fields inside a container safe
+// against concurrent reads/writes either (for example ModuleData's fields): those remain governed
+// by the existing per-voice mutex and the API contract. Guest-object lifetime is a separate proof
+// boundary; ownership does not claim to make concurrent teardown-versus-use of guest objects safe.
 std::unordered_map<HostKey, std::shared_ptr<Rack::PatchTable>> patch_tables;
 std::unordered_map<HostKey, std::shared_ptr<std::mutex>> voice_mutexes;
 std::unordered_map<HostKey, std::shared_ptr<Voice::ModuleDatas>> voice_datas;
