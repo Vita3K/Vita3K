@@ -696,6 +696,10 @@ Address alloc(MemState &state, uint32_t size, std::string_view name, uint32_t al
 
 Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name) {
     const std::lock_guard<std::mutex> lock(state.mutex);
+    return allocate_at_locked(state, address, size, name);
+}
+
+Address allocate_at_locked(MemState &state, Address address, uint32_t size, std::string_view name) {
     const uint32_t wanted_page = address / STANDARD_PAGE_SIZE;
     // Not past the end of the address space
     const uint64_t end = static_cast<uint64_t>(address) + size;
@@ -704,6 +708,12 @@ Address allocate_at(MemState &state, Address address, uint32_t size, std::string
     const auto page_count = static_cast<uint32_t>((end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE - wanted_page);
     const Address addr = alloc_inner(state, wanted_page, page_count, name);
     return addr ? address : 0;
+}
+
+std::pair<Address, uint32_t> free_range_locked(const MemState &state, Address base, Address end) {
+    const uint32_t end_page = end / STANDARD_PAGE_SIZE + (end % STANDARD_PAGE_SIZE != 0);
+    const auto [first, last] = state.allocator.free_run(base / STANDARD_PAGE_SIZE, end_page);
+    return { first * STANDARD_PAGE_SIZE, (last - first) * STANDARD_PAGE_SIZE };
 }
 
 // The lowest address in the range_size bytes from base of size free bytes that is a multiple of
