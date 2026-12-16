@@ -48,7 +48,7 @@ callback_cancel_flag            pass
 callback_cancel_sets_waited_bits pass
 callback_changes                pass
 callback_clobbers_registers     pass
-callback_create_check_order     fail     # a callback create takes a function at a data address, the Vita refuses one that isn't executable
+callback_create_check_order     pass
 callback_delete_in_run          pass
 callback_deleted_nested_wait_notify skip     # the notify ends the wait, but with no scheduler the notified thread runs at once and may wait again before the object is read, so its count right after the notify is a race
 callback_deleted_object         pass
@@ -62,7 +62,7 @@ callback_exit_check             pass
 callback_exit_delay             pass
 callback_exit_delete_check      pass
 callback_exit_delete_delay      pass
-callback_function_memory        fail     # a callback create takes a function in a USER_RW block or on the stack
+callback_function_memory        pass
 callback_info                   pass
 callback_info_fields            pass
 callback_info_size_order        pass
@@ -211,8 +211,9 @@ cpu_wfi_user                    fail     # a WFI ends the thread as if its funct
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass
-create_check_orders             crash    # a bad attr is checked before an unknown mutex, and sceKernelCreateThreadForUser with no block crashes
+create_check_orders             pass
 create_modes                    pass
+create_modes_system             pass
 create_option_unreadable        pass
 cross_core_scheduling           fail     # threads ignore their core and priority
 ctrl_args_modes_samples         crash    # the pad calls take bad counts and ports, the sample time stamps are 0, and a NULL buffer crashes Vita3K
@@ -435,7 +436,7 @@ lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
 memblock                        pass
-memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable, and a block for code is writable with the domain closed
+memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable
 memblock_alias_33               fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_alias_close_orders     fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_alias_edges            fail     # an opened block has the address of its original, so a find by it gives the original
@@ -465,6 +466,7 @@ memblock_for_vm_free_minus_one  pass
 memblock_for_vm_free_minus_one_twice pass
 memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_for_vm_refree          pass
+memblock_for_vm_slots_full      pass
 memblock_for_vm_space           pass
 memblock_for_vm_sync_other_thread pass
 memblock_for_vm_sync_ranges     pass
@@ -474,7 +476,7 @@ memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
 memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
 memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
-memblock_freed_range_probe      crash    # a probe of a freed block's range crashes Vita3K
+memblock_freed_range_probe      fail     # an opened block has the address of its original, so a closed or freed one is still found there
 memblock_info_check_order       fail     # the app's code starts at the base of its block, so the info struct at 0x81000000 is read and its size check gives 0x80020005, not 0x80022005
 memblock_info_sizes             pass
 memblock_kernel_half            pass
@@ -492,17 +494,17 @@ memblock_open_name_reuse        fail     # an opened block has the address of it
 memblock_open_names             fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_open_other_class       pass
 memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
-memblock_opt3c_roundup          fail     # the option word for the size rounding isn't supported
+memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
-memblock_opt_effects            fail     # an opened block has the address of its original, ENABLE_OPEN with HAS_OPEN_RESTRICTIONS is refused, what PHYCONT takes
+memblock_opt_effects            fail     # an opened block has the address of its original
 memblock_opt_unused_fields      fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_phycont_charge         fail     # a PHYCONT block takes its plain size from the free size, not the rounded one
+memblock_phycont_charge         pass
 memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
 memblock_placement              pass
 memblock_probe_edges            fail     # Vita3K maps 0x80000000 and 0x81000000 outside any block, so their lookups give 0x80020001, not 0x80022007
 memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
 memblock_region_live_reuse      pass
-memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated, and option word 15 is refused
+memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
 memblock_size_alignment         pass
 memblock_size_granule           pass
 memblock_size_wrap              fail     # sizes near the top of the 32-bit range give NO_MEMORY
@@ -564,7 +566,7 @@ msgpipe_mixed_queue             pass
 msgpipe_mixed_sides_sender_order pass
 msgpipe_modes                   pass
 msgpipe_notify_walk_senders     pass
-msgpipe_open_close_bits         fail     # an opened UID doesn't keep the pipe alive after the creating UID's delete
+msgpipe_open_close_bits         pass
 msgpipe_open_limit              fail     # the open limit option of sceKernelCreateMsgPipe is ignored, opens never stop and 0x80 isn't refused
 msgpipe_order                   pass
 msgpipe_partial_head_order      pass
@@ -627,7 +629,7 @@ multi_events_same_event         pass
 multi_events_set_walk           pass
 multi_events_suspend            pass
 multi_events_timer_and          pass
-multi_events_two_handles        fail     # an opened event's UID is its creating one
+multi_events_two_handles        pass
 multi_events_uid_map            pass
 multi_events_unknown_uid        pass
 multi_events_waits              pass
@@ -637,6 +639,7 @@ mutex_ceiling                   skip     # threads ignore their priority, so whe
 mutex_ceiling_options           pass
 mutex_count_check_order         pass
 mutex_create_unmapped_options   pass
+mutex_duplicate_name_owned      pass
 mutex_errors                    pass
 mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
 mutex_owner_relock_waiters      pass
@@ -644,7 +647,8 @@ mutex_recursive_partial_unlock_waiter pass
 mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
 mutex_waiter_counts             pass
 mutex_waits                     pass
-name_lookup                     fail     # opening gives the object's own UID
+name_copy_check_order           pass
+name_lookup                     pass
 name_walk_order                 pass
 narrow_mask_onto_equal_core     fail     # threads ignore their core
 net_errno_other_errors          pass
@@ -655,24 +659,24 @@ nonwaiting_calls_no_yield       fail     # a non-waiting mutex lock or unlock yi
 object_limit_source             fail     # no object limit, Vita3K makes 4096 semaphores where the Vita stops plain objects at 2028 and openable ones at 236
 object_limits                   fail     # no limit on the number of objects
 open                            pass
-open_close_kinds                fail     # an open returns the creating UID, close does nothing
+open_close_kinds                pass
 open_flag_checks                pass
 open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_name_limit_each_kind   pass
-opened_cancel_after_close       fail     # cancels through a closed opened UID succeed
+opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
 opened_cancel_mutex_rwlock      pass
 opened_cancel_sema_evflag       pass
 opened_cancel_simple_event      pass
 opened_event_queue_across_uids  pass
 opened_evflag_clear_wait        pass
-opened_info_size_rules          fail     # info calls through opened UIDs, rwlock info doesn't take them
-opened_last_close_waiter        fail     # a delete ends an object that is still open
-opened_outlives_delete          fail     # a delete ends an object that is still open
+opened_info_size_rules          pass
+opened_last_close_waiter        pass
+opened_outlives_delete          pass
 opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
-opened_uid_reports              fail     # opened UIDs aren't UIDs of their own
-opened_waiters                  fail     # a delete ends an object that is still open
+opened_uid_reports              pass
+opened_waiters                  pass
 out_past_block_end              pass
 out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
 out_past_block_pipe_wrap        pass
@@ -682,6 +686,7 @@ owner_end                       pass
 owner_end_more                  pass
 path_call_orders                fail     # sceIoSync by path is not implemented
 path_copy_in                    pass
+path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  fail     # a "/" or "/." after a file name gives 0x80010014
 path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
@@ -773,7 +778,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
-sema_16xx                       crash    # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000, and crashes with no block
+sema_16xx                       fail     # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass
@@ -872,7 +877,7 @@ syscall_wait_bad_blocks         pass
 syscall_wait_bad_outputs        pass
 syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
-sysmem_model_budget_unmap_calls fail     # the model capability, subbudget and unmap block calls are stubs that return 0 with no argument checks
+sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
 sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
 sysmodule_ids                   pass
@@ -902,7 +907,7 @@ thread_cpu_fields               fail     # the CPU fields of thread info, thread
 thread_create_attr              pass
 thread_create_current_priority  pass
 thread_create_edges             pass
-thread_create_entry_check_order fail     # sceKernelCreateThread checks attr, priority and stack before the entry address, and takes a data address as entry
+thread_create_entry_check_order pass
 thread_create_no_memory         pass
 thread_create_option_unreadable pass
 thread_create_prio0_ceiling     pass
@@ -915,11 +920,11 @@ thread_end_mutex_089            fail     # sceKernelWaitThreadEnd gives 0 for th
 thread_end_restart              pass
 thread_end_wait_more            pass
 thread_end_waits                pass
-thread_entry_block_types        fail     # app data and USER_RW addresses are accepted as thread or callback entries
+thread_entry_block_types        pass
 thread_errors                   pass
 thread_event_handler            pass
-thread_event_handler_check_order fail     # no execute permission tracking, so a handler at a data address is accepted
-thread_event_handler_check_order_more fail     # sceKernelRegisterThreadEventHandler takes a data address as handler, the Vita returns ILLEGAL_ADDR
+thread_event_handler_check_order pass
+thread_event_handler_check_order_more pass
 thread_event_handler_context    pass
 thread_event_handler_delete_refused pass
 thread_event_handler_delete_self pass
@@ -1018,7 +1023,7 @@ timer                           pass
 timer_argument_order            pass
 timer_base_remaining            pass
 timer_callback                  pass
-timer_callback_lifecycle_args   fail     # a timer's open and close don't notify its registered callbacks
+timer_callback_lifecycle_args   pass
 timer_callback_other_wait       pass
 timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
@@ -1034,13 +1039,13 @@ timer_event_retype_started      pass
 timer_event_schedule_offset     pass
 timer_event_wakes_all           pass
 timer_info_cancel               pass
-timer_info_opened_attr          fail     # a timer opened by name gets the creating UID and its info lacks the opened attribute bit
+timer_info_opened_attr          pass
 timer_info_stop_fire_cancel     pass
 timer_interval_extremes         pass
 timer_interval_overflow         pass
 timer_modes                     pass
 timer_oneshot_refire            pass
-timer_open_close_bits           fail     # a timer's open and close don't set its open and close bits
+timer_open_close_bits           pass
 timer_outputs_past_block        pass
 timer_period                    skip     # timing, how evenly a repeating timer fires
 timer_remaining_passed          pass
@@ -1077,8 +1082,8 @@ uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass
 uid_raw_bits                    pass
-uid_semantics                   fail     # opening gives a new UID
-unmapped_in                     crash    # no pointer checks, an unmapped option struct crashes
+uid_semantics                   pass
+unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 user_buffer_faults              pass
 user_size_zero                  pass
