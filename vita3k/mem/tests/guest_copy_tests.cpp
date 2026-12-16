@@ -398,6 +398,38 @@ TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preser
     EXPECT_EQ(*byte, 0x89);
 }
 
+// A protection that spans from one protection into another takes in both. Left apart, the one the
+// spanning protection was merged with hid it past the other's end, and a write there wasn't seen.
+TEST_F(GuestCopyTest, a_protection_merges_every_protection_it_overlaps) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 8 * size, "pages", size);
+    bool first_called = false;
+    bool spanning_called = false;
+    bool last_called = false;
+    ASSERT_TRUE(add_protect(mem, pages, 3 * size, MemPerm::ReadOnly, [&](Address, bool) {
+        first_called = true;
+        return true;
+    }));
+    ASSERT_TRUE(add_protect(mem, pages + 5 * size, size, MemPerm::ReadOnly, [&](Address, bool) {
+        last_called = true;
+        return true;
+    }));
+    // Ends past the last protection, which starts where the first one's start plus this one's size ends
+    ASSERT_TRUE(add_protect(mem, pages + 2 * size, 5 * size, MemPerm::ReadOnly, [&](Address, bool) {
+        spanning_called = true;
+        return true;
+    }));
+
+    // A write past the end of the last protection, which only the spanning one holds
+    notify_write_access(reinterpret_cast<uint8_t *>(host(pages + 6 * size)));
+    EXPECT_TRUE(spanning_called);
+    EXPECT_TRUE(first_called);
+    EXPECT_TRUE(last_called);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    EXPECT_FALSE(is_protecting(mem, pages + 5 * size));
+    deallocate(mem, pages);
+}
+
 // The same block in page table mode, with its second page backed by other host memory
 struct SplitBackingTest : testing::Test {
     MemState mem;
