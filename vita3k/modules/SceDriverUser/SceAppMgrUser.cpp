@@ -78,36 +78,47 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppDataMount, int mountId, char *mountPoint) {
-    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint);
-    STUBBED("Using strcpy");
+EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
+    if (!mountPoint)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::string_view point;
     switch (mountId) {
-    case 0x64: // photo0:
-        strcpy(mountPoint, "ux0:picture");
+    case 0x64:
+        point = "photo0:";
         break;
-    case 0x65: // psnfriend
-        fmt::format_to(mountPoint, "ur0:user/{}/psnfriend{}", emuenv.io.user_id, '\0');
+    case 0x69:
+        point = "music0:";
         break;
-    case 0x66: // psnmsg
-        fmt::format_to(mountPoint, "ur0:user/{}/psnmsg{}", emuenv.io.user_id, '\0');
+    case 0x6C:
+        point = "ux0:calendar";
         break;
-    case 0x67: // near
-        fmt::format_to(mountPoint, "ur0:user/{}/near{}", emuenv.io.user_id, '\0');
+    case 0x6D:
+        point = "video0:";
         break;
-    case 0x69: // music0:
-        strcpy(mountPoint, "ux0:music");
+    case 0x6F:
+        point = "tm0:nphome";
         break;
-    case 0x6C: // calendar
-        strcpy(mountPoint, "ux0:calendar");
+    case 0x70:
+        point = "ux0:book";
         break;
-    case 0x6D: // video0:
-        strcpy(mountPoint, "ux0:video");
+    case 0x65:
+    case 0x66:
+    case 0x67:
+        LOG_WARN("Mount id {} needs a private mount, which isn't supported", log_hex(mountId));
         break;
     default:
-        LOG_WARN("Unknown mountId {}", log_hex(mountId));
         break;
     }
 
+    // The mount point is 16 bytes, all zero for an id the call refuses
+    std::array<char, 16> name{};
+    point.copy(name.data(), name.size() - 1);
+    if (!copy_to_guest(emuenv.mem, mountPoint.address(), name.data(), name.size()))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (point.empty())
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     return 0;
 }
 
