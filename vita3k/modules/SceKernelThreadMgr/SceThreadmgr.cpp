@@ -656,26 +656,33 @@ EXPORT(SceInt32, _sceKernelGetEventPattern, SceUID event_id, SceUInt32 *get_patt
 
 EXPORT(SceInt32, _sceKernelGetLwCondInfo, Ptr<SceKernelLwCondWork> workarea, Ptr<SceKernelLwCondInfo> pInfo) {
     TRACY_FUNC(_sceKernelGetLwCondInfo, workarea, pInfo);
-    const SceKernelLwCondWork *work = workarea.get(emuenv.mem);
-    if (!work)
+    SceKernelLwCondWork work;
+    if (workarea && !copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // The whole struct is read in and goes back, whatever size the game asked for
+    SceKernelLwCondInfo info{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &info, pInfo.address(), sizeof(info)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!workarea)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    const Ref<LwCond> condvar = emuenv.kernel.objects.find<LwCond>(work->uid);
+    // The size is checked once the UID names an object, before its class is
+    const Ref<KernelObject> object = emuenv.kernel.objects.find(work.uid);
+    if (!object)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
+    if (!pInfo)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (info.size > sizeof(info))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+    const Ref<LwCond> condvar = ref_cast<LwCond>(object);
     SceKernelLwCondInfo full;
     if (!condvar || condvar->info(full) != SCE_KERNEL_OK)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
-
-    if (!pInfo)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(SceKernelLwCondInfo))
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
-    // The whole struct must be mapped, whatever size the game asked for
-    if (!is_valid_addr_len(emuenv.mem, pInfo.address(), sizeof(SceKernelLwCondInfo)) || !write_info(emuenv.mem, pInfo, full, size))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    full.size = sizeof(full);
+    memcpy(&info, &full, info.size);
     // The UID from the work area, whatever size the game asked for
-    copy_to_guest(emuenv.mem, pInfo.address() + offsetof(SceKernelLwCondInfo, uid), &work->uid, sizeof(work->uid));
+    info.uid = work.uid;
+    if (!copy_to_guest(emuenv.mem, pInfo.address(), &info, sizeof(info)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }
 
@@ -701,28 +708,28 @@ EXPORT(SceInt32, _sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCo
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info, SceSize size) {
+EXPORT(int, _sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info, Ptr<const SceSize> size) {
     TRACY_FUNC(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, size);
+    // The size is read only for an info to fill, and a NULL info is refused after the lookup
+    if (info && !size)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    SceSize info_size = 0;
+    if (info && !copy_from_guest(emuenv.mem, &info_size, size.address(), sizeof(info_size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (info_size > sizeof(SceKernelLwMutexInfo))
+        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
     const Ref<LwMutex> mutex = emuenv.kernel.objects.find<LwMutex>(lightweight_mutex_id);
     if (!mutex)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
+    if (!info)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     // A work area that can't be read leaves the guest's struct as it was
     SceKernelLwMutexInfo full;
     if (const SceInt32 error = mutex->info(emuenv.mem, full))
         return RET_ERROR(error);
 
-    SceKernelLwMutexInfo *info_data = info.get(emuenv.mem);
-    if (!info_data)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    SceSize info_size = 0;
-    if (!copy_from_guest(emuenv.mem, &info_size, info.address(), sizeof(info_size)))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (info_size > sizeof(*info_data))
-        return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-
     if (!write_info(emuenv.mem, info, full, info_size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-
     return SCE_KERNEL_OK;
 }
 
