@@ -716,7 +716,7 @@ opened_uid_limit_mixed_kinds    fail     # opened UIDs have no limit
 opened_uid_reports              pass
 opened_waiters                  pass
 out_past_block_end              pass
-out_past_block_info_sizes       fail     # a freed spacer isn't found as 0x80022007 and the info calls near the block end give other errors
+out_past_block_info_sizes       pass
 out_past_block_pipe_wrap        pass
 out_past_block_values           pass
 outside_mask_rerun              fail     # threads ignore their core
