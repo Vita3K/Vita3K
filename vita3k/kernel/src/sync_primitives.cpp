@@ -2506,7 +2506,7 @@ static bool list_readable(const MemState &mem, Ptr<const MsgPipeVector> vectors,
     return count <= std::numeric_limits<SceUInt32>::max() / sizeof(MsgPipeVector) && is_valid_addr_len(mem, vectors.address(), count * sizeof(MsgPipeVector));
 }
 
-SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
+SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
     // writes no size, and a wait with callbacks runs them after it
     if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
@@ -2520,8 +2520,10 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    // A refused piece and a receive of nothing end the call like a wait, so a call with callbacks
-    // runs them. A refusal counts the bytes before it as moved.
+    // A timeout that can't be read, a refused piece and a receive of nothing end the call like a wait,
+    // so a call with callbacks runs them. A refusal counts the bytes before it as moved.
+    if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, false));
     SceSize counted;
     if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, refused, counted, false));
@@ -2531,7 +2533,8 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
 
     const WaitRequest request{ .receiver = &receiver };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    const Deadline deadline = deadline_from(timeout);
+    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
+    const Deadline deadline = deadline_from(time_left);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, receiver, false);
@@ -2549,13 +2552,13 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
         // A receive that took the last bytes and waits for more leaves no data to report
         if (held == 0)
             pattern &= ~SCE_KERNEL_EVENT_DATA_EXIST;
-        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, timeout);
+        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, time_left);
         if (result != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
             return finish_wait(guard, thread, callbacks, transfer_result(guard, result, receiver, false));
     }
 }
 
-SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks) {
+SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
     // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
     // writes no size, and a wait with callbacks runs them after it
     if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
@@ -2569,8 +2572,10 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
-    // A refused piece and a send of nothing end the call like a wait, so a call with callbacks runs
-    // them. A refusal counts the bytes before it as moved.
+    // A timeout that can't be read, a refused piece and a send of nothing end the call like a wait,
+    // so a call with callbacks runs them. A refusal counts the bytes before it as moved.
+    if (timeout && !is_valid_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)))
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, 0, true));
     SceSize counted;
     if (const SceInt32 refused = check_pieces(thread.mem, vectors, count, counted))
         return finish_wait(guard, thread, callbacks, transfer_result(guard, refused, counted, true));
@@ -2580,7 +2585,8 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
 
     const WaitRequest request{ .sender = &sender };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    const Deadline deadline = deadline_from(timeout);
+    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
+    const Deadline deadline = deadline_from(time_left);
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, sender, true);
@@ -2595,7 +2601,7 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
         // The callbacks notified meanwhile run also after a send that moved its bytes
         if (first && sender.done())
             return finish_wait(guard, thread, callbacks, transfer_result(guard, SCE_KERNEL_OK, sender, true));
-        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, timeout);
+        const SceInt32 result = Waitable::wait(guard, thread, type, request, deadline, time_left);
         if (result != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
             return finish_wait(guard, thread, callbacks, transfer_result(guard, result, sender, true));
     }

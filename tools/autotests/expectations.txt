@@ -1101,7 +1101,7 @@ thread_vm_undefined             fail     # an undefined instruction in a VM thre
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
 timeout_copy_order              fail     # an opened block shares its original's address, so a timeout in a block opened read only can be written
-timeout_copy_unmapped           fail     # a message pipe call whose timeout can't be read sets no error event
+timeout_copy_unmapped           pass
 timeout_left_kinds              pass
 timeout_left_kinds_more         pass
 timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs

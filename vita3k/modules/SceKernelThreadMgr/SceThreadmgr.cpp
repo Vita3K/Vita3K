@@ -1285,9 +1285,6 @@ static std::expected<MsgPipeRef, SceInt32> check_msg_pipe_wait(EmuEnvState &emue
     MsgPipeRef msgpipe = emuenv.kernel.objects.find<MsgPipe>(msgPipeId);
     if (!msgpipe)
         return std::unexpected(SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID);
-    // A DONT_WAIT call ends at once and never reads its timeout
-    if (opt.timeout && !(opt.mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) && !is_valid_addr_len(emuenv.mem, opt.timeout.address(), sizeof(SceUInt32)))
-        return std::unexpected(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return msgpipe;
 }
 
@@ -1309,8 +1306,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const Msg
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, false);
+    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
 }
 
 EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1319,8 +1315,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const M
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, true);
+    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
 }
 
 EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, sceKernelRegisterThreadEventHandlerOpt *opt) {
@@ -1350,8 +1345,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPip
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, false);
+    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
 }
 
 EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1360,8 +1354,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgP
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    SceUInt32 *const timeout = opt.timeout ? opt.timeout.get(emuenv.mem) : nullptr;
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, timeout, true);
+    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
 }
 
 EXPORT(SceInt32, _sceKernelSetEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt) {
