@@ -31,10 +31,14 @@ uint32_t DecoderState::get_es_size() {
     return std::numeric_limits<uint32_t>::max();
 }
 
-void DecoderState::flush() {
-    std::lock_guard<std::mutex> lock(codec_mutex);
+bool DecoderState::flush() {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     if (context)
         avcodec_flush_buffers(context);
+    // libavcodec cannot fail to reset, so this reports the base-class contract fulfilled. A
+    // subclass that also rebuilds state of its own (AAC's resampler) overrides this and reports
+    // that step's result instead.
+    return true;
 }
 
 DecoderState::~DecoderState() {
