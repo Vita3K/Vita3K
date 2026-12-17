@@ -551,33 +551,21 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 
     protect.blocks.emplace(addr, std::move(block));
 
-    auto it = state.protect_tree.lower_bound(addr);
-    if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {
-        if (it == state.protect_tree.begin())
-            it = state.protect_tree.end();
-        else
-            --it;
-    }
-
-    while (it != state.protect_tree.end() && it->first < addr + protect.size) {
-        const Address start = std::min(it->first, addr);
-        protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
-        addr = start;
+    // Every protection it overlaps merges into it. The tree goes from the highest protection down.
+    Address start = addr;
+    Address last = addr + protect.size - 1;
+    auto it = state.protect_tree.lower_bound(last);
+    while (it != state.protect_tree.end() && it->first + (it->second.size - 1) >= addr) {
+        start = std::min(start, it->first);
+        last = std::max(last, it->first + (it->second.size - 1));
         protect.blocks.merge(it->second.blocks); // transfer blocks to the new protect
         protect.perm = most_restrictive_perm(protect.perm, it->second.perm);
-
-        if (it == state.protect_tree.begin()) {
-            state.protect_tree.erase(it);
-            break;
-        }
-
-        // protect tree is in reverse order, so decrease it
-        state.protect_tree.erase(it--);
+        it = state.protect_tree.erase(it);
     }
+    protect.size = last - start + 1;
 
-    protect_inner(state, addr, protect.size, protect.perm);
-
-    state.protect_tree.emplace(addr, std::move(protect));
+    protect_inner(state, start, protect.size, protect.perm);
+    state.protect_tree.emplace(start, std::move(protect));
     return true;
 }
 
