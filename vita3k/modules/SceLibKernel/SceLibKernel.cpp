@@ -1312,14 +1312,14 @@ EXPORT(int, sceKernelExitProcess, int res) {
 }
 
 // Puts the size word of an info in a block on the caller's stack, as the user library does for the
-// syscall of an info call, 0 without an info. False when the size word can't be read.
+// syscall of an info call, 0 without an info. False when the size word can't be read or the block
+// can't be written.
 template <typename T>
 static bool write_info_size_block(const MemState &mem, Ptr<T> info, const GuestStackAlloc &block) {
     SceKernelInfoSizeOpt opt{};
     if (info && !copy_from_guest(mem, &opt.size, info.address(), sizeof(opt.size)))
         return false;
-    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(mem) = opt;
-    return true;
+    return copy_to_guest(mem, block.address(), &opt, sizeof(opt));
 }
 
 EXPORT(SceInt32, sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCallbackInfo> pInfo) {
@@ -1463,9 +1463,12 @@ EXPORT(SceInt32, sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pIn
     return CALL_EXPORT(_sceKernelGetSemaInfo, semaId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
-EXPORT(int, sceKernelGetSystemInfo) {
-    TRACY_FUNC(sceKernelGetSystemInfo);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceKernelGetSystemInfo, Ptr<SceKernelSystemInfo> pInfo) {
+    TRACY_FUNC(sceKernelGetSystemInfo, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetSystemInfo, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetSystemTime, Ptr<SceKernelSysClock> time) {

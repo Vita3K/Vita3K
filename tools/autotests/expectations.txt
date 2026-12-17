@@ -970,10 +970,10 @@ sysmodule_with_arg_flags_before_id fail     # the WithArg load and unload ignore
 sysmodule_with_arg_refused_result fail     # a refused WithArg load or unload gives other errors and leaves the result word alone
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and an opened block has the address of its original
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
-system_info                     fail     # the active CPU mask, size checks and per-core counters
+system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
 system_param_checks             crash    # the system param calls before sceAppUtilInit give 0, and a later case crashes Vita3K
-system_time_direct              fail     # the system time syscall reads another clock than sceKernelGetSystemTimeWide, and the info syscall writes nothing and doesn't check its sizes
+system_time_direct              pass
 thread                          pass
 thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
 thread_change_attr              pass
