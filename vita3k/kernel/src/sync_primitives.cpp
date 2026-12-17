@@ -826,13 +826,13 @@ SceInt32 Timer::start() {
     if (is_started)
         return 1;
 
-    // The count goes on from where it stopped, and an armed event is due after the time it has left,
-    // at once if it already fired
+    // The count goes on from where it stopped, and an armed event is due after the time it has left.
+    // The difference wraps like the count, so an event already past is due before now and fires at once.
     is_started = true;
     const uint64_t now = timer_clock();
     base = now - stopped_count;
     if (armed)
-        timers.arm(*this, now + (schedule > stopped_count ? schedule - stopped_count : 0));
+        timers.arm(*this, now + (schedule - stopped_count));
 
     return SCE_KERNEL_OK;
 }
