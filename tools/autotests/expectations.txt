@@ -1098,7 +1098,7 @@ thread_vm_fault_resume          fail     # a data abort in a thread isn't given 
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
-timeout_copy_order              fail     # the waits look up the id before they check a read only timeout, and write into it
+timeout_copy_order              fail     # an opened block shares its original's address, so a timeout in a block opened read only can be written
 timeout_left_kinds              pass
 timeout_left_kinds_more         pass
 timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs
@@ -1179,7 +1179,7 @@ uid_entry_pages                 fail     # UIDs take no memory from the main par
 uid_kinds_old_app               pass
 uid_raw_bits                    pass
 uid_semantics                   pass
-unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
+unmapped_in                     pass
 unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
 unregister_callback_check_order pass
 unregister_deleted_callback     pass
