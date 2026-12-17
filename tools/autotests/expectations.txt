@@ -1186,7 +1186,7 @@ unmapped_in                     pass
 unmapped_modulemgr              pass
 unmapped_out                    pass
 unmapped_out_more               pass
-unmapped_rtc                    crash    # an RTC tick or clock in no memory block crashes
+unmapped_rtc                    pass
 unregister_callback_check_order pass
 unregister_deleted_callback     pass
 user_buffer_faults              pass
