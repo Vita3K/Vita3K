@@ -199,10 +199,16 @@ core_affinity                   fail     # threads ignore their core affinity an
 core_choice                     fail     # the CPU fields of thread info, threads ignore their core
 cpu_bkpt_arm                    timeout  # a BKPT in guest code parks the thread forever instead of killing the app
 cpu_bkpt_thumb                  timeout  # a BKPT in guest code parks the thread forever instead of killing the app
+cpu_data_abort_exclusive_unaligned pass
+cpu_data_abort_ldrex_unaligned  fail     # an exclusive load isn't checked for alignment, so a misaligned LDREX goes through
 cpu_data_abort_load             pass
 cpu_data_abort_load_freed       pass
+cpu_data_abort_load_page_end    pass
 cpu_data_abort_store            pass
 cpu_data_abort_store_freed      pass
+cpu_data_abort_store_page_end   pass
+cpu_data_abort_store_read_only  fail     # the JIT writes guest memory directly, so a store to a USER_MAIN_R block goes through
+cpu_data_abort_strex_unaligned  fail     # the JIT fails a STREX at another address than its LDREX before any check, so a misaligned one doesn't fault
 cpu_fetch_data_page             fail     # code in a read and write block runs
 cpu_fetch_freed_block           pass
 cpu_fetch_freed_code            pass
@@ -344,6 +350,7 @@ gxm_initialize_main_memory      pass
 gxm_initialize_twice            pass
 gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
 gxm_map_alias_pages             fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
+gxm_map_alias_va_reuse          fail     # an opened block shares its original's address, so a new block takes its range, and an original whose opened block is GXM mapped can't be freed
 gxm_map_app_memory              pass
 gxm_map_attrib_bits             pass
 gxm_map_attrib_more_bits        pass
@@ -394,9 +401,14 @@ ime_open_memory                 pass
 ime_open_no_memory              pass
 ime_set_caret_geometry_events   pass
 info                            pass
+info_check_order_mapped         fail     # the callback, rwlock, message pipe and lightweight mutex info calls look up the id before they copy the info in
+info_check_order_more           fail     # the message pipe info call looks up the id before it checks the size word
 info_fields                     pass
+info_null_and_class             fail     # the info calls check the class before the NULL info
+info_readonly_no_object         fail     # a failed lookup gives the unknown id error without copying the info back, so a read only info doesn't fault
 info_size_before_uid            pass
 info_sizes                      pass
+info_syscall_size_blocks        fail     # the info calls copy by the size word, not by the size block of the call, and their size errors differ
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
 ioctl_bad_pointers              pass
@@ -462,6 +474,8 @@ memblock_alias_close_orders     fail     # an opened block has the address of it
 memblock_alias_edges            fail     # an opened block has the address of its original, so a find by it gives the original
 memblock_alias_gaps             fail     # an opened block has the address of its original, not one of its own
 memblock_alias_holes_more       fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_alias_info_attrs       fail     # an opened block shares its original's address, and one opened with 0x10 keeps the write access in its type and access
+memblock_alias_unmapped_va      fail     # an opened block shares its original's address, so once the original is freed a new block takes the range of the still open block
 memblock_alias_write_through    pass
 memblock_alignment              pass
 memblock_alignment_free_size    pass
@@ -469,10 +483,12 @@ memblock_alignment_zero         pass
 memblock_alloc_null_name_vs_opt pass
 memblock_base_block             pass
 memblock_cdialog_partition      pass
+memblock_cdram_alignment_refused pass
 memblock_cdram_big_alignment    pass
 memblock_cdram_failed_validation pass
 memblock_cdram_first_fit        pass
 memblock_cdram_fragmented       pass
+memblock_cdram_phycont          fail     # a PHYCONT CDRAM block takes more CDRAM than its size, 1 MiB for 768 KiB and 2 MiB for 1280 KiB
 memblock_code_value_as_type     pass
 memblock_contents               pass
 memblock_device_partition       pass
@@ -508,6 +524,7 @@ memblock_native_layout          fail     # Vita3K's own allocations take the IO 
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
 memblock_open                   fail     # an opened block has the address of its original, so a find and the info by it give the original
+memblock_open_after_gxm_map     fail     # an opened block shares its original's address, so mapping it while the original is GXM mapped is refused
 memblock_open_count             fail     # an opened block has the address of its original, not one of its own
 memblock_open_failed_free       pass
 memblock_open_lifetime          fail     # an opened block has the address of its original, so a find by it gives the original
@@ -517,6 +534,7 @@ memblock_open_names             fail     # an opened block has the address of it
 memblock_open_other_class       pass
 memblock_open_restrictions      pass
 memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
+memblock_opt3c_page_end         fail     # the option struct is read by its size word, so a 0x3C struct at a page end works where the read of 0x40 bytes faults
 memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
 memblock_opt_effects            fail     # an opened block has the address of its original
@@ -633,6 +651,7 @@ msgpipe_waits                   pass
 msgpipe_wake_state              skip     # threads ignore their core and priority, so whether the woken waiter ran before its status is read is a race
 msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
+msgpipe_zero_bytes_callbacks    fail     # a 0 byte message pipe call with callbacks that ends at once doesn't run the pending callbacks, and a send larger than the pipe leaves another event pattern
 msgpipe_zero_pattern_wait       pass
 mspace                          fail     # sceClib memory space info
 multi_events                    pass
@@ -726,6 +745,7 @@ owner_exit_opened_only_mutex    pass
 path_call_orders                fail     # sceIoSync by path is not implemented
 path_copy_in                    pass
 path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
+path_device_prefix_calls        pass
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  pass
 path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
