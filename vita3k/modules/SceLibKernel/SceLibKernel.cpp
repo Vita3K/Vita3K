@@ -1206,9 +1206,21 @@ EXPORT(int, sceKernelCallModuleExit) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelCallWithChangeStack) {
-    TRACY_FUNC(sceKernelCallWithChangeStack);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelCallWithChangeStack, Address base, SceSize size, Address func, int arg) {
+    TRACY_FUNC(sceKernelCallWithChangeStack, base, size, func, arg);
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    // func runs with sp at the top of the new stack, which is the thread's stack in TLS slots 2 and 3 meanwhile
+    const Address top = base + size;
+    const uint32_t sp = thread->cpu->get_sp();
+    const int old_top = std::exchange(thread->tls_slot(TLS_SP_TOP), static_cast<int>(top));
+    const int old_bottom = std::exchange(thread->tls_slot(TLS_SP_BOTTOM), static_cast<int>(base));
+    thread->cpu->set_sp(top);
+    const std::optional<uint32_t> returned = thread->call_guest(func, { static_cast<uint32_t>(arg), 0xDEADBEEF, 0xDEADBEEF, 0xDEADBEEF });
+    thread->cpu->set_sp(sp);
+    thread->tls_slot(TLS_SP_TOP) = old_top;
+    thread->tls_slot(TLS_SP_BOTTOM) = old_bottom;
+    // A call cut short only comes with the thread's end, which doesn't use the result
+    return static_cast<int>(returned.value_or(0));
 }
 
 EXPORT(SceInt32, sceKernelCancelEvent, SceUID eventId, Ptr<SceUInt32> pNumWaitThreads) {
@@ -1270,10 +1282,13 @@ EXPORT(int, sceKernelChangeCurrentThreadAttr, SceUInt clear_attr, SceUInt set_at
 EXPORT(int, sceKernelCheckThreadStack) {
     TRACY_FUNC(sceKernelCheckThreadStack);
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-    int stack_size = thread->cpu->get_sp() - thread->stack->mapped_base();
-    if (stack_size < 0 || stack_size > thread->stack_size)
-        stack_size = 0;
-    return stack_size;
+    // The stack bounds are TLS slots 2 and 3, and an sp outside them gives 0
+    const int sp = static_cast<int>(thread->cpu->get_sp());
+    const int top = thread->tls_slot(TLS_SP_TOP);
+    const int bottom = thread->tls_slot(TLS_SP_BOTTOM);
+    if (top < sp || sp < bottom)
+        return 0;
+    return sp - bottom;
 }
 
 EXPORT(int, sceKernelCloseModule) {
