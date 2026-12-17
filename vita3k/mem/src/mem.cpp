@@ -126,12 +126,10 @@ bool init(MemState &state, const bool use_page_table) {
     static std::once_flag fault_handler_installed;
     std::call_once(fault_handler_installed, install_fault_handler);
 
-    // The null pages are an allocation under a protection with no segment. The checks of a guest
-    // address refuse them, and an access to them from host code is logged and goes on.
+    // The null pages are an allocation that is never mapped to the guest, so every access to them
+    // faults
     const Address null_address = alloc_inner(state, 0, state.host_page_size / GUEST_PAGE_SIZE, "null");
     assert(null_address == 0);
-    set_guest_perm(state, 0, state.host_page_size / GUEST_PAGE_SIZE, MemPerm::ReadWrite);
-    protect_inner(state, 0, state.host_page_size, MemPerm::None);
 
     state.use_page_table = use_page_table;
     if (use_page_table) {
@@ -440,7 +438,7 @@ static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) 
 
     const auto it = state.protect_tree.lower_bound(vaddr);
     if (it == state.protect_tree.end() || vaddr >= it->first + it->second.size) {
-        // Protected with no segment, like the null pages and the memory behind an external mapping
+        // Protected with no segment, like the memory behind an external mapping
         unprotect_inner(state, align_down(vaddr, state.host_page_size), state.host_page_size);
         LOG_CRITICAL("Unhandled write protected region was valid. Address=0x{:X}", vaddr);
         return true;
