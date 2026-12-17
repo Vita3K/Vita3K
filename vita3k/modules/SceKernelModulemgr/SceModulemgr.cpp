@@ -31,6 +31,9 @@ TRACY_MODULE_NAME(SceModulemgr);
 // The size of the copy a module syscall makes of its path, with the terminator
 constexpr SceSize MODULE_PATH_SIZE = 0x400;
 
+// The system software version Vita3K reports, 3.65
+constexpr SceUInt SYSTEM_SW_VERSION = 0x03650011;
+
 // Copies a module path from the app to out. A byte the app can't read gives INVALID_MEMORY_ACCESS
 // and a path with no terminator in its first MODULE_PATH_SIZE bytes gives NAMETOOLONG.
 static int copy_module_path(const MemState &mem, Ptr<const char> path, std::array<char, MODULE_PATH_SIZE> &out) {
@@ -165,9 +168,10 @@ EXPORT(int, _sceKernelUnloadModule, SceUID uid, SceUInt32 flags, const void *pOp
     return unload_module(emuenv, uid);
 }
 
-EXPORT(int, sceKernelGetAllowedSdkVersionOnSystem) {
+// The system version with every bit of its build number set
+EXPORT(SceUInt32, sceKernelGetAllowedSdkVersionOnSystem) {
     TRACY_FUNC(sceKernelGetAllowedSdkVersionOnSystem);
-    return UNIMPLEMENTED();
+    return SYSTEM_SW_VERSION | 0xFFF;
 }
 
 EXPORT(int, sceKernelGetLibraryInfoByNID) {
@@ -241,9 +245,22 @@ EXPORT(int, sceKernelGetModuleList, int flags, Ptr<SceUID> modids, Ptr<SceSize> 
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceKernelGetSystemSwVersion) {
-    TRACY_FUNC(sceKernelGetSystemSwVersion);
-    return UNIMPLEMENTED();
+// Only the size word is copied in, and the whole info goes back when the size is right
+EXPORT(int, sceKernelGetSystemSwVersion, Ptr<SceKernelSystemSwVersion> info) {
+    TRACY_FUNC(sceKernelGetSystemSwVersion, info);
+    SceKernelSystemSwVersion version{};
+    if (!copy_from_guest(emuenv.mem, &version.size, info.address(), sizeof(version.size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (version.size != sizeof(version))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // The version string is the major and minor numbers of the version's top half, "3.65"
+    const SceUInt major = ((SYSTEM_SW_VERSION >> 28) & 0xF) * 10 + ((SYSTEM_SW_VERSION >> 24) & 0xF);
+    const SceUInt minor = ((SYSTEM_SW_VERSION >> 20) & 0xF) * 10 + ((SYSTEM_SW_VERSION >> 16) & 0xF);
+    fmt::format_to_n(version.versionString, sizeof(version.versionString) - 1, "{}.{:02}", major, minor);
+    version.version = SYSTEM_SW_VERSION;
+    if (!copy_to_guest(emuenv.mem, info.address(), &version, sizeof(version)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceKernelInhibitLoadingModule) {

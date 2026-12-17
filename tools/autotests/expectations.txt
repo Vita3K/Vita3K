@@ -851,7 +851,7 @@ rwlock_requeue_writers          pass
 rwlock_wake_counts              fail     # woken threads aren't READY before they run
 rwlock_wake_order               pass
 savedata_slot_id                fail     # save data slot ID range checks
-sdk_version_low_bits            fail     # sceKernelGetAllowedSdkVersionOnSystem returns 0
+sdk_version_low_bits            pass
 self_lower_order                fail     # a thread that lowers itself doesn't go to the head of its new priority
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
@@ -931,7 +931,7 @@ suspend_vm_syscall_boundary     pass
 suspend_wake_status_at_once     skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race, and so is its relock
 suspend_wake_status_kinds       skip     # whether a woken waiter suspended for VM still shows READY or already parked as SUSPENDED is a race
 suspended_nonobject_waits       pass
-sw_version_size_field           fail     # sceKernelGetSystemSwVersion takes any size in its info struct
+sw_version_size_field           pass
 sync_chstat_pread_dread         pass
 sync_object_memory_cost         fail     # kernel objects take no main memory
 syscall_block_page_end          pass
