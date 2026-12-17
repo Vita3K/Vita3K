@@ -1381,11 +1381,13 @@ EXPORT(int, sceKernelGetLwMutexInfo, Ptr<SceKernelLwMutexWork> workarea, Ptr<Sce
     return CALL_EXPORT(sceKernelGetLwMutexInfoById, workarea.get(emuenv.mem)->uid, info);
 }
 
-EXPORT(int, sceKernelGetModuleInfoByAddr, Ptr<void> addr, SceKernelModuleInfo *info) {
+EXPORT(int, sceKernelGetModuleInfoByAddr, Ptr<void> addr, Ptr<SceKernelModuleInfo> info) {
     TRACY_FUNC(sceKernelGetModuleInfoByAddr, addr, info);
     const auto mod = emuenv.kernel.find_module_by_addr(addr.address());
     if (mod) {
-        *info = *mod;
+        // An info the app can't write fails the call like sceKernelGetModuleInfo
+        if (!copy_to_guest(emuenv.mem, info.address(), &*mod, sizeof(SceKernelModuleInfo)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         return SCE_KERNEL_OK;
     }
 
@@ -1552,12 +1554,12 @@ EXPORT(SceInt32, sceKernelGetTimerTime, SceUID timer_handle, Ptr<SceKernelSysClo
     return CALL_EXPORT(_sceKernelGetTimerTime, timer_handle, time);
 }
 
-EXPORT(SceUID, sceKernelLoadModule, char *path, int flags, SceKernelLMOption *option) {
+EXPORT(SceUID, sceKernelLoadModule, Ptr<const char> path, int flags, Ptr<const SceKernelLMOption> option) {
     TRACY_FUNC(sceKernelLoadModule, path, flags, option);
     return CALL_EXPORT(_sceKernelLoadModule, path, flags, option);
 }
 
-EXPORT(SceUID, sceKernelLoadStartModule, const char *moduleFileName, SceSize args, Ptr<const void> argp, SceUInt32 flags, Ptr<const void> pOpt, Ptr<SceInt32> pRes) {
+EXPORT(SceUID, sceKernelLoadStartModule, Ptr<const char> moduleFileName, SceSize args, Ptr<const void> argp, SceUInt32 flags, Ptr<const void> pOpt, Ptr<SceInt32> pRes) {
     TRACY_FUNC(sceKernelLoadStartModule, moduleFileName, args, argp, flags, pOpt, pRes);
     // libkernel passes the arguments after argp in a block on the caller's stack
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelModuleCall_opt));

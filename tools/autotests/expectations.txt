@@ -1183,7 +1183,7 @@ uid_kinds_old_app               pass
 uid_raw_bits                    pass
 uid_semantics                   pass
 unmapped_in                     pass
-unmapped_modulemgr              crash    # a module path or info in no memory block crashes
+unmapped_modulemgr              pass
 unmapped_out                    pass
 unmapped_out_more               pass
 unmapped_rtc                    crash    # an RTC tick or clock in no memory block crashes
