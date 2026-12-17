@@ -1157,6 +1157,17 @@ struct SceKernelThreadRunStatus {
     } cpuInfo[4];
 };
 
+struct SceKernelSystemInfo {
+    SceSize size;
+    SceUInt32 activeCpuMask;
+    struct {
+        SceKernelSysClock idleClock;
+        SceUInt32 comesOutOfIdleCount;
+        SceUInt32 threadSwitchCount;
+    } cpuInfo[4];
+};
+static_assert(sizeof(SceKernelSystemInfo) == 0x48);
+
 struct SceKernelThreadCpuRegisterInfo {
     SceSize size;
     SceUInt32 cpsr;

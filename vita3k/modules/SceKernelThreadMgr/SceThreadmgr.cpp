@@ -899,13 +899,34 @@ EXPORT(SceInt32, _sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pI
     return result < 0 ? RET_ERROR(result) : result;
 }
 
-EXPORT(int, _sceKernelGetSystemInfo) {
-    TRACY_FUNC(_sceKernelGetSystemInfo);
-    return UNIMPLEMENTED();
+// The four cores are active, and a syscall gets the mask in the bits of the affinity masks
+constexpr SceUInt32 SYSTEM_ACTIVE_CPU_MASK = 0xF << 16;
+
+// The counters of each core stay 0, since Vita3K counts neither thread switches nor idle time
+static SceInt32 system_info(Ptr<SceKernelSystemInfo> user_info, SceKernelSystemInfo &info) {
+    if (const SceInt32 error = check_info(user_info, info))
+        return error;
+    SceKernelSystemInfo full{};
+    full.activeCpuMask = SYSTEM_ACTIVE_CPU_MASK;
+    fill_info(info, full);
+    return SCE_KERNEL_OK;
 }
 
+EXPORT(SceInt32, _sceKernelGetSystemInfo, Ptr<SceKernelSystemInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt) {
+    TRACY_FUNC(_sceKernelGetSystemInfo, pInfo, pOpt);
+    SceKernelSystemInfo info{};
+    SceSize size = 0;
+    if (const SceInt32 error = copy_info_in(emuenv.mem, pInfo, pOpt, info, size))
+        return RET_ERROR(error);
+    const SceInt32 result = copy_info_out(emuenv.mem, pInfo, info, size, system_info(pInfo, info));
+    return result < 0 ? RET_ERROR(result) : result;
+}
+
+// A NULL time is refused before the time is read
 EXPORT(int, _sceKernelGetSystemTime, Ptr<SceKernelSysClock> time) {
     TRACY_FUNC(_sceKernelGetSystemTime, time);
+    if (!time)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
     const SceKernelSysClock now = get_current_time();
     if (!copy_to_guest(emuenv.mem, time.address(), &now, sizeof(now)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
