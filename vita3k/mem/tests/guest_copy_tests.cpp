@@ -419,6 +419,11 @@ TEST_F(GuestCopyTest, an_empty_protection_protects_nothing) {
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, the_null_pages_are_no_guest_memory) {
+    EXPECT_FALSE(is_valid_addr(mem, 4));
+    EXPECT_DEATH_IF_SUPPORTED(*host(4) = 1, "");
+}
+
 TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preserving_byte) {
     auto *const byte = reinterpret_cast<uint8_t *>(host(block));
     *byte = 0x89;

@@ -339,12 +339,12 @@ EXPORT(int, sceRtcCompareTick, const SceRtcTick *tick1, const SceRtcTick *tick2)
     return (tick1->tick < tick2->tick) ? -1 : ((tick1->tick > tick2->tick) ? 1 : 0);
 }
 
-EXPORT(int, sceRtcConvertLocalTimeToUtc, const SceRtcTick *pLocalTime, SceRtcTick *pUtc) {
+EXPORT(int, sceRtcConvertLocalTimeToUtc, Ptr<const SceRtcTick> pLocalTime, Ptr<SceRtcTick> pUtc) {
     TRACY_FUNC(sceRtcConvertLocalTimeToUtc, pLocalTime, pUtc);
     return CALL_EXPORT(_sceRtcConvertLocalTimeToUtc, pLocalTime, pUtc);
 }
 
-EXPORT(int, sceRtcConvertUtcToLocalTime, const SceRtcTick *pUtc, SceRtcTick *pLocalTime) {
+EXPORT(int, sceRtcConvertUtcToLocalTime, Ptr<const SceRtcTick> pUtc, Ptr<SceRtcTick> pLocalTime) {
     TRACY_FUNC(sceRtcConvertUtcToLocalTime, pUtc, pLocalTime);
     return CALL_EXPORT(_sceRtcConvertUtcToLocalTime, pUtc, pLocalTime);
 }
@@ -383,12 +383,12 @@ EXPORT(int, sceRtcFormatRFC3339LocalTime, char *pszDateTime, const SceRtcTick *u
     return 0;
 }
 
-EXPORT(int, sceRtcGetCurrentClock, SceDateTime *datePtr, int iTimeZone) {
+EXPORT(int, sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone) {
     TRACY_FUNC(sceRtcGetCurrentClock, datePtr, iTimeZone);
     return CALL_EXPORT(_sceRtcGetCurrentClock, datePtr, iTimeZone);
 }
 
-EXPORT(int, sceRtcGetCurrentClockLocalTime, SceDateTime *datePtr) {
+EXPORT(int, sceRtcGetCurrentClockLocalTime, Ptr<SceDateTime> datePtr) {
     TRACY_FUNC(sceRtcGetCurrentClockLocalTime, datePtr);
     return CALL_EXPORT(_sceRtcGetCurrentClockLocalTime, datePtr);
 }
@@ -398,7 +398,7 @@ EXPORT(int, sceRtcGetCurrentAdNetworkTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceRtcGetCurrentNetworkTick, SceRtcTick *tick) {
+EXPORT(int, sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(sceRtcGetCurrentNetworkTick, tick);
     return CALL_EXPORT(_sceRtcGetCurrentNetworkTick, tick);
 }
@@ -408,7 +408,7 @@ EXPORT(int, sceRtcGetCurrentDebugNetworkTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceRtcGetCurrentTick, SceRtcTick *tick) {
+EXPORT(int, sceRtcGetCurrentTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(sceRtcGetCurrentTick, tick);
     return CALL_EXPORT(_sceRtcGetCurrentTick, tick);
 }

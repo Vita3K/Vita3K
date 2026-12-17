@@ -631,6 +631,7 @@ msgpipe_receive_spans_senders   pass
 msgpipe_receiver_leaves         pass
 msgpipe_receiver_requeue        pass
 msgpipe_receivers_serve_three   pass
+msgpipe_refused_event_pattern   fail     # DONT_WAIT calls return a refused piece's error at once instead of in the error event
 msgpipe_rejoin_untouched_head   pass
 msgpipe_remapped_receiver       pass
 msgpipe_requeue_buffered_receiver pass
@@ -645,6 +646,7 @@ msgpipe_sync_events             pass
 msgpipe_total_after_object_limit fail     # no plain object limit on kernel objects, semaphore and 1 MiB pipe creates never fail
 msgpipe_try_empty_vectors       pass
 msgpipe_try_receive_senders     pass
+msgpipe_vector_sum_over_size    fail     # DONT_WAIT calls return a refused piece's error at once instead of in the error event
 msgpipe_vector_waiters          pass
 msgpipe_vectors                 pass
 msgpipe_waiter_memory_freed     pass
@@ -785,8 +787,8 @@ read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
 readonly_block_out              pass
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused
-readonly_out_info               fail     # no write check on output parameters
-readonly_out_values             fail     # no write check on output parameters
+readonly_out_info               fail     # an opened block shares its original's address, so the app can still write an info opened read only
+readonly_out_values             fail     # an opened block shares its original's address, so the app can still write an output opened read only
 readonly_timeouts               fail     # no write check on timeouts
 readonly_waits                  fail     # an opened block has the address of its original, so the read only view is writable
 ready_changes                   fail     # threads ignore their core and priority
@@ -1098,7 +1100,8 @@ thread_vm_fault_resume          fail     # a data abort in a thread isn't given 
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      fail     # a zero affinity mask reads back as 0x70000 where the Vita reads 0
-timeout_copy_order              fail     # the waits look up the id before they check a read only timeout, and write into it
+timeout_copy_order              fail     # an opened block shares its original's address, so a timeout in a block opened read only can be written
+timeout_copy_unmapped           pass
 timeout_left_kinds              pass
 timeout_left_kinds_more         pass
 timeout_serves_before_run       fail     # a timed out thread isn't READY before it runs
@@ -1179,8 +1182,11 @@ uid_entry_pages                 fail     # UIDs take no memory from the main par
 uid_kinds_old_app               pass
 uid_raw_bits                    pass
 uid_semantics                   pass
-unmapped_in                     crash    # a wait with its timeout at an unmapped address crashes
-unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
+unmapped_in                     pass
+unmapped_modulemgr              pass
+unmapped_out                    pass
+unmapped_out_more               pass
+unmapped_rtc                    pass
 unregister_callback_check_order pass
 unregister_deleted_callback     pass
 user_buffer_faults              pass
