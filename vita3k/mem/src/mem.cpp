@@ -121,7 +121,10 @@ bool init(MemState &state, const bool use_page_table) {
     state.pages = std::make_unique<std::atomic<uint8_t>[]>(table_length);
 
     fault_state = &state;
-    install_fault_handler();
+    // Once per process, so the JIT's handler, which comes later and hands on what isn't its own, stays
+    // in front of it for every app
+    static std::once_flag fault_handler_installed;
+    std::call_once(fault_handler_installed, install_fault_handler);
 
     // The null pages are an allocation under a protection with no segment. The checks of a guest
     // address refuse them, and an access to them from host code is logged and goes on.
