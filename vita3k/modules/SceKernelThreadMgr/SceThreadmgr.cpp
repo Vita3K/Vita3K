@@ -937,27 +937,35 @@ EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatu
     return 0;
 }
 
-EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
-    TRACY_FUNC(_sceKernelGetThreadInfo, threadId, pInfo);
+EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt) {
+    TRACY_FUNC(_sceKernelGetThreadInfo, threadId, pInfo, pOpt);
     STUBBED("STUB");
-
-    const ThreadStateRef thread = emuenv.kernel.get_thread(threadId ? threadId : thread_id);
-    if (!thread)
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
-
-    SceKernelThreadInfo *info = pInfo.get(emuenv.mem);
-    if (!info)
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-
-    SceSize size = 0;
-    if (!copy_from_guest(emuenv.mem, &size, pInfo.address(), sizeof(size)))
+    SceKernelInfoSizeOpt opt;
+    if (!copy_from_guest(emuenv.mem, &opt, pOpt.address(), sizeof(opt)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (size > sizeof(*info))
+    if (pInfo && opt.size > sizeof(SceKernelThreadInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
-    // TODO: SCE_KERNEL_ERROR_ILLEGAL_CONTEXT check
-
-    if (!write_info(emuenv.mem, pInfo, thread->info(), size))
+    // The info is read in for the size the user library passed before the UID is looked up, and the
+    // size word read decides how much of the thread's info replaces it before the same bytes go back
+    SceKernelThreadInfo info{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &info, pInfo.address(), opt.size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // 0 is the calling thread. The size word is checked once the UID names an object, before its class is.
+    const Ref<KernelObject> object = emuenv.kernel.objects.find(threadId ? threadId : thread_id);
+    if (!object)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    if (!pInfo)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (info.size > sizeof(info))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
+    const ThreadStateRef thread = ref_cast<ThreadState>(object);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    SceKernelThreadInfo full = thread->info();
+    full.size = sizeof(full);
+    memcpy(&info, &full, info.size);
+    if (!copy_to_guest(emuenv.mem, pInfo.address(), &info, opt.size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
 }

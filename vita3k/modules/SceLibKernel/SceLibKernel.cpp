@@ -1478,7 +1478,13 @@ EXPORT(int, sceKernelGetThreadId) {
 
 EXPORT(SceInt32, sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
     TRACY_FUNC(sceKernelGetThreadInfo, threadId, pInfo);
-    return CALL_EXPORT(_sceKernelGetThreadInfo, threadId, pInfo);
+    // The size word of the info goes to the syscall in a block on the stack, 0 without an info
+    SceKernelInfoSizeOpt opt{};
+    if (pInfo && !copy_from_guest(emuenv.mem, &opt.size, pInfo.address(), sizeof(opt.size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(opt));
+    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(emuenv.mem) = opt;
+    return CALL_EXPORT(_sceKernelGetThreadInfo, threadId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetThreadRunStatus, SceKernelThreadRunStatus *status) {
