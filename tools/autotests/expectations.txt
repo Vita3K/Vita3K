@@ -115,7 +115,7 @@ case_and_spaces                 fail     # ux0 names are case sensitive on a cas
 cb_wait_callback_writes_timeout pass
 cb_wait_callback_writes_timeout_more pass
 cb_wait_check_order             pass
-cb_wait_check_order_more        fail     # a message pipe call refused for its size doesn't run pending callbacks
+cb_wait_check_order_more        pass
 cb_wait_deadline_during_callback pass
 cb_wait_early_notify_timeout    pass
 cb_wait_early_notify_timeout_more pass
