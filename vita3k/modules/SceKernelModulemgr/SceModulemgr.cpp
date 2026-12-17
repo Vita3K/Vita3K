@@ -45,11 +45,6 @@ static int copy_module_path(const MemState &mem, Ptr<const char> path, std::arra
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, _sceKernelCloseModule) {
-    TRACY_FUNC(_sceKernelCloseModule);
-    return UNIMPLEMENTED();
-}
-
 // The size at the start of the option is copied in first, then the path
 EXPORT(SceUID, _sceKernelLoadModule, Ptr<const char> path, int flags, Ptr<const SceKernelLMOption> option) {
     TRACY_FUNC(_sceKernelLoadModule, path, flags, option);
@@ -98,9 +93,43 @@ EXPORT(SceUID, _sceKernelLoadStartModule, Ptr<const char> path, SceSize args, Pt
     return write_status(emuenv, export_name, block.status, status, result);
 }
 
-EXPORT(int, _sceKernelOpenModule) {
-    TRACY_FUNC(_sceKernelOpenModule);
-    return UNIMPLEMENTED();
+// Open takes only the flags 0, 0x10 and 0x100000, checked before the path is copied. The shared
+// load past the checks isn't implemented.
+EXPORT(SceUID, _sceKernelOpenModule, Ptr<const char> path, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt) {
+    TRACY_FUNC(_sceKernelOpenModule, path, args, argp, opt);
+    SceKernelModuleCall_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (is_unreadable(emuenv.mem, block.option, sizeof(SceSize)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceUID result;
+    std::array<char, MODULE_PATH_SIZE> module_path;
+    if (block.flags != 0 && block.flags != 0x10 && block.flags != 0x100000)
+        result = RET_ERROR(SCE_KERNEL_ERROR_INVALID_FLAGS);
+    else if (const int error = copy_module_path(emuenv.mem, path, module_path); error < 0)
+        result = RET_ERROR(error);
+    else
+        result = UNIMPLEMENTED();
+    return write_status(emuenv, export_name, block.status, 0, result);
+}
+
+// Close looks the module id up before it checks the flags, and takes no flags. The stop and unload
+// past the checks isn't implemented.
+EXPORT(int, _sceKernelCloseModule, SceUID uid, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt) {
+    TRACY_FUNC(_sceKernelCloseModule, uid, args, argp, opt);
+    SceKernelModuleCall_opt block;
+    if (!copy_from_guest(emuenv.mem, &block, opt.address(), sizeof(block)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (is_unreadable(emuenv.mem, block.option, sizeof(SceSize)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    int result;
+    if (!lock_and_find(uid, emuenv.kernel.loaded_modules, emuenv.kernel.mutex))
+        result = RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+    else if (block.flags)
+        result = RET_ERROR(SCE_KERNEL_ERROR_INVALID_FLAGS);
+    else
+        result = UNIMPLEMENTED();
+    return write_status(emuenv, export_name, block.status, 0, result);
 }
 
 EXPORT(int, _sceKernelStartModule, SceUID uid, SceSize args, Ptr<const void> argp, Ptr<const SceKernelModuleCall_opt> opt) {
