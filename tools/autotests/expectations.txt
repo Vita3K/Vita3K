@@ -745,7 +745,7 @@ outside_mask_rerun              fail     # threads ignore their core
 owner_end                       pass
 owner_end_more                  pass
 owner_exit_opened_only_mutex    pass
-path_call_orders                fail     # sceIoSync by path is not implemented
+path_call_orders                pass
 path_copy_in                    pass
 path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
 path_device_prefix_calls        pass
@@ -939,7 +939,7 @@ syscall_callee_saved            pass
 syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
 syscall_io_blocks               pass
 syscall_io_calls                fail     # Vita3K answers the 0x3001 free space query the test expects refused
-syscall_io_path_blocks          crash    # the io syscalls don't check their argument blocks, sync on a missing device gives 0 and lseek with no block crashes
+syscall_io_path_blocks          pass
 syscall_lw_mutex_lock           pass
 syscall_module_bad_blocks       pass
 syscall_module_block_page_end   pass
