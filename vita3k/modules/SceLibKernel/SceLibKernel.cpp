@@ -1300,14 +1300,31 @@ EXPORT(int, sceKernelExitProcess, int res) {
     return SCE_KERNEL_OK;
 }
 
+// Puts the size word of an info in a block on the caller's stack, as the user library does for the
+// syscall of an info call, 0 without an info. False when the size word can't be read.
+template <typename T>
+static bool write_info_size_block(const MemState &mem, Ptr<T> info, const GuestStackAlloc &block) {
+    SceKernelInfoSizeOpt opt{};
+    if (info && !copy_from_guest(mem, &opt.size, info.address(), sizeof(opt.size)))
+        return false;
+    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(mem) = opt;
+    return true;
+}
+
 EXPORT(SceInt32, sceKernelGetCallbackInfo, SceUID callbackId, Ptr<SceKernelCallbackInfo> pInfo) {
     TRACY_FUNC(sceKernelGetCallbackInfo, callbackId, pInfo);
-    return CALL_EXPORT(_sceKernelGetCallbackInfo, callbackId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetCallbackInfo, callbackId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetCondInfo, SceUID condId, Ptr<SceKernelCondInfo> pInfo) {
     TRACY_FUNC(sceKernelGetCondInfo, condId, pInfo);
-    return CALL_EXPORT(_sceKernelGetCondInfo, condId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetCondInfo, condId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetCurrentThreadVfpException) {
@@ -1317,12 +1334,18 @@ EXPORT(int, sceKernelGetCurrentThreadVfpException) {
 
 EXPORT(SceInt32, sceKernelGetEventFlagInfo, SceUID evfId, Ptr<SceKernelEventFlagInfo> pInfo) {
     TRACY_FUNC(sceKernelGetEventFlagInfo, evfId, pInfo);
-    return CALL_EXPORT(_sceKernelGetEventFlagInfo, evfId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetEventFlagInfo, evfId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetEventInfo, SceUID eventId, Ptr<SceKernelEventInfo> pInfo) {
     TRACY_FUNC(sceKernelGetEventInfo, eventId, pInfo);
-    return CALL_EXPORT(_sceKernelGetEventInfo, eventId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetEventInfo, eventId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetEventPattern, SceUID event_id, SceUInt32 *get_pattern) {
@@ -1337,14 +1360,18 @@ EXPORT(SceInt32, sceKernelGetLwCondInfo, Ptr<SceKernelLwCondWork> workarea, Ptr<
 
 EXPORT(SceInt32, sceKernelGetLwCondInfoById, SceUID lwCondId, Ptr<SceKernelLwCondInfo> pInfo) {
     TRACY_FUNC(sceKernelGetLwCondInfoById, lwCondId, pInfo);
-    // The kernel reads the size word of the info itself
-    return CALL_EXPORT(_sceKernelGetLwCondInfoById, lwCondId, pInfo, pInfo.cast<const SceSize>());
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetLwCondInfoById, lwCondId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetLwMutexInfoById, SceUID lightweight_mutex_id, Ptr<SceKernelLwMutexInfo> info) {
     TRACY_FUNC(sceKernelGetLwMutexInfoById, lightweight_mutex_id, info);
-    // The kernel reads the size word of the info itself
-    return CALL_EXPORT(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, info.cast<const SceSize>());
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, info, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetLwMutexInfoById, lightweight_mutex_id, info, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetLwMutexInfo, Ptr<SceKernelLwMutexWork> workarea, Ptr<SceKernelLwMutexInfo> info) {
@@ -1365,12 +1392,18 @@ EXPORT(int, sceKernelGetModuleInfoByAddr, Ptr<void> addr, SceKernelModuleInfo *i
 
 EXPORT(SceInt32, sceKernelGetMsgPipeInfo, SceUID msgPipeId, Ptr<SceKernelMppInfo> pInfo) {
     TRACY_FUNC(sceKernelGetMsgPipeInfo, msgPipeId, pInfo);
-    return CALL_EXPORT(_sceKernelGetMsgPipeInfo, msgPipeId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetMsgPipeInfo, msgPipeId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetMutexInfo, SceUID mutexId, Ptr<SceKernelMutexInfo> info) {
     TRACY_FUNC(sceKernelGetMutexInfo, mutexId, info);
-    return CALL_EXPORT(_sceKernelGetMutexInfo, mutexId, info);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, info, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetMutexInfo, mutexId, info, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetOpenPsId) {
@@ -1403,12 +1436,18 @@ EXPORT(SceUInt64, sceKernelGetProcessTimeWide) {
 
 EXPORT(int, sceKernelGetRWLockInfo, SceUID rwlockId, Ptr<SceKernelRWLockInfo> info) {
     TRACY_FUNC(sceKernelGetRWLockInfo, rwlockId, info);
-    return CALL_EXPORT(_sceKernelGetRWLockInfo, rwlockId, info);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, info, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetRWLockInfo, rwlockId, info, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelGetSemaInfo, SceUID semaId, Ptr<SceKernelSemaInfo> pInfo) {
     TRACY_FUNC(sceKernelGetSemaInfo, semaId, pInfo);
-    return CALL_EXPORT(_sceKernelGetSemaInfo, semaId, pInfo);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelGetSemaInfo, semaId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
 EXPORT(int, sceKernelGetSystemInfo) {
@@ -1475,12 +1514,9 @@ EXPORT(int, sceKernelGetThreadId) {
 
 EXPORT(SceInt32, sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
     TRACY_FUNC(sceKernelGetThreadInfo, threadId, pInfo);
-    // The size word of the info goes to the syscall in a block on the stack, 0 without an info
-    SceKernelInfoSizeOpt opt{};
-    if (pInfo && !copy_from_guest(emuenv.mem, &opt.size, pInfo.address(), sizeof(opt.size)))
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(opt));
-    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(emuenv.mem) = opt;
     return CALL_EXPORT(_sceKernelGetThreadInfo, threadId, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
@@ -1503,12 +1539,9 @@ EXPORT(SceInt32, sceKernelGetTimerEventRemainingTime, SceUID timer_handle, Ptr<S
 
 EXPORT(SceInt32, sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimerInfo> pInfo) {
     TRACY_FUNC(sceKernelGetTimerInfo, timer_handle, pInfo);
-    // The size word of the info goes to the syscall in a block on the stack, 0 without an info
-    SceKernelInfoSizeOpt opt{};
-    if (pInfo && !copy_from_guest(emuenv.mem, &opt.size, pInfo.address(), sizeof(opt.size)))
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelInfoSizeOpt));
+    if (!write_info_size_block(emuenv.mem, pInfo, block))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(opt));
-    *Ptr<SceKernelInfoSizeOpt>(block.address()).get(emuenv.mem) = opt;
     return CALL_EXPORT(_sceKernelGetTimerInfo, timer_handle, pInfo, Ptr<const SceKernelInfoSizeOpt>(block.address()));
 }
 
