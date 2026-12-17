@@ -2158,8 +2158,8 @@ SceInt32 EventFlag::info(SceKernelEventFlagInfo &info) const {
 
 MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator)
     : WithClass(attr, name, 0, system_event_user_data(creator))
-    // A pipe's buffer is a whole number of 4 KiB pages
-    , capacity(align(buf_size, 0x1000))
+    // A pipe's buffer is a whole number of pages
+    , capacity(align(buf_size, GUEST_PAGE_SIZE))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}
 
 SceInt32 MsgPipe::check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size) {
@@ -2168,7 +2168,7 @@ SceInt32 MsgPipe::check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size,
     if (opt_size > sizeof(SceKernelCreateMsgPipeOpt))
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     // A size that rounds to no page fails, also one that wraps past 4 GiB
-    if (static_cast<SceSize>(buf_size + 0xFFF) >> 12 == 0)
+    if (static_cast<SceSize>(buf_size + GUEST_PAGE_SIZE - 1) / GUEST_PAGE_SIZE == 0)
         return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
     if (type != SCE_KERNEL_MSG_PIPE_TYPE_USER_MAIN)
         return SCE_KERNEL_ERROR_ILLEGAL_TYPE;

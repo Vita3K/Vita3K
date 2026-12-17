@@ -58,7 +58,7 @@ static constexpr bool LOG_MODULE_LOADING = false;
 static constexpr std::string_view SEGMENT_BLOCK_NAME = "SceModuleMgrUserTextData";
 // The bytes with no memory below and above a relocatable app's code. Vita3K takes one page each, the
 // same on every run.
-static constexpr SceSize CODE_EXTRA_SIZE = MEMBLOCK_UNIT;
+static constexpr SceSize CODE_EXTRA_SIZE = GUEST_PAGE_SIZE;
 
 struct VarImportsHeader {
     uint32_t unk : 4; // Must be zero
@@ -743,8 +743,8 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 // goes anywhere
                 const bool code_extras = is_text && (flags & SCE_KERNEL_MODULE_FLAG_MAIN) && isRelocatable && !(elf.e_flags & EF_SCE_NO_CODE_EXTRAS) && !kernel.no_code_extras;
                 const SceSize extra_size = code_extras ? CODE_EXTRA_SIZE : 0;
-                const Address page_offset = seg_header.p_vaddr % MEMBLOCK_UNIT;
-                const uint64_t block_end = align(static_cast<uint64_t>(seg_header.p_vaddr) + seg_header.p_memsz, MEMBLOCK_UNIT);
+                const Address page_offset = seg_header.p_vaddr % GUEST_PAGE_SIZE;
+                const uint64_t block_end = align(static_cast<uint64_t>(seg_header.p_vaddr) + seg_header.p_memsz, GUEST_PAGE_SIZE);
                 const Address block_base = seg_header.p_vaddr - page_offset;
                 const uint64_t block_size_64 = block_end - block_base + 2 * extra_size;
                 // A segment gets no block when it runs past the end of the address space, when its block is 4 GiB

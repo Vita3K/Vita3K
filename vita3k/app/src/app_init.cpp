@@ -582,11 +582,11 @@ static bool alloc_timer_block(EmuEnvState &state) {
     constexpr SceUInt32 attr = MEMBLOCK_TYPE_ATTR_NO_CLEAR | 0x02000000 | MEMBLOCK_TYPE_ATTR_UNCHECKED | MEMBLOCK_TYPE_ATTR_PADDR_KERNEL;
     constexpr MemBlockTypeInfo info = { type, code, attr, MiB(16) };
     constexpr SceSize size = KiB(128);
-    constexpr SceSize extra_low = 8 * MEMBLOCK_UNIT;
+    constexpr SceSize extra_low = 8 * GUEST_PAGE_SIZE;
     const SceKernelAllocMemBlockOptKernel opt = {
         .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH,
         .extraLow = extra_low,
-        .extraHigh = size - extra_low - MEMBLOCK_UNIT,
+        .extraHigh = size - extra_low - GUEST_PAGE_SIZE,
     };
     return alloc_block(state.mem, *state.kernel.obj_store.get<SysmemState>(), "SceUserIOTimer", info, size, opt).has_value();
 }

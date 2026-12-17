@@ -64,7 +64,7 @@ static SceSize unit_of(const MemBlockTypeInfo &info) {
         return MEMBLOCK_PHYCONT_UNIT;
     if (info.attr & MEMBLOCK_TYPE_ATTR_CDRAM)
         return MEMBLOCK_CDRAM_UNIT;
-    return MEMBLOCK_UNIT;
+    return GUEST_PAGE_SIZE;
 }
 
 bool is_visible_type(SceKernelMemBlockType type) {
@@ -100,8 +100,8 @@ SceInt32 check_user_alignment(const MemBlockTypeInfo &info, SceSize alignment) {
         return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
     // A section takes only an alignment under a page
     if (info.attr & MEMBLOCK_TYPE_ATTR_SECTION)
-        return alignment >= MEMBLOCK_UNIT ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
-    if ((info.attr & MEMBLOCK_TYPE_ATTR_CDRAM) && alignment >= MEMBLOCK_UNIT && alignment < MEMBLOCK_CDRAM_UNIT)
+        return alignment >= GUEST_PAGE_SIZE ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
+    if ((info.attr & MEMBLOCK_TYPE_ATTR_CDRAM) && alignment >= GUEST_PAGE_SIZE && alignment < MEMBLOCK_CDRAM_UNIT)
         return SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE_CDRAM;
     return alignment > info.max_alignment ? SCE_KERNEL_ERROR_INVALID_ARGUMENT : 0;
 }
@@ -323,9 +323,9 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
 
 MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_view name, SceSize size) {
     const MemPartition &partition = USER_PARTITIONS[SCE_KERNEL_USER_SHARED];
-    size = align(size, MEMBLOCK_UNIT);
+    size = align(size, GUEST_PAGE_SIZE);
     const std::lock_guard<std::mutex> guard(state.mutex);
-    const Address base = allocate(mem, partition.base, partition.size, size, MEMBLOCK_UNIT, name);
+    const Address base = allocate(mem, partition.base, partition.size, size, GUEST_PAGE_SIZE, name);
     if (!base)
         return nullptr;
     map_to_guest(mem, base, size, MemPerm::ReadOnly);
