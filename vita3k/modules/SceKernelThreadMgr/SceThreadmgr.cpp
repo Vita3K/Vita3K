@@ -2136,9 +2136,22 @@ EXPORT(SceInt32, sceKernelGetCallbackCount, SceUID callbackId) {
     return owner->callback_notifications(*cb).count;
 }
 
-EXPORT(int, sceKernelGetMsgPipeCreatorId) {
-    TRACY_FUNC(sceKernelGetMsgPipeCreatorId);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceKernelGetMsgPipeCreatorId, Ptr<const char> pName) {
+    TRACY_FUNC(sceKernelGetMsgPipeCreatorId, pName);
+    // An openable name has at most 31 characters, so a longer one finds nothing
+    UidName name;
+    const SceInt32 error = copy_uid_name(emuenv.mem, pName, SCE_KERNEL_ATTR_OPENABLE, name);
+    if (error == SCE_KERNEL_ERROR_UID_NAME_TOO_LONG)
+        return RET_ERROR(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
+    if (error)
+        return RET_ERROR(error);
+    const Ref<KernelObject> object = emuenv.kernel.objects.find_openable(name.data());
+    if (!object)
+        return RET_ERROR(SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME);
+    if (!ref_cast<MsgPipe>(object))
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID);
+    // Every pipe was created by the one process Vita3K runs
+    return PROCESS_ID;
 }
 
 EXPORT(int, sceKernelGetProcessId) {

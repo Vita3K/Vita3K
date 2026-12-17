@@ -2508,8 +2508,9 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
+    // A bad piece ends the call like a wait, so a call with callbacks runs them
     if (!total)
-        return total.error();
+        return finish_wait(guard, thread, callbacks, total.error());
     MsgPipeReceiver receiver(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
     // A receive of nothing ends at once, before any callback runs
     if (receiver.total == 0)
@@ -2553,8 +2554,9 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
+    // A bad piece ends the call like a wait, so a call with callbacks runs them
     if (!total)
-        return total.error();
+        return finish_wait(guard, thread, callbacks, total.error());
     MsgPipeSender sender(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
     // A send of nothing ends at once, before any callback runs
     if (sender.total == 0)
