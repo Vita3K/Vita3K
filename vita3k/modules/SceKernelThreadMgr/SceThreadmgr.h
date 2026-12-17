@@ -98,6 +98,8 @@ DECL_EXPORT(SceInt32, _sceKernelGetCondInfo, SceUID condId, Ptr<SceKernelCondInf
 DECL_EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatus);
 DECL_EXPORT(int, _sceKernelGetSystemTime, Ptr<SceKernelSysClock> time);
 DECL_EXPORT(SceInt32, _sceKernelGetMsgPipeInfo, SceUID msgPipeId, Ptr<SceKernelMppInfo> pInfo, Ptr<const SceKernelInfoSizeOpt> pOpt);
+DECL_EXPORT(int, _sceKernelSignalLwCond, Ptr<SceKernelLwCondWork> workarea);
+DECL_EXPORT(int, _sceKernelSignalLwCondAll, Ptr<SceKernelLwCondWork> workarea);
 DECL_EXPORT(SceInt32, _sceKernelSignalLwCondTo, Ptr<SceKernelLwCondWork> workarea, SceUID thread_target);
 DECL_EXPORT(SceUID, _sceKernelCreateSimpleEvent, Ptr<const char> name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam);
 DECL_EXPORT(int, _sceKernelCreateTimer, Ptr<const char> name, SceUInt32 attr, Ptr<const uint32_t> opt_params);

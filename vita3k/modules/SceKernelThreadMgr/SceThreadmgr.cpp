@@ -339,10 +339,13 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     const auto condvar = Ref<LwCond>::make(attr, name_copy.data(), mutex, workarea);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
-    SceKernelLwCondWork *work = workarea.get(emuenv.mem);
-    *work = {};
-    work->uid = emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
-    work->lwMutexUid = assoc_mutex_uid;
+    const SceUID uid = emuenv.kernel.objects.add(condvar, emuenv.kernel.get_next_uid());
+    // The whole work area is written, and a failed write deletes the new condition variable
+    const SceKernelLwCondWork work = { .uid = uid, .lwMutexUid = assoc_mutex_uid, .unknown = {} };
+    if (!copy_out(emuenv.mem, workarea, work)) {
+        emuenv.kernel.objects.remove<LwCond>(uid, thread_id);
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    }
     return SCE_KERNEL_OK;
 }
 
@@ -498,14 +501,22 @@ EXPORT(int, _sceKernelCreateTimer, Ptr<const char> name, SceUInt32 attr, Ptr<con
 
 EXPORT(int, _sceKernelDeleteLwCond, Ptr<SceKernelLwCondWork> workarea) {
     TRACY_FUNC(_sceKernelDeleteLwCond, workarea);
-    SceUID lightweight_condition_id = workarea.get(emuenv.mem)->uid;
-
-    if (!emuenv.kernel.objects.remove<LwCond>(lightweight_condition_id, thread_id))
-        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
-
-    workarea.get(emuenv.mem)->uid = SCE_UID_INVALID_UID;
-    workarea.get(emuenv.mem)->lwMutexUid = SCE_UID_INVALID_UID;
-    return SCE_KERNEL_OK;
+    if (!workarea)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    // The work area is copied in, and goes back after the delete whether it worked or not
+    SceKernelLwCondWork work{};
+    if (!copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    SceInt32 result = SCE_KERNEL_OK;
+    if (emuenv.kernel.objects.remove<LwCond>(work.uid, thread_id)) {
+        work.uid = SCE_UID_INVALID_UID;
+        work.lwMutexUid = SCE_UID_INVALID_UID;
+    } else {
+        result = RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
+    }
+    if (!copy_out(emuenv.mem, workarea, work))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return result;
 }
 
 // Finds the lightweight mutex of a work area by the UID in it, or returns why a kernel call can't
@@ -1449,8 +1460,13 @@ EXPORT(SceInt32, _sceKernelSetTimerTime, SceUID timer_handle, Ptr<SceKernelSysCl
 
 EXPORT(int, _sceKernelSignalLwCond, Ptr<SceKernelLwCondWork> workarea) {
     TRACY_FUNC(_sceKernelSignalLwCond, workarea);
-    SceUID condid = workarea.get(emuenv.mem)->uid;
-    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(condid);
+    // The work area is copied in before anything is checked
+    SceKernelLwCondWork work{};
+    if (workarea && !copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!workarea)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(work.uid);
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
     return condvar->signal_one();
@@ -1458,8 +1474,13 @@ EXPORT(int, _sceKernelSignalLwCond, Ptr<SceKernelLwCondWork> workarea) {
 
 EXPORT(int, _sceKernelSignalLwCondAll, Ptr<SceKernelLwCondWork> workarea) {
     TRACY_FUNC(_sceKernelSignalLwCondAll, workarea);
-    SceUID condid = workarea.get(emuenv.mem)->uid;
-    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(condid);
+    // The work area is copied in before anything is checked
+    SceKernelLwCondWork work{};
+    if (workarea && !copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (!workarea)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(work.uid);
     if (!condvar)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
     return condvar->signal_all();
@@ -1639,11 +1660,17 @@ EXPORT(int, _sceKernelWaitExceptionCB) {
 
 EXPORT(int, _sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(_sceKernelWaitLwCond, workarea, timeout);
+    // The work area, then the timeout, are copied in before anything is checked
+    SceKernelLwCondWork work{};
+    if (workarea && !copy_from_guest(emuenv.mem, &work, workarea.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceUInt32 time_left;
     if (!copy_timeout_in(emuenv.mem, timeout, time_left))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceInt32 result;
-    if (const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(workarea.get(emuenv.mem)->uid))
+    if (!workarea)
+        result = RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    else if (const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(work.uid))
         result = condvar->wait(*emuenv.kernel.get_thread(thread_id), timeout ? &time_left : nullptr, false);
     else
         result = RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
@@ -1654,11 +1681,17 @@ EXPORT(int, _sceKernelWaitLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<SceUInt
 
 EXPORT(SceInt32, _sceKernelWaitLwCondCB, Ptr<SceKernelLwCondWork> pWork, Ptr<SceUInt32> pTimeout) {
     TRACY_FUNC(_sceKernelWaitLwCondCB, pWork, pTimeout);
+    // The work area, then the timeout, are copied in before anything is checked
+    SceKernelLwCondWork work{};
+    if (pWork && !copy_from_guest(emuenv.mem, &work, pWork.address(), sizeof(work)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceUInt32 time_left;
     if (!copy_timeout_in(emuenv.mem, pTimeout, time_left))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceInt32 result;
-    if (const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(pWork.get(emuenv.mem)->uid))
+    if (!pWork)
+        result = RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    else if (const CondvarRef condvar = emuenv.kernel.objects.find<LwCond>(work.uid))
         result = condvar->wait(*emuenv.kernel.get_thread(thread_id), pTimeout ? &time_left : nullptr, true);
     else
         result = RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID);
