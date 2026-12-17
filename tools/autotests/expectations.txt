@@ -401,14 +401,14 @@ ime_open_memory                 pass
 ime_open_no_memory              pass
 ime_set_caret_geometry_events   pass
 info                            pass
-info_check_order_mapped         fail     # the callback, rwlock, message pipe and lightweight mutex info calls look up the id before they copy the info in
-info_check_order_more           fail     # the message pipe info call looks up the id before it checks the size word
+info_check_order_mapped         pass
+info_check_order_more           pass
 info_fields                     pass
-info_null_and_class             fail     # the info calls check the class before the NULL info
-info_readonly_no_object         fail     # a failed lookup gives the unknown id error without copying the info back, so a read only info doesn't fault
+info_null_and_class             pass
+info_readonly_no_object         fail     # an opened block shares its original's address, so the app can still write an info opened read only
 info_size_before_uid            pass
 info_sizes                      pass
-info_syscall_size_blocks        fail     # the info calls copy by the size word, not by the size block of the call, and their size errors differ
+info_syscall_size_blocks        pass
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
 ioctl_bad_pointers              pass
