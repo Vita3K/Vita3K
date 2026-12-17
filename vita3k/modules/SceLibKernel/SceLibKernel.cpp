@@ -125,9 +125,45 @@ EXPORT(int, sceClibAbort) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceClibDprintf) {
-    TRACY_FUNC(sceClibDprintf);
-    return UNIMPLEMENTED();
+// The formatted text of a print to a descriptor, written in pieces of up to 1024 bytes
+struct DescriptorOutput {
+    const IOState &io;
+    SceUID fd;
+    const char *export_name;
+    SceSize count;
+    std::array<char, 1024> data;
+};
+
+// Writes the first size buffered bytes, a negative descriptor writes nothing
+static void write_output(DescriptorOutput &output, SceSize size) {
+    if (output.fd >= 0)
+        write_file(output.fd, output.data.data(), size, output.io, output.export_name);
+}
+
+// A full buffer is written when the next character comes, so the NUL the formatter puts last is never written
+static void put_output(char character, void *buffer, size_t, size_t) {
+    DescriptorOutput &output = *static_cast<DescriptorOutput *>(buffer);
+    if (output.count == output.data.size()) {
+        write_output(output, output.count);
+        output.count = 0;
+    }
+    output.data[output.count++] = character;
+}
+
+// Formats to fd and returns the length of the text, whatever the writes give
+static int print_to_descriptor(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, SceUID fd, const char *fmt, module::vargs &args) {
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    DescriptorOutput output{ emuenv.io, fd, export_name, 0, {} };
+    const int result = utils::_vsnprintf(put_output, reinterpret_cast<char *>(&output), SIZE_MAX, fmt, *thread->cpu, emuenv.mem, args);
+    // The last buffered character is the NUL
+    if (output.count > 1)
+        write_output(output, output.count - 1);
+    return result;
+}
+
+EXPORT(int, sceClibDprintf, SceUID fd, const char *fmt, module::vargs args) {
+    TRACY_FUNC(sceClibDprintf, fd, fmt);
+    return print_to_descriptor(emuenv, thread_id, export_name, fd, fmt, args);
 }
 
 EXPORT(int, sceClibLookCtypeTable, uint32_t param1) {
@@ -519,9 +555,10 @@ EXPORT(int, sceClibToupper, char ch) {
     return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
 }
 
-EXPORT(int, sceClibVdprintf) {
-    TRACY_FUNC(sceClibVdprintf);
-    return UNIMPLEMENTED();
+EXPORT(int, sceClibVdprintf, SceUID fd, const char *fmt, Address list) {
+    TRACY_FUNC(sceClibVdprintf, fd, fmt, list);
+    module::vargs args(list);
+    return print_to_descriptor(emuenv, thread_id, export_name, fd, fmt, args);
 }
 
 EXPORT(int, sceClibVprintf, const char *fmt, module::vargs args) {
