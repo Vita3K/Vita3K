@@ -489,7 +489,7 @@ memblock_cdram_big_alignment    pass
 memblock_cdram_failed_validation pass
 memblock_cdram_first_fit        pass
 memblock_cdram_fragmented       pass
-memblock_cdram_phycont          fail     # a PHYCONT CDRAM block takes more CDRAM than its size, 1 MiB for 768 KiB and 2 MiB for 1280 KiB
+memblock_cdram_phycont          pass
 memblock_code_value_as_type     pass
 memblock_contents               pass
 memblock_device_partition       pass
