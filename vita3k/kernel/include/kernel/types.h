@@ -788,6 +788,14 @@ struct SceKernelModuleInfo {
 };
 static_assert(sizeof(SceKernelModuleInfo) == 0x1B8);
 
+struct SceKernelSystemSwVersion {
+    SceSize size;
+    char versionString[0x1C];
+    SceUInt version;
+    SceUInt unk_24;
+};
+static_assert(sizeof(SceKernelSystemSwVersion) == 0x28);
+
 #define SCE_KERNEL_MODULE_STATE_READY 2
 #define SCE_KERNEL_MODULE_STATE_STARTED 6
 #define SCE_KERNEL_MODULE_STATE_ENDED 9
