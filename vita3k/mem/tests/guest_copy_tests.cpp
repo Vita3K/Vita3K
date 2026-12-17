@@ -374,6 +374,25 @@ TEST_F(GuestCopyTest, the_end_of_a_protection_keeps_unmapped_pages_closed) {
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, a_protection_rounded_over_another_merges_with_it) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    int calls = 0;
+    const auto count = [&calls](Address, bool) {
+        calls++;
+        return true;
+    };
+    ASSERT_TRUE(add_protect(mem, pages + size, size, MemPerm::ReadOnly, count));
+    // Two bytes, rounded out to both pages
+    ASSERT_TRUE(add_protect(mem, pages + size - 1, 2, MemPerm::ReadOnly, count));
+
+    // One store ends both, since they are one protection now
+    *host(pages + size) = 1;
+    EXPECT_EQ(calls, 2);
+    EXPECT_FALSE(is_protecting(mem, pages));
+    deallocate(mem, pages);
+}
+
 TEST_F(GuestCopyTest, notify_write_access_runs_protection_callback_before_preserving_byte) {
     auto *const byte = reinterpret_cast<uint8_t *>(host(block));
     *byte = 0x89;
