@@ -1117,7 +1117,7 @@ timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
-timer_count_minus_one_start     fail     # a timer whose count is -1 fires its event as soon as it starts
+timer_count_minus_one_start     pass
 timer_create_attr_mask          pass
 timer_delete_event              pass
 timer_edges                     pass
