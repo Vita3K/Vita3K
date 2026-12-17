@@ -524,7 +524,8 @@ EXPORT(int, sceClibVsnprintfChk) {
 
 EXPORT(int, sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits) {
     TRACY_FUNC(sceIoChstat, path, stat, bits);
-    return CALL_EXPORT(_sceIoChstat, path, stat, bits, Ptr<const void>());
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoChstat, path, stat, bits, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoChstatAsync) {
@@ -559,7 +560,8 @@ EXPORT(int, sceIoDevctlAsync) {
 
 EXPORT(int, sceIoDopen, Ptr<const char> dir) {
     TRACY_FUNC(sceIoDopen, dir);
-    return CALL_EXPORT(_sceIoDopen, dir);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoDopen, dir, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
@@ -569,7 +571,8 @@ EXPORT(int, sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
 
 EXPORT(int, sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat) {
     TRACY_FUNC(sceIoGetstat, file, stat);
-    return CALL_EXPORT(_sceIoGetstat, file, stat);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoGetstat, file, stat, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoGetstatAsync) {
@@ -604,7 +607,8 @@ EXPORT(int, sceIoLseekAsync) {
 
 EXPORT(int, sceIoMkdir, Ptr<const char> dir, const SceMode mode) {
     TRACY_FUNC(sceIoMkdir, dir, mode);
-    return CALL_EXPORT(_sceIoMkdir, dir, mode);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoMkdir, dir, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoMkdirAsync) {
@@ -616,7 +620,8 @@ EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode m
     TRACY_FUNC(sceIoOpen, file, flags, mode);
     if (emuenv.cfg.current_config.file_loading_delay > 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.current_config.file_loading_delay));
-    return CALL_EXPORT(_sceIoOpen, file, flags, mode);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoOpen, file, flags, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoOpenAsync) {
@@ -651,7 +656,8 @@ EXPORT(int, sceIoRead2) {
 
 EXPORT(int, sceIoRemove, Ptr<const char> path) {
     TRACY_FUNC(sceIoRemove, path);
-    return CALL_EXPORT(_sceIoRemove, path);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoRemove, path, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoRemoveAsync) {
@@ -661,7 +667,8 @@ EXPORT(int, sceIoRemoveAsync) {
 
 EXPORT(int, sceIoRename, Ptr<const char> oldname, Ptr<const char> newname) {
     TRACY_FUNC(sceIoRename, oldname, newname);
-    return CALL_EXPORT(_sceIoRename, oldname, newname);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoRenameOpt));
+    return CALL_EXPORT(_sceIoRename, oldname, newname, Ptr<const _sceIoRenameOpt>(block.address()));
 }
 
 EXPORT(int, sceIoRenameAsync) {
@@ -671,7 +678,8 @@ EXPORT(int, sceIoRenameAsync) {
 
 EXPORT(int, sceIoRmdir, Ptr<const char> path) {
     TRACY_FUNC(sceIoRmdir, path);
-    return CALL_EXPORT(_sceIoRmdir, path);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoRmdir, path, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoRmdirAsync) {
@@ -679,9 +687,10 @@ EXPORT(int, sceIoRmdirAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoSync) {
-    TRACY_FUNC(sceIoSync);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoSync, Ptr<const char> device, const SceUInt32 flag) {
+    TRACY_FUNC(sceIoSync, device, flag);
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
+    return CALL_EXPORT(_sceIoSync, device, flag, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
 EXPORT(int, sceIoSyncAsync) {

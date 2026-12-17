@@ -48,6 +48,7 @@
 #include <cstdio>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -1390,6 +1391,60 @@ static bool stat_host_entry(const IOState &io, const fs::path &file_path, const 
     return true;
 }
 
+// Finds the host entry a guest path names, or gives the error of the lookup. clean_file gets the
+// checked guest path.
+static int find_host_entry(IOState &io, const char *file, const fs::path &vita_fs_path, std::string &clean_file, fs::path &file_path) {
+    // A null path is refused by the lookup
+    if (!file)
+        return SCE_ERROR_ERRNO_EFAULT;
+    const char *trimmed = skip_spaces(file);
+    file = skip_dot_names(trimmed);
+    if (const int error = check_path_names(file, clean_file); error != 0)
+        return error;
+    // With "./" in front, app0:'s root gives ENODEV, though ux0:'s is found
+    if (file != trimmed && clean_file == "app0:/")
+        return SCE_ERROR_ERRNO_ENODEV;
+    file = clean_file.c_str();
+    auto device = device::get_device(file);
+    auto device_for_icase = device;
+    if (device == VitaIoDevice::_INVALID) {
+        LOG_ERROR("Cannot find device for path: {}", file);
+        return unknown_device_error(file);
+    }
+
+    const auto translated_path = translate_path(file, device, io.device_paths);
+    file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+
+    // A name the host can't hold isn't found
+    std::error_code exists_error;
+    if (!fs::exists(file_path, exists_error)) {
+        // A file used as a directory gives ENOTDIR once the case-insensitive lookup misses too
+        const int missing_error = goes_through_file(file_path) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_ENOENT;
+        if (io.case_isens_find_enabled) {
+            // Attempt a case-insensitive file search.
+            const auto original_file_path = file_path;
+            const auto cached_path = find_in_cache(io, string_utils::tolower(file_path.string()));
+            if (!cached_path.empty()) {
+                file_path = cached_path;
+                LOG_TRACE("Found cached filepath at {}", file_path);
+            } else {
+                const bool path_found = find_case_isens_path(io, device_for_icase, translated_path, file_path);
+                file_path = find_in_cache(io, string_utils::tolower(file_path.string()));
+                if (!file_path.empty() && path_found) {
+                    LOG_TRACE("Found file on case-sensitive filesystem at {}", file_path);
+                } else {
+                    LOG_ERROR("Missing file at {} (target path: {})", original_file_path, file);
+                    return missing_error;
+                }
+            }
+        } else {
+            LOG_ERROR("Missing file at {} (target path: {})", file_path, file);
+            return missing_error;
+        }
+    }
+    return 0;
+}
+
 int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &vita_fs_path, const char *export_name, const SceUID fd) {
     assert(statp != nullptr);
 
@@ -1402,55 +1457,10 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     // Holds the checked path, which the guest path below points into
     std::string clean_file;
     if (fd == invalid_fd) {
-        // A null path is refused by the lookup
-        if (!file)
-            return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-        const char *trimmed = skip_spaces(file);
-        file = skip_dot_names(trimmed);
-        if (const int error = check_path_names(file, clean_file); error != 0)
+        if (const int error = find_host_entry(io, file, vita_fs_path, clean_file, file_path); error != 0)
             return IO_ERROR(error);
-        // With "./" in front, app0:'s root gives ENODEV, though ux0:'s is found
-        if (file != trimmed && clean_file == "app0:/")
-            return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
         file = clean_file.c_str();
-        auto device = device::get_device(file);
-        auto device_for_icase = device;
-        if (device == VitaIoDevice::_INVALID) {
-            LOG_ERROR("Cannot find device for path: {}", file);
-            return IO_ERROR(unknown_device_error(file));
-        }
-
-        const auto translated_path = translate_path(file, device, io.device_paths);
-        file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
-
-        // A name the host can't hold isn't found
-        std::error_code exists_error;
-        if (!fs::exists(file_path, exists_error)) {
-            // A file used as a directory gives ENOTDIR once the case-insensitive lookup misses too
-            const int missing_error = goes_through_file(file_path) ? SCE_ERROR_ERRNO_ENOTDIR : SCE_ERROR_ERRNO_ENOENT;
-            if (io.case_isens_find_enabled) {
-                // Attempt a case-insensitive file search.
-                const auto original_file_path = file_path;
-                const auto cached_path = find_in_cache(io, string_utils::tolower(file_path.string()));
-                if (!cached_path.empty()) {
-                    file_path = cached_path;
-                    LOG_TRACE("Found cached filepath at {}", file_path);
-                } else {
-                    const bool path_found = find_case_isens_path(io, device_for_icase, translated_path, file_path);
-                    file_path = find_in_cache(io, string_utils::tolower(file_path.string()));
-                    if (!file_path.empty() && path_found) {
-                        LOG_TRACE("Found file on case-sensitive filesystem at {}", file_path);
-                    } else {
-                        LOG_ERROR("Missing file at {} (target path: {})", original_file_path, file);
-                        return IO_ERROR(missing_error);
-                    }
-                }
-            } else {
-                LOG_ERROR("Missing file at {} (target path: {})", file_path, file);
-                return IO_ERROR(missing_error);
-            }
-        }
-        LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, device::construct_normalized_path(device, translated_path));
+        LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, file_path);
         guest_path = file;
     } else if (const auto fd_dir = find_dir(io, fd)) {
         file_path = fd_dir->get_system_location();
@@ -1635,6 +1645,46 @@ int sync_file(IOState &io, const SceUID fd, const char *export_name) {
     LOG_TRACE_IF(log_file_op, "{}: Syncing fd: {}", export_name, log_hex(fd));
     if (file->sync() != 0)
         return IO_ERROR(host_open_error(errno));
+    return 0;
+}
+
+// The first file open to write past descriptor fd whose host file is host_path, or any file on the
+// device when host_path is its root. fd gets each descriptor looked at.
+static std::shared_ptr<FileStats> next_file_to_sync(const IOState &io, SceUID &fd, const fs::path &host_path, const bool device_root) {
+    std::lock_guard lock(io.fd_mutex);
+    for (auto entry = io.std_files.upper_bound(fd); entry != io.std_files.end(); ++entry) {
+        fd = entry->first;
+        const fs::path &location = entry->second->get_system_location();
+        std::error_code ignored;
+        const bool on_path = device_root
+            ? std::mismatch(host_path.begin(), host_path.end(), location.begin(), location.end()).first == host_path.end()
+            : fs::equivalent(location, host_path, ignored);
+        if (on_path && entry->second->can_write_file())
+            return entry->second;
+    }
+    return nullptr;
+}
+
+int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const char *export_name) {
+    std::string clean_path;
+    fs::path host_path;
+    if (const int error = find_host_entry(io, path, vita_fs_path, clean_path, host_path); error != 0)
+        return IO_ERROR(error);
+    LOG_TRACE_IF(log_file_op, "{}: Syncing path: {} ({})", export_name, clean_path, host_path);
+    // A device root syncs every file open on the device and a failed one doesn't fail the call.
+    // Another path syncs the files open on it, so a directory has nothing to flush.
+    const bool device_root = device::remove_device_from_path(clean_path, device::get_device(clean_path)).empty();
+    // A root's host path can end in a separator, which would be an empty name to match
+    const fs::path match_path = host_path.has_filename() ? host_path : host_path.parent_path();
+    SceUID fd = std::numeric_limits<SceUID>::min();
+    while (const std::shared_ptr<FileStats> file = next_file_to_sync(io, fd, match_path, device_root)) {
+        std::lock_guard lock(file->mutex);
+        if (file->closed || file->sync() == 0)
+            continue;
+        if (!device_root)
+            return IO_ERROR(host_open_error(errno));
+        LOG_ERROR("{}: Failed to sync fd {} on {}: host errno {}", export_name, log_hex(fd), clean_path, errno);
+    }
     return 0;
 }
 
