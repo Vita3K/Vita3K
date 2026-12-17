@@ -921,11 +921,15 @@ EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatu
     TRACY_FUNC(_sceKernelGetThreadExitStatus, thid, pExitStatus);
     if (thid == 0 || thid == thread_id)
         return SCE_KERNEL_ERROR_ILLEGAL_THREAD_ID;
-    const ThreadStateRef thread = emuenv.kernel.get_thread(thid);
-    if (!thread)
+    // The status pointer is checked once the UID names an object, before its class is
+    const Ref<KernelObject> object = emuenv.kernel.objects.find(thid);
+    if (!object)
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     if (!pExitStatus)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    const ThreadStateRef thread = ref_cast<ThreadState>(object);
+    if (!thread)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     const SceKernelThreadInfo info = thread->info();
     if (info.status != SCE_KERNEL_THREAD_STATUS_DORMANT)
         return SCE_KERNEL_ERROR_NOT_DORMANT;
