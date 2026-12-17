@@ -34,13 +34,16 @@
 #include <io/io.h>
 #include <io/types.h>
 #include <kernel/types.h>
+#include <mem/functions.h>
 #include <rtc/rtc.h>
 #include <util/log.h>
 #include <util/tracy.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <span>
 #include <type_traits>
 
 enum class TimerFlags : uint32_t {
@@ -153,9 +156,51 @@ EXPORT(Ptr<void>, sceClibMemchr, Ptr<const void> src, int ch, SceSize len) {
     return res ? Ptr<void>(src.address() + static_cast<Address>(res - data)) : Ptr<void>();
 }
 
-EXPORT(int, sceClibMemcmp, const void *s1, const void *s2, SceSize len) {
+// Compares whole words when both pointers are 4 byte aligned and len is 4 or more, else bytes.
+// A differing whole word gives -1 or 1, a differing last word with fewer bytes left gives the
+// difference of those bytes read as one big endian number.
+EXPORT(int, sceClibMemcmp, Ptr<const uint8_t> s1, Ptr<const uint8_t> s2, SceSize len) {
     TRACY_FUNC(sceClibMemcmp, s1, s2, len);
-    return memcmp(s1, s2, len);
+    if (s1 == s2)
+        return 0;
+    // The first differing byte, one run of host memory of both sides at a time. Each side's run is
+    // looked up again only where it ends.
+    SceSize pos = 0;
+    SceSize a_end = 0;
+    SceSize b_end = 0;
+    while (pos < len) {
+        if (pos == a_end)
+            a_end = pos + host_run_len(emuenv.mem, s1.address() + pos, len - pos);
+        if (pos == b_end)
+            b_end = pos + host_run_len(emuenv.mem, s2.address() + pos, len - pos);
+        const uint32_t run = std::min(a_end, b_end) - pos;
+        const std::span a(Ptr<const uint8_t>(s1.address() + pos).get(emuenv.mem), run);
+        const std::span b(Ptr<const uint8_t>(s2.address() + pos).get(emuenv.mem), run);
+        const uint32_t same = std::ranges::mismatch(a, b).in1 - a.begin();
+        pos += same;
+        if (same != run)
+            break;
+    }
+    if (pos == len)
+        return 0;
+    const uint8_t a = *Ptr<const uint8_t>(s1.address() + pos).get(emuenv.mem);
+    const uint8_t b = *Ptr<const uint8_t>(s2.address() + pos).get(emuenv.mem);
+    if (len < 4 || ((s1.address() | s2.address()) & 3))
+        return a - b;
+    // The first differing byte decides a whole word, which is read big endian
+    const SceSize word = pos & ~3u;
+    if (len - word >= 4)
+        return a < b ? -1 : 1;
+    // An aligned word is in one page, so its bytes before len are too
+    const uint8_t *a_word = Ptr<const uint8_t>(s1.address() + word).get(emuenv.mem);
+    const uint8_t *b_word = Ptr<const uint8_t>(s2.address() + word).get(emuenv.mem);
+    uint32_t a_value = 0;
+    uint32_t b_value = 0;
+    for (SceSize i = 0; i < len - word; i++) {
+        a_value = a_value << 8 | a_word[i];
+        b_value = b_value << 8 | b_word[i];
+    }
+    return static_cast<int>(a_value - b_value);
 }
 
 EXPORT(int, sceClibMemcmpConstTime) {
