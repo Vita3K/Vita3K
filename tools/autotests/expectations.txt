@@ -584,7 +584,7 @@ msgpipe_create_check_order      pass
 msgpipe_create_option_flags_size pass
 msgpipe_create_size_wrap        pass
 msgpipe_create_types            pass
-msgpipe_creator_waitable_status fail     # the creator ID of a message pipe is not the process ID and the non openable pipes give no error
+msgpipe_creator_waitable_status pass
 msgpipe_data_exist_while_receive_waits pass
 msgpipe_edges                   pass
 msgpipe_errors                  fail     # a create with a huge size gets a pipe, the Vita fails the buffer allocation with 0x80024804
