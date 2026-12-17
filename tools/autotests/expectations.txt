@@ -164,7 +164,7 @@ cond_callback_rejoin            pass
 cond_callback_takes_mutex       pass
 cond_delete_relock              fail     # threads ignore their core and priority, so a signaled waiter usually relocks before the delete the test orders first, and a lightweight waiter whose mutex was deleted returns instead of staying blocked
 cond_error_time_left            pass
-cond_errors                     fail     # signal to a thread errors
+cond_errors                     pass
 cond_final_check_kinds          fail     # threads ignore their core and priority, so the waiter runs as soon as its wait ends, returns before the notify and runs the callback only at its check
 cond_info_after_mutex_delete    pass
 cond_mutex_cancel_during_wait   pass
@@ -187,7 +187,7 @@ cond_semantics                  pass
 cond_signal                     pass
 cond_signal_all_order           pass
 cond_signal_before_relock       fail     # a signaled waiter runs at once on its host thread, so it is in its relock before the main thread reads
-cond_signal_to_bad_thread_with_bad_cond fail     # the condition variable is looked up before thread 0 is refused
+cond_signal_to_bad_thread_with_bad_cond pass
 cond_signal_to_deleted_thread   pass
 cond_signal_to_mixed_priority   pass
 cond_signal_to_race             pass
@@ -309,7 +309,7 @@ exclusive_monitor_across_calls  fail     # a strex after a higher priority preem
 exit_kinds_pending_callback     pass
 exit_process                    pass
 exit_process_thread             pass
-exit_status_null_order          fail     # a UID that isn't a thread is refused before a NULL status pointer
+exit_status_null_order          pass
 fd_limit_open_count             fail     # a process may open more than 60 descriptors
 fiber_entry_returns             skip     # the fiber module doesn't load without firmware, and the return from the entry runs on from an unmapped pc, logging an invalid read for every instruction fetch, gigabytes before the timeout
 fiber_vfp                       fail     # libfiber doesn't load without firmware
@@ -677,7 +677,7 @@ mutex_errors                    pass
 mutex_owner_end_order           skip     # threads ignore their core and priority, so the waiters an ending owner hands its locks to run in host order
 mutex_owner_relock_waiters      pass
 mutex_recursive_partial_unlock_waiter pass
-mutex_rwlock_create_options     fail     # rwlock creates accept option sizes that the Vita rejects with 0x8002000B
+mutex_rwlock_create_options     pass
 mutex_waiter_counts             pass
 mutex_waits                     pass
 name_copy_check_order           pass
@@ -833,7 +833,7 @@ self_lower_order                fail     # a thread that lowers itself doesn't g
 self_mask_change_busy_target    fail     # threads ignore their core, so a self affinity change onto a busy core returns at once
 self_mask_change_yield          fail     # a self affinity change to a new mask doesn't yield to the other thread
 self_priority_drop              fail     # threads ignore their core and priority
-sema_16xx                       fail     # _sceKernelCreateSema_16XX refuses a maximum of 0 and attribute 0x8000
+sema_16xx                       pass
 sema_call_error_order           pass
 sema_count_overflow             pass
 sema_errors                     pass

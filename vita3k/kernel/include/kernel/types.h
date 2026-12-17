@@ -74,7 +74,8 @@
 // The bits that order the threads waiting on a sync object, separately for each object type
 #define SCE_KERNEL_ATTR_TH_FIFO 0x00000000U
 #define SCE_KERNEL_ATTR_TH_PRIO 0x00002000U
-// Lets a suspend request end a kernel mode wait on the object, only a kernel caller sets it
+// Lets a suspend request end a kernel mode wait on the object. Only a kernel caller and
+// _sceKernelCreateSema_16XX take it.
 #define SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS 0x00008000U
 
 // Lets sceKernelOpen* find the object by name

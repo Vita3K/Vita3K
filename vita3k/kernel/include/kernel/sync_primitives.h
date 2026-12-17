@@ -474,8 +474,9 @@ public:
     // The lock's place in its write owner's list
     IntrusiveLink<RWLock> held_link;
 
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(SceUInt32 attr);
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
+    // word of the option, 0 without one.
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
