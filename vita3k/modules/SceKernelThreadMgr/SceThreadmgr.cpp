@@ -767,6 +767,9 @@ static SceInt32 lw_mutex_info(KernelState &kernel, const MemState &mem, SceUID u
     SceKernelLwMutexInfo full;
     if (const SceInt32 error = found->info(mem, full))
         return error;
+    // An owner word above 0 without bit 30 is no user UID, so the owner lookup fails and the info stays as it was
+    if (full.currentOwnerId > 0 && !(full.currentOwnerId & 0x40000000))
+        return SCE_KERNEL_ERROR_INVALID_UID;
     fill_info(info, full);
     // The UID the app used, whatever size it asked for
     info.uid = uid;
