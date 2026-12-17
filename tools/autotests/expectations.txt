@@ -787,8 +787,8 @@ read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
 readonly_block_out              pass
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused
-readonly_out_info               fail     # no write check on output parameters
-readonly_out_values             fail     # no write check on output parameters
+readonly_out_info               fail     # an opened block shares its original's address, so the app can still write an info opened read only
+readonly_out_values             fail     # an opened block shares its original's address, so the app can still write an output opened read only
 readonly_timeouts               fail     # no write check on timeouts
 readonly_waits                  fail     # an opened block has the address of its original, so the read only view is writable
 ready_changes                   fail     # threads ignore their core and priority
@@ -1184,7 +1184,7 @@ uid_raw_bits                    pass
 uid_semantics                   pass
 unmapped_in                     pass
 unmapped_modulemgr              crash    # a module path or info in no memory block crashes
-unmapped_out                    crash    # no write check on output parameters, an unmapped pointer crashes
+unmapped_out                    pass
 unmapped_out_more               crash    # an output or a lightweight condition work area in no memory block crashes
 unmapped_rtc                    crash    # an RTC tick or clock in no memory block crashes
 unregister_callback_check_order pass
