@@ -631,7 +631,7 @@ msgpipe_receive_spans_senders   pass
 msgpipe_receiver_leaves         pass
 msgpipe_receiver_requeue        pass
 msgpipe_receivers_serve_three   pass
-msgpipe_refused_event_pattern   fail     # a refused piece in a try call sets no error event, and a DONT_WAIT call returns the refusal at once
+msgpipe_refused_event_pattern   fail     # DONT_WAIT calls return a refused piece's error at once instead of in the error event
 msgpipe_rejoin_untouched_head   pass
 msgpipe_remapped_receiver       pass
 msgpipe_requeue_buffered_receiver pass
@@ -646,7 +646,7 @@ msgpipe_sync_events             pass
 msgpipe_total_after_object_limit fail     # no plain object limit on kernel objects, semaphore and 1 MiB pipe creates never fail
 msgpipe_try_empty_vectors       pass
 msgpipe_try_receive_senders     pass
-msgpipe_vector_sum_over_size    fail     # a refused vector sum sets no sent or received bit, and a DONT_WAIT call returns the refusal at once
+msgpipe_vector_sum_over_size    fail     # DONT_WAIT calls return a refused piece's error at once instead of in the error event
 msgpipe_vector_waiters          pass
 msgpipe_vectors                 pass
 msgpipe_waiter_memory_freed     pass
