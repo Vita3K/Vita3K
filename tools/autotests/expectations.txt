@@ -470,7 +470,7 @@ memblock_alloc_null_name_vs_opt pass
 memblock_base_block             pass
 memblock_cdialog_partition      pass
 memblock_cdram_big_alignment    pass
-memblock_cdram_failed_validation fail     # a CDRAM block refused for its options takes nothing from the CDRAM free size
+memblock_cdram_failed_validation pass
 memblock_cdram_first_fit        pass
 memblock_cdram_fragmented       pass
 memblock_code_value_as_type     pass

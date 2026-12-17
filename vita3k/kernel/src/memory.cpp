@@ -276,11 +276,17 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     SceSize alignment = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? opt.alignment : 0;
     const SceSize extra_low = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW ? opt.extraLow : 0;
     const SceSize extra_high = opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH ? opt.extraHigh : 0;
-    // The size is rounded up to a unit of 4 KiB, 64 KiB, 1 MiB or 16 MiB, and the block is aligned to it
-    if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP) {
-        constexpr SceSize UNITS[] = { KiB(4), KiB(64), MiB(1), MiB(16) };
-        if (!std::ranges::contains(UNITS, opt.roundupUnitSize))
-            return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // Shared pages with no base block, the open restriction words on a block that can't be opened and a
+    // roundup unit other than 4 KiB, 64 KiB, 1 MiB or 16 MiB are refused
+    constexpr SceSize UNITS[] = { KiB(4), KiB(64), MiB(1), MiB(16) };
+    const bool refused = ((opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE) && !(opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_BASE))
+        || ((opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) && !(opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN))
+        || ((opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP) && !std::ranges::contains(UNITS, opt.roundupUnitSize));
+    const bool cdram = info.attr & MEMBLOCK_TYPE_ATTR_CDRAM;
+    if (refused && !cdram)
+        return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    // The size is rounded up to the unit, and the block is aligned to it
+    if (!refused && (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP)) {
         size = align(size, opt.roundupUnitSize);
         alignment = std::max(alignment, opt.roundupUnitSize);
     }
@@ -293,6 +299,14 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base, charge);
     if (!base)
         return std::unexpected(base.error());
+    // A CDRAM block takes its units before its options are checked, and a refused one leaks them. Vita3K
+    // keeps this leak on purpose, since an app sees it: the free CDRAM size stays lower by the block's
+    // size until the process ends. The units stay taken and charged, and only the range is freed.
+    if (refused) {
+        deallocate(mem, *base);
+        state.part_used[static_cast<size_t>(part)] += size;
+        return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    }
     // The extra bytes stay with no pages for the app
     map_to_guest(mem, *base + extra_low, mapped_size, guest_perm(info.type));
     const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low, extra_high);

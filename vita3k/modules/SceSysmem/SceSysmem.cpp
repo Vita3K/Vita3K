@@ -100,10 +100,11 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
         SceKernelAllocMemBlockOpt opt{};
         if (!copy_from_guest(emuenv.mem, &opt, optp.address(), SMALL_OPT_SIZE))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        // An app can't choose an address, a physical address or a base block. The option sizes that
-        // have the open restriction words take their attribute too.
+        // An app can't choose an address, a physical address or a base block. Shared pages need a base
+        // block, so alloc_block refuses them. The option sizes that have the open restriction words take
+        // their attribute too.
         constexpr SceUInt32 SMALL_OPT_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN
-            | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
+            | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE;
         constexpr SceUInt32 OPEN_OPT_ATTRS = SMALL_OPT_ATTRS | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20;
         SceUInt32 allowed_attrs;
         switch (opt.size) {
@@ -126,9 +127,6 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
         if (opt.size == sizeof(SceKernelAllocMemBlockOpt) && opt.extAttr > 3)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         if (opt.attr & ~allowed_attrs)
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        // The open restriction words are only for a block that can be opened
-        if ((opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) && !(opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         kernel_opt.attr = opt.attr;
         kernel_opt.alignment = opt.alignment;
