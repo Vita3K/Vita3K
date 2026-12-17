@@ -159,14 +159,16 @@ SceKernelMemBlockInfo MemBlock::info() const {
     return info;
 }
 
-// The bytes a physically contiguous run of size bytes takes: the next power of two under 1 MiB, and
-// the next whole MiB from there
-static SceSize phycont_run_size(SceSize size) {
+// The bytes a block of size bytes takes from its part. A physically contiguous run of main memory
+// takes the next power of two under 1 MiB, and the next whole MiB from there. CDRAM takes the size.
+static SceSize charge_size(PhyMemPart part, bool phycont, SceSize size) {
+    if (!phycont || part == PhyMemPart::GameCdram)
+        return size;
     return size < MiB(1) ? std::bit_ceil(size) : align(size, MiB(1));
 }
 
 SceSize MemBlock::charged_size() const {
-    return attr & MEMBLOCK_ATTR_PHYCONT ? phycont_run_size(mapped_size()) : mapped_size();
+    return charge_size(part, attr & MEMBLOCK_ATTR_PHYCONT, mapped_size());
 }
 
 // Lists a block over pages the caller took and charges it to its part, with the state's mutex held
@@ -295,7 +297,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
     const std::lock_guard<std::mutex> guard(state.mutex);
     // A block takes its size from its part, but for its extra bytes
     const SceSize mapped_size = size - extra_low - extra_high;
-    const SceSize charge = phycont ? phycont_run_size(mapped_size) : mapped_size;
+    const SceSize charge = charge_size(part, phycont, mapped_size);
     const auto base = place_block(state, mem, name, info, size, alignment, fixed_base, charge);
     if (!base)
         return std::unexpected(base.error());

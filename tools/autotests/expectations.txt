@@ -408,6 +408,7 @@ info_null_and_class             pass
 info_readonly_no_object         fail     # an opened block shares its original's address, so the app can still write an info opened read only
 info_size_before_uid            pass
 info_sizes                      pass
+info_syscall_opened_attr        pass
 info_syscall_size_blocks        pass
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
@@ -488,7 +489,7 @@ memblock_cdram_big_alignment    pass
 memblock_cdram_failed_validation pass
 memblock_cdram_first_fit        pass
 memblock_cdram_fragmented       pass
-memblock_cdram_phycont          fail     # a PHYCONT CDRAM block takes more CDRAM than its size, 1 MiB for 768 KiB and 2 MiB for 1280 KiB
+memblock_cdram_phycont          pass
 memblock_code_value_as_type     pass
 memblock_contents               pass
 memblock_device_partition       pass
@@ -534,7 +535,7 @@ memblock_open_names             fail     # an opened block has the address of it
 memblock_open_other_class       pass
 memblock_open_restrictions      pass
 memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
-memblock_opt3c_page_end         fail     # the option struct is read by its size word, so a 0x3C struct at a page end works where the read of 0x40 bytes faults
+memblock_opt3c_page_end         pass
 memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
 memblock_opt_effects            fail     # an opened block has the address of its original
@@ -651,7 +652,7 @@ msgpipe_waits                   pass
 msgpipe_wake_state              skip     # threads ignore their core and priority, so whether the woken waiter ran before its status is read is a race
 msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
-msgpipe_zero_bytes_callbacks    fail     # a 0 byte message pipe call with callbacks that ends at once doesn't run the pending callbacks, and a send larger than the pipe leaves another event pattern
+msgpipe_zero_bytes_callbacks    pass
 msgpipe_zero_pattern_wait       pass
 mspace                          fail     # sceClib memory space info
 multi_events                    pass

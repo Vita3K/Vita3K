@@ -2508,13 +2508,13 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
-    // A bad piece ends the call like a wait, so a call with callbacks runs them
+    MsgPipeReceiver receiver(thread.mem, vectors, count, size, total.value_or(0), wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
+    // A refused piece and a receive of nothing end the call like a wait, so a call with callbacks
+    // runs them
     if (!total)
-        return finish_wait(guard, thread, callbacks, total.error());
-    MsgPipeReceiver receiver(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_REMOVE);
-    // A receive of nothing ends at once, before any callback runs
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, total.error(), receiver, false));
     if (receiver.total == 0)
-        return receiver.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, receiver.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, receiver, false));
 
     const WaitRequest request{ .receiver = &receiver };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
@@ -2554,13 +2554,13 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
     const std::expected<SceSize, SceInt32> total = check_pieces(thread.mem, vectors, count);
-    // A bad piece ends the call like a wait, so a call with callbacks runs them
+    MsgPipeSender sender(thread.mem, vectors, count, size, total.value_or(0), wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
+    // A refused piece and a send of nothing end the call like a wait, so a call with callbacks runs
+    // them
     if (!total)
-        return finish_wait(guard, thread, callbacks, total.error());
-    MsgPipeSender sender(thread.mem, vectors, count, size, *total, wait_mode & SCE_KERNEL_MSG_PIPE_MODE_FULL);
-    // A send of nothing ends at once, before any callback runs
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, total.error(), sender, true));
     if (sender.total == 0)
-        return sender.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+        return finish_wait(guard, thread, callbacks, transfer_result(guard, sender.report() ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS, sender, true));
 
     const WaitRequest request{ .sender = &sender };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
