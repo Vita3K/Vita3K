@@ -165,9 +165,15 @@ EXPORT(int, sceKernelGetProcessTitleId, char *title_id, uint32_t len) {
     return 0;
 }
 
-EXPORT(int, sceKernelGetRemoteProcessTime) {
-    TRACY_FUNC(sceKernelGetRemoteProcessTime);
-    return UNIMPLEMENTED();
+// The process is looked up before the time is copied out, and pid 0 is the caller's process
+EXPORT(SceInt32, sceKernelGetRemoteProcessTime, SceUID pid, Ptr<SceKernelSysClock> time) {
+    TRACY_FUNC(sceKernelGetRemoteProcessTime, pid, time);
+    if (pid != 0 && pid != PROCESS_ID)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_PID);
+    const SceKernelSysClock now = process_time(emuenv.kernel);
+    if (!copy_to_guest(emuenv.mem, time.address(), &now, sizeof(now)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, sceKernelGetStderr) {
