@@ -40,7 +40,7 @@ audioout                        crash    # audio port size, rate and format chec
 audioout_release_ids            fail     # a release of an id that was never opened or is past the port ids gives 0x80260003
 audioout_threads                fail     # a port's config reads back 0 for its length, frequency and mode, and the rest count and output timing differ
 cache_mount                     fail     # sceAppUtilCacheMount's init and mount checks, cache0: before a mount
-call_with_change_stack          fail     # a call that switches to a new stack doesn't run the function or return its value
+call_with_change_stack          pass
 callback                        pass
 callback_after_wake             skip     # threads ignore their core and priority, so whether the woken thread ran before the notify is a race
 callback_after_wake_more        fail     # threads ignore their core and priority, so T runs on after the wake, its callback runs at the check or never, and the notify fails once T deleted it
