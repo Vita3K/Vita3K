@@ -536,6 +536,9 @@ static MemPerm most_restrictive_perm(MemPerm a, MemPerm b) {
 }
 
 bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, const ProtectResolveCallback &resolve) {
+    // An empty range protects nothing
+    if (size == 0)
+        return true;
     const std::lock_guard<std::mutex> lock(state.mutex);
     ProtectSegmentInfo protect(size, perm);
     align_to_page(addr, protect.size);
