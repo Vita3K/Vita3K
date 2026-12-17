@@ -408,6 +408,7 @@ info_null_and_class             pass
 info_readonly_no_object         fail     # an opened block shares its original's address, so the app can still write an info opened read only
 info_size_before_uid            pass
 info_sizes                      pass
+info_syscall_opened_attr        pass
 info_syscall_size_blocks        pass
 io_concurrency                  pass
 io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
