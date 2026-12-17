@@ -652,7 +652,7 @@ msgpipe_waits                   pass
 msgpipe_wake_state              skip     # threads ignore their core and priority, so whether the woken waiter ran before its status is read is a race
 msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
-msgpipe_zero_bytes_callbacks    fail     # a 0 byte message pipe call with callbacks that ends at once doesn't run the pending callbacks, and a send larger than the pipe leaves another event pattern
+msgpipe_zero_bytes_callbacks    pass
 msgpipe_zero_pattern_wait       pass
 mspace                          fail     # sceClib memory space info
 multi_events                    pass
