@@ -27,7 +27,7 @@ EXPORT(int, ksceKernelCreateProcessLocalStorage, const char *name, SceSize size)
     // >> 1 to make result positive (not error).
     // result of memory allocation is always aligned (I think), so lowest bite is always 0
     // kubridge uses this for per-process exception handler context.
-    auto pls_data = alloc(emuenv.mem, size, name) >> 1;
+    auto pls_data = alloc(emuenv.mem, size, name ? uid_name(name) : std::string_view()) >> 1;
     return pls_data;
 }
 

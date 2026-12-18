@@ -394,18 +394,13 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
         ->transform(CLI::CheckedTransformer(frontends, CLI::ignore_case))->default_str("qt")->group("Input");
     input->add_option("--self,-S", command_line.self_path, "Path to the self to run inside Title ID")
         ->default_str("eboot.bin")->group("Input");
-    const CLI::Validator installed_app_transformer{
-        [&cfg](std::string &value) {
-            return transform_installed_app_id(value, cfg.get_vita_fs_path() / "ux0/app");
-        },
-        "installed app title ID"
-    };
-    input->add_option("--installed-path,-r", command_line.run_app_path, "Path to the installed app to run")
-        ->default_str({})->transform(installed_app_transformer)->group("Input");
+    // -r and -d are matched to an installed app once the configuration is loaded, since -c may change the Vita FS path
+    const auto run_app_option = input->add_option("--installed-path,-r", command_line.run_app_path, "Path to the installed app to run")
+        ->default_str({})->group("Input");
     input->add_option("--recompile-shader,-s", command_line.recompile_shader_path, "Recompile the given PS Vita shader (GXP format) to SPIR_V / GLSL and quit")
         ->default_str({})->group("Input");
-    input->add_option("--deleted-id,-d", command_line.delete_title_id, "Title ID of installed app to delete")
-        ->default_str({})->transform(installed_app_transformer)->group("Input");
+    const auto delete_app_option = input->add_option("--deleted-id,-d", command_line.delete_title_id, "Title ID of installed app to delete")
+        ->default_str({})->group("Input");
     input->add_option("--firmware", command_line.pup_path, "Path to the firmware file (.pup extension) to install");
     auto input_pkg = input->add_option("--pkg", command_line.pkg_path, "Path to the app file (.pkg extension) to install")
         ->default_str({})->group("Input");
@@ -469,19 +464,6 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
         cfg.recompile_shader_path = std::move(command_line.recompile_shader_path);
         return QuitRequested;
     }
-    if (command_line.delete_title_id.has_value()) {
-        cfg.delete_title_id = std::move(command_line.delete_title_id);
-        return QuitRequested;
-    }
-    if (command_line.pup_path.has_value()) {
-        cfg.pup_path = std::move(command_line.pup_path);
-        return QuitRequested;
-    }
-    if (command_line.pkg_path.has_value() && command_line.pkg_zrif.has_value()) {
-        cfg.pkg_path = std::move(command_line.pkg_path);
-        cfg.pkg_zrif = std::move(command_line.pkg_zrif);
-        return QuitRequested;
-    }
     if (command_line.load_config || command_line.config_path != root_paths.get_config_path()) {
         if (command_line.config_path.empty()) {
             command_line.config_path = root_paths.get_config_path();
@@ -512,6 +494,31 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
     // In portable mode, override the VitaFS path to be within the portable directory
     if (portable || cfg.vita_fs_path.empty())
         cfg.set_vita_fs_path(root_paths.get_vita_fs_path());
+
+    // Only now is the Vita FS path the one the app will use, so the title IDs are matched against it
+    const auto installed_apps_path{ cfg.get_vita_fs_path() / "ux0/app" };
+    const std::array installed_app_options{
+        std::pair{ run_app_option, &cfg.run_app_path },
+        std::pair{ delete_app_option, &cfg.delete_title_id },
+    };
+    for (const auto &[option, app_id] : installed_app_options) {
+        if (!app_id->has_value())
+            continue;
+        if (const auto error = transform_installed_app_id(**app_id, installed_apps_path); !error.empty()) {
+            std::cout << "CLI parsing error: " << option->get_name() << ": " << error << "\n";
+            return InitConfigFailed;
+        }
+    }
+
+    // These act on the Vita FS path of the configuration given with -c too, and quit before it is saved
+    if (cfg.delete_title_id.has_value())
+        return QuitRequested;
+    if (command_line.pup_path.has_value()) {
+        cfg.pup_path = std::move(command_line.pup_path);
+        return QuitRequested;
+    }
+    if (cfg.pkg_path.has_value() && cfg.pkg_zrif.has_value())
+        return QuitRequested;
 
     if (!cfg.console) {
         LOG_INFO_IF(cfg.load_config, "Custom configuration file loaded successfully.");

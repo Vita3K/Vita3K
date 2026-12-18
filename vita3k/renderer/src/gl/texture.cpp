@@ -40,7 +40,15 @@ static void apply_sampler_state(const SceGxmTexture &gxm_texture, const GLenum t
     glTexParameterf(texture_bind_type, GL_TEXTURE_LOD_BIAS, (static_cast<float>(gxm_texture.lod_bias) - 31.f) / 8.f);
 #endif
     glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_LOD, gxm_texture.true_lod_min());
-    glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_FILTER, min_filter);
+    // select the mips as Vulkan does: a streamed texture keeps its minimum LOD above the mips it has not loaded yet
+    GLenum mip_min_filter = min_filter;
+    if (has_mipmaps) {
+        if (min_filter == GL_NEAREST)
+            mip_min_filter = gxm_texture.mip_filter ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST;
+        else
+            mip_min_filter = gxm_texture.mip_filter ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST;
+    }
+    glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_FILTER, mip_min_filter);
     glTexParameteri(texture_bind_type, GL_TEXTURE_MAG_FILTER, mag_filter);
 
     // anisotropic filtering
@@ -193,7 +201,6 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     const GLenum texture_bind_type = get_gl_texture_type(gxm_texture);
 
-    // TODO Support mip-mapping.
     if (mip_count)
         glTexParameteri(texture_bind_type, GL_TEXTURE_MAX_LEVEL, mip_count - 1);
 
@@ -403,8 +410,8 @@ void GLTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
             } else {
                 glTexImage2D(upload_type, mip, internal_format, mip_width, mip_height, 0, format, type, nullptr);
             }
-            mip_width /= 2;
-            mip_height /= 2;
+            mip_width = std::max(mip_width / 2, 1U);
+            mip_height = std::max(mip_height / 2, 1U);
         }
 
         upload_type++;

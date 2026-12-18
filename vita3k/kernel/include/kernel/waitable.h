@@ -30,9 +30,6 @@ struct ThreadState;
 // A kernel object threads can wait on, with the lock that guards its fields and its waiters
 class Waitable : public WithClass<Waitable, Cache> {
 public:
-    // Returns the error for a name the guest can't use, or 0.
-    static SceInt32 check_name(const char *name, SceUInt32 attr);
-
     // The attributes given at create, guarded by the lock. A message pipe rewrites its order bit.
     SceUInt32 attr;
 
@@ -50,13 +47,13 @@ public:
     // The steps a change to a wait runs, with the lock and the waiter's lock held
     // Moves thread to its place for the priority of its wait node.
     void requeue(ThreadState &thread);
-    // Ends the wait of thread with result: takes it off queue if it waits on one, stores the result
-    // and writes the time left, runs queue's hook, clears the target and makes it READY. With
-    // thread's lock held, and queue's when there is one.
-    static void wake_one(ThreadState &thread, Waitable *queue, SceInt32 result);
+    // Ends the wait of thread with result: takes it off the queue of the object it waits on if there
+    // is one, stores the result and writes the time left, runs the object's hook, clears the target
+    // and makes it READY. With thread's lock held, and the object's when there is one.
+    static void end_wait(ThreadState &thread, SceInt32 result);
 
 protected:
-    Waitable(SceUInt32 attr, const char *name);
+    Waitable(SceUInt32 attr, std::string_view name);
 
     // Runs the pending callbacks of a wait with callbacks and returns why it must end, or 0.
     [[nodiscard]] SceInt32 run_wait_callbacks(std::unique_lock<std::mutex> &lock, ThreadState &thread, bool callbacks);
@@ -103,7 +100,7 @@ protected:
     virtual void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {}
 
     // The places of the waiting threads in queue order, borrowed, guarded by the lock and each
-    // thread's lock. Only queue() and requeue() link one.
+    // thread's lock. Only queue() and requeue() link one, and an event's multiple waits their own.
     IntrusiveList<WaitNode, MemberLink<&WaitNode::link>> waiters;
     // Guards the object's fields. Its methods check deleted with it held.
     mutable std::mutex mutex;
