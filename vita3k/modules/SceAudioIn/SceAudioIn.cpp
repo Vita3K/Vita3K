@@ -24,6 +24,9 @@
 
 // A process has one input port. Its id is never 0, and it sits in 0x80..0xFF.
 #define PORT_ID 0x80
+// A new port's mic gain. A set keeps the low 16 bits, and bit 15 extends to 0xBFFF0000.
+static int mic_gain = 0x1060;
+static int selected_input = 0;
 
 // The low five bits choose the class. Bits above that are ignored, so 0x400 is a voice port.
 // 0 and 0x10 are voice, 2 and 0x12 are raw, and 0x1F takes only 48000 with 768 samples.
@@ -101,20 +104,23 @@ enum SceAudioInErrorCode : uint32_t {
 
 EXPORT(int, sceAudioInGetAdopt, SceAudioInPortType portType) {
     TRACY_FUNC(sceAudioInGetAdopt, portType);
-    if (portType != SCE_AUDIO_IN_PORT_TYPE_VOICE && portType != SCE_AUDIO_IN_PORT_TYPE_RAW) {
+    if (portType != SCE_AUDIO_IN_PORT_TYPE_VOICE && portType != SCE_AUDIO_IN_PORT_TYPE_RAW)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
-    }
-    return 1;
+    // 1 once this foreground app has a port open, 0 when it does not.
+    return emuenv.audio.in_port.running ? 1 : 0;
 }
 
 EXPORT(int, sceAudioInGetInput) {
     TRACY_FUNC(sceAudioInGetInput);
-    return UNIMPLEMENTED();
+    return selected_input;
 }
 
-EXPORT(int, sceAudioInGetMicGain) {
-    TRACY_FUNC(sceAudioInGetMicGain);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAudioInGetMicGain, int port) {
+    TRACY_FUNC(sceAudioInGetMicGain, port);
+    // A port that is not open is 0x80260104, the same code as a bad type.
+    if (!emuenv.audio.in_port.running || port != PORT_ID)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
+    return mic_gain;
 }
 
 EXPORT(int, sceAudioInGetStatus, int select) {
@@ -196,6 +202,7 @@ EXPORT(int, sceAudioInOpenPort, SceAudioInPortType portType, int grain, int freq
 
     emuenv.audio.in_port.len_bytes = grain * 2;
     emuenv.audio.in_port.running = true;
+    mic_gain = 0x1060;
     return PORT_ID;
 }
 
@@ -216,14 +223,21 @@ EXPORT(int, sceAudioInReleasePort, int port) {
     return 0;
 }
 
-EXPORT(int, sceAudioInSelectInput) {
-    TRACY_FUNC(sceAudioInSelectInput);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAudioInSelectInput, int select) {
+    TRACY_FUNC(sceAudioInSelectInput, select);
+    // Selecting the input that is already selected returns 0.
+    if (select != selected_input)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PARAMETER);
+    return 0;
 }
 
-EXPORT(int, sceAudioInSetMicGain) {
-    TRACY_FUNC(sceAudioInSetMicGain);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAudioInSetMicGain, int port, int gain) {
+    TRACY_FUNC(sceAudioInSetMicGain, port, gain);
+    if (!emuenv.audio.in_port.running || port != PORT_ID)
+        return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
+    const int low = gain & 0xFFFF;
+    mic_gain = (low & 0x8000) ? (low | 0xBFFF0000) : low;
+    return 0;
 }
 
 EXPORT(int, sceAudioInSetMute) {
