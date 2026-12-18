@@ -18,9 +18,10 @@
 #include <module/module.h>
 
 #include <SDL3/SDL_audio.h>
-#include <cstring>
 #include <audio/state.h>
+#include <cstring>
 #include <util/tracy.h>
+#include <util/types.h>
 
 // A process has one input port. Its id is never 0, and it sits in 0x80..0xFF.
 #define PORT_ID 0x80
@@ -137,7 +138,14 @@ EXPORT(int, sceAudioInInput, int port, void *destPtr) {
 
     auto to_read = emuenv.audio.in_port.len_bytes;
     if (!emuenv.audio.in_port.id) {
-        memset(destPtr, 0, to_read);
+        // No recording device. Silence still lasts one grain, or a game spins on the call.
+        memset(destPtr, 0, static_cast<size_t>(to_read));
+        const int freq = emuenv.audio.in_port.freq;
+        if (freq > 0 && to_read >= 2) {
+            const auto usec = static_cast<uint64_t>(to_read / 2) * 1000000ull / static_cast<unsigned>(freq);
+            if (usec > 0)
+                CALL_EXPORT(sceKernelDelayThread, static_cast<SceUInt>(usec));
+        }
         return 0;
     }
     do {
@@ -195,6 +203,7 @@ EXPORT(int, sceAudioInOpenPort, SceAudioInPortType portType, int grain, int freq
         SDL_ResumeAudioStreamDevice(static_cast<SDL_AudioStream *>(emuenv.audio.in_port.id));
 
     emuenv.audio.in_port.len_bytes = grain * 2;
+    emuenv.audio.in_port.freq = freq;
     emuenv.audio.in_port.running = true;
     return PORT_ID;
 }
@@ -209,6 +218,7 @@ EXPORT(int, sceAudioInReleasePort, int port) {
     if (!emuenv.audio.in_port.running || port != PORT_ID)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
     emuenv.audio.in_port.running = false;
+    emuenv.audio.in_port.freq = 0;
     if (emuenv.audio.in_port.id) {
         SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(emuenv.audio.in_port.id));
         emuenv.audio.in_port.id = nullptr;

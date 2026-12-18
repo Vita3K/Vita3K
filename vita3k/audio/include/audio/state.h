@@ -60,6 +60,7 @@ struct AudioInPort {
     void *id = nullptr;
     bool running = false;
     int len_bytes = 0;
+    int freq = 0;
 };
 
 struct ThreadState;

@@ -52,10 +52,12 @@ void AudioState::deinit() {
     out_ports.clear();
 
     if (in_port.running) {
-        SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(in_port.id));
+        if (in_port.id)
+            SDL_DestroyAudioStream(static_cast<SDL_AudioStream *>(in_port.id));
         in_port.id = nullptr;
         in_port.running = false;
         in_port.len_bytes = 0;
+        in_port.freq = 0;
     }
 
     next_port_id = 1;
