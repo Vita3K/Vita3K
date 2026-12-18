@@ -2180,6 +2180,11 @@ EXPORT(SceGxmColorSurfaceScaleMode, sceGxmColorSurfaceGetScaleMode, const SceGxm
 EXPORT(uint32_t, sceGxmColorSurfaceGetStrideInPixels, const SceGxmColorSurface *surface) {
     TRACY_FUNC(sceGxmColorSurfaceGetStrideInPixels, surface);
     assert(surface);
+    // Linear pitches wrap in pixels, with 32768 represented by the last value.
+    constexpr uint32_t pitch_range = 32768;
+    if (surface->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR && surface->strideInPixels > pitch_range)
+        return (surface->strideInPixels - 1) % pitch_range + 1;
+
     return surface->strideInPixels;
 }
 
