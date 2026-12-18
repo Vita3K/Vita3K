@@ -666,16 +666,18 @@ EXPORT(int, sceAppMgrSaveDataGetQuota) {
 // The mount block is 0x3C bytes. A larger size word is 0x8002710B before the rest of the block is read.
 constexpr uint32_t SAVEDATA_MOUNT_SIZE = 0x3C;
 
-EXPORT(int, sceAppMgrSaveDataMount, void *param) {
-    TRACY_FUNC(sceAppMgrSaveDataMount, param);
+EXPORT(int, sceAppMgrSaveDataMount, Ptr<const uint32_t> param) {
+    TRACY_FUNC(sceAppMgrSaveDataMount, param.address());
     if (!param)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    const auto size = *static_cast<const uint32_t *>(param);
+    uint32_t size = 0;
+    if (!copy_from_guest(emuenv.mem, &size, param.address(), sizeof(size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (size > SAVEDATA_MOUNT_SIZE)
         return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
     if (size < SAVEDATA_MOUNT_SIZE)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    // This file never passes a block of 0x3C. Nothing is created.
+    // Mounting existing save data is still unimplemented.
     return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_NOT_FOUND);
 }
 
@@ -732,11 +734,13 @@ EXPORT(int, sceAppMgrSaveDataSlotSetStatus) {
 // The unmount block is 0x14 bytes and starts with that size. A larger size word is 0x8002710B before the name is read.
 constexpr uint32_t SAVEDATA_UMOUNT_SIZE = 0x14;
 
-EXPORT(int, sceAppMgrSaveDataUmount, void *param) {
-    TRACY_FUNC(sceAppMgrSaveDataUmount, param);
+EXPORT(int, sceAppMgrSaveDataUmount, Ptr<const uint32_t> param) {
+    TRACY_FUNC(sceAppMgrSaveDataUmount, param.address());
     if (!param)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    const auto size = *static_cast<const uint32_t *>(param);
+    uint32_t size = 0;
+    if (!copy_from_guest(emuenv.mem, &size, param.address(), sizeof(size)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (size > SAVEDATA_UMOUNT_SIZE)
         return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
     if (size < SAVEDATA_UMOUNT_SIZE)
