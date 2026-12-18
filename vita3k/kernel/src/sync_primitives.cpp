@@ -1456,16 +1456,17 @@ void RWLock::end_waits(SceUID, std::unique_lock<std::mutex> &) {
 void RWLock::set_write_owner(ThreadState &thread) {
     if (write_owner == &thread)
         return;
-    if (write_owner)
-        write_owner->remove_held(*this);
+    clear_write_owner();
     write_owner = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_rwlocks.push_back(*this);
 }
 
 void RWLock::clear_write_owner() {
     if (!write_owner)
         return;
-    write_owner->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(write_owner->thread_mutex);
+    write_owner->held_rwlocks.remove(*this);
     write_owner = nullptr;
 }
 
@@ -1963,7 +1964,7 @@ void EventFlag::wait_ended(ThreadState &thread, SceInt32 result) {
         *thread.wait_request().out_pattern = flags;
     // The holder is the waiter, since a second wait gets EVF_MULTI, and its lock is held here
     if (holds > 0 && --holds == 0) {
-        thread.unlist_held(*this);
+        thread.held_flags.remove(*this);
         holder = nullptr;
     }
 }
@@ -1976,13 +1977,15 @@ void EventFlag::drop_hold() {
 void EventFlag::set_holder(ThreadState &thread) {
     assert(!holder);
     holder = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_flags.push_back(*this);
 }
 
 void EventFlag::clear_holder() {
     if (!holder)
         return;
-    holder->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(holder->thread_mutex);
+    holder->held_flags.remove(*this);
     holder = nullptr;
 }
 

@@ -498,9 +498,9 @@ private:
     SceInt32 release(ThreadState &thread, bool is_write);
     // Takes the lock if it is free for this kind of lock, or returns why it can't. The lock must be held.
     SceInt32 try_take(ThreadState &thread, bool is_write);
-    // Makes thread the writer and lists the lock in what it holds. The lock must be held.
+    // Makes thread the writer and lists the lock in what it holds, taking thread's lock. The lock must be held.
     void set_write_owner(ThreadState &thread);
-    // Leaves the lock with no writer and unlists it. The lock must be held.
+    // Leaves the lock with no writer and unlists it, taking the writer's lock. The lock must be held.
     void clear_write_owner();
     // Gives the lock to the waiters that get it next: every waiting reader while no writer holds or
     // waits for it, or else the first waiting writer once nobody holds it.
@@ -566,9 +566,9 @@ private:
     void wait_ended(ThreadState &thread, SceInt32 result) override;
     // Gives back one hold of the holder for its own take. The lock must be held.
     void drop_hold();
-    // Makes thread the holder and lists the flag in what it holds. The lock must be held.
+    // Makes thread the holder and lists the flag in what it holds, taking thread's lock. The lock must be held.
     void set_holder(ThreadState &thread);
-    // Leaves the flag with no holder and unlists it. The lock must be held.
+    // Leaves the flag with no holder and unlists it, taking the holder's lock. The lock must be held.
     void clear_holder();
 
     // Guarded by the lock

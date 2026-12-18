@@ -230,14 +230,6 @@ public:
     // Returns whether a callback of this thread was notified since its last callback pass
     bool has_pending_callbacks();
 
-    // What the thread holds, which its end gives back. Called with the object's lock held.
-    void add_held(EventFlag &flag);
-    void remove_held(EventFlag &flag);
-    // remove_held() for an end of this thread's own wait, with thread_mutex held
-    void unlist_held(EventFlag &flag);
-    void add_held(RWLock &rwlock);
-    void remove_held(RWLock &rwlock);
-
     // Thread event handlers
     // Whether the thread runs its thread event handlers.
     bool in_event_handler() const;
@@ -275,6 +267,8 @@ private:
     friend class Waitable;
     friend class RegisterCallback;
     friend class Mutex;
+    friend class RWLock;
+    friend class EventFlag;
     friend class Event;
     friend struct MultipleEventWait;
 

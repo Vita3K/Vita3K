@@ -808,21 +808,6 @@ void ThreadState::close_callback(Callback &cb) {
     kernel.objects.remove<Callback>(cb.uid, id);
 }
 
-void ThreadState::add_held(EventFlag &flag) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    held_flags.push_back(flag);
-}
-
-void ThreadState::remove_held(EventFlag &flag) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    unlist_held(flag);
-}
-
-void ThreadState::unlist_held(EventFlag &flag) {
-    assert(flag.held_link.linked());
-    held_flags.remove(flag);
-}
-
 void ThreadState::hold_mutex(Mutex &mutex) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     // A plain mutex goes at the tail and changes nothing else
@@ -854,16 +839,6 @@ bool ThreadState::free_mutex(Mutex &mutex) {
         return false;
     set_priority(bounded);
     return true;
-}
-void ThreadState::add_held(RWLock &rwlock) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    held_rwlocks.push_back(rwlock);
-}
-
-void ThreadState::remove_held(RWLock &rwlock) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    assert(rwlock.held_link.linked());
-    held_rwlocks.remove(rwlock);
 }
 
 bool ThreadState::has_pending_callbacks() {
