@@ -26,7 +26,6 @@
 #include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
 
-#include <cstring>
 #include <util/find.h>
 
 #include <util/tracy.h>
@@ -588,12 +587,14 @@ EXPORT(int, sceAppMgrReceiveShellEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
-    TRACY_FUNC(sceAppMgrReceiveSystemEvent, systemEvent);
+EXPORT(int, sceAppMgrReceiveSystemEvent, Ptr<SceAppMgrSystemEvent> systemEvent) {
+    TRACY_FUNC(sceAppMgrReceiveSystemEvent, systemEvent.address());
     // A NULL event is 0x80802016. With nothing queued the whole 0x40-byte event is cleared and the call returns 0x80802013. Polling does not invent a resume.
     if (!systemEvent)
         return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
-    memset(systemEvent, 0, sizeof(*systemEvent));
+    const SceAppMgrSystemEvent empty{};
+    if (!copy_to_guest(emuenv.mem, systemEvent.address(), &empty, sizeof(empty)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return RET_ERROR(SCE_APPMGR_ERROR_STATE);
 }
 
