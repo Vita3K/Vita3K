@@ -328,6 +328,8 @@ private:
     bool runs() const { return status == ThreadStatus::running && !parked && !host_waiting; }
     // Asks the thread to end, keeping a stronger request already made
     void request_ending(Ending how) { set_ending(std::max(ending, how)); }
+    // Whether the thread waits with callbacks and one of them is pending, with thread_mutex held
+    bool waits_for_callback() const;
     // Sets the priority and its copy in TLS, with thread_mutex held.
     void set_priority(int new_priority);
     // Moves the thread to its place for its priority in the queue it waits on, if any, with

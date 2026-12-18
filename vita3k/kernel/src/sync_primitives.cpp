@@ -296,7 +296,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         std::unique_lock<std::mutex> lock(owner->thread_mutex);
         // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&] {
-            if (owner->wait_state.object && owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
+            if (owner->wait_state.object && owner->waits_for_callback())
                 Waitable::end_wait(*owner, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();

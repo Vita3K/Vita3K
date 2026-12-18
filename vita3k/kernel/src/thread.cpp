@@ -765,15 +765,18 @@ void ThreadState::notify_callback(Callback &cb, SceInt32 arg, SceUID notifier_id
     cb.note(arg, notifier_id);
     // Every notify reaches the owner, also one of a deleted callback that still runs
     callback_pending = true;
-    // Read again in the step, since the wait may end while the lock is let go, and a new wait with
-    // callbacks begins only once the callbacks ran
-    const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
-    // A thread that doesn't wait with callbacks only keeps the notification
+    // A thread that doesn't wait with callbacks only keeps the notification. Read again in the step,
+    // since the wait may end while the lock is let go, and a new wait with callbacks begins only once
+    // the callbacks ran.
     if (waits_for_callback())
         change_wait(lock, [&] {
             if (waits_for_callback())
                 Waitable::end_wait(*this, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
+}
+
+bool ThreadState::waits_for_callback() const {
+    return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending;
 }
 
 void ThreadState::cancel_callback(Callback &cb) {
