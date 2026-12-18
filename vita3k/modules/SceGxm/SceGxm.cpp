@@ -2352,6 +2352,11 @@ EXPORT(int, sceGxmColorSurfaceSetData, SceGxmColorSurface *surface, Ptr<void> da
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    // A disabled surface keeps having no data
+    if (surface->disabled) {
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
+
     if (data.address() & 3) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
@@ -5872,13 +5877,61 @@ EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data
     return result;
 }
 
+// The alignment a Vita wants of a texture's data, by its base format and its extension bit, or 0 for
+// a format that takes only NULL data
+static uint32_t texture_data_alignment(const SceGxmTexture &texture) {
+    const uint32_t base = texture.base_format;
+    if (!texture.format0) {
+        if (base == 22)
+            return 0;
+        return base >= 27 ? 8 : 4;
+    }
+    switch (base) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 5:
+    case 8:
+    case 9:
+        return 8;
+    case 6:
+    case 7:
+    case 10:
+    case 11:
+        return 16;
+    case 16:
+    case 17:
+    case 18:
+    case 20:
+    case 21:
+    case 24:
+    case 25:
+    case 26:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
 EXPORT(int, sceGxmTextureSetData, SceGxmTexture *texture, Ptr<const void> data) {
     TRACY_FUNC(sceGxmTextureSetData, texture, data);
     if (!texture) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    texture->data_addr = data.address() >> 2;
+    const Address address = data.address();
+    if (address & 3) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+    if (address) {
+        const uint32_t alignment = texture_data_alignment(*texture);
+        if (alignment == 0 || (address & (alignment - 1)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+
+    texture->data_addr = address >> 2;
     return 0;
 }
 
