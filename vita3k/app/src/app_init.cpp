@@ -34,6 +34,7 @@
 #include <http/state.h>
 #include <ime/state.h>
 #include <io/functions.h>
+#include <kernel/memory.h>
 #include <kernel/state.h>
 #include <lang/state.h>
 #include <mem/functions.h>
@@ -571,6 +572,25 @@ void reset_app_state(EmuEnvState &state) {
     }
 }
 
+// Allocates the timer block. libkernel reads the process time from its one page, 8 pages in. Vita3K
+// leaves the page at zero for now. An app can't allocate this type, so it isn't in the type table.
+static bool alloc_timer_block(EmuEnvState &state) {
+    constexpr SceKernelMemBlockType type = SCE_KERNEL_MEMBLOCK_TYPE_USER_IO_DEVICE_R;
+    constexpr SceUInt32 type_bits = type & (MEMBLOCK_TYPE_MEMORY_ATTR_MASK | MEMBLOCK_TYPE_USER_ACCESS_MASK);
+    constexpr SceUInt32 code = SCE_KERNEL_USER_IO << MEMBLOCK_CODE_PARTITION_INDEX_SHIFT | SCE_PHYMEMPART_NONE << MEMBLOCK_CODE_PHYMEMPART_SHIFT | type_bits;
+    // Most types have 0x02000000 set. What it does isn't known.
+    constexpr SceUInt32 attr = MEMBLOCK_TYPE_ATTR_NO_CLEAR | 0x02000000 | MEMBLOCK_TYPE_ATTR_UNCHECKED | MEMBLOCK_TYPE_ATTR_PADDR_KERNEL;
+    constexpr MemBlockTypeInfo info = { type, code, attr, MiB(16) };
+    constexpr SceSize size = KiB(128);
+    constexpr SceSize extra_low = 8 * GUEST_PAGE_SIZE;
+    const SceKernelAllocMemBlockOptKernel opt = {
+        .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH,
+        .extraLow = extra_low,
+        .extraHigh = size - extra_low - GUEST_PAGE_SIZE,
+    };
+    return alloc_block(state.mem, *state.kernel.obj_store.get<SysmemState>(), "SceUserIOTimer", info, size, opt).has_value();
+}
+
 bool late_init(EmuEnvState &state) {
     // note: mem is not initialized yet but that's not an issue
     // the renderer is not using it yet, just storing it for later uses
@@ -579,6 +599,11 @@ bool late_init(EmuEnvState &state) {
     const bool need_page_table = state.renderer->mapping_method == MappingMethod::PageTable || state.renderer->mapping_method == MappingMethod::NativeBuffer;
     if (!init(state.mem, need_page_table)) {
         LOG_ERROR("Failed to initialize memory for emulator state!");
+        return false;
+    }
+    // The timer block is the first block of the app's address space
+    if (!alloc_timer_block(state)) {
+        LOG_ERROR("Failed to allocate the timer block!");
         return false;
     }
 
