@@ -553,6 +553,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
         emuenv.self_path = !emuenv.cfg.self_path.empty() ? emuenv.cfg.self_path : EBOOT_PATH;
     }
 
+    emuenv.kernel.no_code_extras = emuenv.io.title_id == "PCSG00307";
     main_module_id = load_module(emuenv, "app0:" + emuenv.self_path, SCE_KERNEL_MODULE_FLAG_MAIN);
 
     if (main_module_id >= 0) {
@@ -566,6 +567,9 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
                 emuenv.io.system_io = true;
             else if (level != 0x10 && level != 0x20)
                 LOG_WARN("Unsupported SELF access level {}, using game IO permissions", log_hex(level));
+        } else if (const auto level = get_homebrew_access_level(module->auth_id)) {
+            // HENkaku gives an unsigned homebrew these levels
+            emuenv.io.system_io = is_system_access_level(*level);
         } else {
             LOG_WARN("SELF capabilities unavailable, using game IO permissions");
         }

@@ -87,8 +87,8 @@ static bool abort_aware_fault_callback(Address fault_addr, bool write, Address r
         return true;
     // A protection merged with this one runs it for a fault in the other's pages too, and the Vita
     // protects whole pages, so only a fault in this range's pages is its own
-    const Address pages_start = align_down(range_start, STANDARD_PAGE_SIZE);
-    const uint64_t pages_end = align(static_cast<uint64_t>(range_start) + range_size, STANDARD_PAGE_SIZE);
+    const Address pages_start = align_down(range_start, GUEST_PAGE_SIZE);
+    const uint64_t pages_end = align(static_cast<uint64_t>(range_start) + range_size, GUEST_PAGE_SIZE);
     if (fault_addr < pages_start || fault_addr >= pages_end)
         return false;
     // A merge with a no access protection can make a read fault in a read only range, which allows it
@@ -117,8 +117,8 @@ static void protect_range(EmuEnvState &emuenv, KubridgeState &state, Address va,
 static void set_range_perm(EmuEnvState &emuenv, Address va, uint32_t len, MemPerm perm) {
     KubridgeState &state = *emuenv.kernel.obj_store.get<KubridgeState>();
     const std::lock_guard<std::mutex> lock(state.mutex);
-    const Address begin = align_down(va, STANDARD_PAGE_SIZE);
-    const uint64_t end = align(static_cast<uint64_t>(va) + len, STANDARD_PAGE_SIZE);
+    const Address begin = align_down(va, GUEST_PAGE_SIZE);
+    const uint64_t end = align(static_cast<uint64_t>(va) + len, GUEST_PAGE_SIZE);
 
     // The ranges sharing a page with these, which start below their end
     std::vector<std::pair<Address, KubridgeRange>> replaced;
