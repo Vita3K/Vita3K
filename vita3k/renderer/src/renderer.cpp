@@ -116,8 +116,9 @@ void State::update_overlays() {
     }
 
     // Pause overlay
-    const bool is_paused = paused.load(std::memory_order_relaxed);
+    // One load, so the overlays never pair a new pause state with an old screen
     const PauseScreen screen = pause_screen.load(std::memory_order_relaxed);
+    const bool is_paused = screen != PauseScreen::None;
     overlay_manager->set_paused(is_paused);
     if (screen == PauseScreen::Menu) {
         bool just_created = false;
@@ -148,8 +149,14 @@ void State::update_overlays() {
 
     // Pause indicator
     if (screen == PauseScreen::Indicator) {
-        if (!overlay_manager->get<overlay::pause_indicator>())
-            overlay_manager->create<overlay::pause_indicator>();
+        if (!overlay_manager->get<overlay::pause_indicator>()) {
+            auto indicator = overlay_manager->create<overlay::pause_indicator>();
+            // Like the pause menu, hold the input of an open dialog until the resume
+            if (overlay_manager->get<overlay::common_dialog_overlay>()) {
+                constexpr auto priority = get_overlay_input_priority("pause_overlay");
+                overlay_manager->attach_thread_input("pause_indicator", indicator, priority);
+            }
+        }
     } else if (overlay_manager->get<overlay::pause_indicator>()) {
         overlay_manager->remove<overlay::pause_indicator>();
     }
