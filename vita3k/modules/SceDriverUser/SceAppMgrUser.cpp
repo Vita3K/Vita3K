@@ -501,8 +501,8 @@ EXPORT(int, sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
-    TRACY_FUNC(sceAppMgrLoadExec, appPath, argv, optParam);
+EXPORT(SceInt32, sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+    TRACY_FUNC(sceAppMgrLoadExec, appPath.address(), argv, optParam);
     return CALL_EXPORT(_sceAppMgrLoadExec, appPath, argv, optParam);
 }
 
