@@ -169,6 +169,10 @@ void io_deinit(IOState &io) {
         io.next_fd = 1;
     }
 
+    {
+        std::lock_guard lock(io.app_data_mutex);
+        io.app_data_mounts.clear();
+    }
     io.device_paths = {};
     io.addcont.clear();
     io.content_id.clear();
