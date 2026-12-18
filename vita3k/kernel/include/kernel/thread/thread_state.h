@@ -70,9 +70,6 @@ enum class ThreadStatus : SceUInt32 {
     suspended = SCE_KERNEL_THREAD_STATUS_SUSPENDED, // Held by a ForVM suspend, only reported
 };
 
-// A thread, which its end waiters wait on like on any waitable object, and which is itself linked
-// in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
-// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes.
 // Where a thread's display waits count from: the vblank count its last display wait ended on, one
 // for each depth of display waits inside callbacks
 struct DisplayWaitBases {
@@ -99,6 +96,9 @@ struct VfpArea {
     void give_back(CPUContext &context) const;
 };
 
+// A thread, which its end waiters wait on like on any waitable object, and which is itself linked
+// in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
+// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes.
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
@@ -127,6 +127,8 @@ public:
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
+    // The guest memory its calls read and write
+    MemState &mem;
     // The priority and the cores it was created with, which each start goes back to
     const int init_priority;
     const SceInt32 init_affinity_mask;
@@ -136,7 +138,7 @@ public:
 
     // The thread's current wait, guarded by the lock of the object it waits on
     // What it asked for, which the wakers read. Only queueing the thread sets it.
-    const WaitRequest &wait_request() const { return request; }
+    const WaitRequest &wait_request() const { return wait_state.request; }
 
     // Lifecycle
     // Starts a dormant thread at its entry, and its START handlers run first
@@ -198,19 +200,11 @@ public:
     // Blocks waiter until this thread becomes dormant or deleted, then writes its exit status to
     // exit_status. The end of each wait writes the time left to timeout.
     [[nodiscard]] SceInt32 wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks);
-    // Blocks this thread on nothing, showing target, until whoever ends the wait does, and returns its
-    // result. A callback already pending ends a wait with callbacks at once with NOTIFY_CALLBACK, and
-    // the caller then runs it with run_callbacks().
-    [[nodiscard]] SceInt32 wait(WaitTarget target, Deadline deadline);
-    // Runs the notified callbacks for a wait that ended with NOTIFY_CALLBACK, with no lock held.
-    // Returns THREAD_STOPPED if the thread exits or is deleted meanwhile.
-    [[nodiscard]] SceInt32 run_callbacks();
     // A host call that blocks the thread inside an export, like an audio output, during which the
-    // thread counts as stopped. It shows WAITING on shown while it lives, or stays RUNNING without
-    // a target.
+    // thread counts as stopped. It shows WAITING with no wait object while it lives.
     class HostWait {
     public:
-        explicit HostWait(ThreadState &thread, std::optional<WaitTarget> shown = WaitTarget{});
+        explicit HostWait(ThreadState &thread);
         ~HostWait();
         HostWait(const HostWait &) = delete;
         HostWait &operator=(const HostWait &) = delete;
@@ -237,14 +231,6 @@ public:
     SceUInt32 process_callbacks();
     // Returns whether a callback of this thread was notified since its last callback pass
     bool has_pending_callbacks();
-
-    // What the thread holds, which its end gives back. Called with the object's lock held.
-    void add_held(EventFlag &flag);
-    void remove_held(EventFlag &flag);
-    // remove_held() for an end of this thread's own wait, with thread_mutex held
-    void unlist_held(EventFlag &flag);
-    void add_held(RWLock &rwlock);
-    void remove_held(RWLock &rwlock);
 
     // Thread event handlers
     // Whether the thread runs its thread event handlers.
@@ -283,10 +269,18 @@ private:
     friend class Waitable;
     friend class RegisterCallback;
     friend class Mutex;
+    friend class RWLock;
+    friend class EventFlag;
     friend class Event;
     friend struct MultipleEventWait;
 
-    WaitRequest request;
+    // Blocks this thread on nothing, showing target, until whoever ends the wait does, and returns its
+    // result, with no lock held. A callback already pending ends a wait with callbacks at once with
+    // NOTIFY_CALLBACK, and the caller then runs it with run_callbacks().
+    [[nodiscard]] SceInt32 wait(WaitTarget target, Deadline deadline);
+    // Runs the notified callbacks for a wait that ended with NOTIFY_CALLBACK, with no lock held.
+    // Returns THREAD_STOPPED if the thread exits or is deleted meanwhile.
+    [[nodiscard]] SceInt32 run_callbacks();
 
     // How a thread ends, each value stronger than the ones before it
     enum class Ending : uint8_t {
@@ -304,9 +298,11 @@ private:
     // Marks the thread deleted, takes its UID out of the object table, so no guest call finds it, and
     // gives back its memory
     void set_deleted();
-    // Shows the thread WAITING on the target, which switches it out in its call, so its VFP state goes
-    // to the save area first. The lock must be held.
-    void enter_wait(WaitTarget target);
+    // Begins a wait on target until the deadline, linked in the queue of object or of none. Whoever
+    // ends it writes the time left to timeout, unless the wait has no deadline. Shows the thread
+    // WAITING, which switches it out in its call, so its VFP state goes to the save area first. The
+    // lock must be held.
+    void begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout);
     // Clears the target and shows the thread READY, as whoever ends the wait does. The lock must be held.
     void make_ready();
     // Gives the thread its VFP state back as it runs again in its call, and shows it RUNNING. The lock
@@ -334,13 +330,13 @@ private:
     bool runs() const { return status == ThreadStatus::running && !parked && !host_waiting; }
     // Asks the thread to end, keeping a stronger request already made
     void request_ending(Ending how) { set_ending(std::max(ending, how)); }
+    // Whether the thread waits with callbacks and one of them is pending, with thread_mutex held
+    bool waits_for_callback() const;
     // Sets the priority and its copy in TLS, with thread_mutex held.
     void set_priority(int new_priority);
     // Moves the thread to its place for its priority in the queue it waits on, if any, with
     // thread_mutex held through lock and no object's lock held. Returns with lock dropped.
     void take_priority_place(std::unique_lock<std::mutex> &lock);
-    // take_priority_place() with no lock held
-    void take_priority_place();
     // Lists mutex as held, a ceiling mutex by its ceiling, and raises the thread to the ceiling if it
     // runs below it. Called with the mutex's lock held, for a thread that runs or is about to.
     void hold_mutex(Mutex &mutex);
@@ -349,12 +345,12 @@ private:
     // that a waiting thread must move in its queue with take_priority_place(). Called with the
     // mutex's lock held.
     [[nodiscard]] bool free_mutex(Mutex &mutex);
-    // Runs step on the object the thread is queued on, or on null when it is queued on none, with
-    // thread_mutex held through lock and no object's lock held. Returns with lock dropped, and whether
-    // the step ran, which it doesn't when the wait moved to another object meanwhile. A caller that
-    // changes the thread first can ignore that, since a wait begun while no lock is held sees the
-    // change at its start. The step checks again what it changes, since the same object may be
-    // waited on again.
+    // Runs step with thread_mutex held through lock, and the lock of the object the thread is queued
+    // on if there is one, which step finds in wait_state.object. Called with no object's lock held.
+    // Returns with lock dropped, and whether the step ran, which it doesn't when the wait moved to
+    // another object meanwhile. A caller that changes the thread first can ignore that, since a wait
+    // begun while no lock is held sees the change at its start. The step checks again what it
+    // changes, since the same object may be waited on again.
     template <typename Step>
     bool change_wait(std::unique_lock<std::mutex> &lock, Step step);
     // Sleeps WAITING until whoever ends the wait does, or ends it itself at the deadline with 0 for a
@@ -392,7 +388,6 @@ private:
 
     // Fixed when the thread is created
     KernelState &kernel;
-    MemState &mem;
 
     mutable std::mutex thread_mutex;
     // The one condition variable. The thread's waits, its dormant park and its holds wait on it,
@@ -425,16 +420,8 @@ private:
     SceInt32 affinity_mask;
 
     // Waits
-    // What the thread waits on, empty otherwise. The wait sets it and whoever ends the wait clears it.
-    WaitTarget wait_target;
-    // The object whose queue the thread is linked in, set and cleared with the link. Borrowed: the
-    // thread links only inside its own wait call on the object, which holds it until the link is gone.
-    Waitable *waited = nullptr;
-    // The result of the current or last wait, set by whoever ends it
-    SceInt32 wait_result = SCE_KERNEL_OK;
-    // Where whoever ends the current wait writes the time left before wait_deadline, or null
-    SceUInt32 *time_left = nullptr;
-    Deadline wait_deadline;
+    // Guarded by thread_mutex, and by the lock of wait_state.object while it is set
+    ThreadWait wait_state;
     // A sceKernelSendSignal is pending for this thread.
     bool signal_pending = false;
 
@@ -502,9 +489,9 @@ bool Waitable::change_wait(ThreadState &thread, std::unique_lock<std::mutex> &th
     const std::unique_lock<std::mutex> guard(mutex);
     thread_lock.lock();
     // The wait may have ended, or moved to another object, while no lock was held
-    const bool waits_here = thread.waited == this;
+    const bool waits_here = thread.wait_state.object == this;
     if (waits_here)
-        step(this);
+        step();
     // Serving wakes other threads, so the thread's lock goes first
     thread_lock.unlock();
     // A deleted object has nothing to give
@@ -516,12 +503,12 @@ bool Waitable::change_wait(ThreadState &thread, std::unique_lock<std::mutex> &th
 template <typename Step>
 bool ThreadState::change_wait(std::unique_lock<std::mutex> &lock, Step step) {
     // A delay or no wait has no object
-    if (!waited) {
-        step(nullptr);
+    if (!wait_state.object) {
+        step();
         lock.unlock();
         return true;
     }
     // Taken with the lock held, while the waiter's call still holds the object
-    const Ref<Waitable> object = Ref<Waitable>::from(*waited);
+    const Ref<Waitable> object = Ref<Waitable>::from(*wait_state.object);
     return object->change_wait(*this, lock, step);
 }
