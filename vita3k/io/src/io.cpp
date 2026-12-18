@@ -797,6 +797,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     path = clean_path.c_str();
     auto device = device::get_device(path);
+    if (device == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID) {
         LOG_ERROR("Cannot find device for path: {}", path);
@@ -1862,6 +1864,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
         return IO_ERROR(error);
     path = clean_path.c_str();
     auto device = device::get_device(path);
+    if (device == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
