@@ -21,7 +21,9 @@
 
 enum SceAppMgrErrorCode : uint32_t {
     SCE_APPMGR_ERROR_INVALID_PARAMETER = 0x80800001, //!< Invalid parameter (NULL)
+    SCE_APPMGR_ERROR_INVALID_PID = 0x80800009, //!< Not this process, or a shell-only app param
     SCE_APPMGR_ERROR_INVALID_PARAMETER2 = 0x80801000, //!< Invalid parameter (wrong value)
+    SCE_APPMGR_ERROR_UNKNOWN_APP_PARAM = 0x80801042, //!< An app param this firmware does not know
     SCE_APPMGR_ERROR_BUSY = 0x80802000, //!< Busy
     SCE_APPMGR_ERROR_STATE = 0x80802013, //!< Invalid state
     SCE_APPMGR_ERROR_APP_PARAM_READ = 0x80802015, //!< The app param was already read

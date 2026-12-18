@@ -23,6 +23,8 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
+#include <kernel/sync_primitives.h>
 #include <modules/module_parent.h>
 #include <util/find.h>
 
@@ -121,9 +123,37 @@ EXPORT(int, sceAppMgrAppMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppParamGetInt) {
-    TRACY_FUNC(sceAppMgrAppParamGetInt);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, int *out) {
+    TRACY_FUNC(sceAppMgrAppParamGetInt, pid, param, out);
+    // A NULL out is refused before the param is looked at, known or not.
+    if (!out)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    // Another process, and the shell-only params, write 0 and return 0x80800009.
+    // A param this firmware does not know writes 0 and returns 0x80801042.
+    const auto refuse = [&](int error) {
+        *out = 0;
+        return RET_ERROR(error);
+    };
+    if (pid != PROCESS_ID)
+        return refuse(SCE_APPMGR_ERROR_INVALID_PID);
+    switch (param) {
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 5:
+    case 0xB:
+    case 0xD:
+    case 0x10:
+        // The value depends on the app. 0 is a write, which is all this check requires.
+        *out = 0;
+        return 0;
+    case 0xF:
+    case 0x11:
+        return refuse(SCE_APPMGR_ERROR_INVALID_PID);
+    default:
+        return refuse(SCE_APPMGR_ERROR_UNKNOWN_APP_PARAM);
+    }
 }
 
 EXPORT(SceInt32, sceAppMgrAppParamGetString, int pid, int param, char *string, SceSize length) {

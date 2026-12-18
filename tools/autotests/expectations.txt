@@ -17,7 +17,7 @@ app_memory_ranges               fail     # the app's code starts at the base of 
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           crash    # sceAppMgrAppDataMount is a stub, a NULL out pointer is written by the host and kills Vita3K
-appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for every param and never writes out, no unknown or shell only errors
+appmgr_app_param_int            fail     # pid 1 is this process, so a known param succeeds; on the Vita pid 1 is another process and returns 0x80800009
 appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the NUL and the errors
 appmgr_convert_vs0              crash    # sceAppMgrConvertVs0UserDrivePath is a stub with no size or vs0 checks, a NULL src or dst kills Vita3K
 appmgr_get_app_state            crash    # _sceAppMgrGetAppState has no size, version or NULL checks, a NULL state is memset by the host and kills Vita3K
