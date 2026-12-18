@@ -312,31 +312,34 @@ EXPORT(int, sceAudioOutSetConfig, int port, int len, int freq, int mode) {
     if ((set_len == prt->len) && (set_freq == prt->freq) && (set_mode == prt->mode))
         return 0;
 
-    // Reopening the host port builds a fresh object. The Vita port id, its type, and its volume stay.
+    // A frequency of 0 is not a rate the hardware names, and the host divides by it.
+    if (set_freq <= 0)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SAMPLE_FREQ);
+
+    // The replacement is built before the old entry is dropped, so a failed reopen keeps the port.
     const auto kept_type = prt->type;
     const auto kept_left = prt->left_channel_volume;
     const auto kept_right = prt->right_channel_volume;
     const auto kept_volume = prt->volume;
-
-    if (CALL_EXPORT(sceAudioOutReleasePort, port) != 0)
-        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
-
     const auto channels = (set_mode == SCE_AUDIO_OUT_MODE_MONO) ? 1 : 2;
-
-    prt = emuenv.audio.open_port(channels, set_freq, set_len);
-    if (!prt)
+    const AudioOutPortPtr fresh = emuenv.audio.open_port(channels, set_freq, set_len);
+    if (!fresh)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_NOT_OPENED);
 
-    prt->type = kept_type;
-    prt->freq = set_freq;
-    prt->len = set_len;
-    prt->mode = set_mode;
-    prt->left_channel_volume = kept_left;
-    prt->right_channel_volume = kept_right;
-    prt->volume = kept_volume;
+    fresh->type = kept_type;
+    fresh->freq = set_freq;
+    fresh->len = set_len;
+    fresh->mode = set_mode;
+    fresh->left_channel_volume = kept_left;
+    fresh->right_channel_volume = kept_right;
+    // open_port applied the fresh object's default gain. Put the Vita volume back on the host stream.
+    emuenv.audio.set_volume(*fresh, kept_volume);
 
     const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
-    emuenv.audio.out_ports.emplace(port, prt);
+    const auto it = emuenv.audio.out_ports.find(port);
+    if (it == emuenv.audio.out_ports.end() || it->second != prt)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_NOT_OPENED);
+    it->second = fresh;
 
     return 0;
 }
