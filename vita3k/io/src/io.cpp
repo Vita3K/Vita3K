@@ -268,7 +268,13 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
 
     switch (device) {
     case VitaIoDevice::savedata0: // Redirect savedata0: to ux0:user/00/savedata/<title_id>
+        relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata0);
+        device = VitaIoDevice::ux0;
+        break;
     case VitaIoDevice::savedata1: {
+        // The name is absent until sceAppMgrSaveDataAddMount records it.
+        if (!device_paths.savedata1_mounted)
+            return std::string{};
         relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata0);
         device = VitaIoDevice::ux0;
         break;
@@ -791,6 +797,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     path = clean_path.c_str();
     auto device = device::get_device(path);
+    if (device == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID) {
         LOG_ERROR("Cannot find device for path: {}", path);
@@ -1412,6 +1420,11 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
         return unknown_device_error(file);
     }
 
+    // savedata1: is not a device until an add-mount records it. An empty translation is also what a
+    // device root looks like, so that case has to be told apart here rather than by an empty string.
+    if (device_for_icase == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return SCE_ERROR_ERRNO_ENODEV;
+
     const auto translated_path = translate_path(file, device, io.device_paths);
     file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
@@ -1555,6 +1568,8 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
+    if (translated_path.empty() && device == VitaIoDevice::savedata1)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     // A name the host can't hold isn't found
     std::error_code exists_error;
@@ -1851,6 +1866,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
         return IO_ERROR(error);
     path = clean_path.c_str();
     auto device = device::get_device(path);
+    if (device == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));

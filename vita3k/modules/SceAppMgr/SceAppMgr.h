@@ -21,7 +21,9 @@
 
 enum SceAppMgrErrorCode : uint32_t {
     SCE_APPMGR_ERROR_INVALID_PARAMETER = 0x80800001, //!< Invalid parameter (NULL)
+    SCE_APPMGR_ERROR_SAVEDATA_NOT_FOUND = 0x8080000B, //!< Add-mount found no save data for that title
     SCE_APPMGR_ERROR_INVALID_PARAMETER2 = 0x80801000, //!< Invalid parameter (wrong value)
+    SCE_APPMGR_ERROR_SAVEDATA_UMOUNT = 0x80801081, //!< Save-data unmount of a point that was never mounted
     SCE_APPMGR_ERROR_BUSY = 0x80802000, //!< Busy
     SCE_APPMGR_ERROR_STATE = 0x80802013, //!< Invalid state
     SCE_APPMGR_ERROR_APP_PARAM_READ = 0x80802015, //!< The app param was already read
