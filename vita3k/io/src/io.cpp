@@ -1306,6 +1306,10 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
         return RET_ERROR(SCE_ERROR_ERRNO_ENODEV);
     switch (cmd) {
     case SCE_IO_DEVCTL_GET_FREE_SPACE: {
+        // Firmware 3.65 refuses this query on ux0: for the tested application.
+        if (device == VitaIoDevice::ux0)
+            return RET_ERROR(SCE_ERROR_ERRNO_EUNSUP);
+
         // The short answer ends before the volume fields
         if (outlen != offsetof(SceIoDevInfo, serial) && outlen != sizeof(SceIoDevInfo))
             return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
