@@ -23,26 +23,34 @@
 
 TRACY_MODULE_NAME(SceRtc);
 
-EXPORT(int, _sceRtcConvertLocalTimeToUtc, const SceRtcTick *pLocalTime, SceRtcTick *pUtc) {
+EXPORT(int, _sceRtcConvertLocalTimeToUtc, Ptr<const SceRtcTick> pLocalTime, Ptr<SceRtcTick> pUtc) {
     TRACY_FUNC(_sceRtcConvertLocalTimeToUtc, pLocalTime, pUtc);
-    if (pUtc == nullptr || pLocalTime == nullptr) {
+    if (!pUtc || !pLocalTime)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
+    // An input that can't be read leaves the output as it was
+    SceRtcTick local_time;
+    if (!copy_from_guest(emuenv.mem, &local_time, pLocalTime.address(), sizeof(local_time)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
     // The tick wraps like a 64 bit sum, with no clamp at tick 0
-    pUtc->tick = pLocalTime->tick - offset;
-
+    const SceRtcTick utc = { local_time.tick - offset };
+    if (!copy_to_guest(emuenv.mem, pUtc.address(), &utc, sizeof(utc)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
-EXPORT(int, _sceRtcConvertUtcToLocalTime, const SceRtcTick *pUtc, SceRtcTick *pLocalTime) {
+EXPORT(int, _sceRtcConvertUtcToLocalTime, Ptr<const SceRtcTick> pUtc, Ptr<SceRtcTick> pLocalTime) {
     TRACY_FUNC(_sceRtcConvertUtcToLocalTime, pUtc, pLocalTime);
-    if (pUtc == nullptr || pLocalTime == nullptr) {
+    if (!pLocalTime || !pUtc)
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
-    }
-
+    // An input that can't be read leaves the output as it was
+    SceRtcTick utc;
+    if (!copy_from_guest(emuenv.mem, &utc, pUtc.address(), sizeof(utc)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
-    pLocalTime->tick = pUtc->tick + offset;
+    const SceRtcTick local_time = { utc.tick + offset };
+    if (!copy_to_guest(emuenv.mem, pLocalTime.address(), &local_time, sizeof(local_time)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
@@ -71,28 +79,34 @@ EXPORT(int, _sceRtcGetCurrentAdNetworkTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceRtcGetCurrentClock, SceDateTime *datePtr, int iTimeZone) {
+EXPORT(int, _sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone) {
     TRACY_FUNC(_sceRtcGetCurrentClock, datePtr, iTimeZone);
-    if (datePtr == nullptr) {
+    if (!datePtr) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
     // The zone counts minutes and isn't range checked
     const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + static_cast<SceInt64>(iTimeZone) * 60 * VITA_CLOCKS_PER_SEC;
-    __RtcTicksToPspTime(datePtr, tick);
+    SceDateTime date = {};
+    __RtcTicksToPspTime(&date, tick);
+    if (!copy_to_guest(emuenv.mem, datePtr.address(), &date, sizeof(date)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
 }
 
-EXPORT(int, _sceRtcGetCurrentClockLocalTime, SceDateTime *datePtr) {
+EXPORT(int, _sceRtcGetCurrentClockLocalTime, Ptr<SceDateTime> datePtr) {
     TRACY_FUNC(_sceRtcGetCurrentClockLocalTime, datePtr);
-    if (datePtr == nullptr) {
+    if (!datePtr) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
     const SceInt64 offset = static_cast<SceInt64>(rtc_local_offset_minutes()) * 60 * VITA_CLOCKS_PER_SEC;
     const uint64_t tick = rtc_get_ticks(emuenv.kernel.base_tick.tick) + offset;
-    __RtcTicksToPspTime(datePtr, tick);
+    SceDateTime date = {};
+    __RtcTicksToPspTime(&date, tick);
+    if (!copy_to_guest(emuenv.mem, datePtr.address(), &date, sizeof(date)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 
@@ -106,13 +120,15 @@ EXPORT(int, _sceRtcGetCurrentGpsTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceRtcGetCurrentNetworkTick, SceRtcTick *tick) {
+EXPORT(int, _sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(_sceRtcGetCurrentNetworkTick, tick);
-    if (tick == nullptr) {
+    if (!tick) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    tick->tick = rtc_get_ticks(emuenv.kernel.base_tick.tick);
+    const SceRtcTick now = { rtc_get_ticks(emuenv.kernel.base_tick.tick) };
+    if (!copy_to_guest(emuenv.mem, tick.address(), &now, sizeof(now)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
 }
@@ -122,13 +138,15 @@ EXPORT(int, _sceRtcGetCurrentRetainedNetworkTick) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceRtcGetCurrentTick, SceRtcTick *tick) {
+EXPORT(int, _sceRtcGetCurrentTick, Ptr<SceRtcTick> tick) {
     TRACY_FUNC(_sceRtcGetCurrentTick, tick);
-    if (tick == nullptr) {
+    if (!tick) {
         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
     }
 
-    tick->tick = rtc_get_ticks(emuenv.kernel.base_tick.tick);
+    const SceRtcTick now = { rtc_get_ticks(emuenv.kernel.base_tick.tick) };
+    if (!copy_to_guest(emuenv.mem, tick.address(), &now, sizeof(now)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     return 0;
 }
