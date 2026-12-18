@@ -138,6 +138,10 @@ EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, 
 
     std::string res;
     sfo::get_data_by_key(res, emuenv.sfo_handle, key);
+    // An SFO string's stored length includes the terminator, and may carry bytes after it.
+    const auto terminator = res.find('\0');
+    if (terminator != std::string::npos)
+        res.resize(terminator);
     const uint32_t need = std::max(min_size, static_cast<uint32_t>(res.size()) + 1);
     if (optParam->size < need)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
