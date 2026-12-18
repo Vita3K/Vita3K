@@ -992,11 +992,6 @@ Ptr<Ptr<void>> ThreadState::tls_key_addr(int key) const {
     return Ptr<Ptr<void>>(tls->vbase) + key;
 }
 
-void ThreadState::take_priority_place() {
-    std::unique_lock<std::mutex> lock(thread_mutex);
-    take_priority_place(lock);
-}
-
 void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
     // A multiple event wait has a node in the queue of each event it still waits on, which move in
     // entry order. The call can end once the lock is let go, so its events are copied first. A node's

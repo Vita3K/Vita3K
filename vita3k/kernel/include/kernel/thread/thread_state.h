@@ -335,8 +335,6 @@ private:
     // Moves the thread to its place for its priority in the queue it waits on, if any, with
     // thread_mutex held through lock and no object's lock held. Returns with lock dropped.
     void take_priority_place(std::unique_lock<std::mutex> &lock);
-    // take_priority_place() with no lock held
-    void take_priority_place();
     // Lists mutex as held, a ceiling mutex by its ceiling, and raises the thread to the ceiling if it
     // runs below it. Called with the mutex's lock held, for a thread that runs or is about to.
     void hold_mutex(Mutex &mutex);

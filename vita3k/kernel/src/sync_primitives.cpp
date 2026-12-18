@@ -1004,8 +1004,10 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
     // The owner runs at its new priority already, and moves in the queue of another object it may
     // wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 }
 
 void Mutex::set_owner(ThreadState &thread) {
@@ -1191,8 +1193,10 @@ SceInt32 Mutex::cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_w
     // The freed owner runs at its new priority already, and moves in the queue of another object it
     // may wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 
     return SCE_KERNEL_OK;
 }
@@ -1528,30 +1532,6 @@ SceInt32 RWLock::try_acquire(ThreadState &thread, bool is_write) {
         return SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID;
 
     return try_take(thread, is_write);
-}
-
-SceInt32 RWLock::try_acquire_read(ThreadState &thread) {
-    return try_acquire(thread, false);
-}
-
-SceInt32 RWLock::try_acquire_write(ThreadState &thread) {
-    return try_acquire(thread, true);
-}
-
-SceInt32 RWLock::acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, false, timeout, callbacks);
-}
-
-SceInt32 RWLock::acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, true, timeout, callbacks);
-}
-
-SceInt32 RWLock::release_read(ThreadState &thread) {
-    return release(thread, false);
-}
-
-SceInt32 RWLock::release_write(ThreadState &thread) {
-    return release(thread, true);
 }
 
 SceInt32 RWLock::release(ThreadState &thread, bool is_write) {
