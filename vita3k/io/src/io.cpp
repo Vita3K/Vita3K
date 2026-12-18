@@ -1418,11 +1418,13 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
         return unknown_device_error(file);
     }
 
-        const auto translated_path = translate_path(file, device, io.device_paths);
-        // An unmounted savedata1: is not a device. Any other untranslated name is missing.
-        if (translated_path.empty())
-            return IO_ERROR(device_for_icase == VitaIoDevice::savedata1 ? SCE_ERROR_ERRNO_ENODEV : SCE_ERROR_ERRNO_ENOENT);
-        file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    // savedata1: is not a device until an add-mount records it. An empty translation is also what a
+    // device root looks like, so that case has to be told apart here rather than by an empty string.
+    if (device_for_icase == VitaIoDevice::savedata1 && !io.device_paths.savedata1_mounted)
+        return SCE_ERROR_ERRNO_ENODEV;
+
+    const auto translated_path = translate_path(file, device, io.device_paths);
+    file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
     // A name the host can't hold isn't found
     std::error_code exists_error;
