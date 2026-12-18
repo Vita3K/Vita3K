@@ -23,6 +23,7 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
 #include <util/find.h>
 
@@ -662,9 +663,20 @@ EXPORT(int, sceAppMgrSaveDataGetQuota) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataMount) {
-    TRACY_FUNC(sceAppMgrSaveDataMount);
-    return UNIMPLEMENTED();
+// The mount block is 0x3C bytes. A larger size word is 0x8002710B before the rest of the block is read.
+constexpr uint32_t SAVEDATA_MOUNT_SIZE = 0x3C;
+
+EXPORT(int, sceAppMgrSaveDataMount, void *param) {
+    TRACY_FUNC(sceAppMgrSaveDataMount, param);
+    if (!param)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto size = *static_cast<const uint32_t *>(param);
+    if (size > SAVEDATA_MOUNT_SIZE)
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (size < SAVEDATA_MOUNT_SIZE)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    // This file never passes a block of 0x3C. Nothing is created.
+    return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_NOT_FOUND);
 }
 
 EXPORT(int, sceAppMgrSaveDataSlotCreate) {
@@ -717,9 +729,20 @@ EXPORT(int, sceAppMgrSaveDataSlotSetStatus) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataUmount) {
-    TRACY_FUNC(sceAppMgrSaveDataUmount);
-    return UNIMPLEMENTED();
+// The unmount block is 0x14 bytes and starts with that size. A larger size word is 0x8002710B before the name is read.
+constexpr uint32_t SAVEDATA_UMOUNT_SIZE = 0x14;
+
+EXPORT(int, sceAppMgrSaveDataUmount, void *param) {
+    TRACY_FUNC(sceAppMgrSaveDataUmount, param);
+    if (!param)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    const auto size = *static_cast<const uint32_t *>(param);
+    if (size > SAVEDATA_UMOUNT_SIZE)
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (size < SAVEDATA_UMOUNT_SIZE)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    // A point that was never mounted, including a second call, is 0x80801081.
+    return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_UMOUNT);
 }
 
 EXPORT(int, sceAppMgrSendNotificationRequest) {

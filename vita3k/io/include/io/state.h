@@ -117,6 +117,8 @@ struct IOState {
     struct DevicePaths {
         std::string app0;
         std::string savedata0;
+        // savedata1: exists only after an add-mount. An unmounted name is not found.
+        bool savedata1_mounted = false;
         std::string addcont0;
         std::string cache0;
     } device_paths;
