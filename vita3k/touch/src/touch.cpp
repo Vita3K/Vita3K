@@ -134,7 +134,7 @@ static SceTouchData recover_touchpad_events(const EmuEnvState &emuenv) {
 void touch_vsync_update(EmuEnvState &emuenv) {
     auto &touch = emuenv.touch;
     const std::lock_guard lock(touch.samples_mutex);
-    const uint64_t timestamp = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
+    const uint64_t timestamp = emuenv.kernel.process_time();
 
     // disable mouse support on android because the touchscreen is considered as a mouse, and this creates a mess
 #ifdef __ANDROID__

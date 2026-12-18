@@ -73,14 +73,16 @@ struct MemExternalMapping {
 };
 
 struct MemState {
-    std::mutex generation_mutex;
-    std::mutex protect_mutex;
+    // Guards everything below but the memory itself. Only the functions of mem take it, and the fault
+    // handler takes it too, so nothing that holds it touches guest memory that may fault.
+    std::mutex mutex;
 
     uint32_t host_page_size = 0;
     Memory memory;
     AllocPageTable alloc_table;
     BitmapAllocator allocator;
-    // The state of each page, its PAGE_ bits
+    // The state of each page, its PAGE_ bits. Written with the mutex held, and read without it by
+    // the checks of a guest address.
     PageStates pages;
     ProtectSegmentTrees protect_tree;
 
