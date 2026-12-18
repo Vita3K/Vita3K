@@ -25,23 +25,22 @@
 
 TRACY_MODULE_NAME(SceAppMgr);
 
-// The state is exactly 0x80 bytes. A version past 3.65's 0x03650011 is refused. A bad size is checked before a NULL pointer, and a non-NULL call still clears those 0x80 bytes.
-constexpr SceUInt32 APP_STATE_SIZE = 0x80;
-constexpr SceUInt32 APP_STATE_MAX_VERSION = 0x03650011;
-
-EXPORT(SceInt32, __sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
+EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(__sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
-    if (sizeofSceAppMgrAppState != APP_STATE_SIZE) {
-        if (appState)
-            memset(appState, 0, APP_STATE_SIZE);
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    }
-    if (!appState)
+    // The newest build version the call takes
+    constexpr SceUInt32 max_build_version = 0x03650011;
+    const bool bad_args = sizeofSceAppMgrAppState != sizeof(SceAppMgrAppState) || buildVersion > max_build_version;
+    if (!bad_args && !appState)
         return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
-    memset(appState, 0, APP_STATE_SIZE);
-    if (buildVersion > APP_STATE_MAX_VERSION)
+
+    // The state is written also when the size or the version is wrong
+    const SceAppMgrAppState state{};
+    if (appState && !copy_to_guest(emuenv.mem, appState.address(), &state, sizeof(state)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (bad_args)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    return 0;
+
+    return STUBBED("Set to 0.");
 }
 
 EXPORT(int, _sceAppMgrAcidDirSet) {

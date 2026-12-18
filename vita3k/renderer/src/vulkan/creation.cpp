@@ -159,6 +159,11 @@ VKContext::VKContext(VKState &state, MemState &mem)
 }
 
 VKContext::~VKContext() {
+    // The GPU may still run these submissions, and they use this context's descriptor sets and buffers
+    for (const PendingSubmission &submission : pending_submissions) {
+        if (state.device.waitForFences(1, &submission.fence, VK_TRUE, std::numeric_limits<uint64_t>::max()) != vk::Result::eSuccess)
+            LOG_ERROR("Could not wait for a submission before destroying the context");
+    }
     std::erase(state.contexts, this);
     for (auto pool : visibility_query_pools)
         state.device.destroy(pool);
