@@ -23,7 +23,10 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
+
+#include <cstring>
 #include <util/find.h>
 
 #include <util/tracy.h>
@@ -78,48 +81,85 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
+// A mount name is 16 bytes. 100, 105 and 109 are fixed devices. 101 is "ad", 12 hex digits and a colon.
+struct AppDataMount {
+    int id;
+    char name[16];
+};
+
+static AppDataMount app_data_mounts[8]{};
+
+static const char *app_data_mount_name(int mount_id) {
+    switch (mount_id) {
+    case 100:
+        return "photo0:";
+    case 101:
+        return "ad000000000000:";
+    case 105:
+        return "music0:";
+    case 108:
+        return "ux0:calendar";
+    case 109:
+        return "video0:";
+    case 111:
+        return "tm0:nphome";
+    case 112:
+        return "ux0:book";
+    default:
+        return nullptr;
+    }
+}
+
+static void write_mount_name(char *out, const char *name) {
+    std::memset(out, 0, 16);
+    std::memcpy(out, name, std::strlen(name));
+}
+
+static AppDataMount *find_app_data_mount(int mount_id) {
+    for (auto &mount : app_data_mounts) {
+        if (mount.name[0] != '\0' && mount.id == mount_id)
+            return &mount;
+    }
+    return nullptr;
+}
+
+static AppDataMount *find_app_data_mount_name(const char *name) {
+    for (auto &mount : app_data_mounts) {
+        if (mount.name[0] != '\0' && std::strncmp(mount.name, name, 16) == 0)
+            return &mount;
+    }
+    return nullptr;
+}
+
 EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
     TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
     if (!mountPoint)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 
-    std::string_view point;
-    switch (mountId) {
-    case 0x64:
-        point = "photo0:";
-        break;
-    case 0x69:
-        point = "music0:";
-        break;
-    case 0x6C:
-        point = "ux0:calendar";
-        break;
-    case 0x6D:
-        point = "video0:";
-        break;
-    case 0x6F:
-        point = "tm0:nphome";
-        break;
-    case 0x70:
-        point = "ux0:book";
-        break;
-    case 0x65:
-    case 0x66:
-    case 0x67:
-        LOG_WARN("Mount id {} needs a private mount, which isn't supported", log_hex(mountId));
-        break;
-    default:
-        break;
-    }
-
-    // The mount point is 16 bytes, all zero for an id the call refuses
-    std::array<char, 16> name{};
-    point.copy(name.data(), name.size() - 1);
-    if (!copy_to_guest(emuenv.mem, mountPoint.address(), name.data(), name.size()))
-        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (point.empty())
+    char written[16]{};
+    const char *const name = app_data_mount_name(mountId);
+    if (!name) {
+        if (!copy_to_guest(emuenv.mem, mountPoint.address(), written, sizeof(written)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    return 0;
+    }
+    if (const auto *existing = find_app_data_mount(mountId)) {
+        if (!copy_to_guest(emuenv.mem, mountPoint.address(), existing->name, sizeof(existing->name)))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        return RET_ERROR(SCE_APPMGR_ERROR_ALREADY_MOUNTED);
+    }
+    for (auto &mount : app_data_mounts) {
+        if (mount.name[0] == '\0') {
+            mount.id = mountId;
+            write_mount_name(mount.name, name);
+            if (!copy_to_guest(emuenv.mem, mountPoint.address(), mount.name, sizeof(mount.name)))
+                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+            return 0;
+        }
+    }
+    if (!copy_to_guest(emuenv.mem, mountPoint.address(), written, sizeof(written)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 }
 
 EXPORT(int, sceAppMgrAppDataMountById) {
@@ -812,9 +852,16 @@ EXPORT(int, sceAppMgrTrophyMountById) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrUmount) {
-    TRACY_FUNC(sceAppMgrUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrUmount, const char *mount_point) {
+    TRACY_FUNC(sceAppMgrUmount, mount_point);
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (auto *mount = find_app_data_mount_name(mount_point)) {
+        std::memset(mount, 0, sizeof(*mount));
+        return 0;
+    }
+    // A point that was never mounted, or was already unmounted, is 0x80800002.
+    return RET_ERROR(SCE_APPMGR_ERROR_NOT_MOUNTED);
 }
 
 EXPORT(int, sceAppMgrUmountByPid) {
