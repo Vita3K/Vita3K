@@ -714,7 +714,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (info.write_watch_lost && info.write_watch_lost->load(std::memory_order_acquire)) {
         // The first access can release a page shared with unrelated data. Check the surface's
         // bytes until the next render rearms the trap.
-        std::array<uint8_t, 2 * STANDARD_PAGE_SIZE> guest_data;
+        std::array<uint8_t, 2 * GUEST_PAGE_SIZE> guest_data;
         if (info.guest_snapshot.empty() || info.total_bytes > guest_data.size()
             || !read_guest(mem, guest_data.data(), info.data.address(), info.total_bytes)
             || !std::equal(info.guest_snapshot.begin(), info.guest_snapshot.end(), guest_data.begin()))
