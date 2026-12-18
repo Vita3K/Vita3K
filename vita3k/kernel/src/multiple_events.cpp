@@ -66,13 +66,13 @@ void MultipleEventWait::clean_up() {
 }
 
 bool MultipleEventWait::takes_results() const {
-    return scanning || (thread.status == ThreadStatus::waiting && thread.wait_target.id == SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID);
+    return scanning || (thread.status == ThreadStatus::waiting && thread.wait_state.target.id == SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID);
 }
 
 SceInt32 MultipleEventWait::run(KernelState &kernel, SceUInt32 *timeout, bool callbacks) {
     const SceInt32 result = run_passes(kernel, timeout, callbacks);
     const std::lock_guard<std::mutex> lock(thread.thread_mutex);
-    thread.request = {};
+    thread.wait_state.request = {};
     return result;
 }
 
@@ -90,7 +90,7 @@ SceInt32 MultipleEventWait::run_passes(KernelState &kernel, SceUInt32 *timeout, 
         {
             const std::lock_guard<std::mutex> lock(thread.thread_mutex);
             scanning = true;
-            thread.request = { .multiple = this };
+            thread.wait_state.request = { .multiple = this };
         }
         // In OR mode an entry that finishes stops the queueing, and the scan still takes the others
         bool queueing = true;
@@ -139,11 +139,8 @@ SceInt32 MultipleEventWait::run_passes(KernelState &kernel, SceUInt32 *timeout, 
             return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
         }
         // The thread waits on no queue, its entries' nodes are in their events' queues
-        thread.time_left = deadline == Deadline::max() ? nullptr : timeout;
-        thread.wait_deadline = deadline;
-        thread.waited = nullptr;
         scanning = false;
-        thread.enter_wait({ wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID });
+        thread.begin_wait({ wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID }, nullptr, deadline, timeout);
         result = thread.sleep(lock, deadline);
         lock.unlock();
         clean_up();
