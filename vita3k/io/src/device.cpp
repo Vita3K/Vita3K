@@ -48,7 +48,9 @@ std::string remove_device_from_path(const std::string &path, const VitaIoDevice 
     if (device == VitaIoDevice::_INVALID)
         return {};
     // Trim the path to include only the substring after the device string
-    const auto device_length = get_device_string(device, true).length();
+    const auto device_length = device == VitaIoDevice::app0 && path.starts_with(app_raw_device)
+        ? sizeof(app_raw_device) - 1
+        : get_device_string(device, true).length();
     auto out = path;
     out = out.substr(device_length, out.size());
     if (!mod_path.empty())
@@ -62,6 +64,9 @@ std::string remove_device_from_path(const std::string &path, const VitaIoDevice 
 VitaIoDevice get_device(const std::string &path) {
     if (path.empty())
         return VitaIoDevice::_INVALID;
+
+    if (path.starts_with(app_raw_device))
+        return VitaIoDevice::app0;
 
     const auto colon = path.find_first_of(':');
     if (colon == std::string::npos)

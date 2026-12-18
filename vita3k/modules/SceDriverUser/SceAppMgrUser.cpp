@@ -390,7 +390,7 @@ EXPORT(int, sceAppMgrGetRawPath, Ptr<const char> path, Ptr<char> resolved_path, 
     int written = 0;
     if (std::strncmp(source.data(), "app0:", 5) == 0) {
         // app0: is this process's pfs drive: "PD", 12 hex digits, "d0:/", then the rest.
-        written = std::snprintf(built.data(), built.size(), "PD000000000000d0:/%s", source.data() + 5);
+        written = std::snprintf(built.data(), built.size(), "%s/%s", device::app_raw_device, source.data() + (source[5] == '/' ? 6 : 5));
     } else {
         const char *const colon = std::strchr(source.data(), ':');
         if (colon && colon[1] != '/')
