@@ -145,7 +145,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
     const auto &vert_hash = gxm_vertex_program.renderer_data->hash;
-    const auto &frag_hash = gxm_fragment_program.renderer_data->hash;
+    const auto frag_hash = gxm_fragment_program.renderer_data->variant_hash(context.shader_hints);
 
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.

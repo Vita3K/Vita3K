@@ -652,6 +652,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.refresh_pipeline = true;
     }
 
+    const auto &fragment = *gxm_fragment_program.renderer_data;
+    if (fragment.raw_queries.any()) {
+        const auto variant = fragment.variant_hash(context.shader_hints);
+        if (context.record.fragment_program_hash != variant) {
+            context.record.fragment_program_hash = variant;
+            context.refresh_pipeline = true;
+        }
+    }
+
     // do we need to check for a pipeline change?
     if (context.refresh_pipeline || type != context.last_primitive || context.current_pipeline == nullptr) {
         context.refresh_pipeline = false;

@@ -130,6 +130,9 @@ struct NonDependentTextureQueryCallInfo {
 
     DataType component_type;
     uint8_t component_count;
+    uint8_t register_count = 1;
+    // The query fills its registers with zeros instead of sampling
+    bool zero = false;
 };
 
 using NonDependentTextureQueryCallInfos = std::vector<NonDependentTextureQueryCallInfo>;
