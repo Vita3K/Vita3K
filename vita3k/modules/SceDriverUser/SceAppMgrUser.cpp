@@ -134,15 +134,19 @@ EXPORT(int, sceAppMgrAppMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, int *out) {
+EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, Ptr<int> out) {
     TRACY_FUNC(sceAppMgrAppParamGetInt, pid, param, out);
     // A NULL out is refused before the param is looked at, known or not.
     if (!out)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     // Another process, and the shell-only params, write 0 and return 0x80800009.
     // A param this firmware does not know writes 0 and returns 0x80801042.
+    const auto write = [&](int value) {
+        return copy_to_guest(emuenv.mem, out.address(), &value, sizeof(value));
+    };
     const auto refuse = [&](int error) {
-        *out = 0;
+        if (!write(0))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         return RET_ERROR(error);
     };
     if (pid != PROCESS_ID)
@@ -157,7 +161,8 @@ EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, int *out) {
     case 0xD:
     case 0x10:
         // The value depends on the app. 0 is a write, which is all this check requires.
-        *out = 0;
+        if (!write(0))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         return 0;
     case 0xF:
     case 0x11:
