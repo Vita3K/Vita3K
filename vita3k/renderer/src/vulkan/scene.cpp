@@ -42,7 +42,16 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
     if (context.state.features.enable_memory_mapping) {
         if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
             // we must always cover everything as some small part of the buffer may get changed only
-            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
+            bool trap_small = false;
+#ifdef __APPLE__
+            // Keep small shader outputs tracked too, so binding them as vertices does not
+            // overwrite the shader's result with a second upload from guest memory.
+            if (vertex_shader && context.record.vertex_program && data_size_upload) {
+                const auto &gxp = context.record.vertex_program.get(mem)->program;
+                trap_small = (gxp.get(mem)->program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE) != 0;
+            }
+#endif
+            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, trap_small, true);
         }
 
         const uintptr_t buffer_address = context.state.get_matching_device_address(data.address());
@@ -143,30 +152,29 @@ static uint32_t attribute_fetch_size(const SceGxmVertexAttribute &attribute, con
     return size;
 }
 
+static bool needs_repacking(const SceGxmVertexAttribute &attribute, const shader::usse::AttributeInformation &info, uint32_t stride) {
+    // A zero stride repeats the first element, which a repacked stream would not.
+    if (!stride)
+        return false;
+#ifdef __APPLE__
+    if (stride % 4)
+        return true;
+#endif
+    const uint32_t size = attribute_component_size(attribute, info);
+    return size > 1 && (attribute.offset % size || stride % size);
+}
+
 bool get_repacked_stream_layout(const SceGxmVertexProgram &program, uint32_t stream_index, std::vector<uint32_t> &offsets, uint32_t &stride) {
     const VertexProgram *vkvert = program.renderer_data.get();
     const uint32_t src_stride = program.streams[stream_index].stride;
-    // a stream with a stride of 0 repeats its first element, which a repacked stream would not
-    if (src_stride == 0)
-        return false;
-#ifdef __APPLE__
-    // Metal also needs strides to be multiples of 4
-    bool aligned = src_stride % 4 == 0;
-#else
-    bool aligned = true;
-#endif
-    bool used = false;
-    for (const SceGxmVertexAttribute &attribute : program.attributes) {
-        if (attribute.streamIndex != stream_index || !vkvert->attribute_infos.contains(attribute.regIndex))
-            continue;
-
-        used = true;
-        const shader::usse::AttributeInformation &info = vkvert->attribute_infos.at(attribute.regIndex);
-        const uint32_t component_size = attribute_component_size(attribute, info);
-        if (component_size > 1 && (attribute.offset % component_size != 0 || src_stride % component_size != 0))
-            aligned = false;
-    }
-    if (!used || aligned)
+    const auto &infos = vkvert->attribute_infos;
+    const auto unaligned = [&](const SceGxmVertexAttribute &attribute) {
+        if (attribute.streamIndex != stream_index)
+            return false;
+        const auto it = infos.find(attribute.regIndex);
+        return it != infos.end() && needs_repacking(attribute, it->second, src_stride);
+    };
+    if (std::none_of(program.attributes.begin(), program.attributes.end(), unaligned))
         return false;
 
     offsets.assign(program.attributes.size(), 0);
@@ -181,6 +189,61 @@ bool get_repacked_stream_layout(const SceGxmVertexProgram &program, uint32_t str
     }
     return true;
 }
+
+#ifdef __APPLE__
+// Decide once per draw without allocating offset arrays for streams read in place.
+static uint32_t copied_stream_mask(const SceGxmVertexProgram &program) {
+    static_assert(SCE_GXM_MAX_VERTEX_STREAMS <= 32);
+    const auto &infos = program.renderer_data.get()->attribute_infos;
+    uint32_t mask = 0;
+    for (const auto &attribute : program.attributes) {
+        const uint32_t index = attribute.streamIndex;
+        if (index >= SCE_GXM_MAX_VERTEX_STREAMS || index >= program.streams.size() || (mask & (1u << index)))
+            continue;
+        const auto it = infos.find(attribute.regIndex);
+        if (it != infos.end() && needs_repacking(attribute, it->second, program.streams[index].stride))
+            mask |= 1u << index;
+    }
+    return mask;
+}
+
+// CPU index scans and repacking need host visibility of earlier shader stores. Submit only the recorded
+// commands, leaving scene notifications, surface sync and the scene fence for end_scene.
+static void finish_shader_stores(VKContext &context) {
+    if (context.in_renderpass)
+        context.stop_render_pass();
+    const vk::MemoryBarrier barrier{
+        .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
+        .dstAccessMask = vk::AccessFlagBits::eHostRead,
+    };
+    context.render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllGraphics, vk::PipelineStageFlagBits::eHost,
+        vk::DependencyFlags(), barrier, {}, {});
+    context.stop_recording({}, {}, false);
+    vk::SubmitInfo submit{};
+    submit.setCommandBuffers(context.cmdbuffers_to_submit);
+    {
+        std::lock_guard<std::mutex> lock(context.state.queue_mutex);
+        context.state.general_queue.submit(submit);
+        context.state.general_queue.waitIdle();
+    }
+    context.cmdbuffers_to_submit.clear();
+    context.start_recording();
+    context.scene_timestamp++;
+    context.pending_shader_stores = false;
+}
+
+// The bytes a mapped draw reads at addr, from the mapped allocation. With double buffer mapping it holds
+// the shader stores as well as what the guest wrote, which the guest's own copy lacks.
+static const uint8_t *mapped_bytes(VKContext &context, Address addr, uint32_t size) {
+    const auto it = context.state.mapped_memories.lower_bound(addr);
+    if (it == context.state.mapped_memories.end() || static_cast<uint64_t>(addr) + size > static_cast<uint64_t>(it->first) + it->second.size)
+        return nullptr;
+    const auto &buffer = std::get<vkutil::Buffer>(it->second.buffer_impl);
+    const uint32_t offset = addr - it->first;
+    context.state.allocator.invalidateAllocation(buffer.allocation, offset, size);
+    return static_cast<const uint8_t *>(buffer.mapped_data) + offset;
+}
+#endif
 
 static std::vector<uint8_t> repack_stream(const SceGxmVertexProgram &program, uint32_t stream_index, const uint8_t *src, uint32_t src_size, const std::vector<uint32_t> &offsets, uint32_t stride) {
     const VertexProgram *vkvert = program.renderer_data.get();
@@ -336,11 +399,11 @@ static void draw_bind_descriptors(VKContext &context, MemState &mem) {
 }
 
 // vertex count is only used with double buffer mapping
-// base_index: smallest index of the draw when its indices were rebased on it (copy path only): per-vertex
+// base_index: first vertex after rebasing indices or adjusting the draw offset. Per-vertex
 // streams then start at that vertex instead of vertex 0.
 // Returns false when a stream is too big for its ring: the draw must be skipped, as a cut stream
 // would make the vertex fetch read past the buffer.
-static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t instance_count, uint32_t max_index, uint32_t base_index = 0) {
+static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t instance_count, uint32_t max_index, uint32_t base_index, uint32_t copied_streams) {
     GxmRecordState &state = context.record;
     const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
     VertexProgram *vkvert = vertex_program.renderer_data.get();
@@ -354,7 +417,9 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     }
     max_stream_idx++;
 
-    if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
+    // With memory mapping the streams have no size, so it is computed from the draw where needed:
+    // with double buffer mapping, and on Metal for the streams it copies to be repacked
+    if (context.state.mapping_method == MappingMethod::DoubleBuffer || copied_streams) {
         for (int i = 0; i < max_stream_idx; i++)
             state.vertex_streams[i].size = 0;
 
@@ -368,7 +433,9 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             const size_t data_length = attribute.offset + data_passed_length + attribute_size;
             state.vertex_streams[attribute.streamIndex].size = std::max<size_t>(state.vertex_streams[attribute.streamIndex].size, data_length);
         }
+    }
 
+    if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
         for (int i = 0; i < max_stream_idx; i++) {
             if (state.vertex_streams[i].data)
                 // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
@@ -381,17 +448,39 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
 
     // bit i is set when stream i was copied into the ring
     uint32_t uploaded = 0;
+    // bit i is set when stream i is read in place
+    uint32_t in_place = 0;
     bool fits = true;
     for (int i = 0; i < max_stream_idx; i++) {
         if (state.vertex_streams[i].data) {
-            if (context.state.features.enable_memory_mapping) {
+            if (context.state.features.enable_memory_mapping && !(copied_streams & (1u << i))) {
                 auto [buffer, offset] = context.state.get_matching_mapping(state.vertex_streams[i].data.cast<void>());
 
                 context.vertex_stream_offsets[i] = offset;
+#ifdef __APPLE__
+                const auto &stream = vertex_program.streams[i];
+                if (base_index && !gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(stream.indexSource)))
+                    context.vertex_stream_offsets[i] += static_cast<vk::DeviceSize>(base_index) * stream.stride;
+#endif
                 context.vertex_stream_buffers[i] = buffer;
+                in_place |= 1u << i;
             } else {
                 const uint8_t *stream = state.vertex_streams[i].data.get(mem);
                 uint32_t stream_size = state.vertex_streams[i].size;
+#ifdef __APPLE__
+                if (context.state.mapping_method == MappingMethod::DoubleBuffer && stream_size) {
+                    const Address addr = state.vertex_streams[i].data.address();
+                    const auto it = context.state.mapped_memories.lower_bound(addr);
+                    if (it == context.state.mapped_memories.end() || static_cast<uint64_t>(addr) + stream_size > static_cast<uint64_t>(it->first) + it->second.size) {
+                        LOG_ERROR("Repacked vertex stream {} exceeds its mapping", i);
+                        return false;
+                    }
+                    const auto &buffer = std::get<vkutil::Buffer>(it->second.buffer_impl);
+                    const uint32_t offset = addr - it->first;
+                    context.state.allocator.invalidateAllocation(buffer.allocation, offset, stream_size);
+                    stream = static_cast<const uint8_t *>(buffer.mapped_data) + offset;
+                }
+#endif
                 if (base_index != 0 && !gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(vertex_program.streams[i].indexSource))) {
                     const uint32_t skip = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(base_index) * vertex_program.streams[i].stride, stream_size));
                     stream += skip;
@@ -402,15 +491,18 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
                 std::vector<uint32_t> repacked_offsets;
                 uint32_t repacked_stride;
                 const bool is_repacked = get_repacked_stream_layout(vertex_program, i, repacked_offsets, repacked_stride);
-                if (is_repacked) {
+                const uint32_t src_stride = vertex_program.streams[i].stride;
+                // the repacked size is checked against the ring before the stream is repacked
+                const uint64_t needed = is_repacked ? ((static_cast<uint64_t>(stream_size) + src_stride - 1) / src_stride) * repacked_stride : stream_size;
+                if (needed > context.vertex_stream_ring_buffer.max_request()) {
+                    LOG_ERROR("Vertex stream {} of {} bytes does not fit in the vertex ring, skipping the draw", i, needed);
+                    fits = false;
+                } else if (is_repacked) {
                     repacked = repack_stream(vertex_program, i, stream, stream_size, repacked_offsets, repacked_stride);
                     stream = repacked.data();
                     stream_size = static_cast<uint32_t>(repacked.size());
                 }
-                if (stream_size > context.vertex_stream_ring_buffer.max_request()) {
-                    LOG_ERROR("Vertex stream {} of {} bytes does not fit in the vertex ring, skipping the draw", i, stream_size);
-                    fits = false;
-                } else {
+                if (fits) {
                     if (context.vertex_stream_ring_buffer.allocate(context.prerender_cmd, stream_size, stream, false)) {
                         uploaded |= 1u << i;
                     } else {
@@ -431,19 +523,34 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     if (!fits)
         return false;
 
-    if (!context.state.features.enable_memory_mapping) {
-        for (int i = 0; i < max_stream_idx; i++) {
-            if (!(uploaded & (1u << i))) {
-                // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
-                // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
-                // every stream is uploaded, as an upload may replace the ring.
-                context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
-            }
+    for (int i = 0; i < max_stream_idx; i++) {
+        if (uploaded & (1u << i))
+            continue;
+        // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
+        // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
+        // every stream is uploaded, as an upload may replace the ring.
+        if (!context.state.features.enable_memory_mapping) {
+            context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
+        } else if (!(in_place & (1u << i))) {
+            // with memory mapping it may also be a mapping since unmapped
+            context.vertex_stream_buffers[i] = context.state.default_buffer.buffer;
+            context.vertex_stream_offsets[i] = 0;
         }
     }
 
     context.render_cmd.bindVertexBuffers(0, max_stream_idx, context.vertex_stream_buffers, context.vertex_stream_offsets);
     return true;
+}
+
+static TrappedBuffer *access_index_buffer(VKContext &context, Address address, uint32_t size, MemState &mem) {
+#ifdef __APPLE__
+    // A small upload would overwrite shader-written indices before the mapped
+    // scan or ordered mask expansion sees them. Reuse clean traps like vertex streams.
+    const bool always_trap = context.state.has_shader_store;
+#else
+    constexpr bool always_trap = false;
+#endif
+    return context.state.buffer_trapping.access_buffer(address, size, mem, always_trap);
 }
 
 struct OrderedMaskIndices {
@@ -489,7 +596,7 @@ static OrderedMaskIndices prepare_ordered_mask_indices(VKContext &context, SceGx
     }
 
     if (context.state.mapping_method == MappingMethod::DoubleBuffer)
-        context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+        access_index_buffer(context, indices.address(), count * index_size, mem);
     const auto [source, source_offset] = context.state.get_matching_mapping(indices);
     for (auto &copy : copies)
         copy.srcOffset += source_offset;
@@ -531,6 +638,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     void *indices_ptr = indices.get(mem);
 
+    uint32_t copied_streams = 0;
+#ifdef __APPLE__
+    const auto &vertex_program = *context.record.vertex_program.get(mem);
+    if (context.state.features.enable_memory_mapping)
+        copied_streams = copied_stream_mask(vertex_program);
+    // Double-buffer draws scan the GPU-visible indices to size vertex uploads,
+    // including draws whose vertex streams need no repacking.
+    if (context.pending_shader_stores && count)
+        finish_shader_stores(context);
+#endif
     context.check_for_macroblock_change(true);
 
     const bool maskupdate = gxm_fragment_program.is_maskupdate;
@@ -749,15 +866,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     // false when the indices or a vertex stream are too big for their ring, the draw is then skipped
     bool draw_fits = true;
     if (use_memory_mapping) {
-#ifdef __APPLE__
-        // macOS does not yet have memory mapping but it will soon
-        // The memory mapping + expansion combo is not wired up because it relies on index_stream_ring_buffer
-        // which is explicitly unavailable under memory mapping, so it will need restructuring when that comes
-        assert(!expand_fan_for_metal);
-#endif
         auto [buffer, offset] = context.state.get_matching_mapping(indices);
         if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
-            TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+            [[maybe_unused]] TrappedBuffer *trapped_buffer = access_index_buffer(context, indices.address(), count * index_size, mem);
+#ifndef __APPLE__
             if (trapped_buffer->extra == ~0) {
                 // store the max element in extra
                 if (format == SCE_GXM_INDEX_FORMAT_U16) {
@@ -770,8 +882,60 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             // the vertices are fetched at index + base_vertex
             max_index = trapped_buffer->extra + static_cast<uint32_t>(std::max(base_vertex, 0));
+#endif
         }
-        context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
+#ifdef __APPLE__
+        // The indices as the GPU reads them, which the CPU expands or scans for the streams it copies
+        const uint8_t *index_bytes = nullptr;
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer && count)
+            index_bytes = mapped_bytes(context, indices.address(), static_cast<uint32_t>(count * index_size));
+        if (!index_bytes)
+            index_bytes = indices.cast<uint8_t>().get(mem);
+        if (count && (copied_streams || context.state.mapping_method == MappingMethod::DoubleBuffer)) {
+            // A cached guest maximum can miss shader-written indices or include a longer draw.
+            if (format == SCE_GXM_INDEX_FORMAT_U16) {
+                const auto *data = reinterpret_cast<const uint16_t *>(index_bytes);
+                max_index = *std::max_element(data, data + count);
+            } else {
+                const auto *data = reinterpret_cast<const uint32_t *>(index_bytes);
+                max_index = *std::max_element(data, data + count);
+            }
+            max_index += static_cast<uint32_t>(std::max(base_vertex, 0));
+        }
+        // Keep the mapped indices intact. Shift every per-vertex binding by the same
+        // amount and cancel that shift in the draw, so the ring only needs the used span.
+        if (copied_streams && count && instance_count == 1 && base_vertex >= 0
+            && !(vertex_program.program.get(mem)->program_flags & SCE_GXM_PROGRAM_FLAG_INDEX_USED)) {
+            const auto first_index = [count](const auto *data) { return *std::min_element(data, data + count); };
+            const uint32_t first = format == SCE_GXM_INDEX_FORMAT_U16
+                ? first_index(reinterpret_cast<const uint16_t *>(index_bytes))
+                : first_index(reinterpret_cast<const uint32_t *>(index_bytes));
+            if (first <= INT32_MAX && first <= UINT32_MAX - static_cast<uint32_t>(base_vertex)) {
+                min_index = first + static_cast<uint32_t>(base_vertex);
+                base_vertex = -static_cast<int32_t>(first);
+            }
+        }
+        if (expand_fan_for_metal) {
+            // the expanded fan is streamed through the index ring, the vertices are still read in place
+            std::vector<uint8_t> expanded;
+            if (format == SCE_GXM_INDEX_FORMAT_U16) {
+                const std::vector<uint16_t> list = triangle_fan_to_list(reinterpret_cast<const uint16_t *>(index_bytes), count);
+                expanded.assign(reinterpret_cast<const uint8_t *>(list.data()), reinterpret_cast<const uint8_t *>(list.data() + list.size()));
+                count = list.size();
+            } else {
+                const std::vector<uint32_t> list = triangle_fan_to_list(reinterpret_cast<const uint32_t *>(index_bytes), count);
+                expanded.assign(reinterpret_cast<const uint8_t *>(list.data()), reinterpret_cast<const uint8_t *>(list.data() + list.size()));
+                count = list.size();
+            }
+            if (context.index_stream_ring_buffer.allocate(context.prerender_cmd, expanded.size(), expanded.data(), false)) {
+                context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);
+            } else {
+                LOG_ERROR("The index ring is full of work not submitted yet, skipping the draw");
+                draw_fits = false;
+            }
+        } else
+#endif
+            context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
     } else if (!ordered_indices) {
 #ifdef __APPLE__
         // Expand a triangle fan into a triangle list and stream that instead
@@ -840,7 +1004,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     // bind the vertex streams
-    if (!draw_fits || !bind_vertex_streams(context, mem, instance_count, max_index, min_index)) {
+    if (!draw_fits || !bind_vertex_streams(context, mem, instance_count, max_index, min_index, copied_streams)) {
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
         return;
@@ -863,6 +1027,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     } else {
         context.render_cmd.drawIndexed(count, instance_count, 0, base_vertex, 0);
     }
+#ifdef __APPLE__
+    if (context.state.mapping_method == MappingMethod::DoubleBuffer && may_store_to_memory(context.record, mem))
+        context.pending_shader_stores = true;
+#endif
     if (maskupdate && count && instance_count && context.record.writing_mask < 0.5f)
         context.render_target->mask_may_reject = true;
 

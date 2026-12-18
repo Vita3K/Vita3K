@@ -760,11 +760,6 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         }
         support_memory_mapping &= support_standard_layout;
 
-#ifdef __APPLE__
-        // we need to make a copy of the vertex buffer for moltenvk, so disable memory mapping
-        support_memory_mapping = false;
-#endif
-
 #ifdef __ANDROID__
         support_android_buffer_import &= SDL_GetAndroidSDKVersion() >= 26;
         support_unix_fd_import &= SDL_GetAndroidSDKVersion() >= 26;
@@ -776,7 +771,11 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // No additional check needed for these methods
             mapping_method = MappingMethod::DoubleBuffer;
             supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+#ifndef __APPLE__
+            // dynarmic's arm64 backend cannot go on after a fault in an access through the page table,
+            // which the protections of the texture and surface caches cause
             supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+#endif
 
             if (support_external_memory) {
                 // disable this extension on GPUs with an alignment requirement higher than 4096 (should only
@@ -1736,7 +1735,6 @@ std::string_view VKState::get_gpu_name() {
 static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, const bool has_properties2, const vk::detail::DispatchLoaderDynamic &dispatch) {
     int mask = (1 << static_cast<int>(MappingMethod::Disabled));
 
-#ifndef __APPLE__
     if (has_properties2) {
         bool support_buffer_device_address = false;
         bool support_standard_layout = false;
@@ -1781,7 +1779,9 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
 
         if (support_memory_mapping) {
             mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+#ifndef __APPLE__
             mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+#endif
 
             if (support_external_memory) {
                 auto props = gpu.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>(dispatch);
@@ -1797,7 +1797,6 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
 #endif
         }
     }
-#endif // !__APPLE__
 
     return mask;
 }
