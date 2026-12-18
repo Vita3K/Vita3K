@@ -20,6 +20,9 @@
 #include <emuenv/app_util.h>
 #include <emuenv/state.h>
 #include <io/state.h>
+#include <util/tracy.h>
+
+TRACY_MODULE_NAME(SceAppUtil);
 
 EXPORT(int, sceAppUtilCacheGetDevInfo) {
     return UNIMPLEMENTED();
