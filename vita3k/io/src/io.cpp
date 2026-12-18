@@ -690,7 +690,8 @@ static bool is_read_only_mount(const VitaIoDevice device) {
     return device == VitaIoDevice::app0 || device == VitaIoDevice::addcont0;
 }
 
-// Tells if creating or removing directly in the device root is refused
+// Tells if creating or removing directly in the device root is refused. photo0:, music0: and video0:
+// report the same root mode as the other devices, 0x1106, rather than the mode of the ux0: folder they open.
 static bool has_read_only_root(const VitaIoDevice device) {
     switch (device) {
     case VitaIoDevice::gro0:
@@ -707,6 +708,9 @@ static bool has_read_only_root(const VitaIoDevice device) {
     case VitaIoDevice::vd0:
     case VitaIoDevice::vs0:
     case VitaIoDevice::xmc0:
+    case VitaIoDevice::photo0:
+    case VitaIoDevice::music0:
+    case VitaIoDevice::video0:
         return true;
     default:
         return false;
