@@ -665,7 +665,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     state.surface_cache.flush_scene_writes();
 
     ColorSurfaceCacheInfo *surface_info = nullptr;
-    if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
+    if (!state.disable_surface_sync && submit)
         surface_info = state.surface_cache.perform_surface_sync();
 
     prerender_cmd.end();
@@ -730,6 +730,10 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
             };
             state.request_queue.push(request);
         }
+    } else if (surface_info) {
+        // Without the mapping wait thread, finish the staging copy before signaling the scene.
+        if (state.device.waitForFences(fence, VK_TRUE, std::numeric_limits<uint64_t>::max()) == vk::Result::eSuccess)
+            state.surface_cache.perform_post_surface_sync(*state.mem, surface_info);
     }
     visibility_sync_ranges.clear();
 }
