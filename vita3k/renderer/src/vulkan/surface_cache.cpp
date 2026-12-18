@@ -18,6 +18,7 @@
 #include <renderer/vulkan/surface_cache.h>
 
 #include <gxm/functions.h>
+#include <mem/functions.h>
 #include <renderer/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
@@ -1591,18 +1592,31 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
 }
 
 ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
-    // surface sync is supported only if memory mapping is enabled
-    if (!state.features.enable_memory_mapping)
+    if (!last_written_surface)
         return nullptr;
 
-    if (last_written_surface == nullptr || !*last_written_surface->need_surface_sync)
+    const bool staged = !state.features.enable_memory_mapping;
+    if (staged) {
+        // The staging path handles native, unpacked 8-bit color channels.
+        const auto format = last_written_surface->format;
+        if (last_written_surface != rendered_surface || last_written_surface->tiling != SurfaceTiling::Linear
+            || (format != SCE_GXM_COLOR_BASE_FORMAT_U8 && format != SCE_GXM_COLOR_BASE_FORMAT_U8U8
+                && format != SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8))
+            return nullptr;
+    } else if (!*last_written_surface->need_surface_sync) {
         return nullptr;
+    }
 
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
     vk::CommandBuffer cmd_buffer = context->render_cmd;
 
     vk::Image image_to_copy = last_written_surface->texture.image;
     vk::ImageLayout image_layout = vk::ImageLayout::eGeneral;
+
+    if (staged) {
+        const vk::MemoryBarrier before_copy{ .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite, .dstAccessMask = vk::AccessFlagBits::eTransferRead };
+        cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eTransfer, {}, before_copy, {}, {});
+    }
 
     // this works for surface swizzles
     bool is_swizzle_identity = last_written_surface->swizzle.r == vk::ComponentSwizzle::eR;
@@ -1648,9 +1662,9 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
 
     vk::Buffer buffer;
     uint32_t offset;
-    const uint32_t pixel_stride = (last_written_surface->stride_bytes * 8) / gxm::bits_per_pixel(last_written_surface->format);
+    const uint32_t pixel_stride = staged ? last_written_surface->original_width : (last_written_surface->stride_bytes * 8) / gxm::bits_per_pixel(last_written_surface->format);
     const uint32_t transfer_pixel_size = static_cast<uint32_t>(vk::blockSize(last_written_surface->texture.format));
-    const bool needs_copy_buffer = format_need_additional_memory(last_written_surface->format)
+    const bool needs_copy_buffer = staged || format_need_additional_memory(last_written_surface->format)
         || surface_sync_needs_u4u4u4u4_repack(*last_written_surface);
     if (needs_copy_buffer) {
         if (!last_written_surface->copy_buffer)
@@ -1680,6 +1694,11 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
         .imageExtent = { last_written_surface->original_width, last_written_surface->original_height, 1 }
     };
     cmd_buffer.copyImageToBuffer(image_to_copy, image_layout, buffer, copy);
+
+    if (staged) {
+        const vk::MemoryBarrier after_copy{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eHostRead };
+        cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, after_copy, {}, {});
+    }
 
     ColorSurfaceCacheInfo *return_value = last_written_surface;
     last_written_surface = nullptr;
@@ -1753,6 +1772,27 @@ void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, ColorSurface
     const uint32_t pixel_stride = (surface->stride_bytes * 8) / gxm::bits_per_pixel(surface->format);
     const uint32_t nb_pixels = pixel_stride * surface->original_height;
     uint8_t *pixels = surface->data.cast<uint8_t>().get(mem);
+
+    if (!state.features.enable_memory_mapping) {
+        const uint32_t bytes_per_pixel = gxm::bits_per_pixel(surface->format) / 8;
+        const uint32_t row_bytes = surface->original_width * bytes_per_pixel;
+        // The linear pitch wraps at 32768 pixels. Copy in row order since rows may overlap.
+        const uint32_t pitch = ((pixel_stride - 1) % 32768 + 1) * bytes_per_pixel;
+        const uint64_t span = static_cast<uint64_t>(surface->original_height - 1) * pitch + row_bytes;
+        if (span > UINT32_MAX || !is_writable_addr_len(mem, surface->data.address(), static_cast<uint32_t>(span)))
+            return;
+
+        auto &buffer = *surface->copy_buffer;
+        state.allocator.invalidateAllocation(buffer.allocation, 0, VK_WHOLE_SIZE);
+        const auto *source = static_cast<const uint8_t *>(buffer.mapped_data);
+        for (uint32_t row = 0; row < surface->original_height; ++row) {
+            auto *dst = pixels + row * pitch;
+            memcpy(dst, source + row * row_bytes, row_bytes);
+            if (bytes_per_pixel > 1 && surface->swizzle.r != vk::ComponentSwizzle::eR)
+                swizzle_text_T<uint8_t>(dst, surface->original_width, surface);
+        }
+        return;
+    }
 
     if (surface_sync_needs_u4u4u4u4_repack(*surface)) {
         const vk::Rect2D region{ { 0, 0 }, { surface->original_width, surface->original_height } };
