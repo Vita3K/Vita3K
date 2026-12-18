@@ -26,20 +26,18 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <mutex>
 
 namespace cheat {
 
 namespace {
 
 constexpr uint32_t page_size = KiB(4);
-// Pages checked per allocator query and per lock, most of the address space is never allocated.
-constexpr uint32_t pages_per_block = 32;
 
 bool is_signed(SearchType type) {
     return (type == SearchType::s8) || (type == SearchType::s16) || (type == SearchType::s32);
@@ -143,34 +141,23 @@ void MemorySearch::new_search(MemState &mem, SearchType type, uint32_t value) {
     m_truncated = false;
 
     const uint32_t size = search_type_size(type);
-    const auto page_count = static_cast<uint32_t>(std::min<size_t>(mem.allocator.max_offset, 0x100000000ull / page_size));
-
-    // The null pages are allocated but not accessible, and span 16 KiB on hosts with 16 KiB pages.
-    const uint32_t first_page = std::max(mem.host_page_size / page_size, 1u);
-    for (uint32_t block = 0; block < page_count; block += pages_per_block) {
-        const uint32_t block_end = std::min(block + pages_per_block, page_count);
-
-        const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-        if (mem.allocator.free_slot_count(block, block_end) == static_cast<int>(block_end - block))
+    const auto page_count = static_cast<uint32_t>(0x100000000ull / page_size);
+    std::array<uint8_t, page_size> data;
+    for (uint32_t page = 0; page < page_count; ++page) {
+        const uint32_t base = page * page_size;
+        // Only the pages mapped to the guest are read
+        if (!read_guest(mem, data.data(), base, page_size))
             continue;
 
-        for (uint32_t page = std::max(block, first_page); page < block_end; ++page) {
-            const uint32_t base = page * page_size;
-            // A page taken away from the guest has no host access
-            if (!is_valid_addr(mem, base))
+        for (uint32_t offset = 0; offset < page_size; offset += size) {
+            if (!matches(load(data.data() + offset, size), value, type))
                 continue;
 
-            const uint8_t *data = Ptr<uint8_t>(base).get(mem);
-            for (uint32_t offset = 0; offset < page_size; offset += size) {
-                if (!matches(load(data + offset, size), value, type))
-                    continue;
-
-                if (m_results.size() == max_results) {
-                    m_truncated = true;
-                    return;
-                }
-                m_results.push_back(base + offset);
+            if (m_results.size() == max_results) {
+                m_truncated = true;
+                return;
             }
+            m_results.push_back(base + offset);
         }
     }
 }
@@ -193,25 +180,18 @@ void MemorySearch::clear() {
 
 std::optional<uint32_t> read_search_value(MemState &mem, uint32_t address, SearchType type) {
     const uint32_t size = search_type_size(type);
-    const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-    if (!is_valid_addr_len(mem, address, size))
-        return std::nullopt;
-
     uint8_t bytes[4] = {};
-    for (uint32_t i = 0; i < size; ++i)
-        bytes[i] = *Ptr<uint8_t>(address + i).get(mem);
+    if (!read_guest(mem, bytes, address, size))
+        return std::nullopt;
     return load(bytes, size);
 }
 
 bool write_search_value(MemState &mem, uint32_t address, SearchType type, uint32_t bits) {
     const uint32_t size = search_type_size(type);
-    const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-    if (!is_valid_addr_len(mem, address, size))
-        return false;
-
+    uint8_t bytes[4] = {};
     for (uint32_t i = 0; i < size; ++i)
-        *Ptr<uint8_t>(address + i).get(mem) = static_cast<uint8_t>(bits >> (i * 8));
-    return true;
+        bytes[i] = static_cast<uint8_t>(bits >> (i * 8));
+    return write_guest(mem, address, bytes, size);
 }
 
 CodeLine make_write_code(uint32_t address, SearchType type, uint32_t bits) {

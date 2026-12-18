@@ -194,11 +194,19 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     }
 
     runtime->decoded_superframe_samples.resize(static_cast<size_t>(runtime->decoder->get(DecoderQuery::AT9_SAMPLE_PER_SUPERFRAME)) * sizeof(float) * 2);
-    uint32_t decoded_superframe_pos = 0;
     bool got_decode_error = false;
+
     // decode a whole superframe at a time
+    const int32_t superframe_start_position = state->current_byte_position_in_buffer;
+    const uint8_t *const superframe_end = input + superframe_size;
+    uint32_t decoded_superframe_pos = 0;
     for (uint32_t frame = 0; frame < runtime->decoder->get(DecoderQuery::AT9_FRAMES_IN_SUPERFRAME); frame++) {
-        if (!runtime->decoder->send(input, 0)) {
+        // don't let frames start past their superframe's end
+        if (input >= superframe_end) {
+            got_decode_error = true;
+            break;
+        }
+        if (!runtime->decoder->send(input, static_cast<uint32_t>(superframe_end - input))) {
             got_decode_error = true;
             break;
         }
@@ -249,6 +257,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         state->current_byte_position_in_buffer += runtime->decoder->get_es_size();
     }
 
+    // a frame with a decode error can leave its data around, so silence it by filling with zeroes instead
+    if (got_decode_error && decoded_superframe_pos < runtime->decoded_superframe_samples.size()) {
+        std::memset(runtime->decoded_superframe_samples.data() + decoded_superframe_pos, 0,
+            runtime->decoded_superframe_samples.size() - decoded_superframe_pos);
+    }
+
     const int32_t sample_rate = data.parent->rack->system->sample_rate;
     if (params->playback_scalar != 1 || static_cast<int>(std::round(params->playback_frequency)) != sample_rate) {
         LOG_INFO_ONCE("The currently running game requests playback rate scaling when decoding audio. Audio might crackle.");
@@ -259,7 +273,7 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
 
         ensure_stereo_rate_resampler(runtime->rate_resampler, logical->rate_resampler,
             static_cast<int>(src_sample_rate), sample_rate);
-        // sssume skipped samples happen before playback-rate scaling
+        // assume skipped samples happen before playback-rate scaling
         decoded_size = process_stereo_rate_resampler(runtime->rate_resampler, logical->rate_resampler,
             runtime->decoded_superframe_samples.data() + decoded_start_offset * sizeof(float) * 2, decoded_size,
             logical->decoded_pcm);
@@ -269,11 +283,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     }
 
     if (got_decode_error) {
+        const int32_t error_position = state->current_byte_position_in_buffer;
+        const auto error_buffer_address = params->buffer_params[state->current_buffer].buffer.address();
         voice_lock.unlock();
         scheduler_lock.unlock();
 
-        data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_DECODE_ERROR, state->current_byte_position_in_buffer,
-            params->buffer_params[state->current_buffer].buffer.address());
+        data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_DECODE_ERROR, error_position, error_buffer_address);
 
         scheduler_lock.lock();
         voice_lock.lock();
