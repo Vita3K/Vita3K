@@ -18,6 +18,8 @@
 #pragma once
 #include <array>
 #include <deque>
+#include <memory>
+#include <vector>
 
 #include <renderer/texture_cache.h>
 #include <renderer/types.h>
@@ -140,6 +142,10 @@ struct MappedMemory {
     // Bytes from the start of the vk::Buffer to the start of the mapped guest memory.
     // The page table method aligns the host memory to 4 KiB inside its buffer, so this is not always 0.
     uint32_t buffer_offset = 0;
+
+    // Only allocated for DoubleBuffer mappings used by register-relative accesses.
+    std::vector<uint8_t> guest_snapshot{};
+    std::vector<std::weak_ptr<bool>> page_traps{};
 };
 
 enum struct BufferType {
@@ -171,6 +177,7 @@ struct BufferTrapping {
 
     BufferTrapping(VKState &state);
     TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = false);
+    void access_mapping(Address base, MemState &mem);
     void remove_range(Address start, Address end);
 };
 

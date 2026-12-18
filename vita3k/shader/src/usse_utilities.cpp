@@ -699,24 +699,11 @@ static spv::Id make_or_get_buffer_ptr(spv::Builder &b, shader::usse::utils::Spir
     return utils.buffer_address_vec[buffer_utils_idx][is_write];
 }
 
-void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunctions &utils, const FeatureState &features, Operand dest, int dest_offset, spv::Id addr, uint32_t component_size, uint32_t nb_components, int buffer_idx, bool is_buffer_store) {
+// Loads into dest, or stores dest to, the memory at buffer_address. With zero_fill, it puts zeros in dest
+// instead of loading.
+static void access_buffer_memory(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunctions &utils, const FeatureState &features, Operand dest, int dest_offset, spv::Id buffer_address, uint32_t component_size, uint32_t nb_components, bool is_buffer_store, bool zero_fill) {
     const spv::Id i32 = b.makeIntType(32);
     const spv::Id zero = b.makeIntConstant(0);
-
-    spv::Id buffer_idx_val;
-    if (buffer_idx == -1) {
-        // buffer index is in the upper 4 bits of addr
-        buffer_idx_val = b.createBinOp(spv::OpShiftRightLogical, i32, addr, b.makeIntConstant(28));
-        // remove the buffer index bits from the address
-        addr = b.createBinOp(spv::OpBitwiseAnd, i32, addr, b.makeIntConstant((1 << 28) - 1));
-    } else {
-        buffer_idx_val = b.makeIntConstant(buffer_idx);
-    }
-
-    spv::Id buffer_address = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(params.buffer_addresses_id), buffer_idx_val });
-    buffer_address = b.createLoad(buffer_address, spv::NoPrecision);
-    // add the offset from the base address
-    buffer_address = add_uvec2_uint(b, buffer_address, addr);
 
     if (component_size == sizeof(uint32_t)) {
         int buffer_idx_vec4 = 0;
@@ -731,7 +718,8 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
                     spv::Id data = load(b, params, utils, features, dest, 0b1111, dest_offset);
                     b.createStore(data, accessed, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
                 } else {
-                    accessed = b.createLoad(accessed, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
+                    accessed = zero_fill ? b.makeNullConstant(b.getContainedTypeId(b.getTypeId(accessed)))
+                                         : b.createLoad(accessed, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
                     store(b, params, utils, features, dest, accessed, 0b1111, dest_offset);
                 }
 
@@ -753,7 +741,8 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
                 spv::Id data = load(b, params, utils, features, dest, (1 << nb_components) - 1, dest_offset);
                 b.createStore(data, accessed, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
             } else {
-                accessed = b.createLoad(accessed, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
+                accessed = zero_fill ? b.makeNullConstant(b.getContainedTypeId(b.getTypeId(accessed)))
+                                     : b.createLoad(accessed, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
                 store(b, params, utils, features, dest, accessed, (1 << nb_components) - 1, dest_offset);
             }
         }
@@ -780,7 +769,7 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
             // now we can finally load it
             component_addr = b.createUnaryOp(spv::OpBitcast, buffer_container, component_addr);
             spv::Id loaded = utils::create_access_chain(b, spv::StorageClassPhysicalStorageBuffer, component_addr, { zero, zero });
-            loaded = b.createLoad(loaded, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
+            loaded = zero_fill ? b.makeNullConstant(b.getContainedTypeId(b.getTypeId(loaded))) : b.createLoad(loaded, spv::NoPrecision, spv::MemoryAccessAlignedMask, spv::ScopeMax, 4);
 
             // now keep only the interesting 8/16 bits
             loaded = b.createUnaryOp(spv::OpBitcast, i32, loaded);
@@ -803,6 +792,60 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
             }
         }
     }
+}
+
+void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunctions &utils, const FeatureState &features, Operand dest, int dest_offset, spv::Id addr, uint32_t component_size, uint32_t nb_components, int buffer_idx, bool is_buffer_store) {
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id u32 = b.makeUintType(32);
+    const spv::Id bool_type = b.makeBoolType();
+
+    spv::Id buffer_idx_val;
+    if (buffer_idx == -1) {
+        // The register holds (index << 28) + offset, and the offset a shader adds can be negative: an index
+        // register holds its byte offset plus 0x10000. So the buffer is the closest multiple of 1 << 28,
+        // and the offset is the signed distance to it.
+        const spv::Id biased = b.createBinOp(spv::OpIAdd, i32, addr, b.makeIntConstant(1 << 27));
+        buffer_idx_val = b.createBinOp(spv::OpShiftRightLogical, i32, biased, b.makeIntConstant(28));
+        // buffer_addresses has buffer_count entries, so never read past them
+        if (params.buffer_count > 0) {
+            const spv::Id last = b.makeIntConstant(params.buffer_count - 1);
+            const spv::Id past = b.createBinOp(spv::OpSGreaterThan, bool_type, buffer_idx_val, last);
+            buffer_idx_val = b.createTriOp(spv::OpSelect, i32, past, last, buffer_idx_val);
+        }
+        const spv::Id buffer_start = b.createBinOp(spv::OpShiftLeftLogical, i32, buffer_idx_val, b.makeIntConstant(28));
+        addr = b.createBinOp(spv::OpISub, i32, addr, buffer_start);
+    } else {
+        buffer_idx_val = b.makeIntConstant(buffer_idx);
+    }
+    if (b.isUintType(b.getTypeId(addr)))
+        addr = b.createUnaryOp(spv::OpBitcast, i32, addr);
+
+    spv::Id buffer_address = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(params.buffer_addresses_id), buffer_idx_val });
+    buffer_address = b.createLoad(buffer_address, spv::NoPrecision);
+    // add the offset from the base address
+    buffer_address = add_uvec2_int(b, buffer_address, addr);
+
+    // The access stays in the memory mapped with the buffer, which the GPU buffer holds as the Vita lays it
+    // out. Out of it, the Vita would reach other memory or fault, and the host GPU can lose the device, so
+    // a load gets zeros and a store is dropped.
+    spv::Id bounds = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(params.buffer_bounds_id), buffer_idx_val });
+    bounds = b.createLoad(bounds, spv::NoPrecision);
+    const spv::Id before = b.createUnaryOp(spv::OpBitcast, i32, b.createCompositeExtract(bounds, u32, 0));
+    const spv::Id after = b.createUnaryOp(spv::OpBitcast, i32, b.createCompositeExtract(bounds, u32, 1));
+    const spv::Id access_size = b.makeIntConstant(static_cast<int>(component_size * nb_components));
+    const spv::Id min_offset = b.createUnaryOp(spv::OpSNegate, i32, before);
+    const spv::Id max_offset = b.createBinOp(spv::OpISub, i32, after, access_size);
+    const spv::Id in_mapping = b.createBinOp(spv::OpLogicalAnd, bool_type,
+        b.createBinOp(spv::OpSGreaterThanEqual, bool_type, addr, min_offset),
+        b.createBinOp(spv::OpSLessThanEqual, bool_type, addr, max_offset));
+
+    spv::Builder::If guard(in_mapping, spv::SelectionControlMaskNone, b);
+    access_buffer_memory(b, params, utils, features, dest, dest_offset, buffer_address, component_size, nb_components, is_buffer_store, false);
+    if (!is_buffer_store) {
+        guard.makeBeginElse();
+        access_buffer_memory(b, params, utils, features, dest, dest_offset, buffer_address, component_size, nb_components, false, true);
+    }
+    guard.makeEndIf();
 }
 
 spv::Id unpack_one(spv::Builder &b, SpirvUtilFunctions &utils, const FeatureState &features, spv::Id scalar, const DataType type) {
@@ -1694,6 +1737,25 @@ spv::Id add_uvec2_uint(spv::Builder &b, spv::Id vec, spv::Id to_add) {
     upper = b.createBinOp(spv::OpIAdd, u32, upper, carry);
     lower = b.createCompositeExtract(lower_add, u32, 0);
     return b.createCompositeConstruct(uvec2, { lower, upper });
+}
+
+spv::Id add_uvec2_int(spv::Builder &b, spv::Id vec, spv::Id to_add) {
+    if (b.isConstant(to_add) && b.getConstantScalar(to_add) == 0)
+        return vec;
+
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id u32 = b.makeUintType(32);
+    if (b.isUintType(b.getTypeId(to_add)))
+        to_add = b.createUnaryOp(spv::OpBitcast, i32, to_add);
+
+    // the upper half of to_add sign extended to 64 bits, 0 or 0xFFFFFFFF
+    spv::Id sign = b.createBinOp(spv::OpShiftRightArithmetic, i32, to_add, b.makeIntConstant(31));
+    sign = b.createUnaryOp(spv::OpBitcast, u32, sign);
+
+    const spv::Id sum = add_uvec2_uint(b, vec, to_add);
+    spv::Id upper = b.createCompositeExtract(sum, u32, 1);
+    upper = b.createBinOp(spv::OpIAdd, u32, upper, sign);
+    return b.createCompositeInsert(upper, sum, b.getTypeId(sum), 1);
 }
 
 } // namespace shader::usse::utils

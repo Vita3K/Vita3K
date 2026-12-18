@@ -1082,12 +1082,15 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     const uint16_t uniform_buffer_count = features.enable_memory_mapping ? buffer_count : 0;
     const uint16_t uniform_texture_count = features.use_texture_viewport ? texture_count : 0;
+    spv_params.buffer_count = uniform_buffer_count;
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
         std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
-        if (uniform_buffer_count > 0)
+        if (uniform_buffer_count > 0) {
             uniform_composition.push_back(buffer_addresses_type);
+            uniform_composition.push_back(buffer_addresses_type); // buffer_bounds, a uvec2 each too
+        }
         if (uniform_texture_count > 0) {
             uniform_composition.push_back(viewport_fields_type);
             uniform_composition.push_back(viewport_fields_type);
@@ -1119,6 +1122,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
         if (uniform_buffer_count > 0) {
             ADD_EXT_UNIFORM_MEMBER(buffer_addresses);
+            ADD_EXT_UNIFORM_MEMBER(buffer_bounds);
         }
         if (uniform_texture_count > 0) {
             ADD_EXT_UNIFORM_MEMBER(viewport_ratio);
@@ -1136,8 +1140,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Fragment) {
         std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
-        if (uniform_buffer_count > 0)
+        if (uniform_buffer_count > 0) {
             uniform_composition.push_back(buffer_addresses_type);
+            uniform_composition.push_back(buffer_addresses_type); // buffer_bounds, a uvec2 each too
+        }
         if (uniform_texture_count > 0) {
             uniform_composition.push_back(viewport_fields_type);
             uniform_composition.push_back(viewport_fields_type);
@@ -1174,6 +1180,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
         if (uniform_buffer_count > 0) {
             ADD_EXT_UNIFORM_MEMBER(buffer_addresses);
+            ADD_EXT_UNIFORM_MEMBER(buffer_bounds);
         }
         if (uniform_texture_count > 0) {
             ADD_EXT_UNIFORM_MEMBER(viewport_ratio);
@@ -1209,7 +1216,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
                     .type = DataType::F32,
                 };
                 const uint32_t copy_size = std::min(buffer.reg_block_size, REG_SA_COUNT - buffer.reg_start_offset);
-                usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
+                // A preload is a sequence of independent words. Keep the valid prefix if
+                // the register block extends past the end of the mapping.
+                for (uint32_t word = 0; word < copy_size; ++word) {
+                    usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(word * sizeof(uint32_t)), sizeof(uint32_t), 1, host_idx);
+                    ++dest.num;
+                }
             } else {
                 const uint32_t reg_block_size_in_f32v = std::min<uint32_t>(buffer.reg_block_size + 3, REG_SA_COUNT) / 4;
                 const auto spv_buffer = utils::create_access_chain(b, b.getStorageClass(spv_params.buffer_container), spv_params.buffer_container,
