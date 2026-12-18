@@ -296,7 +296,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         std::unique_lock<std::mutex> lock(owner->thread_mutex);
         // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&] {
-            if (owner->wait_state.object && owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
+            if (owner->wait_state.object && owner->waits_for_callback())
                 Waitable::end_wait(*owner, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
@@ -1004,8 +1004,10 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
     // The owner runs at its new priority already, and moves in the queue of another object it may
     // wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 }
 
 void Mutex::set_owner(ThreadState &thread) {
@@ -1191,8 +1193,10 @@ SceInt32 Mutex::cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_w
     // The freed owner runs at its new priority already, and moves in the queue of another object it
     // may wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 
     return SCE_KERNEL_OK;
 }
@@ -1456,16 +1460,17 @@ void RWLock::end_waits(SceUID, std::unique_lock<std::mutex> &) {
 void RWLock::set_write_owner(ThreadState &thread) {
     if (write_owner == &thread)
         return;
-    if (write_owner)
-        write_owner->remove_held(*this);
+    clear_write_owner();
     write_owner = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_rwlocks.push_back(*this);
 }
 
 void RWLock::clear_write_owner() {
     if (!write_owner)
         return;
-    write_owner->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(write_owner->thread_mutex);
+    write_owner->held_rwlocks.remove(*this);
     write_owner = nullptr;
 }
 
@@ -1527,30 +1532,6 @@ SceInt32 RWLock::try_acquire(ThreadState &thread, bool is_write) {
         return SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID;
 
     return try_take(thread, is_write);
-}
-
-SceInt32 RWLock::try_acquire_read(ThreadState &thread) {
-    return try_acquire(thread, false);
-}
-
-SceInt32 RWLock::try_acquire_write(ThreadState &thread) {
-    return try_acquire(thread, true);
-}
-
-SceInt32 RWLock::acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, false, timeout, callbacks);
-}
-
-SceInt32 RWLock::acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, true, timeout, callbacks);
-}
-
-SceInt32 RWLock::release_read(ThreadState &thread) {
-    return release(thread, false);
-}
-
-SceInt32 RWLock::release_write(ThreadState &thread) {
-    return release(thread, true);
 }
 
 SceInt32 RWLock::release(ThreadState &thread, bool is_write) {
@@ -1963,7 +1944,7 @@ void EventFlag::wait_ended(ThreadState &thread, SceInt32 result) {
         *thread.wait_request().out_pattern = flags;
     // The holder is the waiter, since a second wait gets EVF_MULTI, and its lock is held here
     if (holds > 0 && --holds == 0) {
-        thread.unlist_held(*this);
+        thread.held_flags.remove(*this);
         holder = nullptr;
     }
 }
@@ -1976,13 +1957,15 @@ void EventFlag::drop_hold() {
 void EventFlag::set_holder(ThreadState &thread) {
     assert(!holder);
     holder = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_flags.push_back(*this);
 }
 
 void EventFlag::clear_holder() {
     if (!holder)
         return;
-    holder->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(holder->thread_mutex);
+    holder->held_flags.remove(*this);
     holder = nullptr;
 }
 
