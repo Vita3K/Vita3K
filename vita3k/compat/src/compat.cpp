@@ -16,8 +16,6 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <compat/functions.h>
-#include <compat/state.h>
-#include <config/state.h>
 #include <fmt/std.h>
 #include <util/archive_utils.h>
 #include <util/log.h>
