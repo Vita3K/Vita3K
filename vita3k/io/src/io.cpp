@@ -1568,6 +1568,8 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
+    if (translated_path.empty() && device == VitaIoDevice::savedata1)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
     auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     // A name the host can't hold isn't found
     std::error_code exists_error;
