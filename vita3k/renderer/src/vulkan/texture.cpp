@@ -401,6 +401,13 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const uint16_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
 
     vk::Format vk_format = texture::translate_format(base_format);
+    // These single-channel formats sample the low byte on Vita. RG8 keeps the
+    // two-byte texel spacing while the existing swizzle selects only R.
+    if (format == SCE_GXM_TEXTURE_FORMAT_U16_000R || format == SCE_GXM_TEXTURE_FORMAT_U16_RRRR)
+        vk_format = vk::Format::eR8G8Unorm;
+    else if (format == SCE_GXM_TEXTURE_FORMAT_S16_000R)
+        vk_format = vk::Format::eR8G8Snorm;
+
     if (gxm::is_bcn_format(base_format) && !support_dxt)
         // texture will be decompressed
         vk_format = bcn_to_rgba8(vk_format);
