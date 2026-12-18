@@ -56,6 +56,9 @@ static constexpr bool LOG_MODULE_LOADING = false;
 
 // The name of the memory block of a module's segment
 static constexpr std::string_view SEGMENT_BLOCK_NAME = "SceModuleMgrUserTextData";
+// The bytes with no memory below and above a relocatable app's code. Vita3K takes one page each, the
+// same on every run.
+static constexpr SceSize CODE_EXTRA_SIZE = GUEST_PAGE_SIZE;
 
 struct VarImportsHeader {
     uint32_t unk : 4; // Must be zero
@@ -741,23 +744,32 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 // its address to the end of the page of its last byte
                 const bool is_text = (seg_header.p_flags & MODULE_SEGMENT_PERM_MASK) == MODULE_SEGMENT_PERM_TEXT;
                 const MemBlockTypeInfo &info = *find_type_info(is_text ? SCE_KERNEL_MEMBLOCK_TYPE_USER_RX : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
-                const Address page_offset = seg_header.p_vaddr % MEMBLOCK_UNIT;
-                const uint64_t block_end = align(static_cast<uint64_t>(seg_header.p_vaddr) + seg_header.p_memsz, MEMBLOCK_UNIT);
+                // A relocatable app's code block has a page with no memory below and above the code, and
+                // goes anywhere
+                const bool code_extras = is_text && (flags & SCE_KERNEL_MODULE_FLAG_MAIN) && isRelocatable && !(elf.e_flags & EF_SCE_NO_CODE_EXTRAS) && !kernel.no_code_extras;
+                const SceSize extra_size = code_extras ? CODE_EXTRA_SIZE : 0;
+                const Address page_offset = seg_header.p_vaddr % GUEST_PAGE_SIZE;
+                const uint64_t block_end = align(static_cast<uint64_t>(seg_header.p_vaddr) + seg_header.p_memsz, GUEST_PAGE_SIZE);
                 const Address block_base = seg_header.p_vaddr - page_offset;
-                // A segment gets no block when it runs past the end of the address space, when it has more bytes in
-                // the file than in memory, or when a module with fixed addresses asks for the first page
-                const bool fits = block_end <= (UINT64_C(1) << 32) && seg_header.p_filesz <= seg_header.p_memsz && (block_base || isRelocatable);
-                const SceSize block_size = fits ? static_cast<SceSize>(block_end - block_base) : 0;
-                auto block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE, .vbase = Ptr<void>(block_base) });
+                const uint64_t block_size_64 = block_end - block_base + 2 * extra_size;
+                // A segment gets no block when it runs past the end of the address space, when its block is 4 GiB
+                // or more, when it has more bytes in the file than in memory, or when a module with fixed addresses
+                // asks for the first page
+                const bool fits = block_end <= (UINT64_C(1) << 32) && block_size_64 < (UINT64_C(1) << 32) && seg_header.p_filesz <= seg_header.p_memsz && (block_base || isRelocatable);
+                const SceSize block_size = fits ? static_cast<SceSize>(block_size_64) : 0;
+                auto block = code_extras
+                    ? alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_LOW | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_EXTRA_HIGH, .extraLow = extra_size, .extraHigh = extra_size })
+                    : alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, { .attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE, .vbase = Ptr<void>(block_base) });
                 // A relocatable module goes anywhere when it can't have the address it asks for
-                if (!block && isRelocatable)
+                if (!block && isRelocatable && !code_extras)
                     block = alloc_block(mem, sysmem, SEGMENT_BLOCK_NAME, info, block_size, {});
                 if (!block) {
                     LOG_CRITICAL("Loading {} ELF {} failed: Could not allocate {} bytes @ {} for segment {}.", (isRelocatable) ? "relocatable" : "fixed", self_path, log_hex(seg_header.p_memsz), log_hex(seg_header.p_vaddr), seg_index);
                     free_all_segments();
                     return SCE_KERNEL_ERROR_NO_MEMORY; // TODO is this correct?
                 }
-                const Address segment_address = (*block)->vbase + page_offset;
+                const Address segment_address = (*block)->mapped_base() + page_offset;
+                const SceSize mapped_size = (*block)->mapped_size();
                 kernelModuleInfo->segment_blocks[seg_index] = std::move(*block);
 
                 const Ptr<uint8_t> seg_ptr(segment_address);
@@ -769,7 +781,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 // The bytes of a code segment's block before and after the segment's file bytes hold 0xB6
                 if (is_text) {
                     std::fill_n(seg_ptr.get(mem) - page_offset, page_offset, uint8_t{ 0xB6 });
-                    std::fill_n(seg_ptr.get(mem) + seg_header.p_filesz, block_size - page_offset - seg_header.p_filesz, uint8_t{ 0xB6 });
+                    std::fill_n(seg_ptr.get(mem) + seg_header.p_filesz, mapped_size - page_offset - seg_header.p_filesz, uint8_t{ 0xB6 });
                 }
 
                 segment_reloc_info[seg_index] = { segment_address, seg_header.p_vaddr, seg_header.p_memsz };

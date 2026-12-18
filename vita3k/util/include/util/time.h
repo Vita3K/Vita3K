@@ -20,6 +20,15 @@
 #include <util/log.h>
 
 #include <chrono>
+#include <cstdint>
+
+namespace util {
+// Returns the host's steady clock in microseconds. It starts at the host's boot on the usual hosts and
+// doesn't move when the host's date is set.
+inline uint64_t steady_time_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace util
 
 namespace TimeLogger {
 struct TimeLogger {

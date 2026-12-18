@@ -29,12 +29,13 @@
 #include <cpu/state.h>
 #include <mem/ptr.h>
 #include <util/log.h>
-
-#include <SDL3/SDL_mutex.h>
-#include <SDL3/SDL_thread.h>
+#include <util/thread.h>
+#include <util/time.h>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
+#include <thread>
 #include <utility>
 
 SceInt32 copy_uid_name(const MemState &mem, Ptr<const char> name, SceUInt32 attr, UidName &out) {
@@ -67,19 +68,9 @@ void CorenumAllocator::set_max_core_count(const std::size_t max) {
     alloc.set_maximum(max);
 }
 
-// TODO implement cross platform debug thread name setter and eliminate SDL thread
-struct ThreadParams {
-    KernelState *kernel = nullptr;
-    // Passed in rather than looked up, since the guest may delete the thread before it starts
-    ThreadStateRef thread;
-    SDL_Semaphore *host_may_destroy_params = nullptr;
-};
-
-static int SDLCALL thread_function(void *data) {
-    assert(data != nullptr);
-    ThreadParams params = *static_cast<const ThreadParams *>(data);
-    SDL_SignalSemaphore(params.host_may_destroy_params);
-    ThreadStateRef thread = std::move(params.thread);
+// The thread is passed in rather than looked up, since the guest may delete it before it starts
+static void thread_function(KernelState &kernel, ThreadStateRef thread) {
+    util::set_current_thread_name(thread->name);
 #ifdef TRACY_ENABLE
     if (thread->name[0] != '\0') {
         tracy::SetThreadName(thread->name);
@@ -90,20 +81,17 @@ static int SDLCALL thread_function(void *data) {
 #endif
 
     thread->run_loop();
-    const uint32_t r0 = thread->cpu->get_reg(0);
     const SceUID id = thread->id;
     const int processor_id = thread->cpu->processor_id;
     // release our reference first so the erase below destroys the ThreadState before process_exit() is woken
     thread = nullptr;
 
     {
-        std::lock_guard<std::mutex> lock(params.kernel->mutex);
-        params.kernel->threads.erase(id);
-        params.kernel->corenum_allocator.free_corenum(processor_id);
-        params.kernel->thread_deleted_cond.notify_all();
+        std::lock_guard<std::mutex> lock(kernel.mutex);
+        kernel.threads.erase(id);
+        kernel.corenum_allocator.free_corenum(processor_id);
+        kernel.thread_deleted_cond.notify_all();
     }
-
-    return r0;
 }
 
 KernelState::KernelState()
@@ -116,7 +104,7 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     libkernel_addresses = {};
     timers.start();
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
-    start_tick = rtc_get_ticks(rtc_base_ticks());
+    process_start = util::steady_time_us();
     base_tick = { rtc_base_ticks() };
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
@@ -172,9 +160,12 @@ void KernelState::random_numbers(std::span<uint64_t> out) {
     std::ranges::generate(out, std::ref(random_generator));
 }
 
-uint64_t KernelState::process_time_at(uint64_t clock_time) const {
-    // The process started at the host clock time start_tick - base_tick.tick
-    return clock_time - (start_tick - base_tick.tick);
+uint64_t KernelState::process_time() const {
+    return util::steady_time_us() - process_start;
+}
+
+uint64_t KernelState::process_time_at(uint64_t time) const {
+    return time - process_start;
 }
 
 ThreadStateRef KernelState::get_thread(SceUID thread_id) {
@@ -215,14 +206,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
             thread->remove();
     }
 
-    ThreadParams params;
-    params.kernel = this;
-    params.thread = thread;
-
-    params.host_may_destroy_params = SDL_CreateSemaphore(0);
-    SDL_DetachThread(SDL_CreateThread(&thread_function, thread->name, &params));
-    SDL_WaitSemaphore(params.host_may_destroy_params);
-    SDL_DestroySemaphore(params.host_may_destroy_params);
+    std::thread(thread_function, std::ref(*this), thread).detach();
 
     return thread;
 }
