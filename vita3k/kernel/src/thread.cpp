@@ -126,7 +126,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , id(id)
     , entry(std::move(entry))
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
-    , stack_size(align(stack_size, KiB(4)))
+    , stack_size(align(stack_size, GUEST_PAGE_SIZE))
     , cpu(std::move(cpu))
     , mem(mem)
     , init_priority(created_priority(init_priority))
@@ -141,7 +141,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
 // The main memory a thread's kernel stack takes
 static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
 // The page below a thread's stack, which has no memory
-static constexpr SceSize STACK_GUARD_SIZE = KiB(4);
+static constexpr SceSize STACK_GUARD_SIZE = GUEST_PAGE_SIZE;
 
 SceInt32 ThreadState::make_memory() {
     // A size that rounds to 0 pages, from 0 or one that wrapped, gets no stack
@@ -158,7 +158,7 @@ SceInt32 ThreadState::make_memory() {
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
         return new_stack.error();
     }
-    auto new_tls = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, MEMBLOCK_UNIT), {});
+    auto new_tls = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, GUEST_PAGE_SIZE), {});
     if (!new_tls) {
         free_block(mem, sysmem, *new_stack);
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
@@ -765,15 +765,18 @@ void ThreadState::notify_callback(Callback &cb, SceInt32 arg, SceUID notifier_id
     cb.note(arg, notifier_id);
     // Every notify reaches the owner, also one of a deleted callback that still runs
     callback_pending = true;
-    // Read again in the step, since the wait may end while the lock is let go, and a new wait with
-    // callbacks begins only once the callbacks ran
-    const auto waits_for_callback = [&] { return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending; };
-    // A thread that doesn't wait with callbacks only keeps the notification
+    // A thread that doesn't wait with callbacks only keeps the notification. Read again in the step,
+    // since the wait may end while the lock is let go, and a new wait with callbacks begins only once
+    // the callbacks ran.
     if (waits_for_callback())
         change_wait(lock, [&] {
             if (waits_for_callback())
                 Waitable::end_wait(*this, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
+}
+
+bool ThreadState::waits_for_callback() const {
+    return status == ThreadStatus::waiting && (wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending;
 }
 
 void ThreadState::cancel_callback(Callback &cb) {
@@ -808,21 +811,6 @@ void ThreadState::close_callback(Callback &cb) {
     kernel.objects.remove<Callback>(cb.uid, id);
 }
 
-void ThreadState::add_held(EventFlag &flag) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    held_flags.push_back(flag);
-}
-
-void ThreadState::remove_held(EventFlag &flag) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    unlist_held(flag);
-}
-
-void ThreadState::unlist_held(EventFlag &flag) {
-    assert(flag.held_link.linked());
-    held_flags.remove(flag);
-}
-
 void ThreadState::hold_mutex(Mutex &mutex) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     // A plain mutex goes at the tail and changes nothing else
@@ -854,16 +842,6 @@ bool ThreadState::free_mutex(Mutex &mutex) {
         return false;
     set_priority(bounded);
     return true;
-}
-void ThreadState::add_held(RWLock &rwlock) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    held_rwlocks.push_back(rwlock);
-}
-
-void ThreadState::remove_held(RWLock &rwlock) {
-    const std::lock_guard<std::mutex> lock(thread_mutex);
-    assert(rwlock.held_link.linked());
-    held_rwlocks.remove(rwlock);
 }
 
 bool ThreadState::has_pending_callbacks() {
@@ -1012,11 +990,6 @@ Ptr<Ptr<void>> ThreadState::tls_key_addr(int key) const {
     if (!tls)
         return Ptr<Ptr<void>>();
     return Ptr<Ptr<void>>(tls->vbase) + key;
-}
-
-void ThreadState::take_priority_place() {
-    std::unique_lock<std::mutex> lock(thread_mutex);
-    take_priority_place(lock);
 }
 
 void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {

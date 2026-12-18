@@ -230,14 +230,6 @@ public:
     // Returns whether a callback of this thread was notified since its last callback pass
     bool has_pending_callbacks();
 
-    // What the thread holds, which its end gives back. Called with the object's lock held.
-    void add_held(EventFlag &flag);
-    void remove_held(EventFlag &flag);
-    // remove_held() for an end of this thread's own wait, with thread_mutex held
-    void unlist_held(EventFlag &flag);
-    void add_held(RWLock &rwlock);
-    void remove_held(RWLock &rwlock);
-
     // Thread event handlers
     // Whether the thread runs its thread event handlers.
     bool in_event_handler() const;
@@ -275,6 +267,8 @@ private:
     friend class Waitable;
     friend class RegisterCallback;
     friend class Mutex;
+    friend class RWLock;
+    friend class EventFlag;
     friend class Event;
     friend struct MultipleEventWait;
 
@@ -334,13 +328,13 @@ private:
     bool runs() const { return status == ThreadStatus::running && !parked && !host_waiting; }
     // Asks the thread to end, keeping a stronger request already made
     void request_ending(Ending how) { set_ending(std::max(ending, how)); }
+    // Whether the thread waits with callbacks and one of them is pending, with thread_mutex held
+    bool waits_for_callback() const;
     // Sets the priority and its copy in TLS, with thread_mutex held.
     void set_priority(int new_priority);
     // Moves the thread to its place for its priority in the queue it waits on, if any, with
     // thread_mutex held through lock and no object's lock held. Returns with lock dropped.
     void take_priority_place(std::unique_lock<std::mutex> &lock);
-    // take_priority_place() with no lock held
-    void take_priority_place();
     // Lists mutex as held, a ceiling mutex by its ceiling, and raises the thread to the ceiling if it
     // runs below it. Called with the mutex's lock held, for a thread that runs or is about to.
     void hold_mutex(Mutex &mutex);

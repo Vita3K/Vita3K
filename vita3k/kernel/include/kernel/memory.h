@@ -49,9 +49,8 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_R = 0x04;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_W = 0x02;
 constexpr SceUInt32 SCE_KERNEL_MEMORY_ACCESS_X = 0x01;
 
-// The unit of a block, of a CDRAM one and of a physically contiguous one. The size and the base of an
-// app's block are multiples of it.
-constexpr SceSize MEMBLOCK_UNIT = KiB(4);
+// CDRAM and physically contiguous blocks have their own units. Other blocks use GUEST_PAGE_SIZE. The
+// size and the base of an app's block are multiples of its unit.
 constexpr SceSize MEMBLOCK_CDRAM_UNIT = KiB(256);
 constexpr SceSize MEMBLOCK_PHYCONT_UNIT = MiB(1);
 
@@ -64,6 +63,29 @@ constexpr SceUInt32 MEMBLOCK_CODE_PARTITION_INDEX_SHIFT = 24;
 // The slot of the physical part its pages come from
 constexpr SceUInt32 MEMBLOCK_CODE_PHYMEMPART_SHIFT = 20;
 
+// The index of a user partition in a code
+enum UserPartitionIndex : SceUInt32 {
+    SCE_KERNEL_USER_CDRAM = 9,
+    SCE_KERNEL_USER_SHARED = 10,
+    SCE_KERNEL_USER_IO = 11,
+    SCE_KERNEL_USER_MAIN = 12,
+    SCE_KERNEL_USER_UNCACHE = 13,
+    SCE_KERNEL_USER_CDIALOG = 14,
+    SCE_KERNEL_USER_CDIALOG_NC = 15,
+};
+
+// The slot of a physical part in a code
+enum PhyMemPartSlot : SceUInt32 {
+    // No physical part
+    SCE_PHYMEMPART_NONE = 1,
+    // ScePhyMemPartGame, for USER_MAIN_GAME_RW
+    SCE_PHYMEMPART_GAME_RW = 5,
+    SCE_PHYMEMPART_PHYCONT = 8,
+    SCE_PHYMEMPART_GAME_CDIALOG = 10,
+    SCE_PHYMEMPART_GAME = 11,
+    SCE_PHYMEMPART_GAME_CDRAM = 12,
+};
+
 // Attributes of a memory block type
 // The find and info calls show its blocks to an app
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
@@ -71,8 +93,14 @@ constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_VISIBLE = 0x00000001;
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_TOOL_ONLY = 0x00000020;
 // CDRAM, in 256 KiB units
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_CDRAM = 0x00000080;
+// At given physical pages, of the kernel
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_PADDR_KERNEL = 0x00040000;
 // Whole MiB sections
 constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_SECTION = 0x00080000;
+// No checks of a given physical part or a mirror
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_UNCHECKED = 0x01000000;
+// Not cleared when allocated
+constexpr SceUInt32 MEMBLOCK_TYPE_ATTR_NO_CLEAR = 0x20000000;
 
 struct SceKernelAllocMemBlockOptKernel {
     SceSize size;
@@ -94,8 +122,10 @@ struct SceKernelAllocMemBlockOptKernel {
     // What the block's size is rounded up to
     SceSize roundupUnitSize;
     SceUInt8 domain;
-    // Related to SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20
-    SceUInt32 unk_34[9];
+    // With SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20, the open flags the block allows and the
+    // capabilities an opener must have
+    SceUInt32 openFlags;
+    SceUInt32 capabilities[8];
 };
 static_assert(sizeof(SceKernelAllocMemBlockOptKernel) == 0x58);
 
@@ -194,17 +224,18 @@ constexpr SceUInt32 SCE_KERNEL_MEMORY_TYPE_NORMAL = 0xD0;
 // A memory block that guest code refers to by UID
 class MemBlock final : public WithClass<MemBlock, DLink> {
 public:
-    MemBlock(std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low)
+    MemBlock(std::string_view name, SceKernelMemBlockType type, PhyMemPart part, Address vbase, SceSize size, SceSize extra_low, SceSize extra_high)
         : WithClass(name)
         , type(type)
         , part(part)
         , vbase(vbase)
         , size(size)
-        , extra_low(extra_low) {}
+        , extra_low(extra_low)
+        , extra_high(extra_high) {}
 
-    // The range above the extra low bytes, which has pages
+    // The range between the extra low and the extra high bytes, which has pages
     Address mapped_base() const { return vbase + extra_low; }
-    SceSize mapped_size() const { return size - extra_low; }
+    SceSize mapped_size() const { return size - extra_low - extra_high; }
     // Returns what the info calls report.
     SceKernelMemBlockInfo info() const;
     // The bytes its pages take from its part, with its mutex held or before it is listed
@@ -214,11 +245,13 @@ public:
     const SceKernelMemBlockType type;
     // The part its pages are charged to
     const PhyMemPart part;
-    // The whole range, with the extra low bytes
+    // The whole range, with the extra bytes
     const Address vbase;
     const SceSize size;
     // The bytes at the start that have no pages, like the guard page below a thread's stack
     const SceSize extra_low;
+    // The bytes at the end that have no pages
+    const SceSize extra_high;
     // Guards the attributes and the lock refs. The free holds it, so a lock ref is taken before the
     // free or not at all.
     std::mutex mutex;
@@ -228,6 +261,9 @@ public:
     SceUInt16 lock_ref = 0;
     // sceKernelOpenMemBlock finds it by its name
     bool openable = false;
+    // The open flags an open may ask for, and the capability bits an opener must have
+    SceUInt32 open_flags = 0;
+    std::array<SceUInt32, 8> capabilities{};
 };
 
 using MemBlockRef = Ref<MemBlock>;
@@ -306,7 +342,7 @@ struct SysmemState {
 
 // Allocates a block of the row's type of size bytes with the options the attr of opt names: at its
 // vbase, or else at the lowest address of its partition that fits and is a multiple of its alignment,
-// the first extraLow of them with no pages, openable with ENABLE_OPEN. The app has no UID for it until
+// the first extraLow and the last extraHigh of them with no pages, openable with ENABLE_OPEN. The app has no UID for it until
 // open_block. Gives the error that stopped it.
 std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &state, std::string_view name, const MemBlockTypeInfo &info, SceSize size, const SceKernelAllocMemBlockOptKernel &opt);
 // Allocates a block like alloc_block that its part never refuses, for a range the caller commits later
