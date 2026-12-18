@@ -114,6 +114,9 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
+    // Set the delete event and the close event, or refuse the call on a timer that was deleted
+    bool on_delete_call(SceUID deleter) override;
+    bool on_close_call(SceUID closer) override;
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -232,6 +235,9 @@ public:
     // Fills info with what the timer's info reports, with the clock time the count runs from as the
     // base of a running timer, or returns UNKNOWN_TIMER_ID if it was deleted.
     SceInt32 timer_info(SceKernelTimerInfo &info);
+    // Stops the timer, ends its use through all of its UIDs, which stay, and sets the delete event.
+    // Its waits end only with its last UID. Refuses a timer that was deleted already.
+    bool on_delete_call(SceUID deleter) override;
 
 private:
     // Fires an event still due by cutoff, then rearms a repeating event.
@@ -468,8 +474,9 @@ public:
     // The lock's place in its write owner's list
     IntrusiveLink<RWLock> held_link;
 
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(SceUInt32 attr);
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
+    // word of the option, 0 without one.
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
@@ -716,9 +723,10 @@ public:
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
-    // ends at once like a try and writes no size.
-    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
-    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
+    // ends at once like a try and writes no size. The app's timeout word, which may be null, is
+    // read and written in place during the wait.
+    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
+    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     // Both move what they can at once, without waiting
     SceInt32 try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
     SceInt32 try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
@@ -728,13 +736,16 @@ public:
     SceInt32 info(SceKernelMppInfo &info) const;
 
 private:
-    // Returns the size of the pieces together, or the error for a piece that can't be read, a piece
-    // with no buffer or pieces past the capacity
-    std::expected<SceSize, SceInt32> check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count) const;
+    // Counts the bytes of the pieces in counted and returns SCE_KERNEL_OK, or the error for a piece
+    // that can't be read, a piece with no buffer or pieces past the capacity, with counted up to there
+    SceInt32 check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize &counted) const;
     void waiter_added(ThreadState &thread) override;
     bool queues_behind_head(const ThreadState &thread) const override;
     void wait_ended(ThreadState &thread, SceInt32 result) override;
+    // Sets the event bits of a call that ended with result after moving moved bytes, notifies the
+    // event callbacks and returns result
     SceInt32 transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 result, const MsgPipeTransfer &transfer, bool sending);
+    SceInt32 transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 result, SceSize moved, bool sending);
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Carries on the waiters' transfers from the head, up to the first that doesn't end
     void serve() override;

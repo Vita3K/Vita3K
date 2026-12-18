@@ -163,6 +163,24 @@ std::uint32_t BitmapAllocator::first_free(std::uint32_t offset, const std::uint3
     return offset_end;
 }
 
+std::uint32_t BitmapAllocator::first_used(std::uint32_t offset, const std::uint32_t offset_end) const {
+    // An allocated slot is a clear bit, so the inverted word finds it like first_free finds a free one
+    while (offset < offset_end) {
+        const std::uint32_t word = std::atomic_ref(const_cast<std::uint32_t &>(words[offset >> 5])).load(std::memory_order_relaxed);
+        if (const std::uint32_t visible = ~word << (offset & 31))
+            return std::min(offset + std::countl_zero(visible), offset_end);
+        offset = (offset & ~31U) + 32;
+    }
+    return offset_end;
+}
+
+std::pair<std::uint32_t, std::uint32_t> BitmapAllocator::free_run(const std::uint32_t start, std::uint32_t end) const {
+    // The slots there are, which a reset bitmap has none of
+    end = static_cast<std::uint32_t>(std::min({ static_cast<std::size_t>(end), max_offset, words.size() << 5 }));
+    const std::uint32_t first = first_free(start, end);
+    return { first, first_used(first, end) };
+}
+
 int BitmapAllocator::find_aligned(const std::uint32_t start, const std::uint32_t end, const std::uint32_t count, const std::uint32_t align) const {
     // The slots there are, which a reset bitmap has none of
     const std::uint32_t limit = static_cast<std::uint32_t>(std::min({ static_cast<std::size_t>(end), max_offset, words.size() << 5 }));

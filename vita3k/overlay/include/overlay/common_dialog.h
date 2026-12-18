@@ -112,7 +112,6 @@ private:
     std::string m_ime_last_text;
 
     label m_trophy_label;
-    uint64_t m_trophy_tick = 0;
 
     animation_color_interpolate m_fade_anim;
     animation_scale m_scale_anim;
