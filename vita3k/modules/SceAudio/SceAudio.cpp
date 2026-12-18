@@ -229,6 +229,24 @@ EXPORT(int, sceAudioOutOpenPort, SceAudioOutPortType type, int len, int freq, Sc
 
     const int channels = (mode == SCE_AUDIO_OUT_MODE_MONO) ? 1 : 2;
 
+    // The id is the type in the high byte and a free slot in the low byte. Main has eight, BGM and voice one.
+    // Refuse a full type before the host stream exists, so the extra open does not leak a device.
+    const unsigned slots = type == SCE_AUDIO_OUT_PORT_TYPE_MAIN ? 8u : 1u;
+    const int base = type << 8;
+    const auto free_slot = [&]() {
+        for (unsigned slot = 0; slot < slots; slot++) {
+            const int candidate = base | static_cast<int>(slot);
+            if (!emuenv.audio.out_ports.count(candidate))
+                return candidate;
+        }
+        return -1;
+    };
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
+        if (free_slot() < 0)
+            return RET_ERROR(SCE_AUDIO_OUT_ERROR_PORT_FULL);
+    }
+
     AudioOutPortPtr port = emuenv.audio.open_port(channels, freq, len);
     if (!port)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_NOT_OPENED);
@@ -239,17 +257,8 @@ EXPORT(int, sceAudioOutOpenPort, SceAudioOutPortType type, int len, int freq, Sc
     port->freq = freq;
     port->mode = mode;
 
-    // The id is the type in the high byte and a free slot in the low byte. Main has eight, BGM and voice one.
     const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
-    const unsigned slots = type == SCE_AUDIO_OUT_PORT_TYPE_MAIN ? 8u : 1u;
-    const int base = type << 8;
-    int port_id = -1;
-    for (unsigned slot = 0; slot < slots; slot++) {
-        if (!emuenv.audio.out_ports.count(base | slot)) {
-            port_id = base | static_cast<int>(slot);
-            break;
-        }
-    }
+    const int port_id = free_slot();
     if (port_id < 0)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_PORT_FULL);
     emuenv.audio.out_ports.emplace(port_id, port);
@@ -357,31 +366,29 @@ EXPORT(int, sceAudioOutSetConfig, int port, int len, int freq, int mode) {
     if ((set_len == prt->len) && (set_freq == prt->freq) && (set_mode == prt->mode))
         return 0;
 
-    // Reopening the host port builds a fresh object. The Vita port id, its type, and its volume stay.
+    // Releasing first would free this slot, and the next open could take the same id.
     const auto kept_type = prt->type;
     const auto kept_left = prt->left_channel_volume;
     const auto kept_right = prt->right_channel_volume;
     const auto kept_volume = prt->volume;
-
-    if (CALL_EXPORT(sceAudioOutReleasePort, port) != 0)
-        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
-
     const auto channels = (set_mode == SCE_AUDIO_OUT_MODE_MONO) ? 1 : 2;
-
-    prt = emuenv.audio.open_port(channels, set_freq, set_len);
-    if (!prt)
+    const AudioOutPortPtr fresh = emuenv.audio.open_port(channels, set_freq, set_len);
+    if (!fresh)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_NOT_OPENED);
 
-    prt->type = kept_type;
-    prt->freq = set_freq;
-    prt->len = set_len;
-    prt->mode = set_mode;
-    prt->left_channel_volume = kept_left;
-    prt->right_channel_volume = kept_right;
-    prt->volume = kept_volume;
+    fresh->type = kept_type;
+    fresh->freq = set_freq;
+    fresh->len = set_len;
+    fresh->mode = set_mode;
+    fresh->left_channel_volume = kept_left;
+    fresh->right_channel_volume = kept_right;
+    emuenv.audio.set_volume(*fresh, kept_volume);
 
     const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
-    emuenv.audio.out_ports.emplace(port, prt);
+    const auto it = emuenv.audio.out_ports.find(port);
+    if (it == emuenv.audio.out_ports.end() || it->second != prt)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_NOT_OPENED);
+    it->second = fresh;
 
     return 0;
 }
@@ -410,13 +417,18 @@ EXPORT(int, sceAudioOutSetVolume, int port, SceAudioOutChannelFlag ch, int *vol)
     if (!prt)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
 
+    // Read each selected channel once. A second read can observe a value the range check never saw.
+    const bool write_left = (ch & SCE_AUDIO_VOLUME_FLAG_L_CH) != 0;
+    const bool write_right = (ch & SCE_AUDIO_VOLUME_FLAG_R_CH) != 0;
+    const int requested_left = write_left ? vol[0] : 0;
+    const int requested_right = write_right ? vol[1] : 0;
     // Each channel being written has to sit in 0..32768. Anything outside is 0x80260009 and is not stored.
-    if (((ch & SCE_AUDIO_VOLUME_FLAG_L_CH) && (vol[0] < 0 || vol[0] > SCE_AUDIO_VOLUME_0DB))
-        || ((ch & SCE_AUDIO_VOLUME_FLAG_R_CH) && (vol[1] < 0 || vol[1] > SCE_AUDIO_VOLUME_0DB)))
+    if ((write_left && (requested_left < 0 || requested_left > SCE_AUDIO_VOLUME_0DB))
+        || (write_right && (requested_right < 0 || requested_right > SCE_AUDIO_VOLUME_0DB)))
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_VOLUME);
 
-    const int left = (ch & SCE_AUDIO_VOLUME_FLAG_L_CH) ? vol[0] : prt->left_channel_volume;
-    const int right = (ch & SCE_AUDIO_VOLUME_FLAG_R_CH) ? vol[1] : prt->right_channel_volume;
+    const int left = write_left ? requested_left : prt->left_channel_volume;
+    const int right = write_right ? requested_right : prt->right_channel_volume;
     const float volume_level = (static_cast<float>(left + right) / static_cast<float>(SCE_AUDIO_VOLUME_0DB * 2));
 
     // then update channel volumes in case there was a change
