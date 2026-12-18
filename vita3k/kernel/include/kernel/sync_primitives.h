@@ -100,9 +100,10 @@ protected:
 // The event part of simple events, message pipes and timers: a bit pattern, the user data of the
 // last set, and the waits for bits of the pattern.
 class Event : public WithClass<Event, RegisterCallback> {
-public:
+protected:
     const bool auto_reset;
 
+public:
     SceInt32 wait(ThreadState &thread, SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data, SceUInt32 *timeout, bool callbacks);
 
     SceInt32 poll(SceUInt32 wait_pattern, SceUInt32 *result_pattern, SceUInt64 *user_data);
@@ -113,6 +114,9 @@ public:
     // Sets one of the system events, like the open event, with user_data for its waiters, or returns
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
+    // Set the delete event and the close event, or refuse the call on a timer that was deleted
+    bool on_delete_call(SceUID deleter) override;
+    bool on_close_call(SceUID closer) override;
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
@@ -204,10 +208,10 @@ private:
 
     Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
 
-public:
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
 
+public:
     // Returns the error for arguments a create can't use, or 0. opt_size is the option's size word, 0
     // without an option.
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
@@ -231,6 +235,9 @@ public:
     // Fills info with what the timer's info reports, with the clock time the count runs from as the
     // base of a running timer, or returns UNKNOWN_TIMER_ID if it was deleted.
     SceInt32 timer_info(SceKernelTimerInfo &info);
+    // Stops the timer, ends its use through all of its UIDs, which stay, and sets the delete event.
+    // Its waits end only with its last UID. Refuses a timer that was deleted already.
+    bool on_delete_call(SceUID deleter) override;
 
 private:
     // Fires an event still due by cutoff, then rearms a repeating event.
@@ -296,10 +303,10 @@ private:
 
     Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val);
 
-public:
     const SceInt32 init_val;
     const SceInt32 max;
 
+public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
 
@@ -341,9 +348,9 @@ protected:
     using Waitable::Waitable;
 
     // Unlocks the mutex once for a condition variable wait.
-    virtual SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) = 0;
+    virtual SceInt32 unlock_for_cond(ThreadState &thread) = 0;
     // Locks the mutex once again after a condition variable wait, without a timeout.
-    virtual SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) = 0;
+    virtual SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) = 0;
     // Ends the waits on the condition variables of a deleted mutex, each with the lock let go since
     // a condition variable's lock comes first.
     void end_condition_waits(std::unique_lock<std::mutex> &guard);
@@ -361,12 +368,22 @@ private:
     void remove_condition(Condvar &condition);
 };
 
-class Mutex : public CondMutex {
+class Mutex final : public WithClass<Mutex, CondMutex> {
 public:
+    static constexpr UidClass uid_class = UidClass::mutex;
+
     // The mutex's place in its owner's list
     IntrusiveLink<Mutex> held_link;
+
+private:
+    friend class Ref<Mutex>;
+
+    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+
     const SceInt32 init_count;
-    // The ceiling priority a heavy mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
+
+public:
+    // The ceiling priority the mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
     // Its owner runs at least at it.
     const int ceiling;
 
@@ -377,13 +394,18 @@ public:
     SceInt32 try_acquire(ThreadState &thread, SceInt32 count);
     SceInt32 release(ThreadState &thread, SceInt32 unlock_count);
     SceInt32 cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_wait_threads);
-    // Gives a heavy mutex to its next waiter if thread still owns it, for an ending thread or a mutex that isn't added.
+    // Gives the mutex to its next waiter if thread still owns it, for an ending thread or a mutex that isn't added.
     void release_if_owned_by(ThreadState &thread);
+    // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
+    SceInt32 info(SceKernelMutexInfo &info) const;
 
-protected:
-    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+private:
+    // Guarded by the lock, read by the info
+    SceInt32 lock_count;
+    // The thread that holds the mutex and lists it, or null. It gives the mutex back when it ends.
+    ThreadState *owner = nullptr;
 
-    // Makes thread the owner, and lists a heavy mutex in what it holds, which raises it to a ceiling.
+    // Makes thread the owner, and lists the mutex in what it holds, which raises it to a ceiling.
     // The lock must be held, except while the mutex is created.
     void set_owner(ThreadState &thread);
     // Leaves the mutex with no owner and unlists it, which drops the owner's ceiling. The lock must be
@@ -391,23 +413,16 @@ protected:
     // with take_priority_place() once no object's lock is held.
     [[nodiscard]] ThreadStateRef clear_owner();
 
-    // Guarded by the lock, read by the info
-    SceInt32 lock_count;
-    // The UID of the thread that holds it, or 0
-    SceUID owner;
-
-private:
-    // The owner of a heavy mutex, which lists it, or null
-    ThreadState *owner_thread = nullptr;
-
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
-    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
+    SceInt32 unlock_for_cond(ThreadState &thread) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
     // Takes the mutex if it is free or owned by thread, or returns why it can't. The lock must be held.
     SceInt32 try_take(ThreadState &thread, SceInt32 count);
     // Gives a free mutex to the first waiter, if there is one.
     void serve() override;
 };
+
+using MutexRef = Ref<Mutex>;
 
 // Words 0 and 1 of a lightweight mutex work area, the owner in the low half and the wait count in
 // the high half, as one atomic.
@@ -425,41 +440,26 @@ private:
 
     LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
 
-public:
     const SceInt32 init_count;
+
+public:
     const Ptr<SceKernelLwMutexWork> workarea;
 
     // Returns the error for arguments a create can't use, or 0.
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
 
-    SceInt32 lock(MemState &mem, ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
-    SceInt32 unlock(MemState &mem, ThreadState &thread, SceInt32 count);
+    SceInt32 lock(ThreadState &thread, SceInt32 count, SceUInt32 *timeout, bool callbacks);
+    SceInt32 unlock(ThreadState &thread, SceInt32 count);
     // Fills info with what the lightweight mutex's info reports, or returns why it can't.
     SceInt32 info(const MemState &mem, SceKernelLwMutexInfo &info) const;
 
 private:
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    SceInt32 unlock_for_cond(MemState &mem, ThreadState &thread) override;
-    SceInt32 lock_for_cond(MemState &mem, ThreadState &thread, bool callbacks) override;
+    SceInt32 unlock_for_cond(ThreadState &thread) override;
+    SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
     // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
 };
-
-class HeavyMutex final : public WithClass<HeavyMutex, Mutex> {
-public:
-    static constexpr UidClass uid_class = UidClass::mutex;
-
-private:
-    friend class Ref<HeavyMutex>;
-
-    HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
-
-public:
-    // Fills info with what the mutex's info reports, or returns UNKNOWN_MUTEX_ID if it was deleted.
-    SceInt32 info(SceKernelMutexInfo &info) const;
-};
-
-using MutexRef = Ref<Mutex>;
 
 class RWLock final : public WithClass<RWLock, Waitable> {
 public:
@@ -474,8 +474,9 @@ public:
     // The lock's place in its write owner's list
     IntrusiveLink<RWLock> held_link;
 
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(SceUInt32 attr);
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size
+    // word of the option, 0 without one.
+    static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
     SceInt32 acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
     SceInt32 acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
@@ -527,13 +528,17 @@ private:
 public:
     // The flag's place in its holder's list
     IntrusiveLink<EventFlag> held_link;
+
+private:
     // The pattern the event flag was created with, for its info
     const SceUInt32 init_pattern;
 
-    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
-    static SceInt32 check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
     // Returns ILLEGAL_MODE for a wait mode a poll or wait can't use, or SCE_KERNEL_OK
     static SceInt32 check_mode(SceUInt32 wait_mode);
+
+public:
+    // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
+    static SceInt32 check_create(SceUInt32 attr, const SceKernelEventFlagOptParam *opt);
 
     SceInt32 wait(ThreadState &thread, SceUInt32 pattern, SceUInt32 wait_mode, SceUInt32 *out_bits, SceUInt32 *timeout, bool callbacks);
     SceInt32 poll(SceUID thread_id, SceUInt32 pattern, SceUInt32 wait_mode, SceUInt32 *out_bits);
@@ -580,34 +585,25 @@ private:
 using EventFlagRef = Ref<EventFlag>;
 
 class Condvar : public Waitable {
-public:
-    struct SignalTarget {
-        enum class Type {
-            Any, // signal any one waiting thread
-            Specific, // signal a specific waiting thread (target_thread)
-            All, // signal all waiting threads
-        } type;
-
-        SceUID thread_id; // for Type::One
-
-        explicit SignalTarget(Type type)
-            : type(type)
-            , thread_id(0) {}
-        SignalTarget(Type type, SceUID thread_id)
-            : type(type)
-            , thread_id(thread_id) {}
-    };
-
+protected:
     // Kept for the condition variable's whole life, so it can always leave the mutex's list
     const Ref<CondMutex> associated_mutex;
+
+public:
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
     // Returns the error for arguments a create can't use, or 0. opt_size is 0 with no option.
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
-    SceInt32 wait(MemState &mem, ThreadState &thread, SceUInt32 *timeout, bool callbacks);
-    SceInt32 signal(SignalTarget target);
+    SceInt32 wait(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
+    // Wakes the first waiter in queue order, if there is one
+    SceInt32 signal_one();
+    // Wakes every waiter
+    SceInt32 signal_all();
+    // Wakes the thread thread_id, or returns ILLEGAL_THREAD_ID if it doesn't wait on the condition
+    // variable
+    SceInt32 signal_to(SceUID thread_id);
     // Returns how many threads wait on the condition variable, 0 once it was deleted.
     SceUInt32 num_waiters() const;
 
@@ -642,6 +638,7 @@ public:
     // UNKNOWN_LW_COND_ID if it was deleted.
     SceInt32 info(SceKernelLwCondInfo &info) const;
 
+private:
     const Ptr<SceKernelLwCondWork> workarea;
 };
 
@@ -726,25 +723,29 @@ public:
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
-    // ends at once like a try and writes no size.
-    SceInt32 receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
-    SceInt32 send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, SceUInt32 *timeout, bool callbacks);
+    // ends at once like a try and writes no size. The app's timeout word, which may be null, is
+    // read and written in place during the wait.
+    SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
+    SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     // Both move what they can at once, without waiting
-    SceInt32 try_receive(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
-    SceInt32 try_send(ThreadState &thread, MemState &mem, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
+    SceInt32 try_receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
+    SceInt32 try_send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size);
     SceInt32 cancel(SceUInt32 *num_send_wait_threads, SceUInt32 *num_receive_wait_threads);
     // Fills info with what the message pipe's info reports, or returns UNKNOWN_MSG_PIPE_ID if it was
     // deleted.
     SceInt32 info(SceKernelMppInfo &info) const;
 
 private:
-    // Returns the size of the pieces together, or the error for a piece that can't be read, a piece
-    // with no buffer or pieces past the capacity
-    std::expected<SceSize, SceInt32> check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count) const;
+    // Counts the bytes of the pieces in counted and returns SCE_KERNEL_OK, or the error for a piece
+    // that can't be read, a piece with no buffer or pieces past the capacity, with counted up to there
+    SceInt32 check_pieces(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count, SceSize &counted) const;
     void waiter_added(ThreadState &thread) override;
     bool queues_behind_head(const ThreadState &thread) const override;
     void wait_ended(ThreadState &thread, SceInt32 result) override;
+    // Sets the event bits of a call that ended with result after moving moved bytes, notifies the
+    // event callbacks and returns result
     SceInt32 transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 result, const MsgPipeTransfer &transfer, bool sending);
+    SceInt32 transfer_result(std::unique_lock<std::mutex> &guard, SceInt32 result, SceSize moved, bool sending);
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Carries on the waiters' transfers from the head, up to the first that doesn't end
     void serve() override;

@@ -401,10 +401,8 @@ TEST_F(CheatTest, pointer_write_through_a_null_pointer_is_skipped) {
                     "$0200 {:08X} 0000000B\n",
         at(0), at(4)));
 
-    // A store there would have gone through the fault handler, which opens the null pages for it.
-    // They are still closed, so nothing was stored.
-    EXPECT_TRUE(mem.pages[0x20 / KiB(4)].load() & PAGE_PROTECTED);
-    // The code after it still runs.
+    // The null pages are never mapped, so a store there would have ended the test. The code after it
+    // still runs.
     EXPECT_EQ(read32(4), 0xBu);
 }
 

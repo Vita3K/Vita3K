@@ -28,9 +28,20 @@
 
 TRACY_MODULE_NAME(SceAppMgr);
 
-EXPORT(SceInt32, __sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
+EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(__sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
-    memset(appState, 0, sizeofSceAppMgrAppState);
+    // The newest build version the call takes
+    constexpr SceUInt32 max_build_version = 0x03650011;
+    const bool bad_args = sizeofSceAppMgrAppState != sizeof(SceAppMgrAppState) || buildVersion > max_build_version;
+    if (!bad_args && !appState)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+
+    // The state is written also when the size or the version is wrong
+    const SceAppMgrAppState state{};
+    if (appState && !copy_to_guest(emuenv.mem, appState.address(), &state, sizeof(state)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (bad_args)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
 
     return STUBBED("Set to 0.");
 }
@@ -437,7 +448,8 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
         return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
     if (optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    if (strlen(appPath) >= 0x124)
+    // The path is copied with at most 0x124 bytes. One with no NUL in that span is 0x8002710B.
+    if (strnlen(appPath, 0x124) == 0x124)
         return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
     if (!load_exec_name(appPath))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
