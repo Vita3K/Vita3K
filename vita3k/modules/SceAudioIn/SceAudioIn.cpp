@@ -23,6 +23,9 @@
 #include <util/tracy.h>
 #include <util/types.h>
 
+// The delay lives in SceThreadmgr. Pacing a grain of silence calls it from here.
+DECL_EXPORT(int, sceKernelDelayThread, SceUInt delay);
+
 // A process has one input port. Its id is never 0, and it sits in 0x80..0xFF.
 #define PORT_ID 0x80
 
