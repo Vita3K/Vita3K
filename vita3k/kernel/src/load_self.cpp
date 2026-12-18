@@ -328,9 +328,13 @@ static void relocate_var_imports(KernelState &kernel, MemState &mem, uint32_t ni
             }
         }
 
-        // Variables are taken as never imported into executable code, so no JIT cache is invalidated
+        // A variable's address can be written into instructions (MOVW/MOVT), which the JIT may already
+        // have translated, so the translation of every word the relocation writes is dropped
         if (!seg.empty()) {
-            if (!relocate(var_binding_info.entries, var_binding_info.size, seg, mem, true, address)) {
+            const auto invalidate = [&kernel](Address word) {
+                kernel.invalidate_jit_cache(word, sizeof(uint32_t));
+            };
+            if (!relocate(var_binding_info.entries, var_binding_info.size, seg, mem, true, address, invalidate)) {
                 LOG_ERROR("Failed to relocate late binding info");
             }
         }
