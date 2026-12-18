@@ -23,7 +23,12 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
+
+#include <array>
+#include <cstdio>
+#include <cstring>
 #include <util/find.h>
 
 #include <util/tracy.h>
@@ -361,10 +366,43 @@ EXPORT(int, sceAppMgrGetPidListForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetRawPath, char *path, char *resolved_path, int resolved_path_size) {
+// The output is at most 0x124 bytes, NUL included. A shorter buffer is 0x80820018, and a longer path is 0x8002710B.
+constexpr int SCE_APPMGR_RAW_PATH_MAX = 0x124;
+
+EXPORT(int, sceAppMgrGetRawPath, Ptr<const char> path, Ptr<char> resolved_path, int resolved_path_size) {
     TRACY_FUNC(sceAppMgrGetRawPath, resolved_path, path, resolved_path_size);
-    STUBBED("Using strncpy");
-    strncpy(resolved_path, path, resolved_path_size);
+    if (resolved_path_size < SCE_APPMGR_RAW_PATH_MAX)
+        return RET_ERROR(SCE_APPMGR_ERROR_RAW_PATH_SIZE);
+    if (!path)
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (!resolved_path)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    // The path is read first. No terminator in the first 0x124 bytes is 0x8002710B.
+    std::array<char, SCE_APPMGR_RAW_PATH_MAX> source{};
+    const int length = strncpy_from_guest(emuenv.mem, source.data(), path.address(), SCE_APPMGR_RAW_PATH_MAX);
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length >= SCE_APPMGR_RAW_PATH_MAX)
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+
+    std::array<char, SCE_APPMGR_RAW_PATH_MAX> built{};
+    int written = 0;
+    if (std::strncmp(source.data(), "app0:", 5) == 0) {
+        // app0: is this process's pfs drive: "PD", 12 hex digits, "d0:/", then the rest.
+        written = std::snprintf(built.data(), built.size(), "%s/%s", device::app_raw_device, source.data() + (source[5] == '/' ? 6 : 5));
+    } else {
+        const char *const colon = std::strchr(source.data(), ':');
+        if (colon && colon[1] != '/')
+            written = std::snprintf(built.data(), built.size(), "%.*s/%s", static_cast<int>(colon - source.data()) + 1, source.data(), colon + 1);
+        else
+            written = std::snprintf(built.data(), built.size(), "%s", source.data());
+    }
+    // A converted path that does not fit is the same error, not a truncated success.
+    if (written < 0 || written >= static_cast<int>(built.size()))
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (!copy_to_guest(emuenv.mem, resolved_path.address(), built.data(), static_cast<uint32_t>(written) + 1))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return 0;
 }
 

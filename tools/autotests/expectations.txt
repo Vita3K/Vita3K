@@ -22,7 +22,7 @@ appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the
 appmgr_convert_vs0              fail     # the vs0 sys/external and data/external paths are copied, not turned into their drive names
 appmgr_get_app_state            pass
 appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks, a NULL path throws a host exception
-appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
+appmgr_raw_path                 pass     # app0: becomes PD plus 12 hex plus d0:/, a buffer under 0x124 is 0x80820018, a path of 0x124 or more is 0x8002710B
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
 appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
 appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory

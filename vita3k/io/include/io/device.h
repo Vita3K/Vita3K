@@ -25,6 +25,9 @@
 
 namespace device {
 
+// The app0 alias returned by sceAppMgrGetRawPath, including the device separator.
+inline constexpr char app_raw_device[] = "PD000000000000d0:";
+
 /**
  * \brief Get a Vita device from a given path.
  * \param path The input path to be tested.
