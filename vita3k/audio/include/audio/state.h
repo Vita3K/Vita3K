@@ -92,6 +92,8 @@ struct AudioState {
     int next_port_id = 1;
     AudioOutPortPtrs out_ports;
     AudioInPort in_port;
+    // Guarded by mutex. A reopened port can reuse both the guest ID and the SDL address.
+    uint64_t input_generation = 0;
     std::string audio_backend;
     float global_volume = 1;
 
