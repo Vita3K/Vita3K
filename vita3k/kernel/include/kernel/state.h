@@ -226,10 +226,13 @@ struct KernelState {
 
     ObjectStore obj_store;
 
-    uint64_t start_tick;
+    // The system time when the process started
+    uint64_t process_start = 0;
     SceRtcTick base_tick;
-    // Returns the process time at a time of the host clock that timers count with
-    uint64_t process_time_at(uint64_t clock_time) const;
+    // Returns the time since the process started
+    uint64_t process_time() const;
+    // Returns the process time at a system time
+    uint64_t process_time_at(uint64_t time) const;
     Ptr<SceProcessParam> process_param;
     // Keeps the pages with no memory away from the app's code block. Only PCSG00307 has it.
     bool no_code_extras = false;

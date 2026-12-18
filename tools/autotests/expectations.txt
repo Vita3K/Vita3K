@@ -583,13 +583,22 @@ module_thread_params            pass
 motion_sampling_state           pass
 msgpipe                         pass
 msgpipe_async                   fail     # message pipe sends and receives that don't wait
+msgpipe_async_cb_after_error    fail     # a DONT_WAIT call never waits, so 255 pending receives aren't accepted and the limit isn't reached, and an unmapped list runs no callback
+msgpipe_async_closed_uid        fail     # a DONT_WAIT receive runs at once and fails on an empty pipe, so no receiver waits on the blocker pipe
+msgpipe_async_delete_waiting    fail     # a DONT_WAIT receive on an empty pipe fails with 0x80028223 instead of waiting, so no receiver waits before the delete
+msgpipe_async_empty_pieces      fail     # a DONT_WAIT receive runs at once and fails on an empty pipe, so no receiver waits on the blocker pipe
+msgpipe_async_large_list        fail     # a DONT_WAIT send of 0x80000 pieces is accepted instead of failing with 0x8002710B
 msgpipe_async_partial_receive   fail     # message pipe calls with DONT_WAIT finish at once like a try instead of in the background
 msgpipe_async_pending_limit     fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
 msgpipe_async_pending_limit_rounds fail     # message pipe calls with DONT_WAIT FULL finish at once instead of in the background
 msgpipe_async_piece_error       fail     # DONT_WAIT FULL sends return their error at once instead of in an error event
+msgpipe_async_priority_snapshot fail     # a DONT_WAIT receive on an empty pipe fails with 0x80028223 instead of queueing at its caller's priority
+msgpipe_async_queued_timeout    fail     # a DONT_WAIT receive on an empty pipe fails with 0x80028223 instead of waiting, so no blocker receive waits
+msgpipe_async_send_order        fail     # a DONT_WAIT send to a full pipe isn't accepted, so no sender waits and none of those messages arrive
 msgpipe_async_unmapped_args     fail     # DONT_WAIT runs at once like a try, with no later call that reads the timeout and the pieces and reports a bad one in the error bit
 msgpipe_async_vector_check_order pass
 msgpipe_async_wakes_receiver    pass
+msgpipe_async_worker_count      fail     # a DONT_WAIT receive on an empty pipe fails instead of waiting, so no receiver waits on the pipe
 msgpipe_async_wrong_uid         fail     # a DONT_WAIT FULL send checks the UID before it returns
 msgpipe_auto_reset_data_exist   pass
 msgpipe_buffer_total            fail     # no cap on a process's total message pipe buffer bytes
@@ -1117,6 +1126,7 @@ timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
+timer_count_far_past            pass
 timer_count_minus_one_start     pass
 timer_create_attr_mask          pass
 timer_delete_event              pass

@@ -11,6 +11,7 @@ add_library(
 	src/net_utils.cpp
 	src/string_utils.cpp
 	src/sysinfo.cpp
+	src/thread.cpp
 	src/tracy.cpp
 	src/vita_theme_utils.cpp
 )

@@ -24,6 +24,7 @@
 #include <mem/functions.h>
 #include <util/align.h>
 #include <util/log.h>
+#include <util/time.h>
 
 #include <algorithm>
 #include <cassert>
@@ -652,12 +653,6 @@ SceInt32 Event::info(SceKernelEventInfo &info) {
 // * Timer *
 // *********
 
-inline uint64_t timer_clock() {
-    return std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::high_resolution_clock::now().time_since_epoch())
-        .count();
-}
-
 Timer::Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator)
     : WithClass(attr, name, 0, system_event_user_data(creator))
     , timers(timers) {}
@@ -742,14 +737,14 @@ void TimerService::run() {
             continue;
         }
         // The next batch starts at the first deadline, but never sooner than the floor from now
-        const uint64_t now = timer_clock();
+        const uint64_t now = util::steady_time_us();
         const uint64_t first = timers.begin()->deadline;
         const uint64_t wait = first > now ? std::min(first - now, TIMER_MAX_WAIT) : 0;
         if (wake.wait_for(lock, std::chrono::microseconds(std::max(wait, TIMER_EVENT_FLOOR))) != std::cv_status::timeout)
             continue;
         // Fires the timers due by this time in list order. A repeat armed again in front of the
         // cursor fires in the next batch, and a stop ends the batch.
-        const uint64_t cutoff = timer_clock();
+        const uint64_t cutoff = util::steady_time_us();
         for (auto it = timers.begin(); it != timers.end() && it->deadline <= cutoff && !stopping; it = cursor) {
             cursor = std::next(it);
             {
@@ -811,7 +806,7 @@ SceInt32 Timer::set_event(bool pulse, SceKernelSysClock interval, SceInt32 repea
     schedule = count() + interval;
     // A stopped timer queues the event when it starts
     if (is_started)
-        timers.arm(*this, timer_clock() + interval);
+        timers.arm(*this, util::steady_time_us() + interval);
     else
         timers.disarm(*this);
 
@@ -829,7 +824,7 @@ SceInt32 Timer::start() {
     // The count goes on from where it stopped, and an armed event is due after the time it has left.
     // The difference wraps like the count, so an event already past is due before now and fires at once.
     is_started = true;
-    const uint64_t now = timer_clock();
+    const uint64_t now = util::steady_time_us();
     base = now - stopped_count;
     if (armed)
         timers.arm(*this, now + (schedule - stopped_count));
@@ -859,7 +854,7 @@ std::expected<uint64_t, SceInt32> Timer::set_time(uint64_t new_time) {
 
     const uint64_t old_count = count();
     if (is_started) {
-        const uint64_t now = timer_clock();
+        const uint64_t now = util::steady_time_us();
         base = now - new_time;
         // If the new time is before the armed event's time, the event is due when the count reaches
         // it again. Otherwise it stays due when it was.
@@ -872,7 +867,7 @@ std::expected<uint64_t, SceInt32> Timer::set_time(uint64_t new_time) {
 }
 
 uint64_t Timer::count() const {
-    return is_started ? timer_clock() - base : stopped_count;
+    return is_started ? util::steady_time_us() - base : stopped_count;
 }
 
 SceInt32 Timer::get_time(uint64_t &time) const {
