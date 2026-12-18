@@ -558,7 +558,8 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
 
                 std::uint8_t predicate_writed_to = 0;
                 if (does_write_to_predicate(inst, predicate_writed_to)) {
-                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition) || ((predicate_writed_to + 5) == current_code->condition);
+                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition) || ((predicate_writed_to + 5) == current_code->condition)
+                        || (predicate_writed_to == 2 && current_code->condition == static_cast<std::uint8_t>(ExtPredicate::NEGP2));
                 }
 
                 std::uint32_t offset_end = 0;
