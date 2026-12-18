@@ -30,8 +30,6 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
-#include <SDL3/SDL_timer.h>
-
 #include <mutex>
 #include <span>
 
@@ -48,7 +46,7 @@ void complete_trophy_setup_dialog(DialogState &dialog) {
     if (dialog.type != TROPHY_SETUP_DIALOG || dialog.status != SCE_COMMON_DIALOG_STATUS_RUNNING)
         return;
 
-    if (SDL_GetTicks() < dialog.trophy.tick)
+    if (std::chrono::steady_clock::now() < dialog.trophy.done)
         return;
 
     dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
@@ -779,7 +777,8 @@ EXPORT(int, sceNpTrophySetupDialogInit, const Ptr<SceNpTrophySetupDialogParam> p
 
     emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_RUNNING;
     emuenv.common_dialog.type = TROPHY_SETUP_DIALOG;
-    emuenv.common_dialog.trophy.tick = SDL_GetTicks() + ((param.get(emuenv.mem)->options & 0x01) ? 3000 : 0);
+    const auto delay = std::chrono::milliseconds((param.get(emuenv.mem)->options & 0x01) ? 3000 : 0);
+    emuenv.common_dialog.trophy.done = std::chrono::steady_clock::now() + delay;
     return 0;
 }
 
