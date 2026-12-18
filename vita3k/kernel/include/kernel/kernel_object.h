@@ -184,6 +184,17 @@ public:
         return it == objects.end() ? nullptr : it->second.object;
     }
 
+    // Returns the object with this UID, of any class, and writes the attribute of the UID to attr, or
+    // returns null.
+    [[nodiscard]] Ref<KernelObject> find(SceUID uid, SceUInt32 &attr) const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return nullptr;
+        attr = it->second.attr;
+        return it->second.object;
+    }
+
     // Returns the openable object with this name, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find_openable(std::string_view name) const {
         const std::lock_guard<std::mutex> lock(mutex);

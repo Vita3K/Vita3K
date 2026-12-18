@@ -126,7 +126,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
     , id(id)
     , entry(std::move(entry))
     , thread_attr(attr | SCE_KERNEL_THREAD_ATTR_USER)
-    , stack_size(align(stack_size, KiB(4)))
+    , stack_size(align(stack_size, GUEST_PAGE_SIZE))
     , cpu(std::move(cpu))
     , mem(mem)
     , init_priority(created_priority(init_priority))
@@ -141,7 +141,7 @@ ThreadState::ThreadState(SceUID id, KernelState &kernel, MemState &mem, CPUState
 // The main memory a thread's kernel stack takes
 static constexpr SceSize KERNEL_STACK_SIZE = KiB(4);
 // The page below a thread's stack, which has no memory
-static constexpr SceSize STACK_GUARD_SIZE = KiB(4);
+static constexpr SceSize STACK_GUARD_SIZE = GUEST_PAGE_SIZE;
 
 SceInt32 ThreadState::make_memory() {
     // A size that rounds to 0 pages, from 0 or one that wrapped, gets no stack
@@ -158,7 +158,7 @@ SceInt32 ThreadState::make_memory() {
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
         return new_stack.error();
     }
-    auto new_tls = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, MEMBLOCK_UNIT), {});
+    auto new_tls = alloc_block(mem, sysmem, name, info, align(SCE_KERNEL_TLS_SIZE + kernel.tls_msize, GUEST_PAGE_SIZE), {});
     if (!new_tls) {
         free_block(mem, sysmem, *new_stack);
         uncharge_part(sysmem, PhyMemPart::Game, KERNEL_STACK_SIZE);
