@@ -105,6 +105,7 @@ enum SceAudioInErrorCode : uint32_t {
 
 EXPORT(int, sceAudioInGetAdopt, SceAudioInPortType portType) {
     TRACY_FUNC(sceAudioInGetAdopt, portType);
+    std::lock_guard lock(emuenv.audio.mutex);
     if (portType != SCE_AUDIO_IN_PORT_TYPE_VOICE && portType != SCE_AUDIO_IN_PORT_TYPE_RAW)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
     // 1 once this foreground app has a port open, 0 when it does not.
@@ -113,11 +114,13 @@ EXPORT(int, sceAudioInGetAdopt, SceAudioInPortType portType) {
 
 EXPORT(int, sceAudioInGetInput) {
     TRACY_FUNC(sceAudioInGetInput);
+    std::lock_guard lock(emuenv.audio.mutex);
     return emuenv.audio.in_port.selected_input;
 }
 
 EXPORT(int, sceAudioInGetMicGain, int port) {
     TRACY_FUNC(sceAudioInGetMicGain, port);
+    std::lock_guard lock(emuenv.audio.mutex);
     // A port that is not open is 0x80260104, the same code as a bad type.
     if (!emuenv.audio.in_port.running || port != PORT_ID)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
@@ -126,6 +129,7 @@ EXPORT(int, sceAudioInGetMicGain, int port) {
 
 EXPORT(int, sceAudioInGetStatus, int select) {
     TRACY_FUNC(sceAudioInGetStatus, select);
+    std::lock_guard lock(emuenv.audio.mutex);
     if (select != SCE_AUDIO_IN_GETSTATUS_MUTE) {
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PARAMETER);
     }
@@ -134,6 +138,7 @@ EXPORT(int, sceAudioInGetStatus, int select) {
 
 EXPORT(int, sceAudioInInput, int port, void *destPtr) {
     TRACY_FUNC(sceAudioInInput, port, destPtr);
+    std::unique_lock lock(emuenv.audio.mutex);
     // An id that is not the open port, a released one included, is 0x80260109. A NULL buffer is read only after that.
     if (!emuenv.audio.in_port.running || port != PORT_ID) {
         return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
@@ -147,6 +152,7 @@ EXPORT(int, sceAudioInInput, int port, void *destPtr) {
         // No recording device. Silence still lasts one grain, or a game spins on the call.
         memset(destPtr, 0, static_cast<size_t>(to_read));
         const int rate = emuenv.audio.in_port.freq;
+        lock.unlock();
         if (rate > 0 && to_read >= 2) {
             const auto usec = static_cast<uint64_t>(to_read / 2) * 1000000ull / static_cast<unsigned>(rate);
             if (usec > 0)
@@ -173,6 +179,7 @@ EXPORT(int, sceAudioInInputWithInputDeviceState) {
 
 EXPORT(int, sceAudioInOpenPort, SceAudioInPortType portType, int grain, int freq, SceAudioInParam param) {
     TRACY_FUNC(sceAudioInOpenPort, portType, grain, freq, param);
+    std::lock_guard lock(emuenv.audio.mutex);
     const int kind = port_class(static_cast<int>(portType));
     // The type is refused before the port count, so a bad type while one port is open is still 0x80260104.
     if (kind < 0)
@@ -210,6 +217,7 @@ EXPORT(int, sceAudioInOpenPort, SceAudioInPortType portType, int grain, int freq
 
     emuenv.audio.in_port.len_bytes = grain * 2;
     emuenv.audio.in_port.freq = freq;
+    ++emuenv.audio.input_generation;
     emuenv.audio.in_port.running = true;
     emuenv.audio.in_port.mic_gain = 0x1060;
     return PORT_ID;
@@ -222,6 +230,7 @@ EXPORT(int, sceAudioInOpenPortForDiag) {
 
 EXPORT(int, sceAudioInReleasePort, int port) {
     TRACY_FUNC(sceAudioInReleasePort, port);
+    std::lock_guard lock(emuenv.audio.mutex);
     if (!emuenv.audio.in_port.running || port != PORT_ID)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_NOT_OPENED);
     emuenv.audio.in_port.running = false;
@@ -235,6 +244,7 @@ EXPORT(int, sceAudioInReleasePort, int port) {
 
 EXPORT(int, sceAudioInSelectInput, int select) {
     TRACY_FUNC(sceAudioInSelectInput, select);
+    std::lock_guard lock(emuenv.audio.mutex);
     // Selecting the input that is already selected returns 0.
     if (select != emuenv.audio.in_port.selected_input)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PARAMETER);
@@ -243,6 +253,7 @@ EXPORT(int, sceAudioInSelectInput, int select) {
 
 EXPORT(int, sceAudioInSetMicGain, int port, int gain) {
     TRACY_FUNC(sceAudioInSetMicGain, port, gain);
+    std::lock_guard lock(emuenv.audio.mutex);
     if (!emuenv.audio.in_port.running || port != PORT_ID)
         return RET_ERROR(SCE_AUDIO_IN_ERROR_INVALID_PORT_TYPE);
     const int low = gain & 0xFFFF;
