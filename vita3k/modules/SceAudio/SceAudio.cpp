@@ -316,14 +316,23 @@ EXPORT(int, sceAudioOutSetPortVolume_forUser) {
 }
 
 EXPORT(int, sceAudioOutSetVolume, int port, SceAudioOutChannelFlag ch, int *vol) {
-    TRACY_FUNC(sceAudioOutSetVolume, port, ch, vol[0], vol[1]);
-    if (ch == 0) // no channel selected, no changes
+    TRACY_FUNC(sceAudioOutSetVolume, port, ch);
+    // No channel selected means the pointer is not read and nothing changes.
+    if (ch == 0)
         return 0;
+    // A NULL volume is refused before it is read. The Vita returns 0x80260004.
+    if (!vol)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_POINTER);
 
     const AudioOutPortPtr prt = lock_and_find(port, emuenv.audio.out_ports, emuenv.audio.mutex);
 
     if (!prt)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
+
+    // Each channel being written has to sit in 0..32768. Anything outside is 0x80260009 and is not stored.
+    if (((ch & SCE_AUDIO_VOLUME_FLAG_L_CH) && (vol[0] < 0 || vol[0] > SCE_AUDIO_VOLUME_0DB))
+        || ((ch & SCE_AUDIO_VOLUME_FLAG_R_CH) && (vol[1] < 0 || vol[1] > SCE_AUDIO_VOLUME_0DB)))
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_VOLUME);
 
     const int left = (ch & SCE_AUDIO_VOLUME_FLAG_L_CH) ? vol[0] : prt->left_channel_volume;
     const int right = (ch & SCE_AUDIO_VOLUME_FLAG_R_CH) ? vol[1] : prt->right_channel_volume;
