@@ -131,11 +131,9 @@ public:
         }
     }
 
-    // Logs, stops the guest code with a fault and returns true if it may not access addr
-    bool invalid_access(const char *access, Dynarmic::A32::VAddr addr) {
+    // Logs the access to addr and stops the guest code with a fault
+    void fault(const char *access, Dynarmic::A32::VAddr addr) {
         MemState &mem = cpu.mem;
-        if (addr >= mem.host_page_size && is_valid_addr(mem, addr))
-            return false;
         const uint32_t pc = cpu.get_pc();
         if (LOG_INVALID_ACCESS) {
             LOG_ERROR("Invalid {} at 0x{:x}\n{}", access, addr, cpu.get_context().description());
@@ -149,13 +147,14 @@ public:
             LOG_ERROR("Invalid {} at 0x{:x} by thread {} (pc 0x{:x})", access, addr, cpu.thread_id, pc);
         }
         cpu.jit->HaltExecution(HALT_FAULT);
-        return true;
     }
 
     template <typename T>
     T MemoryRead(Dynarmic::A32::VAddr addr) {
-        if (invalid_access("read", addr))
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("read", addr);
             return 0;
+        }
         const T ret = *Ptr<T>(addr).get(cpu.mem);
         if (cpu.log_mem) {
             LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
@@ -181,8 +180,10 @@ public:
 
     template <typename T>
     void MemoryWrite(Dynarmic::A32::VAddr addr, T value) {
-        if (invalid_access("write", addr))
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("write", addr);
             return;
+        }
         *Ptr<T>(addr).get(cpu.mem) = value;
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
@@ -207,8 +208,11 @@ public:
 
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
-        if (invalid_access("exclusive write", addr))
+        // An exclusive access also faults at an address that isn't a multiple of its size
+        if (addr % sizeof(T) != 0 || !is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("exclusive write", addr);
             return false;
+        }
         const bool result = Ptr<T>(addr).atomic_compare_and_swap(cpu.mem, value, expected);
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}, expected = 0x{:x}", sizeof(T) * 8, addr, value, expected);
