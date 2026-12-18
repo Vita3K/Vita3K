@@ -117,8 +117,9 @@ void State::update_overlays() {
 
     // Pause overlay
     const bool is_paused = paused.load(std::memory_order_relaxed);
+    const PauseScreen screen = pause_screen.load(std::memory_order_relaxed);
     overlay_manager->set_paused(is_paused);
-    if (is_paused) {
+    if (screen == PauseScreen::Menu) {
         bool just_created = false;
         auto pause_overlay = overlay_manager->get<overlay::pause_overlay>();
         if (!pause_overlay) {
@@ -143,6 +144,14 @@ void State::update_overlays() {
         if (pause_overlay) {
             overlay_manager->remove<overlay::pause_overlay>();
         }
+    }
+
+    // Pause indicator
+    if (screen == PauseScreen::Indicator) {
+        if (!overlay_manager->get<overlay::pause_indicator>())
+            overlay_manager->create<overlay::pause_indicator>();
+    } else if (overlay_manager->get<overlay::pause_indicator>()) {
+        overlay_manager->remove<overlay::pause_indicator>();
     }
 
     // Common dialog

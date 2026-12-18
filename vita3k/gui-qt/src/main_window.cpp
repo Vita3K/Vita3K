@@ -1092,6 +1092,11 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     connect(m_kb_filter, &CtrlKeyboardFilter::exit_requested,
         m_game_window, &QWindow::close, Qt::QueuedConnection);
 
+    connect(m_kb_filter, &CtrlKeyboardFilter::pause_requested, this, [this]() {
+        const uint32_t hotkey = app::to_pause_mask(app::AppSessionPauseReason::Hotkey);
+        m_app_session.set_pause_reason(app::AppSessionPauseReason::Hotkey, !(m_app_session.pause_reasons() & hotkey));
+    });
+
     if (auto next_request = take_pending_app_launch_request()) {
         on_game_closed();
         return next_request;
@@ -1419,6 +1424,8 @@ void MainWindow::on_pause_triggered() {
         return;
 
     const bool is_paused = m_app_session.is_paused();
+    if (is_paused)
+        m_app_session.set_pause_reason(app::AppSessionPauseReason::Hotkey, false);
     m_app_session.set_pause_reason(app::AppSessionPauseReason::User, !is_paused);
     refresh_emulation_actions();
 }
@@ -1433,6 +1440,12 @@ void MainWindow::on_stop_triggered() {
 }
 
 void MainWindow::on_ps_button() {
+    // Over a pause of the pause hotkey alone, open the pause menu instead of resuming
+    if (m_game_window && m_app_session.pause_reasons() == app::to_pause_mask(app::AppSessionPauseReason::Hotkey)) {
+        m_app_session.set_pause_reason(app::AppSessionPauseReason::User, true);
+        refresh_emulation_actions();
+        return;
+    }
     on_pause_triggered();
 }
 

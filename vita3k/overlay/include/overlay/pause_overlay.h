@@ -81,4 +81,21 @@ private:
     static constexpr uint8_t k_focus_ring_thickness = 2;
 };
 
+// Two bars in a corner, for a pause without the pause menu
+struct pause_indicator : public overlay {
+    pause_indicator();
+
+    compiled_resource get_compiled() override;
+
+private:
+    rounded_rect m_background;
+    rounded_rect m_bars[2];
+
+    static constexpr uint16_t k_size = 40;
+    static constexpr uint16_t k_margin = 16;
+    static constexpr uint16_t k_bar_w = 7;
+    static constexpr uint16_t k_bar_h = 20;
+    static constexpr uint16_t k_bar_gap = 6;
+};
+
 } // namespace overlay
