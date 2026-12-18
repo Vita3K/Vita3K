@@ -13,7 +13,7 @@ env:
   QT_VERSION: '6.11.0'
   SCCACHE_GHA_ENABLED: "true"
   # The VitaAutotests commit to test with. Bump it to pick up new tests.
-  AUTOTESTS_REF: 289c24e6a8701351f92dbe6aae82b04279510f12
+  AUTOTESTS_REF: 6e87e353578d75d8c2a6cd1899e00c910bb52bc5
 
 jobs:
   desktop-build:
@@ -130,6 +130,7 @@ jobs:
             qt6-multimedia:p
             qt6-svg:p
             qt6-tools:p
+            python:p
 
       - name: Reset ccache statistics
         run: ccache -z
