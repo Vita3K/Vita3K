@@ -47,6 +47,11 @@ inline uint32_t get_self_access_level(const SceSelfAuthInfo &auth_info) {
     return uint32_t(capability[0]) | (uint32_t(capability[1]) << 8) | (uint32_t(capability[2]) << 16) | (uint32_t(capability[3]) << 24);
 }
 
+// Whether the SELF has a capability, numbered from the top bit of the first byte
+inline bool has_self_capability(const SceSelfAuthInfo &auth_info, const unsigned int bit) {
+    return auth_info.capability.bytes[bit >> 3] & (1U << (7 - (bit & 7)));
+}
+
 inline bool is_system_access_level(const uint32_t level) {
     return level == 0x40 || level == 0x80;
 }

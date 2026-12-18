@@ -55,7 +55,7 @@ struct SceAppMgrSaveDataData {
 };
 static_assert(sizeof(SceAppMgrSaveDataData) == 0x4C);
 
-EXPORT(SceInt32, _sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
+EXPORT(SceInt32, _sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(_sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
     return CALL_EXPORT(__sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
 }
@@ -80,36 +80,47 @@ EXPORT(int, sceAppMgrAddContMount) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrAppDataMount, int mountId, char *mountPoint) {
-    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint);
-    STUBBED("Using strcpy");
+EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
+    TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
+    if (!mountPoint)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::string_view point;
     switch (mountId) {
-    case 0x64: // photo0:
-        strcpy(mountPoint, "ux0:picture");
+    case 0x64:
+        point = "photo0:";
         break;
-    case 0x65: // psnfriend
-        fmt::format_to(mountPoint, "ur0:user/{}/psnfriend{}", emuenv.io.user_id, '\0');
+    case 0x69:
+        point = "music0:";
         break;
-    case 0x66: // psnmsg
-        fmt::format_to(mountPoint, "ur0:user/{}/psnmsg{}", emuenv.io.user_id, '\0');
+    case 0x6C:
+        point = "ux0:calendar";
         break;
-    case 0x67: // near
-        fmt::format_to(mountPoint, "ur0:user/{}/near{}", emuenv.io.user_id, '\0');
+    case 0x6D:
+        point = "video0:";
         break;
-    case 0x69: // music0:
-        strcpy(mountPoint, "ux0:music");
+    case 0x6F:
+        point = "tm0:nphome";
         break;
-    case 0x6C: // calendar
-        strcpy(mountPoint, "ux0:calendar");
+    case 0x70:
+        point = "ux0:book";
         break;
-    case 0x6D: // video0:
-        strcpy(mountPoint, "ux0:video");
+    case 0x65:
+    case 0x66:
+    case 0x67:
+        LOG_WARN("Mount id {} needs a private mount, which isn't supported", log_hex(mountId));
         break;
     default:
-        LOG_WARN("Unknown mountId {}", log_hex(mountId));
         break;
     }
 
+    // The mount point is 16 bytes, all zero for an id the call refuses
+    std::array<char, 16> name{};
+    point.copy(name.data(), name.size() - 1);
+    if (!copy_to_guest(emuenv.mem, mountPoint.address(), name.data(), name.size()))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (point.empty())
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
     return 0;
 }
 
@@ -202,10 +213,39 @@ EXPORT(int, sceAppMgrContentInstallPeriodStop) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrConvertVs0UserDrivePath, char *source_path, char *dest_path, int dest_len) {
-    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path, dest_len);
-    STUBBED("Using strncpy");
-    strncpy(dest_path, source_path, dest_len);
+EXPORT(int, sceAppMgrConvertVs0UserDrivePath, Ptr<const char> source_path, Ptr<char> dest_path, SceSize dest_len) {
+    TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path.address(), dest_len);
+    constexpr SceSize max_path = 0x124;
+    // The path is read first and its terminator has to be in its first 0x124 bytes
+    std::array<char, max_path> path{};
+    if (source_path) {
+        const int length = strncpy_from_guest(emuenv.mem, path.data(), source_path.address(), max_path);
+        if (length < 0)
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        if (length == static_cast<int>(max_path))
+            return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
+    }
+    if (!dest_path)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    // A path that doesn't fit in the capacity fails, and only the bytes up to the terminator are copied out
+    const SceSize capacity = std::min(dest_len, max_path);
+    std::array<char, max_path> output{};
+    SceInt32 result = SCE_APPMGR_ERROR_INVALID_PARAMETER;
+    if (source_path && capacity >= 0x40) {
+        // The external drives under vs0 aren't mounted, so their paths are copied as they are
+        const std::string_view source(path.data());
+        source.copy(output.data(), capacity);
+        if (source.starts_with("vs0:sys/external") || source.starts_with("vs0:/sys/external") || source.starts_with("vs0:data/external") || source.starts_with("vs0:/data/external"))
+            output[capacity - 1] = 0;
+        result = output[capacity - 1] ? SCE_APPMGR_ERROR_INVALID_PARAMETER : 0;
+    }
+
+    const SceSize length = std::min<SceSize>(strnlen(output.data(), max_path) + 1, max_path);
+    if (!copy_to_guest(emuenv.mem, dest_path.address(), output.data(), length))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (result < 0)
+        return RET_ERROR(result);
     return 0;
 }
 
