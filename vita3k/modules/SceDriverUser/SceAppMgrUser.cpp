@@ -23,7 +23,11 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
+
+#include <array>
+#include <string>
 #include <util/find.h>
 
 #include <util/tracy.h>
@@ -183,10 +187,29 @@ EXPORT(int, sceAppMgrContentInstallPeriodStop) {
     return UNIMPLEMENTED();
 }
 
+// vs0:sys/external and vs0:data/external are pfs drives. The next byte has to be the end or a slash,
+// so a longer directory name is left alone.
+static bool vs0_external_drive(std::string_view source, std::string &converted) {
+    const auto match = [&](std::string_view prefix, std::string_view drive) {
+        if (!source.starts_with(prefix))
+            return false;
+        const auto rest = source.substr(prefix.size());
+        if (!rest.empty() && rest.front() != '/')
+            return false;
+        converted.assign(drive);
+        converted.append(rest);
+        return true;
+    };
+    return match("vs0:sys/external", "PD000000000001d0:")
+        || match("vs0:/sys/external", "PD000000000001d0:")
+        || match("vs0:data/external", "PD000000000002d0:")
+        || match("vs0:/data/external", "PD000000000002d0:");
+}
+
 EXPORT(int, sceAppMgrConvertVs0UserDrivePath, Ptr<const char> source_path, Ptr<char> dest_path, SceSize dest_len) {
     TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path.address(), dest_len);
     constexpr SceSize max_path = 0x124;
-    // The path is read first and its terminator has to be in its first 0x124 bytes
+    // The path is read first and its terminator has to be in its first 0x124 bytes.
     std::array<char, max_path> path{};
     if (source_path) {
         const int length = strncpy_from_guest(emuenv.mem, path.data(), source_path.address(), max_path);
@@ -195,27 +218,20 @@ EXPORT(int, sceAppMgrConvertVs0UserDrivePath, Ptr<const char> source_path, Ptr<c
         if (length == static_cast<int>(max_path))
             return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
     }
-    if (!dest_path)
+    if (!dest_path || !source_path || dest_len < 0x40)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 
-    // A path that doesn't fit in the capacity fails, and only the bytes up to the terminator are copied out
-    const SceSize capacity = std::min(dest_len, max_path);
-    std::array<char, max_path> output{};
-    SceInt32 result = SCE_APPMGR_ERROR_INVALID_PARAMETER;
-    if (source_path && capacity >= 0x40) {
-        // The external drives under vs0 aren't mounted, so their paths are copied as they are
-        const std::string_view source(path.data());
-        source.copy(output.data(), capacity);
-        if (source.starts_with("vs0:sys/external") || source.starts_with("vs0:/sys/external") || source.starts_with("vs0:data/external") || source.starts_with("vs0:/data/external"))
-            output[capacity - 1] = 0;
-        result = output[capacity - 1] ? SCE_APPMGR_ERROR_INVALID_PARAMETER : 0;
-    }
+    const std::string_view source(path.data());
+    std::string converted;
+    if (!vs0_external_drive(source, converted))
+        converted.assign(source);
 
-    const SceSize length = std::min<SceSize>(strnlen(output.data(), max_path) + 1, max_path);
-    if (!copy_to_guest(emuenv.mem, dest_path.address(), output.data(), length))
+    // A buffer of 0x40 or more still has to hold the result. Only the bytes up to the NUL are written.
+    const SceSize capacity = std::min(dest_len, max_path);
+    if (converted.size() + 1 > capacity)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (!copy_to_guest(emuenv.mem, dest_path.address(), converted.data(), static_cast<uint32_t>(converted.size()) + 1))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    if (result < 0)
-        return RET_ERROR(result);
     return 0;
 }
 
