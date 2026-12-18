@@ -84,3 +84,17 @@ TEST_F(FirstFitTest, alloc_maps_aligned_memory_to_the_guest) {
     EXPECT_EQ(alloc(mem, 0, "b"), 0U);
     EXPECT_EQ(alloc(mem, 0, "c", KiB(64)), 0U);
 }
+
+TEST_F(FirstFitTest, finds_the_lowest_free_range) {
+    using Range = std::pair<Address, uint32_t>;
+    ASSERT_EQ(allocate(mem, START, RANGE, KiB(4), 0, "a"), START);
+    ASSERT_EQ(allocate(mem, START, RANGE, KiB(64), KiB(64), "b"), START + KiB(64));
+    const std::lock_guard<std::mutex> lock(mem.mutex);
+    EXPECT_EQ(free_range_locked(mem, START, START + RANGE), Range(START + KiB(4), KiB(60)));
+    // A run is cut at the end of the range, which takes in the page of its last byte
+    EXPECT_EQ(free_range_locked(mem, START, START + KiB(32)), Range(START + KiB(4), KiB(28)));
+    EXPECT_EQ(free_range_locked(mem, START, START + KiB(32) + 1), Range(START + KiB(4), KiB(32)));
+    // A taken range has no run
+    EXPECT_EQ(free_range_locked(mem, START, START + KiB(4)).second, 0U);
+    EXPECT_EQ(free_range_locked(mem, START + KiB(64), START + RANGE), Range(START + KiB(128), RANGE - KiB(128)));
+}
