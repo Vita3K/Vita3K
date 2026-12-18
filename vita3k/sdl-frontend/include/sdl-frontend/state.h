@@ -17,17 +17,15 @@
 
 #pragma once
 
-#include <emuenv/app_launch_request.h>
-
 #include <functional>
 #include <string>
-
-struct EmuEnvState;
-struct SDL_Window;
 
 namespace app {
 class AppSessionController;
 }
+
+struct SDL_Window;
+struct EmuEnvState;
 
 namespace sdl_frontend {
 
@@ -39,6 +37,8 @@ struct Hooks {
     std::function<void(SDL_Window *window)> on_window;
     // The app was found and starts booting
     std::function<void(const std::string &app_path)> on_launch;
+    // Called on each iteration of the frontend session loop
+    std::function<void()> on_update;
     // The gamepad's guide button was pressed
     std::function<void()> on_guide_button;
     // The text or state of the active IME changed
@@ -47,9 +47,10 @@ struct Hooks {
     std::function<void()> on_stop;
 };
 
-// Boots launch_request in an SDL window and runs it until the app exits or the window is closed,
-// following in-process relaunches. Returns the code the app exited with, 0 if the window was closed,
-// or -1 if the app couldn't start.
-int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchRequest launch_request, const Hooks &hooks = {});
+struct SessionResult {
+    int exit_code = 0;
+    bool window_closed = false;
+    bool app_exited = false;
+};
 
 } // namespace sdl_frontend
