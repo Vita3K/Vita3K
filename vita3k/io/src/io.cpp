@@ -167,6 +167,8 @@ void io_deinit(IOState &io) {
         io.dir_entries.clear();
         io.tty_files.clear();
         io.next_fd = 1;
+        io.thread_default_priorities.clear();
+        io.process_default_priority = IO_DEFAULT_PRIORITY;
     }
 
     io.device_paths = {};
