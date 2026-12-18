@@ -144,6 +144,38 @@ EXPORT(int, sceAudioOutGetAdopt, SceAudioOutPortType type) {
     return 1;
 }
 
+// A length is a multiple of 64, from 64 through 65472. 0, 63, 65 and 65536 are refused.
+static bool length_ok(int len) {
+    return len > 0 && len <= 65472 && (len % 64) == 0;
+}
+
+// Rates the hardware names. 96000 and anything else are not among them.
+static bool recognized_freq(int freq) {
+    switch (freq) {
+    case 8000:
+    case 11025:
+    case 12000:
+    case 16000:
+    case 22050:
+    case 24000:
+    case 32000:
+    case 44100:
+    case 48000:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Main takes only 48000. BGM and voice take every named rate, and refuse 96000.
+static bool freq_ok(int type, int freq) {
+    if (!recognized_freq(freq))
+        return false;
+    if (type == SCE_AUDIO_OUT_PORT_TYPE_MAIN)
+        return freq == 48000;
+    return true;
+}
+
 // A port id's high byte is its type and its low byte is its slot. A type this process doesn't have is
 // refused before the slot is looked up. Main has eight slots, and BGM and voice have one each.
 static int missing_port_error(int port) {
@@ -185,13 +217,13 @@ EXPORT(int, sceAudioOutOpenPort, SceAudioOutPortType type, int len, int freq, Sc
     if (type < SCE_AUDIO_OUT_PORT_TYPE_MAIN || type > SCE_AUDIO_OUT_PORT_TYPE_VOICE) {
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT_TYPE);
     }
-    if (type == SCE_AUDIO_OUT_PORT_TYPE_MAIN && freq != 48000) {
+    if (!freq_ok(type, freq)) {
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SAMPLE_FREQ);
     }
     if ((mode != SCE_AUDIO_OUT_MODE_MONO) && (mode != SCE_AUDIO_OUT_MODE_STEREO)) {
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_FORMAT);
     }
-    if (len <= 0) {
+    if (!length_ok(len)) {
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SIZE);
     }
 
@@ -207,8 +239,19 @@ EXPORT(int, sceAudioOutOpenPort, SceAudioOutPortType type, int len, int freq, Sc
     port->freq = freq;
     port->mode = mode;
 
+    // The id is the type in the high byte and a free slot in the low byte. Main has eight, BGM and voice one.
     const std::lock_guard<std::mutex> lock(emuenv.audio.mutex);
-    const int port_id = emuenv.audio.next_port_id++;
+    const unsigned slots = type == SCE_AUDIO_OUT_PORT_TYPE_MAIN ? 8u : 1u;
+    const int base = type << 8;
+    int port_id = -1;
+    for (unsigned slot = 0; slot < slots; slot++) {
+        if (!emuenv.audio.out_ports.count(base | slot)) {
+            port_id = base | static_cast<int>(slot);
+            break;
+        }
+    }
+    if (port_id < 0)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_PORT_FULL);
     emuenv.audio.out_ports.emplace(port_id, port);
 
     return port_id;
@@ -291,9 +334,11 @@ EXPORT(int, sceAudioOutSetCompress) {
 
 EXPORT(int, sceAudioOutSetConfig, int port, int len, int freq, int mode) {
     TRACY_FUNC(sceAudioOutSetConfig, port, len, freq, mode);
-    if (len == 0)
+    // An illegal length, then an unnamed frequency, are reported before a bad mode. A negative value keeps that field.
+    if (len == 0 || (len > 0 && !length_ok(len)))
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SIZE);
-
+    if (freq >= 0 && !recognized_freq(freq))
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SAMPLE_FREQ);
     if ((mode >= 0) && (mode != SCE_AUDIO_OUT_MODE_MONO) && (mode != SCE_AUDIO_OUT_MODE_STEREO))
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_FORMAT);
 
@@ -301,8 +346,8 @@ EXPORT(int, sceAudioOutSetConfig, int port, int len, int freq, int mode) {
     if (!prt)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
 
-    // Main takes only 48000. BGM and voice take 44100 as well. A negative frequency means keep.
-    if ((freq >= 0) && (prt->type == SCE_AUDIO_OUT_PORT_TYPE_MAIN) && (freq != 48000))
+    // 44100 is a named rate, so a bad mode was already returned. Main still refuses it once the mode is legal.
+    if (freq >= 0 && !freq_ok(prt->type, freq))
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_SAMPLE_FREQ);
 
     const auto set_len = len > 0 ? len : prt->len;
