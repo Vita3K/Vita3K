@@ -85,19 +85,20 @@ public:
     UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
-    // Ends what the object is doing when the thread deleter deletes it, which happens once
+    // Run when a delete call by the thread deleter is about to take the creating UID, or a close
+    // call by the thread closer an opened one, before on_delete() if that is the last UID. One that
+    // returns false refuses the call, and the UID stays.
+    virtual bool on_delete_call(SceUID deleter) { return true; }
+    virtual bool on_close_call(SceUID closer) { return true; }
+    // Ends what the object is doing when its last UID goes, which happens once. deleter is the
+    // thread whose delete or close took it.
     virtual void on_delete(SceUID deleter) {}
-    // The creating UID was deleted, but the opened UIDs still own the object.
-    virtual void on_creator_delete(SceUID deleter) {}
 
+    // The UID its create gave, which it keeps once that UID is deleted
     SceUID uid{};
     char name[SCE_UID_NAMELEN + 1] = {};
-
-private:
-    friend class KernelObjects;
-    // Both fields are guarded by the object table lock.
-    unsigned opened_count = 0;
-    SceUID creator_deleter = 0;
+    // The UIDs on the object, guarded by the lock of the table they are in
+    SceUInt32 handles = 0;
 
 protected:
     explicit KernelObject(std::string_view name) {
@@ -157,6 +158,9 @@ protected:
     using WithClass::WithClass;
 };
 
+// The attribute of a UID an open made, which info calls through it report
+constexpr SceUInt32 UID_ATTR_OPENED = 0x00080000;
+
 // The kernel objects by UID. UIDs are shared by objects of all classes.
 class KernelObjects {
 public:
@@ -168,14 +172,27 @@ public:
         if (obj->is_openable() && find_openable_locked(obj->name))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
         obj->uid = uid;
-        objects.emplace(uid, std::move(obj));
+        ++obj->handles;
+        objects.emplace(uid, Entry{ std::move(obj) });
         return uid;
     }
 
     // Returns the object with this UID, of any class, or null.
     [[nodiscard]] Ref<KernelObject> find(SceUID uid) const {
         const std::lock_guard<std::mutex> lock(mutex);
-        return find_locked(uid);
+        const auto it = objects.find(uid);
+        return it == objects.end() ? nullptr : it->second.object;
+    }
+
+    // Returns the object with this UID, of any class, and writes the attribute of the UID to attr, or
+    // returns null.
+    [[nodiscard]] Ref<KernelObject> find(SceUID uid, SceUInt32 &attr) const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return nullptr;
+        attr = it->second.attr;
+        return it->second.object;
     }
 
     // Returns the openable object with this name, of any class, or null.
@@ -184,75 +201,66 @@ public:
         return find_openable_locked(name);
     }
 
+    // Adds uid as a UID an open made on obj and returns it, or returns 0 if its name no longer finds
+    // obj, whose last UID went since the caller found it.
+    SceUID open(const Ref<KernelObject> &obj, SceUID uid, std::optional<SceUInt32> limit = std::nullopt) {
+        assert(uid > 0);
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (find_openable_locked(obj->name) != obj)
+            return 0;
+        // The creating UID can already be gone. Only opens count against the limit.
+        if (limit && obj->handles - objects.count(obj->uid) >= *limit)
+            return SCE_KERNEL_ERROR_UID_MAX_OPEN;
+        ++obj->handles;
+        objects.emplace(uid, Entry{ obj, UID_ATTR_OPENED });
+        return uid;
+    }
+
     // Returns the T with this UID, or null.
     template <KernelObjectClass T>
     [[nodiscard]] Ref<T> find(SceUID uid) const {
         const std::lock_guard<std::mutex> lock(mutex);
         // The reference is taken with the table locked, so the object can't go away before it
-        return ref_cast<T>(find_locked(uid));
+        const auto it = objects.find(uid);
+        return it == objects.end() ? nullptr : ref_cast<T>(it->second.object);
     }
 
-    // Add a distinct UID for an object still present under its creating UID.
-    SceInt32 open(const Ref<KernelObject> &object, SceUID uid, std::optional<SceUInt32> limit = std::nullopt) {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (!objects.contains(object->uid) && object->opened_count == 0)
-            return SCE_KERNEL_ERROR_UID_CANNOT_FIND_BY_NAME;
-        if (limit && object->opened_count >= *limit)
-            return SCE_KERNEL_ERROR_UID_MAX_OPEN;
-        opened.emplace(uid, object);
-        ++object->opened_count;
-        return SCE_KERNEL_OK;
-    }
-
+    // Returns the T with this UID and writes the attribute of the UID to attr, or returns null.
     template <KernelObjectClass T>
-    struct Closed {
-        Ref<T> object;
-        SceUID creator_deleter = 0;
-    };
-
-    // Close only an opened UID. The caller ends the object if this was its last
-    // reference after deletion of the creating UID.
-    template <KernelObjectClass T>
-    Closed<T> close(SceUID uid, bool require_creator = false) {
+    [[nodiscard]] Ref<T> find(SceUID uid, SceUInt32 &attr) const {
         const std::lock_guard<std::mutex> lock(mutex);
-        const auto it = opened.find(uid);
-        if (it == opened.end() || !it->second->template is<T>() || (require_creator && it->second->creator_deleter))
-            return {};
-        auto object = ref_cast<T>(it->second);
-        opened.erase(it);
-        const SceUID deleter = --object->opened_count == 0 ? object->creator_deleter : 0;
-        return { std::move(object), deleter };
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return nullptr;
+        attr = it->second.attr;
+        return ref_cast<T>(it->second.object);
     }
 
-    // Removes the T with this UID, so no later lookup finds it, then runs its on_delete() for the
-    // thread deleter. Returns false if there is none.
+    // Runs the on_delete_call() of the T with this creating UID for the thread deleter, then removes
+    // the UID, so no later lookup finds it, and runs on_delete() if that was the object's last UID.
+    // Returns false if there is none or the object refuses the delete.
     template <KernelObjectClass T>
     bool remove(SceUID uid, SceUID deleter) {
-        Ref<KernelObject> obj;
-        bool retained;
-        {
-            const std::lock_guard<std::mutex> lock(mutex);
-            const auto it = objects.find(uid);
-            if (it == objects.end() || !it->second->template is<T>())
-                return false;
-            obj = std::move(objects.extract(it).mapped());
-            retained = obj->opened_count != 0;
-            if (retained)
-                obj->creator_deleter = deleter;
-        }
-        // Without the table lock, so lookups never wait for object teardown.
-        if (retained)
-            obj->on_creator_delete(deleter);
-        else
-            obj->on_delete(deleter);
-        return true;
+        return release<T>(uid, deleter, 0);
     }
 
-    // Takes the object with this UID out of the table without its on_delete(), for an object whose
-    // delete ends elsewhere
+    // Runs the on_close_call() of the T with this UID an open made for the thread closer, then
+    // removes the UID and runs on_delete() if that was the object's last UID. Returns false if there
+    // is none or the object refuses the close.
+    template <KernelObjectClass T>
+    bool close(SceUID uid, SceUID closer) {
+        return release<T>(uid, closer, UID_ATTR_OPENED);
+    }
+
+    // Takes the UID out of the table without its object's on_delete(), for an object whose delete
+    // ends elsewhere
     void erase(SceUID uid) {
         const std::lock_guard<std::mutex> lock(mutex);
-        objects.erase(uid);
+        const auto it = objects.find(uid);
+        if (it == objects.end())
+            return;
+        --it->second.object->handles;
+        objects.erase(it);
     }
 
     // Calls fn on every T, in UID order. The table isn't locked while fn runs, so fn can meet a T
@@ -260,57 +268,104 @@ public:
     template <KernelObjectClass T>
     void for_each(std::invocable<T &> auto fn) const {
         SceUID last = 0;
-        while (const Ref<KernelObject> obj = next<T>(last)) {
-            last = obj->uid;
+        while (const Ref<KernelObject> obj = next<T>(last))
             fn(*ref_cast<T>(obj));
-        }
     }
 
     // Removes every object.
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex);
-        opened.clear();
         objects.clear();
     }
 
+    // Set for an app built for system software below 3.10, whose delete and close take any UID
+    bool any_uid_kind = false;
+
 private:
-    using Map = std::map<SceUID, Ref<KernelObject>>;
+    // A UID and what it names
+    struct Entry {
+        Ref<KernelObject> object;
+        // UID_ATTR_OPENED for a UID an open made
+        SceUInt32 attr = 0;
+        // Set while a delete or close call is ending the UID, so only one call ends it
+        bool ending = false;
+    };
+    using Map = std::map<SceUID, Entry>;
 
     // Returns the openable object with this name, or null, with the mutex held.
     Ref<KernelObject> find_openable_locked(std::string_view name) const {
-        for (const auto &[_, obj] : objects) {
-            if (obj->is_openable() && name == obj->name)
-                return obj;
-        }
-        // A retained object remains discoverable until its final opened UID closes.
-        for (const auto &[_, obj] : opened) {
-            if (obj->creator_deleter && name == obj->name)
-                return obj;
+        for (const auto &[_, entry] : objects) {
+            if (entry.object->is_openable() && name == entry.object->name)
+                return entry.object;
         }
         return nullptr;
     }
 
-    // Returns the first T with a UID above last, or null.
+    // Whether it is the UID its object is met at, so an object with many UIDs is met once. That is
+    // its creating UID, or its lowest UID once the creating one was deleted. The mutex is held.
+    bool is_first_uid_locked(Map::const_iterator it) const {
+        const Ref<KernelObject> &object = it->second.object;
+        if (it->first == object->uid || object->handles == 1)
+            return true;
+        const auto creating = objects.find(object->uid);
+        if (creating != objects.end() && creating->second.object == object)
+            return false;
+        const auto first = std::ranges::find_if(objects, [&](const auto &entry) { return entry.second.object == object; });
+        return first == it;
+    }
+
+    // Returns the first T met at a UID above last and moves last to that UID, or returns null.
     template <KernelObjectClass T>
-    Ref<KernelObject> next(SceUID last) const {
+    Ref<KernelObject> next(SceUID &last) const {
         const std::lock_guard<std::mutex> lock(mutex);
         for (auto it = objects.upper_bound(last); it != objects.end(); ++it) {
-            if (it->second->template is<T>())
-                return it->second;
+            if (it->second.object->template is<T>() && is_first_uid_locked(it)) {
+                last = it->first;
+                return it->second.object;
+            }
         }
         return nullptr;
+    }
+
+    // Ends a UID of a T whose attribute has attr, the opened bit for a close or none for a delete.
+    // Runs the object's hook for the call, then removes the UID and runs on_delete() if it was the
+    // object's last. A hook that refuses the call leaves the UID.
+    template <KernelObjectClass T>
+    bool release(SceUID uid, SceUID ender, SceUInt32 attr) {
+        Ref<KernelObject> obj;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = objects.find(uid);
+            if (it == objects.end() || it->second.ending || !it->second.object->template is<T>())
+                return false;
+            if (!any_uid_kind && (it->second.attr & UID_ATTR_OPENED) != attr)
+                return false;
+            it->second.ending = true;
+            obj = it->second.object;
+        }
+        // Without the table lock, so lookups never wait for the hooks. The UID stays until its hook
+        // ran, so the object keeps its name and a last UID that goes meanwhile can't end it first.
+        const bool done = attr == 0 ? obj->on_delete_call(ender) : obj->on_close_call(ender);
+        bool last;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = objects.find(uid);
+            // Gone only if the whole table was cleared meanwhile
+            if (it == objects.end())
+                return false;
+            if (!done) {
+                it->second.ending = false;
+                return false;
+            }
+            objects.erase(it);
+            last = --obj->handles == 0;
+        }
+        if (last)
+            obj->on_delete(ender);
+        return true;
     }
 
     // Held for one step on the table only, so it can be taken under any other kernel lock
     mutable std::mutex mutex;
     Map objects;
-
-    Ref<KernelObject> find_locked(SceUID uid) const {
-        if (const auto it = objects.find(uid); it != objects.end())
-            return it->second;
-        const auto it = opened.find(uid);
-        return it == opened.end() ? nullptr : it->second;
-    }
-
-    Map opened;
 };

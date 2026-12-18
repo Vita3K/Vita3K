@@ -47,10 +47,10 @@ public:
     // The steps a change to a wait runs, with the lock and the waiter's lock held
     // Moves thread to its place for the priority of its wait node.
     void requeue(ThreadState &thread);
-    // Ends the wait of thread with result: takes it off queue if it waits on one, stores the result
-    // and writes the time left, runs queue's hook, clears the target and makes it READY. With
-    // thread's lock held, and queue's when there is one.
-    static void wake_one(ThreadState &thread, Waitable *queue, SceInt32 result);
+    // Ends the wait of thread with result: takes it off the queue of the object it waits on if there
+    // is one, stores the result and writes the time left, runs the object's hook, clears the target
+    // and makes it READY. With thread's lock held, and the object's when there is one.
+    static void end_wait(ThreadState &thread, SceInt32 result);
 
 protected:
     Waitable(SceUInt32 attr, std::string_view name);
@@ -100,15 +100,12 @@ protected:
     virtual void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) {}
 
     // The places of the waiting threads in queue order, borrowed, guarded by the lock and each
-    // thread's lock. Only queue() and requeue() link one.
+    // thread's lock. Only queue() and requeue() link one, and an event's multiple waits their own.
     IntrusiveList<WaitNode, MemberLink<&WaitNode::link>> waiters;
     // Guards the object's fields. Its methods check deleted with it held.
     mutable std::mutex mutex;
     // The object was deleted, guarded by the lock
     bool deleted = false;
-    // Deleting a timer with opened handles refuses new waits while existing
-    // waits can still finish at their original deadlines.
-    bool preserve_waits_on_delete = false;
 
 private:
     const bool openable;
