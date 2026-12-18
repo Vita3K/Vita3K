@@ -23,6 +23,9 @@
 #include <renderer/state.h>
 #include <util/tracy.h>
 
+#include <algorithm>
+#include <cstring>
+
 TRACY_MODULE_NAME(SceAppMgr);
 
 EXPORT(SceInt32, __sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
@@ -72,36 +75,66 @@ EXPORT(int, _sceAppMgrAppParamGetInt) {
     return UNIMPLEMENTED();
 }
 
+// Each string param has a firmware minimum, which is not the number of bytes the value uses.
+// Title id is 10, category 4, content id 0x30, title 0x80, short title 0x34, NP communication id 0xD.
+static bool app_param_string_slot(int param, uint32_t &min_size, const char *&key) {
+    switch (param) {
+    case 6:
+        min_size = 0x30;
+        key = "CONTENT_ID";
+        return true;
+    case 7:
+        min_size = 0xD;
+        key = "NP_COMMUNICATION_ID";
+        return true;
+    case 8:
+        min_size = 4;
+        key = "CATEGORY";
+        return true;
+    case 9:
+        min_size = 0x80;
+        key = "TITLE";
+        return true;
+    case 10:
+        min_size = 0x34;
+        key = "STITLE";
+        return true;
+    case 12:
+        min_size = 0xA;
+        key = "TITLE_ID";
+        return true;
+    default:
+        return false;
+    }
+}
+
 EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, sceAppMgrAppParamGetStringOptParam *optParam) {
     TRACY_FUNC(_sceAppMgrAppParamGetString, pid, param, string, optParam);
-    if (!string)
+    // A NULL string is 0x80800001 before the size or the param is looked at. The pid is not checked: pid 0 is this app.
+    if (!string || !optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 
-    if (param == 100) {
+    // 100 and 101 read the content id and the title until the app sets its own.
+    if (param == 100)
         param = 6;
-        STUBBED("Use global CONTENT_ID"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    } else if (param == 0x65) {
+    else if (param == 0x65)
         param = 9;
-        STUBBED("Use global TITLE"); // Application can set this parameter via _sceAppMgrAppParamSetString
-    }
 
-    if ((param < 6) || (param > 0xe))
+    uint32_t min_size = 0;
+    const char *key = nullptr;
+    if (!app_param_string_slot(param, min_size, key))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
 
     std::string res;
-    if (!sfo::get_data_by_id(res, emuenv.sfo_handle, param))
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
-    else {
-        uint32_t size = optParam->size;
-        if (size > 400)
-            size = 400;
+    sfo::get_data_by_key(res, emuenv.sfo_handle, key);
+    const uint32_t need = std::max(min_size, static_cast<uint32_t>(res.size()) + 1);
+    if (optParam->size < need)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
 
-        if (res.size() >= size)
-            return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
-
-        res.copy(string, size);
-        return 0;
-    }
+    // The bytes after the NUL stay as the caller left them.
+    memcpy(string, res.data(), res.size());
+    string[res.size()] = '\0';
+    return 0;
 }
 
 EXPORT(int, _sceAppMgrAppParamSetString) {
