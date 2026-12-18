@@ -25,6 +25,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 // Class for all needed information to access files on Vita3K.
 class FileStats : public VitaStats {
@@ -146,6 +147,9 @@ struct IOState {
 
     std::unordered_map<std::string, std::string> cachemap;
     bool case_isens_find_enabled = false;
+
+    std::mutex app_data_mutex;
+    std::unordered_set<std::string> app_data_mounts;
 
     std::mutex overlay_mutex;
     // Taken by every write and truncate, so an APPEND write goes to the end the other descriptors left

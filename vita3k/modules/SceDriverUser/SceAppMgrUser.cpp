@@ -21,6 +21,7 @@
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/io.h>
+#include <io/state.h>
 #include <packages/functions.h>
 
 #include "../SceAppMgr/SceAppMgr.h"
@@ -82,13 +83,6 @@ EXPORT(int, sceAppMgrAddContMount) {
 }
 
 // A mount name is 16 bytes. 100, 105 and 109 are fixed devices. 101 is "ad", 12 hex digits and a colon.
-struct AppDataMount {
-    int id;
-    char name[16];
-};
-
-static AppDataMount app_data_mounts[8]{};
-
 static const char *app_data_mount_name(int mount_id) {
     switch (mount_id) {
     case 100:
@@ -110,56 +104,24 @@ static const char *app_data_mount_name(int mount_id) {
     }
 }
 
-static void write_mount_name(char *out, const char *name) {
-    std::memset(out, 0, 16);
-    std::memcpy(out, name, std::strlen(name));
-}
-
-static AppDataMount *find_app_data_mount(int mount_id) {
-    for (auto &mount : app_data_mounts) {
-        if (mount.name[0] != '\0' && mount.id == mount_id)
-            return &mount;
-    }
-    return nullptr;
-}
-
-static AppDataMount *find_app_data_mount_name(const char *name) {
-    for (auto &mount : app_data_mounts) {
-        if (mount.name[0] != '\0' && std::strncmp(mount.name, name, 16) == 0)
-            return &mount;
-    }
-    return nullptr;
-}
-
 EXPORT(int, sceAppMgrAppDataMount, int mountId, Ptr<char> mountPoint) {
     TRACY_FUNC(sceAppMgrAppDataMount, mountId, mountPoint.address());
     if (!mountPoint)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
 
     char written[16]{};
-    const char *const name = app_data_mount_name(mountId);
-    if (!name) {
-        if (!copy_to_guest(emuenv.mem, mountPoint.address(), written, sizeof(written)))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    }
-    if (const auto *existing = find_app_data_mount(mountId)) {
-        if (!copy_to_guest(emuenv.mem, mountPoint.address(), existing->name, sizeof(existing->name)))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        return RET_ERROR(SCE_APPMGR_ERROR_ALREADY_MOUNTED);
-    }
-    for (auto &mount : app_data_mounts) {
-        if (mount.name[0] == '\0') {
-            mount.id = mountId;
-            write_mount_name(mount.name, name);
-            if (!copy_to_guest(emuenv.mem, mountPoint.address(), mount.name, sizeof(mount.name)))
-                return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-            return 0;
-        }
-    }
+    const char *name = app_data_mount_name(mountId);
+    if (name)
+        std::memcpy(written, name, std::strlen(name));
     if (!copy_to_guest(emuenv.mem, mountPoint.address(), written, sizeof(written)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-    return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    if (!name)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    std::lock_guard lock(emuenv.io.app_data_mutex);
+    if (!emuenv.io.app_data_mounts.emplace(name).second)
+        return RET_ERROR(SCE_APPMGR_ERROR_ALREADY_MOUNTED);
+    return 0;
 }
 
 EXPORT(int, sceAppMgrAppDataMountById) {
@@ -852,15 +814,18 @@ EXPORT(int, sceAppMgrTrophyMountById) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrUmount, const char *mount_point) {
-    TRACY_FUNC(sceAppMgrUmount, mount_point);
+EXPORT(int, sceAppMgrUmount, Ptr<const char> mount_point) {
+    TRACY_FUNC(sceAppMgrUmount, mount_point.address());
     if (!mount_point)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
-    if (auto *mount = find_app_data_mount_name(mount_point)) {
-        std::memset(mount, 0, sizeof(*mount));
+
+    char name[16]{};
+    const int length = strncpy_from_guest(emuenv.mem, name, mount_point.address(), sizeof(name));
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    std::lock_guard lock(emuenv.io.app_data_mutex);
+    if (length < static_cast<int>(sizeof(name)) && emuenv.io.app_data_mounts.erase(name))
         return 0;
-    }
-    // A point that was never mounted, or was already unmounted, is 0x80800002.
     return RET_ERROR(SCE_APPMGR_ERROR_NOT_MOUNTED);
 }
 
