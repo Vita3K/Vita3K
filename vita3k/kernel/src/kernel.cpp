@@ -30,6 +30,7 @@
 #include <mem/ptr.h>
 #include <util/log.h>
 #include <util/thread.h>
+#include <util/time.h>
 
 #include <algorithm>
 #include <functional>
@@ -103,7 +104,7 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     libkernel_addresses = {};
     timers.start();
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
-    start_tick = rtc_get_ticks(rtc_base_ticks());
+    process_start = util::steady_time_us();
     base_tick = { rtc_base_ticks() };
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
@@ -159,9 +160,12 @@ void KernelState::random_numbers(std::span<uint64_t> out) {
     std::ranges::generate(out, std::ref(random_generator));
 }
 
-uint64_t KernelState::process_time_at(uint64_t clock_time) const {
-    // The process started at the host clock time start_tick - base_tick.tick
-    return clock_time - (start_tick - base_tick.tick);
+uint64_t KernelState::process_time() const {
+    return util::steady_time_us() - process_start;
+}
+
+uint64_t KernelState::process_time_at(uint64_t time) const {
+    return time - process_start;
 }
 
 ThreadStateRef KernelState::get_thread(SceUID thread_id) {

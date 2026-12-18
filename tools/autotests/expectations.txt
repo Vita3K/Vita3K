@@ -1126,7 +1126,7 @@ timer_cancel_clear_valid        pass
 timer_cancel_event_keeps_firing pass
 timer_cancel_with_set_pattern   pass
 timer_clear_mask_pattern        pass
-timer_count_far_past            fail     # the timer clock counts from the host epoch, so an event 2^40 microseconds behind the count fires at once instead of never
+timer_count_far_past            pass
 timer_count_minus_one_start     pass
 timer_create_attr_mask          pass
 timer_delete_event              pass

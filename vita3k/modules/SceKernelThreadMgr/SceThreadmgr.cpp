@@ -25,6 +25,7 @@
 #include <kernel/sync_primitives.h>
 #include <kernel/types.h>
 #include <packages/functions.h>
+#include <util/time.h>
 
 #include <chrono>
 #include <span>
@@ -33,12 +34,6 @@
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceThreadmgr);
-
-inline static uint64_t get_current_time() {
-    return std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::high_resolution_clock::now().time_since_epoch())
-        .count();
-}
 
 // The start of an info syscall. The user library passes the size of the info in a block, and that
 // many bytes of the info are copied in before the UID is looked up. A NULL info copies nothing.
@@ -930,7 +925,7 @@ EXPORT(int, _sceKernelGetSystemTime, Ptr<SceKernelSysClock> time) {
     TRACY_FUNC(_sceKernelGetSystemTime, time);
     if (!time)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    const SceKernelSysClock now = get_current_time();
+    const SceKernelSysClock now = util::steady_time_us();
     if (!copy_to_guest(emuenv.mem, time.address(), &now, sizeof(now)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return SCE_KERNEL_OK;
@@ -2326,7 +2321,7 @@ EXPORT(int, sceKernelGetProcessId) {
 
 EXPORT(uint64_t, sceKernelGetSystemTimeWide) {
     TRACY_FUNC(sceKernelGetSystemTimeWide);
-    return get_current_time();
+    return util::steady_time_us();
 }
 
 EXPORT(SceInt32, sceKernelGetThreadCpuAffinityMask, SceUID thid) {
