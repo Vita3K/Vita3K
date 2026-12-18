@@ -120,6 +120,8 @@ struct IOState {
         std::string addcont0;
         std::string cache0;
     } device_paths;
+    // Set by sceAppUtilInit and cleared by sceAppUtilShutdown. Cache calls before that are not initialized.
+    bool app_util_inited = false;
 
     std::string addcont;
     std::string content_id;

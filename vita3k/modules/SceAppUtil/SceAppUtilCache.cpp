@@ -26,19 +26,19 @@ EXPORT(int, sceAppUtilCacheGetDevInfo) {
 }
 
 EXPORT(int, sceAppUtilCacheMount) {
-    const auto cache_path = "cache/" + emuenv.io.title_id;
-    std::error_code ec;
-    fs::create_directories(emuenv.vita_fs_path / "ux0" / cache_path, ec);
-    if (ec) {
-        LOG_ERROR("Failed to create cache directory: {}", ec.message());
-        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
-    }
-
-    emuenv.io.device_paths.cache0 = cache_path;
-    return 0;
+    TRACY_FUNC(sceAppUtilCacheMount);
+    // Before sceAppUtilInit, and again after sceAppUtilShutdown, the call is not initialized.
+    // On firmware 3.65 the mount is refused with no permission. It creates nothing, so cache0: stays
+    // absent and ux0:cache/<title id> is not a directory.
+    if (!emuenv.io.app_util_inited)
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_INITIALIZED);
+    return RET_ERROR(SCE_APPUTIL_ERROR_NO_PERMISSION);
 }
 
 EXPORT(int, sceAppUtilCacheUmount) {
+    TRACY_FUNC(sceAppUtilCacheUmount);
+    if (!emuenv.io.app_util_inited)
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_INITIALIZED);
     if (emuenv.io.device_paths.cache0.empty())
         return RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
 

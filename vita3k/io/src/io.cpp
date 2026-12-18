@@ -347,6 +347,14 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
     return relative_path;
 }
 
+// An unmounted cache0: is not a device. An empty translation of any other device is the device root,
+// which the callers that refuse an empty path report as missing.
+static int empty_translation_error(const VitaIoDevice device) {
+    if (device == VitaIoDevice::cache0)
+        return SCE_ERROR_ERRNO_ENODEV;
+    return SCE_ERROR_ERRNO_ENOENT;
+}
+
 fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path) {
     auto device = device::get_device(path);
 
@@ -820,7 +828,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     const auto translated_path = translate_path(path, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", path);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(device));
     }
 
     auto system_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
@@ -1413,6 +1421,8 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
     }
 
     const auto translated_path = translate_path(file, device, io.device_paths);
+    if (translated_path.empty() && device == VitaIoDevice::cache0)
+        return SCE_ERROR_ERRNO_ENODEV;
     file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
     // A name the host can't hold isn't found
@@ -1732,7 +1742,7 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
     const auto translated_path = translate_path(file, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", translated_path);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(device));
     }
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
@@ -1790,13 +1800,13 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     const auto translated_old_path = translate_path(old_name, old_device, io.device_paths);
     if (translated_old_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", old_name);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(old_device));
     }
 
     const auto translated_new_path = translate_path(new_name, new_device, io.device_paths);
     if (translated_new_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", new_name);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(new_device));
     }
 
     // Each parent is checked before the name in it is looked up
@@ -1855,6 +1865,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
+    if (translated_path.empty() && device == VitaIoDevice::cache0)
+        return IO_ERROR(SCE_ERROR_ERRNO_ENODEV);
 
     const auto entry_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     if (host_exists(entry_path) && !host_is_directory(entry_path))
@@ -1974,7 +1986,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
     const auto translated_path = translate_path(dir, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Failed to translate path: {}", dir);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(device));
     }
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
@@ -2053,7 +2065,7 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
     const auto translated_path = translate_path(dir, device, io.device_paths);
     if (translated_path.empty()) {
         LOG_ERROR("Cannot translate path: {}", dir);
-        return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return IO_ERROR(empty_translation_error(device));
     }
 
     LOG_TRACE_IF(log_file_op, "{}: Removing dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
