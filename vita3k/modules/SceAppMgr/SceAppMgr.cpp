@@ -17,11 +17,14 @@
 
 #include "SceAppMgr.h"
 
+#include <io/io.h>
 #include <io/state.h>
 #include <kernel/state.h>
 #include <packages/sfo.h>
 #include <renderer/state.h>
 #include <util/tracy.h>
+
+#include <cstring>
 
 TRACY_MODULE_NAME(SceAppMgr);
 
@@ -417,10 +420,27 @@ EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
+// app0: plus a file name. A slash, a backslash, or a second colon is not a name, and 0x124 bytes does not fit.
+static bool load_exec_name(const char *path) {
+    if (strncmp(path, "app0:", 5) != 0)
+        return false;
+    const char *name = path + 5;
+    if (*name == '/')
+        ++name;
+    return *name != '\0' && !strchr(name, '/') && !strchr(name, '\\') && !strchr(name, ':');
+}
+
 EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
     TRACY_FUNC(_sceAppMgrLoadExec, appPath, argv, optParam);
+    // A NULL path is 0x80802016 before the option block is looked at.
+    if (!appPath)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
     if (optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
+    if (strlen(appPath) >= 0x124)
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (!load_exec_name(appPath))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
 
     // Create exec path
     auto exec_path = static_cast<std::string>(appPath);
