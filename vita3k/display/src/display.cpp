@@ -82,7 +82,7 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
                 const std::lock_guard<std::mutex> guard_info(display.display_info_mutex);
                 // All pad queries in one vblank see the same process-relative timestamp.
                 auto &times = emuenv.ctrl.sample_times;
-                times[display.vblank_count.load() % times.size()] = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
+                times[display.vblank_count.load() % times.size()] = emuenv.kernel.process_time();
                 ++display.vblank_count;
                 display.vcount_60hz = next_vcount;
 
