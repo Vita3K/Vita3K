@@ -98,7 +98,8 @@ struct VfpArea {
 
 // A thread, which its end waiters wait on like on any waitable object, and which is itself linked
 // in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
-// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes.
+// waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes, and the timer
+// service's lock last.
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
@@ -271,6 +272,7 @@ private:
     friend class EventFlag;
     friend class Event;
     friend struct MultipleEventWait;
+    friend class TimerService;
 
     // Blocks this thread on nothing, showing target, until whoever ends the wait does, and returns its
     // result, with no lock held. A callback already pending ends a wait with callbacks at once with
@@ -297,9 +299,9 @@ private:
     // gives back its memory
     void set_deleted();
     // Begins a wait on target until the deadline, linked in the queue of object or of none. Whoever
-    // ends it writes the time left to timeout, unless the wait has no deadline. Shows the thread
-    // WAITING, which switches it out in its call, so its VFP state goes to the save area first. The
-    // lock must be held.
+    // ends it writes the time left to timeout, unless the wait has no deadline, and the timer service
+    // ends it at a deadline. Shows the thread WAITING, which switches it out in its call, so its VFP
+    // state goes to the save area first. The lock must be held.
     void begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout);
     // Clears the target and shows the thread READY, as whoever ends the wait does. The lock must be held.
     void make_ready();
@@ -351,10 +353,12 @@ private:
     // changes, since the same object may be waited on again.
     template <typename Step>
     bool change_wait(std::unique_lock<std::mutex> &lock, Step step);
-    // Sleeps WAITING until whoever ends the wait does, or ends it itself at the deadline with 0 for a
-    // delay and WAIT_TIMEOUT for any other wait. Returns the wait's result, with thread_mutex held
-    // through lock.
-    [[nodiscard]] SceInt32 sleep(std::unique_lock<std::mutex> &lock, Deadline deadline);
+    // Sleeps WAITING until whoever ends the wait does. Returns the wait's result, with thread_mutex
+    // held through lock.
+    [[nodiscard]] SceInt32 sleep(std::unique_lock<std::mutex> &lock);
+    // Ends the wait with 0 for a delay and WAIT_TIMEOUT for any other wait, if the timer service still
+    // has it armed and due by cutoff. Called by the service with no lock held.
+    void expire_wait(uint64_t cutoff);
 
     // Runs guest code at one level, the thread's run or a call, with thread_mutex held through lock, which
     // it releases around guest code and the handling of each exit. A call the kernel makes starts
@@ -420,6 +424,10 @@ private:
     // Waits
     // Guarded by thread_mutex, and by the lock of wait_state.object while it is set
     ThreadWait wait_state;
+    // The place in the timer service's list while a wait with a deadline goes on, and that deadline in
+    // the service's microseconds, both guarded by the service's lock
+    IntrusiveLink<ThreadState> timeout_link;
+    uint64_t timeout_deadline = 0;
     // A sceKernelSendSignal is pending for this thread.
     bool signal_pending = false;
 

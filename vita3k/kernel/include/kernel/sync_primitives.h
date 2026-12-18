@@ -267,7 +267,8 @@ private:
 
 using TimerRef = Ref<Timer>;
 
-// Armed timers in deadline order, fired by one host thread.
+// Armed timers and the threads of waits with a deadline, each in deadline order, which one host
+// thread fires and ends.
 class TimerService {
 public:
     ~TimerService();
@@ -278,6 +279,12 @@ public:
     void arm(Timer &timer, uint64_t deadline);
     void disarm(Timer &timer);
     bool take_due(Timer &timer, uint64_t cutoff);
+
+    // Called with the thread lock held, and the lock of the object it waits on if there is one. The
+    // service lock comes after them.
+    void arm(ThreadState &thread, Deadline deadline);
+    void disarm(ThreadState &thread);
+    bool take_due(ThreadState &thread, uint64_t cutoff);
 
 private:
     void run();
@@ -290,6 +297,10 @@ private:
     IntrusiveList<Timer, MemberLink<&Timer::service_link>> timers;
     // The next timer of the batch being fired, guarded by the lock
     decltype(timers)::iterator cursor = timers.end();
+    // No batch starts before this time, set from the last batch or the last change of the first timer
+    uint64_t batch_floor = 0;
+    // The threads of the waits with a deadline by deadline, borrowed. The end of a wait disarms it.
+    IntrusiveList<ThreadState, MemberLink<&ThreadState::timeout_link>> waits;
     bool stopping = false;
     std::thread thread;
 };
