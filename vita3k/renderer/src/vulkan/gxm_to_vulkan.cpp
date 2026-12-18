@@ -622,6 +622,14 @@ static vk::ComponentMapping translate_swizzle4_abgr(SceGxmTextureSwizzle4Mode mo
         return swizzle_rgba;
     case SCE_GXM_TEXTURE_SWIZZLE4_BGRA:
         return swizzle_bgra;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1BGR:
+        return swizzle_abg1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_1RGB:
+        return swizzle_gba1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_RGB1:
+        return swizzle_rgb1;
+    case SCE_GXM_TEXTURE_SWIZZLE4_BGR1:
+        return swizzle_bgr1;
     default:
         LOG_ERROR("Unknown swizzle mode {}", log_hex(mode));
         return {};
