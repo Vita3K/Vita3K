@@ -130,6 +130,7 @@ jobs:
             qt6-multimedia:p
             qt6-svg:p
             qt6-tools:p
+            python:p
 
       - name: Reset ccache statistics
         run: ccache -z
