@@ -17,11 +17,14 @@
 
 #include "SceAppMgr.h"
 
+#include <io/io.h>
 #include <io/state.h>
 #include <kernel/state.h>
 #include <packages/sfo.h>
 #include <renderer/state.h>
 #include <util/tracy.h>
+
+#include <cstring>
 
 TRACY_MODULE_NAME(SceAppMgr);
 
@@ -428,19 +431,35 @@ EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
-    TRACY_FUNC(_sceAppMgrLoadExec, appPath, argv, optParam);
+// app0: plus a file name. A slash, a backslash, or a second colon is not a name, and 0x124 bytes does not fit.
+static bool load_exec_name(const char *path) {
+    if (strncmp(path, "app0:", 5) != 0)
+        return false;
+    const char *name = path + 5;
+    if (*name == '/')
+        ++name;
+    return *name != '\0' && !strchr(name, '/') && !strchr(name, '\\') && !strchr(name, ':');
+}
+
+EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+    TRACY_FUNC(_sceAppMgrLoadExec, appPath.address(), argv, optParam);
+    // A NULL path is 0x80802016 before the option block is looked at.
+    if (!appPath)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
     if (optParam)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
+    // The path is copied with at most 0x124 bytes. One with no NUL in that span is 0x8002710B.
+    char path[0x124]{};
+    const int length = strncpy_from_guest(emuenv.mem, path, appPath.address(), sizeof(path));
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length == static_cast<int>(sizeof(path)))
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+    if (!load_exec_name(path))
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
 
-    // Create exec path
-    auto exec_path = static_cast<std::string>(appPath);
-    if (exec_path.contains("app0:/"))
-        exec_path.erase(0, 6);
-    else
-        exec_path.erase(0, 5);
-
-    LOG_INFO("sceAppMgrLoadExec run self: {}", appPath);
+    std::string exec_path(path + (path[5] == '/' ? 6 : 5));
+    LOG_INFO("sceAppMgrLoadExec run self: {}", path);
 
     // Load exec executable
     vfs::FileBuffer exec_buffer;
