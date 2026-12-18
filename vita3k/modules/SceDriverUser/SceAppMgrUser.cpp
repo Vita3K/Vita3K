@@ -23,7 +23,11 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
+
+#include <cstdio>
+#include <cstring>
 #include <util/find.h>
 
 #include <util/tracy.h>
@@ -172,10 +176,47 @@ EXPORT(int, sceAppMgrContentInstallPeriodStop) {
     return UNIMPLEMENTED();
 }
 
+// A buffer of 0x3F or less is refused. vs0:sys/external and vs0:data/external are pfs drives; other paths are copied.
+// The bytes after the NUL stay as the caller left them, and the copy is capped at 0x124 including the NUL.
+constexpr int VS0_PATH_MIN = 0x40;
+constexpr int VS0_PATH_MAX = 0x124;
+
+static bool vs0_external_drive(const char *path, const char *&drive, const char *&rest) {
+    if (strncmp(path, "vs0:", 4) != 0)
+        return false;
+    const char *body = path + 4;
+    if (*body == '/')
+        ++body;
+    if (strncmp(body, "sys/external", 12) == 0 && (body[12] == '/' || body[12] == '\0')) {
+        drive = "PD000000000001d0:";
+        rest = body + 12;
+        return true;
+    }
+    if (strncmp(body, "data/external", 13) == 0 && (body[13] == '/' || body[13] == '\0')) {
+        drive = "PD000000000002d0:";
+        rest = body + 13;
+        return true;
+    }
+    return false;
+}
+
 EXPORT(int, sceAppMgrConvertVs0UserDrivePath, char *source_path, char *dest_path, int dest_len) {
     TRACY_FUNC(sceAppMgrConvertVs0UserDrivePath, source_path, dest_path, dest_len);
-    STUBBED("Using strncpy");
-    strncpy(dest_path, source_path, dest_len);
+    if (!source_path || !dest_path || dest_len < VS0_PATH_MIN)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+
+    char built[VS0_PATH_MAX];
+    const char *drive = nullptr;
+    const char *rest = nullptr;
+    if (vs0_external_drive(source_path, drive, rest))
+        std::snprintf(built, sizeof(built), "%s%s", drive, rest);
+    else
+        std::snprintf(built, sizeof(built), "%s", source_path);
+
+    const int length = static_cast<int>(strlen(built));
+    if (length + 1 > dest_len)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    memcpy(dest_path, built, static_cast<size_t>(length) + 1);
     return 0;
 }
 
