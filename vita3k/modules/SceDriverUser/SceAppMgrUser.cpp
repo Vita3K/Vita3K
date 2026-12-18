@@ -23,6 +23,7 @@
 #include <io/io.h>
 #include <packages/functions.h>
 
+#include "../SceAppMgr/SceAppMgr.h"
 #include <modules/module_parent.h>
 #include <util/find.h>
 
@@ -591,9 +592,18 @@ EXPORT(int, sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataAddMount) {
-    TRACY_FUNC(sceAppMgrSaveDataAddMount);
-    return UNIMPLEMENTED();
+struct SceAppMgrSaveDataAddMountParam {
+    char title_id[16];
+    char dir_name[32];
+    char mount_point[16];
+};
+
+EXPORT(int, sceAppMgrSaveDataAddMount, SceAppMgrSaveDataAddMountParam *param) {
+    TRACY_FUNC(sceAppMgrSaveDataAddMount, param);
+    // A NULL block is 0x80800001. This process has no save data for the title, so the mount is refused and nothing is created.
+    if (!param)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    return RET_ERROR(SCE_APPMGR_ERROR_SAVEDATA_NOT_FOUND);
 }
 
 EXPORT(int, sceAppMgrSaveDataDataRemove, Ptr<SceAppMgrSaveDataDataDelete> data) {
@@ -717,9 +727,12 @@ EXPORT(int, sceAppMgrSaveDataSlotSetStatus) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrSaveDataUmount) {
-    TRACY_FUNC(sceAppMgrSaveDataUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrSaveDataUmount, const char *mount_point) {
+    TRACY_FUNC(sceAppMgrSaveDataUmount, mount_point);
+    // A save-data point that was never mounted is 0x8002710B, and the call does not change that.
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
 }
 
 EXPORT(int, sceAppMgrSendNotificationRequest) {
@@ -812,9 +825,12 @@ EXPORT(int, sceAppMgrTrophyMountById) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrUmount) {
-    TRACY_FUNC(sceAppMgrUmount);
-    return UNIMPLEMENTED();
+EXPORT(int, sceAppMgrUmount, const char *mount_point) {
+    TRACY_FUNC(sceAppMgrUmount, mount_point);
+    // A point that was never mounted is 0x80800002.
+    if (!mount_point)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+    return RET_ERROR(SCE_APPMGR_ERROR_NOT_MOUNTED);
 }
 
 EXPORT(int, sceAppMgrUmountByPid) {

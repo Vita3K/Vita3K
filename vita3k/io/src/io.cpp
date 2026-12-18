@@ -268,7 +268,13 @@ std::string translate_path(const char *path, VitaIoDevice &device, const IOState
 
     switch (device) {
     case VitaIoDevice::savedata0: // Redirect savedata0: to ux0:user/00/savedata/<title_id>
+        relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata0);
+        device = VitaIoDevice::ux0;
+        break;
     case VitaIoDevice::savedata1: {
+        // The name is absent until sceAppMgrSaveDataAddMount records it.
+        if (!device_paths.savedata1_mounted)
+            return std::string{};
         relative_path = device::remove_device_from_path(relative_path, device, device_paths.savedata0);
         device = VitaIoDevice::ux0;
         break;
@@ -1412,8 +1418,11 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
         return unknown_device_error(file);
     }
 
-    const auto translated_path = translate_path(file, device, io.device_paths);
-    file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+        const auto translated_path = translate_path(file, device, io.device_paths);
+        // An unmounted savedata1: is not a device. Any other untranslated name is missing.
+        if (translated_path.empty())
+            return IO_ERROR(device_for_icase == VitaIoDevice::savedata1 ? SCE_ERROR_ERRNO_ENODEV : SCE_ERROR_ERRNO_ENOENT);
+        file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
     // A name the host can't hold isn't found
     std::error_code exists_error;
