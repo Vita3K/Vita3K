@@ -22,9 +22,9 @@
 struct SceRtcTick;
 struct SceDateTime;
 
-DECL_EXPORT(int, _sceRtcConvertLocalTimeToUtc, const SceRtcTick *pLocalTime, SceRtcTick *pUtc);
-DECL_EXPORT(int, _sceRtcConvertUtcToLocalTime, const SceRtcTick *pUtc, SceRtcTick *pLocalTime);
-DECL_EXPORT(int, _sceRtcGetCurrentClock, SceDateTime *datePtr, int iTimeZone);
-DECL_EXPORT(int, _sceRtcGetCurrentClockLocalTime, SceDateTime *datePtr);
-DECL_EXPORT(int, _sceRtcGetCurrentNetworkTick, SceRtcTick *tick);
-DECL_EXPORT(int, _sceRtcGetCurrentTick, SceRtcTick *tick);
+DECL_EXPORT(int, _sceRtcConvertLocalTimeToUtc, Ptr<const SceRtcTick> pLocalTime, Ptr<SceRtcTick> pUtc);
+DECL_EXPORT(int, _sceRtcConvertUtcToLocalTime, Ptr<const SceRtcTick> pUtc, Ptr<SceRtcTick> pLocalTime);
+DECL_EXPORT(int, _sceRtcGetCurrentClock, Ptr<SceDateTime> datePtr, int iTimeZone);
+DECL_EXPORT(int, _sceRtcGetCurrentClockLocalTime, Ptr<SceDateTime> datePtr);
+DECL_EXPORT(int, _sceRtcGetCurrentNetworkTick, Ptr<SceRtcTick> tick);
+DECL_EXPORT(int, _sceRtcGetCurrentTick, Ptr<SceRtcTick> tick);

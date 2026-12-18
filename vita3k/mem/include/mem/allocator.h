@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 struct BitmapAllocator {
@@ -44,10 +45,15 @@ public:
     // The lowest offset of count free slots in [start, end) that is a multiple of align, or -1. An
     // align of 0 counts as 1.
     int find_aligned(const std::uint32_t start, const std::uint32_t end, const std::uint32_t count, const std::uint32_t align) const;
+    // The lowest run of free slots in [start, end), as its first slot and the slot after it, both the same
+    // when there is none
+    std::pair<std::uint32_t, std::uint32_t> free_run(const std::uint32_t start, std::uint32_t end) const;
 
 private:
     // The last allocated slot in [offset, offset_end), or -1
     int last_used(const std::uint32_t offset, const std::uint32_t offset_end) const;
     // The first free slot in [offset, offset_end), or offset_end
     std::uint32_t first_free(std::uint32_t offset, const std::uint32_t offset_end) const;
+    // The first allocated slot in [offset, offset_end), or offset_end
+    std::uint32_t first_used(std::uint32_t offset, const std::uint32_t offset_end) const;
 };
