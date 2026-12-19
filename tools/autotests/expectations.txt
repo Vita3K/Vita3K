@@ -1068,7 +1068,7 @@ thread_opt_param                pass
 thread_own_run_clocks           fail     # thread info's run clocks stay 0
 thread_priority                 pass
 thread_ready_status             fail     # a thread that can run but doesn't reports RUNNING instead of READY
-thread_restart                  fail     # the stack free size of a thread started again
+thread_restart                  fail     # library calls run on the host and use none of the guest stack, so the wait of a first run doesn't lower the free size of the next
 thread_run_clocks               fail     # the run clocks don't count the time a thread spins
 thread_run_order                fail     # threads ignore their core and priority
 thread_run_status               pass
@@ -1082,9 +1082,9 @@ thread_signal_wait_id           pass
 thread_stack_alignment          pass
 thread_stack_block_free         pass
 thread_stack_blocks             pass
-thread_stack_fill               fail     # the stack free size is the room below the stack pointer
-thread_stack_free               fail     # the stack free size is the room below the stack pointer, not a high-water mark
-thread_stack_free_scan          fail     # the stack free size is the room below the stack pointer, not a scan of the stack
+thread_stack_fill               pass
+thread_stack_free               pass
+thread_stack_free_scan          pass
 thread_stack_guard_lookups      pass
 thread_stack_limit              pass
 thread_stack_negative           pass
