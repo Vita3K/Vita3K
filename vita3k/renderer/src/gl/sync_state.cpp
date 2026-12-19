@@ -415,6 +415,10 @@ void sync_polygon_mode(GLContext &context, const SceGxmPolygonMode mode, const b
         break;
     }
 
+    // OpenGL ES has no polygon mode, its triangles are always filled
+    if (!glPolygonMode)
+        return;
+
     auto &cache = context.state_cache;
     if (cache.polygon_mode_valid && cache.polygon_mode == gl_mode)
         return;
@@ -431,7 +435,9 @@ void sync_point_line_width(const GLState &state, GLContext &context, const std::
     if (cache.point_line_width_valid && cache.line_width == w)
         return;
     glLineWidth(w);
-    glPointSize(w);
+    // OpenGL ES has no glPointSize, the size of points comes from gl_PointSize
+    if (glPointSize)
+        glPointSize(w);
     cache.line_width = w;
     cache.point_line_width_valid = true;
 }
