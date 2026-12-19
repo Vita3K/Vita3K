@@ -23,6 +23,7 @@
 #include <SDL3/SDL_haptic.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <map>
@@ -70,6 +71,9 @@ struct CtrlState {
     SceCtrlPadInputMode input_mode = SCE_CTRL_MODE_DIGITAL;
     SceCtrlPadInputMode input_mode_ext = SCE_CTRL_MODE_DIGITAL;
 
+    // Protected by display_info_mutex together with the vblank count.
+    static constexpr int max_samples = 64;
+    std::array<uint64_t, max_samples> sample_times{};
     // last vsync the data was read
     uint64_t last_vcount[5] = {}; // sceCtrl ports.
 
@@ -91,6 +95,7 @@ struct CtrlState {
         std::fill_n(free_ports, SCE_CTRL_MAX_WIRELESS_NUM, true);
         input_mode = SCE_CTRL_MODE_DIGITAL;
         input_mode_ext = SCE_CTRL_MODE_DIGITAL;
+        sample_times.fill(0);
         std::fill_n(last_vcount, 5, 0);
         keyboard_state = {};
         overlay_input_intercepted.store(false, std::memory_order_relaxed);

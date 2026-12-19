@@ -55,10 +55,11 @@ enum SceCtrlButtons : uint32_t {
     SCE_CTRL_POWER = 0x40000000 //!< Power button.
 };
 
-enum SceCtrlPadInputMode {
+enum SceCtrlPadInputMode : int {
     SCE_CTRL_MODE_DIGITAL = 0,
     SCE_CTRL_MODE_ANALOG = 1,
-    SCE_CTRL_MODE_ANALOG_WIDE = 2
+    SCE_CTRL_MODE_ANALOG_WIDE = 2,
+    SCE_CTRL_MODE_3 = 3 // Accepted and returned by the Vita, exact analog behavior unknown
 };
 
 struct SceCtrlData {
