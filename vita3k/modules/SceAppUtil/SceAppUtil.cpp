@@ -193,7 +193,8 @@ EXPORT(SceInt32, sceAppUtilDrmOpen, const SceAppUtilDrmAddcontId *dirName, const
 
 EXPORT(int, sceAppUtilInit, void *initParam, void *bootParam) {
     TRACY_FUNC(sceAppUtilInit, initParam, bootParam);
-    return UNIMPLEMENTED();
+    emuenv.io.app_util_inited = true;
+    return 0;
 }
 
 EXPORT(int, sceAppUtilLaunchWebBrowser) {
@@ -683,7 +684,9 @@ EXPORT(SceInt32, sceAppUtilSaveSafeMemory, const void *buf, SceSize bufSize, Sce
 
 EXPORT(int, sceAppUtilShutdown) {
     TRACY_FUNC(sceAppUtilShutdown);
-    return UNIMPLEMENTED();
+    emuenv.io.app_util_inited = false;
+    emuenv.io.device_paths.cache0.clear();
+    return 0;
 }
 
 EXPORT(int, sceAppUtilStoreBrowse) {
