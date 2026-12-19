@@ -37,9 +37,11 @@
 #include <vector>
 
 namespace renderer::gl {
-// AMD reads every sampler of a SPIR-V program from the 2D texture bound to its unit, so the programs
-// that sample cube maps are built from GLSL there
-static bool uses_cube_sampler(const SceGxmProgram &program) {
+// AMD reads every sampler of a SPIR-V program from the 2D texture bound to its unit, and draws black
+// what a SPIR-V program stores through shader interlock (RX 9070 XT): such programs are built from GLSL there
+static bool needs_fallback_glsl_on_amd(const SceGxmProgram &program, const FeatureState &features) {
+    if (program.is_fragment() && program.is_frag_color_used() && features.should_use_shader_interlock())
+        return true;
     const auto parameters = program.program_parameters();
     for (uint32_t i = 0; i < program.parameter_count; i++) {
         if (parameters[i].category == SCE_GXM_PARAMETER_CATEGORY_SAMPLER && parameters[i].is_sampler_cube())
@@ -48,15 +50,17 @@ static bool uses_cube_sampler(const SceGxmProgram &program) {
     return false;
 }
 
-static bool spirv_declares_cube_image(const std::vector<uint32_t> &code) {
+static bool spirv_fallback_glsl_on_amd(const std::vector<uint32_t> &code) {
     constexpr uint32_t OP_TYPE_IMAGE = 25;
     constexpr uint32_t DIM_CUBE = 3;
+    constexpr uint32_t OP_BEGIN_INVOCATION_INTERLOCK = 5364;
     // the instructions start after the 5 words of the header
     for (size_t i = 5; i < code.size();) {
         const uint32_t word_count = code[i] >> 16;
         if (word_count == 0)
             break;
-        if ((code[i] & 0xFFFF) == OP_TYPE_IMAGE && i + 3 < code.size() && code[i + 3] == DIM_CUBE)
+        const uint32_t opcode = code[i] & 0xFFFF;
+        if ((opcode == OP_TYPE_IMAGE && i + 3 < code.size() && code[i + 3] == DIM_CUBE) || opcode == OP_BEGIN_INVOCATION_INTERLOCK)
             return true;
         i += word_count;
     }
@@ -674,8 +678,8 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
             glShaderSource(shader->get(), 1, &src_ptr, &src_len);
             glCompileShader(shader->get());
         }
-        if (use_spirv && renderer.spirv_samplers_read_2d && spirv_declares_cube_image(spirv_code))
-            renderer.spirv_cube_shaders.insert(hash);
+        if (use_spirv && renderer.spirv_amd_glsl_fallback && spirv_fallback_glsl_on_amd(spirv_code))
+            renderer.spirv_glsl_fallback_shaders.insert(hash);
         pending_shaders.push_back({ hash, std::move(shader), type });
     };
 
@@ -746,7 +750,7 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
 
         const ProgramHashes program_hashes = get_program_hashes(hash);
         // built from GLSL when they are first drawn, see compile_program
-        if (renderer.spirv_cube_shaders.contains(std::get<0>(program_hashes)) || renderer.spirv_cube_shaders.contains(std::get<1>(program_hashes))) {
+        if (renderer.spirv_glsl_fallback_shaders.contains(std::get<0>(program_hashes)) || renderer.spirv_glsl_fallback_shaders.contains(std::get<1>(program_hashes))) {
             report(Stage::Compiling, ++compiled, compile_total);
             continue;
         }
@@ -890,8 +894,8 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     GLVertexProgram &vertex_program = *reinterpret_cast<GLVertexProgram *>(
         vertex_program_gxm.renderer_data.get());
 
-    const bool glsl_fallback = use_spirv && renderer.spirv_samplers_read_2d
-        && (uses_cube_sampler(*fragment_program_gxm.program.get(mem)) || uses_cube_sampler(*vertex_program_gxm.program.get(mem)));
+    const bool glsl_fallback = use_spirv && renderer.spirv_amd_glsl_fallback
+        && (needs_fallback_glsl_on_amd(*fragment_program_gxm.program.get(mem), features) || needs_fallback_glsl_on_amd(*vertex_program_gxm.program.get(mem), features));
     const bool program_spirv = use_spirv && !glsl_fallback;
 
     Sha256Hash fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);

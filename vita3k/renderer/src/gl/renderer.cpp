@@ -327,7 +327,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
         gl_state.features.spirv_shader = false;
     }
-    gl_state.spirv_samplers_read_2d = gl_state.features.spirv_shader && is_amd_driver();
+    gl_state.spirv_amd_glsl_fallback = gl_state.features.spirv_shader && is_amd_driver();
 
     // blending into the raw storage goes through a float view of it
     gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor && glTextureView;
