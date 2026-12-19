@@ -676,6 +676,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_depth_clip_enable = false;
         bool support_depth_range_unrestricted = false;
         bool support_depth_clamp_zero_one = false;
+        bool support_float_controls = false;
         const std::map<std::string_view, bool *> optional_extensions = {
             { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
             // can be used by vma to improve performance
@@ -696,6 +697,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             { vk::KHRUniformBufferStandardLayoutExtensionName, &support_standard_layout },
             // needed for FSR
             { vk::KHRShaderFloat16Int8ExtensionName, &support_fsr },
+            // halves that round as a Vita's do, on any GPU
+            { vk::KHRShaderFloatControlsExtensionName, &support_float_controls },
             // used for accurate programmable blending on desktop GPUs
             { vk::EXTFragmentShaderInterlockExtensionName, &support_shader_interlock },
             // Preserve unnormalized floating-point depth without clipping or clamping.
@@ -816,8 +819,17 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderFloat16Int8Features>();
             support_fsr = static_cast<bool>(props.get<vk::PhysicalDeviceShaderFloat16Int8Features>().shaderFloat16);
         }
-        // shaderFloat16 is only enabled along with FSR
-        features.use_f16_conversion = support_fsr && physical_device_properties.vendorID == 0x1002;
+        // AMD already rounds halves to nearest without them, and declaring them made a frame 5% slower on a Vega iGPU
+        if (support_fsr && support_float_controls && physical_device_properties.vendorID != 0x1002) {
+            auto props = physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties>();
+            const auto &float_controls = props.get<vk::PhysicalDeviceFloatControlsProperties>();
+            features.f16_float_controls = float_controls.shaderRoundingModeRTEFloat16 && float_controls.shaderDenormPreserveFloat16;
+        }
+        // shaderFloat16 is only enabled along with FSR. AMD rounds halves to nearest without float controls. Elsewhere,
+        // packHalf2x16 may truncate, where a Vita rounds each half to the nearest even.
+        features.use_f16_conversion = support_fsr && (features.f16_float_controls || physical_device_properties.vendorID == 0x1002);
+        if (features.use_f16_conversion)
+            LOG_INFO("Converting halves with OpFConvert{}", features.f16_float_controls ? ", rounding to nearest even with float controls" : "");
 
         if (support_rasterized_order_access) {
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
@@ -1365,6 +1377,7 @@ uint32_t VKState::get_features_mask() {
             bool use_scaled_attributes : 1;
             bool use_f16_conversion : 1;
             bool use_unclamped_depth : 1;
+            bool f16_float_controls : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1378,6 +1391,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_scaled_attributes = pipeline_cache.support_scaled_vertex_attribute;
     features_mask.use_f16_conversion = features.use_f16_conversion;
     features_mask.use_unclamped_depth = support_unclamped_depth;
+    features_mask.f16_float_controls = features.f16_float_controls;
 
     return features_mask.value;
 }
