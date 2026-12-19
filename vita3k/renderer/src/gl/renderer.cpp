@@ -347,6 +347,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_INFO("Converting halves with GL_AMD_gpu_shader_half_float");
     else if (support_amd_half_float && !config.spirv_shader)
         LOG_WARN("GL_AMD_gpu_shader_half_float is listed but its packFloat2x16 does not compile, packing halves with packHalf2x16");
+    gl_state.features.emulate_vita_precision = config.current_config.high_accuracy;
 
     // The mask sampler of SPIR-V shaders needs its own unit, and a place among the samplers of the
     // fragment stage next to the ones of the guest

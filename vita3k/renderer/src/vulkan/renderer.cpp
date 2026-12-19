@@ -1042,6 +1042,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     this->mem = &mem;
 
     bool use_high_accuracy = cfg.current_config.high_accuracy;
+    features.emulate_vita_precision = use_high_accuracy;
 
     // shader interlock is more accurate but slower
     if (features.support_shader_interlock && use_high_accuracy) {
@@ -1378,6 +1379,7 @@ uint32_t VKState::get_features_mask() {
             bool use_f16_conversion : 1;
             bool use_unclamped_depth : 1;
             bool f16_float_controls : 1;
+            bool emulate_vita_precision : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1392,6 +1394,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_f16_conversion = features.use_f16_conversion;
     features_mask.use_unclamped_depth = support_unclamped_depth;
     features_mask.f16_float_controls = features.f16_float_controls;
+    features_mask.emulate_vita_precision = features.emulate_vita_precision;
 
     return features_mask.value;
 }
