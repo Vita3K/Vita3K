@@ -24,6 +24,8 @@
 #include <io/types.h>
 #include <util/fs.h>
 
+#include <atomic>
+
 using TtyType = uint8_t;
 
 inline constexpr TtyType TTY_UNKNOWN = 0b00;
@@ -49,11 +51,17 @@ inline bool can_write(const int mode) {
     return mode & SCE_O_WRONLY || mode & SCE_O_APPEND || mode & SCE_O_CREAT;
 }
 
+// The io priority a descriptor gets when neither the process nor its thread changed the default
+constexpr int IO_DEFAULT_PRIORITY = 2;
+
 class VitaStats {
 protected:
     FileInfo file_info;
 
 public:
+    // The io priority of the descriptor as a game sees it, from 0, the highest, to 4
+    std::atomic<int> priority = IO_DEFAULT_PRIORITY;
+
     VitaStats() {
         file_info.vita_loc.clear();
     }

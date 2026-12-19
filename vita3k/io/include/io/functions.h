@@ -91,6 +91,18 @@ int sync_file(IOState &io, SceUID fd, const char *export_name);
 // Flushes the files open on the entry a path names, or every file open on the device for its root
 int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const char *export_name);
 int close_file(IOState &io, SceUID fd, const char *export_name);
+
+// The io priorities a game sees, from 0, the highest, to 4. Files and directories have one, and a
+// new one takes the default of the thread that opens it. A set of another value is refused with EINVAL.
+int get_priority(IOState &io, SceUID fd, const char *export_name);
+int set_priority(IOState &io, SceUID fd, int priority, const char *export_name);
+// Gives a new descriptor the priority it opens with, a tty one has none
+void set_open_priority(IOState &io, SceUID fd, int priority);
+int get_process_default_priority(IOState &io);
+int get_default_priority(IOState &io, SceUID thread_id);
+int set_process_default_priority(IOState &io, int priority, const char *export_name);
+int set_thread_default_priority(IOState &io, SceUID thread_id, int priority, const char *export_name);
+
 int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, const char *export_name);
 int rename(IOState &io, const char *old_name, const char *new_name, const fs::path &vita_fs_path, const char *export_name);
 

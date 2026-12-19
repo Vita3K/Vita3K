@@ -411,7 +411,7 @@ info_sizes                      pass
 info_syscall_opened_attr        pass
 info_syscall_size_blocks        pass
 io_concurrency                  pass
-io_priority                     fail     # sceIoGetPriority, sceIoSetPriority and the default priority calls are stubs, no range check and no stored value
+io_priority                     fail     # async reads are stubs, so the read at a changed priority has no result
 ioctl_bad_pointers              pass
 libc_gettimeofday_null_outputs  pass
 libc_time_store_and_null        pass

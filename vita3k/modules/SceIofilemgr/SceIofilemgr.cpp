@@ -106,6 +106,13 @@ EXPORT(int, _sceIoCompleteMultiple) {
     return UNIMPLEMENTED();
 }
 
+// Gives a descriptor that an open returned the io priority its thread opens with
+static SceUID with_default_priority(EmuEnvState &emuenv, SceUID thread_id, SceUID fd) {
+    if (fd > 0)
+        set_open_priority(emuenv.io, fd, get_default_priority(emuenv.io, thread_id));
+    return fd;
+}
+
 // The entry is read into a copy of the guest buffer, which is copied back also when the read fails
 static int dread(EmuEnvState &emuenv, const char *export_name, SceUID fd, Ptr<SceIoDirent> dir) {
     if (!dir)
@@ -140,7 +147,7 @@ EXPORT(int, _sceIoDopen, Ptr<const char> dir, Ptr<const _sceIoPathOpt> opt) {
     std::string host_dir;
     if (const int error = read_guest_path(emuenv.mem, dir, host_dir); error < 0)
         return RET_ERROR(error);
-    return open_dir(emuenv.io, dir ? host_dir.c_str() : nullptr, emuenv.vita_fs_path, export_name);
+    return with_default_priority(emuenv, thread_id, open_dir(emuenv.io, dir ? host_dir.c_str() : nullptr, emuenv.vita_fs_path, export_name));
 }
 
 EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir) {
@@ -243,7 +250,7 @@ EXPORT(int, _sceIoOpen, Ptr<const char> file, const int flags, const SceMode mod
         return RET_ERROR(error);
     if (file)
         LOG_INFO("Opening file: {}", host_file);
-    return open_file(emuenv.io, file ? host_file.c_str() : nullptr, flags, mode, emuenv.vita_fs_path, export_name);
+    return with_default_priority(emuenv, thread_id, open_file(emuenv.io, file ? host_file.c_str() : nullptr, flags, mode, emuenv.vita_fs_path, export_name));
 }
 
 EXPORT(int, _sceIoOpenAsync) {
@@ -393,9 +400,9 @@ EXPORT(int, sceIoFlockForSystem) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoGetPriority) {
-    TRACY_FUNC(sceIoGetPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoGetPriority, SceUID fd) {
+    TRACY_FUNC(sceIoGetPriority, fd);
+    return get_priority(emuenv.io, fd, export_name);
 }
 
 EXPORT(int, sceIoGetPriorityForSystem) {
@@ -405,12 +412,12 @@ EXPORT(int, sceIoGetPriorityForSystem) {
 
 EXPORT(int, sceIoGetProcessDefaultPriority) {
     TRACY_FUNC(sceIoGetProcessDefaultPriority);
-    return UNIMPLEMENTED();
+    return get_process_default_priority(emuenv.io);
 }
 
 EXPORT(int, sceIoGetThreadDefaultPriority) {
     TRACY_FUNC(sceIoGetThreadDefaultPriority);
-    return UNIMPLEMENTED();
+    return get_default_priority(emuenv.io, thread_id);
 }
 
 EXPORT(int, sceIoGetThreadDefaultPriorityForSystem) {
@@ -438,9 +445,9 @@ EXPORT(int, sceIoReadAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoSetPriority) {
-    TRACY_FUNC(sceIoSetPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoSetPriority, SceUID fd, int priority) {
+    TRACY_FUNC(sceIoSetPriority, fd, priority);
+    return set_priority(emuenv.io, fd, priority, export_name);
 }
 
 EXPORT(int, sceIoSetPriorityForSystem) {
@@ -448,14 +455,14 @@ EXPORT(int, sceIoSetPriorityForSystem) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoSetProcessDefaultPriority) {
-    TRACY_FUNC(sceIoSetProcessDefaultPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoSetProcessDefaultPriority, int priority) {
+    TRACY_FUNC(sceIoSetProcessDefaultPriority, priority);
+    return set_process_default_priority(emuenv.io, priority, export_name);
 }
 
-EXPORT(int, sceIoSetThreadDefaultPriority) {
-    TRACY_FUNC(sceIoSetThreadDefaultPriority);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoSetThreadDefaultPriority, int priority) {
+    TRACY_FUNC(sceIoSetThreadDefaultPriority, priority);
+    return set_thread_default_priority(emuenv.io, thread_id, priority, export_name);
 }
 
 EXPORT(int, sceIoSetThreadDefaultPriorityForSystem) {
