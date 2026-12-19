@@ -668,12 +668,14 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         // Open the original memory, which the pages don't point at yet
         if (set_host_access(mem, mem.memory.get(), mapping.address, mapping.size, MemPerm::ReadWrite))
             note_protected_pages(mem, mapping.address, mapping.size, false);
-        // Copy back and reset the page table. Both memories are open now, so the copy takes no fault,
-        // and with the lock held read_guest and write_guest don't see the pages half moved.
-        for (int block = 0; block < mapping.size / GUEST_PAGE_SIZE; block++) {
-            // this is not thread write safe, but hopefully not other thread is busy copying while this happens
-            memcpy(&mem.memory[mapping.address] + block * GUEST_PAGE_SIZE, addr_ptr + block * GUEST_PAGE_SIZE, GUEST_PAGE_SIZE);
-            mem.page_table[mapping.address / GUEST_PAGE_SIZE + block] = mem.memory.get();
+        // Restore all page table entries, including pages unmapped during the mapping.
+        for (uint32_t block = 0; block < mapping.size / GUEST_PAGE_SIZE; ++block) {
+            const uint32_t offset = block * GUEST_PAGE_SIZE;
+            const Address address = mapping.address + offset;
+            const uint32_t page = address / GUEST_PAGE_SIZE;
+            if (mem.pages[page].load() & PAGE_PERM_MASK)
+                memcpy(&mem.memory[address], addr_ptr + offset, GUEST_PAGE_SIZE);
+            mem.page_table[page] = mem.memory.get();
         }
     }
 }

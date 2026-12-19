@@ -516,3 +516,22 @@ TEST_F(SplitBackingTest, an_external_mapping_takes_the_memory_and_gives_it_back)
     EXPECT_EQ(std::memcmp(host(pages), &value, sizeof(value)), 0);
     deallocate(mem, pages);
 }
+
+TEST_F(SplitBackingTest, removing_a_mapping_skips_unmapped_pages) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = alloc(mem, 2 * size, "pages", size);
+    std::vector<uint8_t> storage(3 * size);
+    uint8_t *const external = storage.data() + (size - reinterpret_cast<uintptr_t>(storage.data()) % size) % size;
+    add_external_mapping(mem, pages, 2 * size, external);
+    external[size] = 0x5A;
+
+    // The first host page stays closed when the original memory is reopened.
+    unmap_from_guest(mem, pages, size);
+    remove_external_mapping(mem, external, 2 * size);
+
+    EXPECT_FALSE(is_valid_addr(mem, pages));
+    EXPECT_EQ(host(pages), &mem.memory[pages]);
+    EXPECT_EQ(host(pages + size), &mem.memory[pages + size]);
+    EXPECT_EQ(*host(pages + size), 0x5A);
+    deallocate(mem, pages);
+}
