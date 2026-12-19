@@ -699,8 +699,12 @@ EXPORT(int, sceIoMkdirAsync) {
 
 EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode) {
     TRACY_FUNC(sceIoOpen, file, flags, mode);
-    if (emuenv.cfg.current_config.file_loading_delay > 0)
-        std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.current_config.file_loading_delay));
+    // The delay is a wait of the thread, as a slow open would be, instead of a sleep of its host thread
+    if (emuenv.cfg.current_config.file_loading_delay > 0) {
+        const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+        const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(emuenv.cfg.current_config.file_loading_delay);
+        static_cast<void>(thread->delay_until(deadline, false));
+    }
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(_sceIoPathOpt));
     return CALL_EXPORT(_sceIoOpen, file, flags, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
