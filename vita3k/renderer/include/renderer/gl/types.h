@@ -82,6 +82,8 @@ struct PendingProgram {
     SharedGLObject program;
     SharedGLObject frag_shader;
     SharedGLObject vert_shader;
+    // the geometry shader giving the fragment shader the corners of the triangles, if any
+    SharedGLObject geom_shader;
 };
 
 struct ShaderTranslation;
@@ -213,6 +215,8 @@ struct GLStateCache {
     bool scissor_enabled = false;
     GLint scissor[4] = { 0, 0, 0, 0 };
     GLint viewport[4] = { 0, 0, 0, 0 };
+    GLfloat viewport_float[4] = { 0, 0, 0, 0 };
+    bool viewport_is_float = false;
 
     GLenum polygon_mode = GL_FILL;
     GLfloat line_width = 1.0f;
@@ -263,6 +267,13 @@ struct GLContext : public renderer::Context {
     GLObjectArray<SCE_GXM_MAX_VERTEX_STREAMS> stream_vertex_buffers;
     GLuint last_draw_program{ 0 };
     bool last_depth_replacement = false;
+    uint32_t last_shader_blend = 0;
+    // whether the blending was last synced for a draw the host blends in place of the shader of its program
+    bool host_blends_draw = false;
+    // the base format of the color surface the blending shader was made for
+    SceGxmColorBaseFormat last_blend_color_format = SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
+    bool last_vita_iterators = false;
+    bool last_vita_lines = false;
     GLuint current_framebuffer{ 0 };
     GLuint current_color_attachment{ 0 };
     GLuint current_ds_attachment{ 0 };
@@ -345,6 +356,8 @@ struct GLFragmentProgram : public renderer::FragmentProgram {
     GLboolean color_mask_blue = GL_TRUE;
     GLboolean color_mask_alpha = GL_TRUE;
     bool blend_enabled = false;
+    // whether the host blends when the shader, which blends otherwise, leaves a draw to it (see renderer::get_draw_shader_blend)
+    bool host_blend_enabled = false;
     GLenum color_func = GL_FUNC_ADD;
     GLenum alpha_func = GL_FUNC_ADD;
     GLenum color_src = GL_ONE;

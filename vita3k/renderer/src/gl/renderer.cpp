@@ -316,6 +316,18 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("Mask bit emulation is disabled by the settings");
 #endif
 
+    // the shader samples and filters like the Vita, which is slower
+    gl_state.features.emulate_vita_precision = config.current_config.high_accuracy;
+
+#ifndef __ANDROID__
+    // the fragment shader takes up to the location 27, with the corners of the triangle (see shader::VITA_CORNERS_BASE_LOCATION)
+    GLint fragment_inputs = 0, geometry_inputs = 0, geometry_outputs = 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_INPUT_COMPONENTS, &fragment_inputs);
+    glGetIntegerv(GL_MAX_GEOMETRY_INPUT_COMPONENTS, &geometry_inputs);
+    glGetIntegerv(GL_MAX_GEOMETRY_OUTPUT_COMPONENTS, &geometry_outputs);
+    gl_state.features.support_vita_iterators = fragment_inputs >= 128 && geometry_inputs >= 64 && geometry_outputs >= 128;
+#endif
+
     // The mask sampler of SPIR-V shaders needs its own unit, and a place among the samplers of the
     // fragment stage next to the ones of the guest
     GLint max_combined_units = 0;
@@ -439,6 +451,12 @@ bool create(std::unique_ptr<FragmentProgram> &fp, GLState &state, const SceGxmPr
         frag_program_gl->alpha_src = translate_blend_factor(blend->alphaSrc);
         frag_program_gl->alpha_dst = translate_blend_factor(blend->alphaDst);
     }
+
+    frag_program_gl->host_blend_enabled = frag_program_gl->blend_enabled;
+    // the shader blends itself
+    frag_program_gl->shader_blend = get_shader_blend(state, program, blend);
+    if (frag_program_gl->shader_blend != 0)
+        frag_program_gl->blend_enabled = false;
 
     return true;
 }

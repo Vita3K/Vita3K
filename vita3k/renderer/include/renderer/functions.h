@@ -38,6 +38,20 @@ struct VertexProgram;
 struct YUVConversionCache;
 
 bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend, GXPPtrMap &gxp_ptr_map);
+// The blend info the shader blends with instead of the host (see shader::Hints::shader_blend), 0 if the host blends
+uint32_t get_shader_blend(const State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend);
+// Whether a draw of these primitives with this fragment program interpolates its inputs as a Vita does, from the
+// corners of each triangle, which a geometry shader gives the fragment shader. Triangles drawn as points are not:
+// the geometry shader does not give them the size of a point
+bool uses_vita_iterators(const State &state, const FragmentProgram &fragment_program, SceGxmPrimitiveType type, SceGxmPolygonMode polygon_mode, bool maskupdate);
+// Whether the draw picks the pixels of its lines as a Vita does, with a geometry shader (see shader::VITA_LINE_LOCATION).
+// reads_surface is whether the shader of the draw reads the surface. The lines of the host are kept where the quads covering
+// the lines would write depth or stencil outside of them.
+bool uses_vita_lines(const State &state, const GxmRecordState &record, SceGxmPrimitiveType type, bool maskupdate, bool reads_surface);
+// The blend info the shader blends a draw with: the one of its fragment program, or 0 for lines the host blends. Where
+// the shader blends only to round as a Vita does, the host blends the lines which would otherwise be those of the host
+// (see uses_vita_lines): they have the pixels of a Vita, blended as without high accuracy.
+uint32_t get_draw_shader_blend(const State &state, const GxmRecordState &record, const FragmentProgram &fragment_program, const SceGxmProgram &program, SceGxmPrimitiveType type, bool maskupdate);
 bool create(std::unique_ptr<VertexProgram> &vp, State &state, const SceGxmProgram &program, GXPPtrMap &gxp_ptr_map, const std::vector<SceGxmVertexAttribute> &attributes);
 void create(SceGxmSyncObject *sync, State &state);
 void destroy(SceGxmSyncObject *sync, State &state);
@@ -281,10 +295,24 @@ void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uin
 
 // U1U5U5U5 textures keep their 1-bit field in bit 15 (ABGR, ARGB, 1BGR, 1RGB) or in
 // bit 0 (U5U5U5U1_RGBA/BGRA, U5U5U5X1_RGB1/BGR1, for which this returns true).
-// Uploads rotate the texels so that each backend sees a single layout.
 bool is_u5u5u5u1(const SceGxmTextureFormat format);
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
+
+// A Vita widens the 5 and 6 bit fields of U5U6U5 and U1U5U5U5 textures to 8 bits by repeating their high
+// bits, where a GPU divides, which gives 230 instead of 231 for 28 of 31. So these are uploaded as U8U8U8U8,
+// with the swizzle of get_upload_format: the fields of a texel, from the least significant one, become the
+// bytes of the U8U8U8U8 texel, so the same swizzle names them.
+bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
+// Set or clear the fragment uniform bits saying that texture unit index holds a U16 or S16 texture
+void set_low_byte_bits(uint32_t &low_byte_mask, const size_t index, const SceGxmTextureBaseFormat base_format);
+// Set or clear the fragment uniform bits saying that the shader filters the texture of unit index (see FeatureState::emulate_vita_precision).
+// host_lod is the one given to set_lod_bits
+void set_bilinear_bits(uint32_t &bilinear_mask, const size_t index, const SceGxmTexture &texture, const SceGxmTextureBaseFormat base_format, const bool host_lod);
+// Set or clear the fragment uniform byte saying how the shader picks the levels of the texture of unit index (see
+// RenderFragUniformBlock::lod_info). host_lod leaves the choice to the sampler of the host
+void set_lod_bits(uint32_t *lod_info, const size_t index, const SceGxmTexture &texture, const bool host_lod);
+// the format a texture is uploaded and sampled as
+SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
+void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
 void swizzled_texture_to_linear_texture(uint8_t *dest, const uint8_t *src, uint16_t width, uint16_t height, uint8_t bits_per_pixel);
 void tiled_texture_to_linear_texture(uint8_t *dest, const uint8_t *src, uint16_t width, uint16_t height, uint8_t bits_per_pixel);

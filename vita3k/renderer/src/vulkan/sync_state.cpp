@@ -43,19 +43,14 @@ void sync_clipping(VKContext &context) {
         // make the scissor the size of the framebuffer
         context.scissor = vk::Rect2D{ { 0, 0 }, { context.render_target->width, context.render_target->height } };
         break;
+    // a Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
     case SCE_GXM_REGION_CLIP_ALL:
-        context.scissor = vk::Rect2D{};
-        break;
     case SCE_GXM_REGION_CLIP_OUTSIDE:
+    case SCE_GXM_REGION_CLIP_INSIDE:
         context.scissor = vk::Rect2D{
             { static_cast<int32_t>(scissor_x * res_multiplier), static_cast<int32_t>(scissor_y * res_multiplier) },
             { static_cast<uint32_t>(scissor_w * res_multiplier), static_cast<uint32_t>(scissor_h * res_multiplier) }
         };
-        break;
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        // TODO: Implement SCE_GXM_REGION_CLIP_INSIDE
-        LOG_WARN("STUB SCE_GXM_REGION_CLIP_INSIDE");
-        context.scissor = vk::Rect2D{ { 0, 0 }, { context.render_target->width, context.render_target->height } };
         break;
     }
 

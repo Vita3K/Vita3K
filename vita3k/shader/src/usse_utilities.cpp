@@ -526,7 +526,34 @@ static spv::Function *make_f16_pack_func(spv::Builder &b, const SpirvUtilFunctio
         extracted = b.createUnaryOp(spv::OpFConvert, type_f16_v2, extracted);
         extracted = b.createUnaryOp(spv::OpBitcast, type_ui32, extracted);
     } else {
-        // use packHalf2x16
+        // A Vita rounds to the nearest half, but packHalf2x16 may truncate, as it does on some GL drivers:
+        // round the mantissa to the 10 bits of a half first, so that the packing is exact. Ties go to even.
+        const spv::Id type_ui32_v2 = b.makeVectorType(type_ui32, 2);
+        const auto splat = [&](uint32_t value) {
+            const spv::Id id = b.makeUintConstant(value);
+            return b.makeCompositeConstant(type_ui32_v2, { id, id });
+        };
+        const spv::Id bits = b.createUnaryOp(spv::OpBitcast, type_ui32_v2, extracted);
+        const spv::Id lowest_kept_bit = b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, b.createBinOp(spv::OpShiftRightLogical, type_ui32_v2, bits, splat(13)), splat(1));
+        spv::Id rounded = b.createBinOp(spv::OpIAdd, type_ui32_v2, bits, b.createBinOp(spv::OpIAdd, type_ui32_v2, lowest_kept_bit, splat(0xFFF)));
+        rounded = b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, rounded, splat(~0x1FFFU));
+        // The lowest bits a half keeps depend on the exponent in its subnormal range: there the value is a count of
+        // 2^-24, rounded to the nearest and to even, which is exact as a half
+        const spv::Id subnormal_scale = b.makeFloatConstant(16777216.0f);
+        const spv::Id scale = b.makeCompositeConstant(type_f32_v2, { subnormal_scale, subnormal_scale });
+        const spv::Id magnitude_bits = b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, bits, splat(0x7FFFFFFF));
+        const spv::Id is_subnormal = b.createBinOp(spv::OpULessThan, b.makeVectorType(b.makeBoolType(), 2), magnitude_bits, splat(0x38800000));
+        spv::Id steps = b.createBinOp(spv::OpFMul, type_f32_v2, b.createUnaryOp(spv::OpBitcast, type_f32_v2, magnitude_bits), scale);
+        steps = b.createBuiltinCall(type_f32_v2, utils.std_builtins, GLSLstd450RoundEven, { steps });
+        steps = b.createBinOp(spv::OpFDiv, type_f32_v2, steps, scale);
+        const spv::Id subnormal_bits = b.createBinOp(spv::OpBitwiseOr, type_ui32_v2, b.createUnaryOp(spv::OpBitcast, type_ui32_v2, steps),
+            b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, bits, splat(0x80000000)));
+        rounded = b.createTriOp(spv::OpSelect, type_ui32_v2, is_subnormal, subnormal_bits, rounded);
+        // NaNs and infinities are left as they are
+        const spv::Id is_special = b.createBinOp(spv::OpIEqual, b.makeVectorType(b.makeBoolType(), 2), b.createBinOp(spv::OpBitwiseAnd, type_ui32_v2, bits, splat(0x7F800000)), splat(0x7F800000));
+        rounded = b.createTriOp(spv::OpSelect, type_ui32_v2, is_special, bits, rounded);
+        extracted = b.createUnaryOp(spv::OpBitcast, type_f32_v2, rounded);
+
         extracted = b.createBuiltinCall(type_ui32, utils.std_builtins, GLSLstd450PackHalf2x16, { extracted });
     }
 

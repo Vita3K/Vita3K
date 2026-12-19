@@ -150,7 +150,7 @@ static SharedGLObject compile_spirv(GLenum type, const std::vector<std::uint32_t
     const GLint length = static_cast<GLint>(source.size() * sizeof(std::uint32_t));
 
     GLuint need_compile[1] = { shader->get() };
-    const char *shader_entry = (type == GL_VERTEX_SHADER) ? "main_vs" : "main_fs";
+    const char *shader_entry = (type == GL_VERTEX_SHADER) ? "main_vs" : (type == GL_GEOMETRY_SHADER ? "main_gs" : "main_fs");
 
     glShaderBinary(1, need_compile, GL_SHADER_BINARY_FORMAT_SPIR_V_ARB, source_glchar, length);
     glSpecializeShaderARB(need_compile[0], shader_entry, 0, nullptr, nullptr);
@@ -177,7 +177,7 @@ static SharedGLObject compile_spirv(GLenum type, const std::vector<std::uint32_t
 }
 
 // Issue the link without waiting for it. No status query is performed here.
-static SharedGLObject link_program(const SharedGLObject &frag_shader, const SharedGLObject &vert_shader) {
+static SharedGLObject link_program(const SharedGLObject &frag_shader, const SharedGLObject &vert_shader, const SharedGLObject &geom_shader = SharedGLObject()) {
     SharedGLObject program = std::make_shared<GLObject>();
     if (!program->init(glCreateProgram(), glDeleteProgram)) {
         return SharedGLObject();
@@ -185,6 +185,8 @@ static SharedGLObject link_program(const SharedGLObject &frag_shader, const Shar
 
     glAttachShader(program->get(), frag_shader->get());
     glAttachShader(program->get(), vert_shader->get());
+    if (geom_shader)
+        glAttachShader(program->get(), geom_shader->get());
     glLinkProgram(program->get());
 
     return program;
@@ -214,18 +216,20 @@ static bool finalize_program(const PendingProgram &pending) {
 
     glDetachShader(program, pending.frag_shader->get());
     glDetachShader(program, pending.vert_shader->get());
+    if (pending.geom_shader)
+        glDetachShader(program, pending.geom_shader->get());
 
     return is_linked != GL_FALSE;
 }
 
 // Link and wait for the result, for the paths where blocking is acceptable.
-static SharedGLObject link_program_sync(ProgramCache &program_cache, const SharedGLObject &frag_shader, const SharedGLObject &vert_shader, const ProgramHashes &hashes) {
-    SharedGLObject program = link_program(frag_shader, vert_shader);
+static SharedGLObject link_program_sync(ProgramCache &program_cache, const SharedGLObject &frag_shader, const SharedGLObject &vert_shader, const ProgramHashes &hashes, const SharedGLObject &geom_shader = SharedGLObject()) {
+    SharedGLObject program = link_program(frag_shader, vert_shader, geom_shader);
     if (!program) {
         return SharedGLObject();
     }
 
-    const PendingProgram pending{ hashes, program, frag_shader, vert_shader };
+    const PendingProgram pending{ hashes, program, frag_shader, vert_shader, geom_shader };
     if (!finalize_program(pending)) {
         program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
         return SharedGLObject();
@@ -860,6 +864,28 @@ static void wait_for_program(GLState &renderer, const ProgramHashes &hashes) {
     }
 }
 
+// The geometry shader giving the fragment shader taking these inputs the corners of the triangles
+static SharedGLObject get_vita_iterator_shader(GLState &renderer, const std::vector<uint32_t> &locations, bool window_depth, bool spirv) {
+    SharedGLObject &shader = renderer.vita_iterator_shaders[{ locations, window_depth, spirv }];
+    if (!shader) {
+        LOG_INFO_ONCE("Interpolating the inputs of triangles as the Vita does, with a geometry shader");
+        const shader::GeneratedShader source = shader::create_vita_iterator_geometry_shader(locations, window_depth, spirv ? shader::Target::SpirVOpenGL : shader::Target::GLSLOpenGL);
+        shader = spirv ? compile_spirv(GL_GEOMETRY_SHADER, source.spirv, false) : compile_glsl(GL_GEOMETRY_SHADER, source.glsl, false);
+    }
+    return shader;
+}
+
+// The geometry shader turning the lines into quads for the fragment shader taking these inputs to pick their pixels from
+static SharedGLObject get_vita_line_shader(GLState &renderer, const std::vector<uint32_t> &locations, bool window_depth, bool spirv) {
+    SharedGLObject &shader = renderer.vita_line_shaders[{ locations, window_depth, spirv }];
+    if (!shader) {
+        LOG_INFO_ONCE("Drawing lines as the Vita does, with a geometry shader");
+        const shader::GeneratedShader source = shader::create_vita_line_geometry_shader(locations, window_depth, spirv ? shader::Target::SpirVOpenGL : shader::Target::GLSLOpenGL);
+        shader = spirv ? compile_spirv(GL_GEOMETRY_SHADER, source.spirv, false) : compile_glsl(GL_GEOMETRY_SHADER, source.glsl, false);
+    }
+    return shader;
+}
+
 SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmRecordState &state, const FeatureState &features, const MemState &mem,
     bool shader_cache, bool spirv, bool maskupdate, bool *is_compiling) {
     R_PROFILE(__func__);
@@ -894,7 +920,15 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         && (uses_cube_sampler(*fragment_program_gxm.program.get(mem)) || uses_cube_sampler(*vertex_program_gxm.program.get(mem)));
     const bool program_spirv = use_spirv && !glsl_fallback;
 
-    Sha256Hash fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    // the shaders which blend are variants of the fragment program, the draw says whether its one does (see draw)
+    const uint32_t shader_blend = context.shader_hints.shader_blend;
+    Sha256Hash fragment_hash = get_blend_variant_hash(fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement), shader_blend, state.color_surface.colorFormat);
+    // and so are those which interpolate from the corners of the triangle, with a geometry shader
+    const bool vita_iterators = context.shader_hints.vita_iterators;
+    fragment_hash = get_iterator_variant_hash(fragment_hash, vita_iterators);
+    // and those which pick the pixels of lines
+    const bool vita_lines = context.shader_hints.vita_lines;
+    fragment_hash = get_line_variant_hash(fragment_hash, vita_lines);
     Sha256Hash vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
     if (glsl_fallback) {
         fragment_hash = get_glsl_fallback_hash(fragment_hash);
@@ -938,7 +972,8 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     SharedGLObject fragment_shader;
     SharedGLObject vertex_shader;
 
-    CompileWorker *compile_worker = use_async ? renderer.get_compile_worker() : nullptr;
+    // the worker links a vertex and a fragment shader only
+    CompileWorker *compile_worker = use_async && !vita_iterators && !vita_lines ? renderer.get_compile_worker() : nullptr;
     if (compile_worker) {
         bool frag_translating = false;
         bool vert_translating = false;
@@ -1016,16 +1051,33 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         return SharedGLObject();
     }
 
+    SharedGLObject geometry_shader;
+    if (vita_iterators) {
+        geometry_shader = get_vita_iterator_shader(renderer, fragment_program.vita_iterator_locations, context.shader_hints.gl_depth_replacement, program_spirv);
+        if (!geometry_shader) {
+            LOG_CRITICAL("Error in the geometry shader giving the corners of the triangles");
+            renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
+            return SharedGLObject();
+        }
+    } else if (vita_lines) {
+        geometry_shader = get_vita_line_shader(renderer, fragment_program.input_locations, context.shader_hints.gl_depth_replacement, program_spirv);
+        if (!geometry_shader) {
+            LOG_CRITICAL("Error in the geometry shader drawing the lines");
+            renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
+            return SharedGLObject();
+        }
+    }
+
     // Save shader cache haches
     add_to_manifest(renderer, manifest_entry);
 
     if (!defer_check) {
         // Without GL_ARB_parallel_shader_compile there is no way to poll the link, so it has
         // to be waited on. The translation was still done off the render thread.
-        return link_program_sync(renderer.program_cache, fragment_shader, vertex_shader, hashes);
+        return link_program_sync(renderer.program_cache, fragment_shader, vertex_shader, hashes, geometry_shader);
     }
 
-    SharedGLObject program = link_program(fragment_shader, vertex_shader);
+    SharedGLObject program = link_program(fragment_shader, vertex_shader, geometry_shader);
     if (!program) {
         renderer.program_cache[hashes] = { SharedGLObject(), ProgramStatus::Failed };
         return SharedGLObject();
@@ -1034,7 +1086,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     // Mark it as in flight and let the render thread pick the result up later.
     // The shaders are kept alive by the pending entry until then.
     renderer.program_cache[hashes] = { program, ProgramStatus::Compiling };
-    renderer.pending_programs.push_back({ hashes, program, fragment_shader, vertex_shader });
+    renderer.pending_programs.push_back({ hashes, program, fragment_shader, vertex_shader, geometry_shader });
 
     if (is_compiling)
         *is_compiling = true;

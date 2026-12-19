@@ -342,6 +342,8 @@ struct VKContext : public renderer::Context {
     vk::Viewport viewport;
     vk::Rect2D scissor;
     SceGxmPrimitiveType last_primitive;
+    // The back stencil values set are the front ones, for the quads covering lines (see uses_vita_lines)
+    bool back_stencil_from_front = false;
 
     vk::RenderPass current_render_pass;
     vk::RenderPass initial_render_pass;
@@ -447,5 +449,9 @@ struct VKRenderTarget : public renderer::RenderTarget {
 struct VKFragmentProgram : public renderer::FragmentProgram {
     vk::PipelineColorBlendAttachmentState blending;
     uint64_t blending_hash;
+    // what the pipeline blends with when the shader, which blends otherwise, leaves a draw to the host
+    // (see renderer::get_draw_shader_blend)
+    vk::PipelineColorBlendAttachmentState host_blending;
+    uint64_t host_blending_hash;
 };
 } // namespace renderer::vulkan

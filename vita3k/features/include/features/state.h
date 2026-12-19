@@ -33,6 +33,8 @@ struct FeatureState {
     bool use_f16_conversion = false; ///< Vulkan: convert halves with OpFConvert, the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains
     bool discard_disabled_side = true; ///< OpenGL only: discard the fragments of a side whose fragment program is disabled
     bool support_zero_to_one_depth = false; ///< Is the OpenGL clip space depth [0,1] like GXM (glClipControl)?
+    bool support_vita_iterators = false; ///< A geometry shader can give the fragment shader the corners of a triangle, with as many inputs as that takes
+    bool emulate_vita_precision = false; ///< High accuracy: keep the interpolated values to the precision of the Vita, sample the 2D textures at its coordinates, and filter the 8-bit ones with its precision, in the shader
 
     bool is_programmable_blending_supported() const {
         return support_shader_interlock || support_texture_barrier || direct_fragcolor;
