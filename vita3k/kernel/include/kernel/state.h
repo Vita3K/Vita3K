@@ -43,7 +43,9 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <shared_mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 struct ThreadState;
@@ -179,6 +181,36 @@ using FuncBindingInfos = std::multimap<uint32_t, FuncBindingInfo>;
 
 using ModuleUidByNid = std::map<uint32_t, uint32_t>;
 
+// The NID of each guest import stub, indexed by address.
+class ImportStubs {
+    mutable std::shared_mutex mutex;
+    std::unordered_map<Address, uint32_t> nids;
+
+public:
+    void add(Address address, uint32_t nid) {
+        const std::lock_guard lock(mutex);
+        nids.insert_or_assign(address, nid);
+    }
+
+    void remove(Address address) {
+        const std::lock_guard lock(mutex);
+        nids.erase(address);
+    }
+
+    void clear() {
+        const std::lock_guard lock(mutex);
+        nids.clear();
+    }
+
+    std::optional<uint32_t> find(Address address) const {
+        const std::shared_lock lock(mutex);
+        const auto it = nids.find(address);
+        if (it != nids.end())
+            return it->second;
+        return std::nullopt;
+    }
+};
+
 struct KernelState {
     KernelState();
 
@@ -194,6 +226,7 @@ struct KernelState {
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
 
+    ImportStubs import_stubs;
     ThreadStateRefs threads;
     void *jni_env;
     void *jni_activity;

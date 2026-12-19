@@ -401,6 +401,17 @@ bool ThreadState::finish_run(std::unique_lock<std::mutex> &lock) {
     return true;
 }
 
+// Whether the pc is at the second word of an unlinked import's stub, where a thread is while it is in
+// the import's call
+static bool is_in_unlinked_stub(KernelState &kernel, MemState &mem, CPUState &cpu) {
+    if (cpu.is_thumb_mode())
+        return false;
+    const Address stub = cpu.get_pc() - sizeof(uint32_t);
+    std::array<uint32_t, 2> words{};
+    return kernel.import_stubs.find(stub) && copy_from_guest(mem, words.data(), stub, sizeof(words))
+        && words[0] == arm::ARM_IMPORT_STUB_BASE && words[1] == arm::ARM_MOV_PC_ZERO;
+}
+
 std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &lock, bool from_kernel_call) {
     // Guest code runs with this CPU as the current CPU state, and a nested call puts the outer one
     // back when it returns
@@ -425,6 +436,10 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         if (exiting())
             return std::nullopt;
         const bool step = step_requested;
+        // A thread in an unlinked import's call has its pc in the stub, as do registers saved during one,
+        // like a fiber's, and one that runs on from there goes back to lr
+        if (is_in_unlinked_stub(kernel, mem, *cpu))
+            cpu->set_pc(cpu->get_lr());
 
         lock.unlock();
         const GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
@@ -452,6 +467,30 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             break;
         case GuestExit::Kind::returned:
             break;
+        case GuestExit::Kind::fetch_fault: {
+            // An unlinked Vita import puts the stub address in ip and jumps
+            // to 0. Other faults, including ordinary null jumps, remain faults.
+            if (exit.value == 0 && !cpu->is_thumb_mode()) {
+                const Address address = cpu->get_reg(arm::REG_IP);
+                std::array<uint32_t, 2> prefix{};
+                const auto nid = kernel.import_stubs.find(address);
+                if (nid && copy_from_guest(mem, prefix.data(), address, sizeof(prefix))
+                    && prefix[0] == arm::ARM_IMPORT_STUB_BASE && prefix[1] == arm::ARM_MOV_PC_ZERO) {
+                    // As on a Vita, the thread is in the stub in ARM state while it is in the call,
+                    // and goes back to lr only when its guest code runs again
+                    cpu->set_pc(address + sizeof(uint32_t));
+                    // IP is caller-saved. Consume the veneer address so a
+                    // later unrelated jump to zero cannot reuse this import.
+                    cpu->set_reg(arm::REG_IP, 0);
+                    cpu->write_call_result(kernel.call_import(*cpu, *nid, id));
+                    cpu->clear_exclusive();
+                    after_kernel_call = true;
+                    break;
+                }
+            }
+            LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", exit.value, id, cpu->get_context().description());
+            [[fallthrough]];
+        }
         case GuestExit::Kind::fault:
             // A fault in guest code ends the app, and the loop top then ends this thread
             kernel.request_process_exit(0);
