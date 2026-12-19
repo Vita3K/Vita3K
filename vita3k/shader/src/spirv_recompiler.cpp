@@ -2294,7 +2294,8 @@ static std::string convert_spirv_to_glsl(const std::string &shader_name, SpirvCo
     options.version = 320;
     options.es = true;
 #else
-    options.version = 430;
+    // the functions of GL_AMD_gpu_shader_half_float, such as packFloat2x16, need GLSL 4.50
+    options.version = features.use_f16_conversion ? 450 : 430;
     options.es = false;
     options.enable_420pack_extension = true;
 #endif
