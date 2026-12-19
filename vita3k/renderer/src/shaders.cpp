@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <optional>
@@ -36,6 +37,31 @@
 #include <vector>
 
 namespace renderer {
+
+bool FragmentProgram::depends_on_surface(const SceGxmProgram &program) {
+    if (program.get_type() != SceGxmProgramType::Fragment)
+        return false;
+    // Framebuffer fetch can require a typed storage image even for F32 outputs.
+    if (program.is_frag_color_used())
+        return true;
+    const auto type = program.get_fragment_output_type();
+    return type == SCE_GXM_PARAMETER_TYPE_U32 || type == SCE_GXM_PARAMETER_TYPE_S32
+        || (type == SCE_GXM_PARAMETER_TYPE_F16 && program.get_fragment_output_component_count() > 2);
+}
+
+static Sha256Hash surface_variant_hash(const Sha256Hash &hash, bool specialized, const shader::Hints &hints) {
+    if (!specialized)
+        return hash;
+    const auto format = static_cast<uint32_t>(hints.color_format);
+    std::array<uint8_t, sizeof(Sha256Hash) + sizeof(format)> key{};
+    std::copy(hash.begin(), hash.end(), key.begin());
+    std::memcpy(key.data() + hash.size(), &format, sizeof(format));
+    return sha256(key.data(), key.size());
+}
+
+Sha256Hash FragmentProgram::variant_hash(const shader::Hints &hints) const {
+    return surface_variant_hash(hash, surface_dependent, hints);
+}
 
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
     if (!replacement)
@@ -56,6 +82,8 @@ static constexpr uint32_t MANIFEST_MAGIC = 0x4D435356; // VSCM
 static constexpr uint32_t MANIFEST_VERSION = 1;
 static constexpr uint32_t RECORD_MAGIC = 0x52435356; // VSCR
 static constexpr uint32_t RECORD_VERSION = 1;
+// Format-specific records include the target format in their hash.
+static constexpr uint32_t SURFACE_RECORD_VERSION = 3;
 // no generated shader of this backend is in the cache
 static constexpr uint32_t NO_FEATURES = ~0u;
 
@@ -223,7 +251,7 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
 // Written once, by whichever backend translates the shader first, and again if it cannot be read.
 // Workers of the same backend can translate two variants of a shader at the same time, so the file
 // is written aside and then moved.
-static void save_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate) {
+static void save_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate, bool specialized) {
     const fs::path path = get_record_path(shader_cache_path, hash);
     if (fs::exists(path) && load_shader_record(shader_cache_path, hash))
         return;
@@ -237,7 +265,7 @@ static void save_shader_record(const fs::path &shader_cache_path, const Sha256Ha
     };
 
     append_u32(RECORD_MAGIC);
-    append_u32(RECORD_VERSION);
+    append_u32(specialized ? SURFACE_RECORD_VERSION : RECORD_VERSION);
     append_u32(maskupdate ? 1 : 0);
     append_u32(static_cast<uint32_t>(hints.color_format));
     for (const SceGxmTextureFormat format : hints.vertex_textures)
@@ -272,8 +300,13 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
         return value;
     };
 
-    if (read_u32() != RECORD_MAGIC || read_u32() != RECORD_VERSION)
+    if (read_u32() != RECORD_MAGIC)
         return nullptr;
+    const auto version = read_u32();
+    if (version != RECORD_VERSION && version != SURFACE_RECORD_VERSION)
+        return nullptr;
+    // Verify the key without following offsets in an unverified GXP blob.
+    const bool specialized = version == SURFACE_RECORD_VERSION;
 
     auto record = std::make_unique<ShaderRecord>();
     record->maskupdate = read_u32() != 0;
@@ -296,7 +329,7 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
         return nullptr;
     record->program.resize(program_size);
     file.read(reinterpret_cast<char *>(record->program.data()), program_size);
-    if (!file || record->get_program().size != program_size || sha256(record->program.data(), program_size) != hash) {
+    if (!file || record->get_program().size != program_size || surface_variant_hash(sha256(record->program.data(), program_size), specialized, record->hints) != hash) {
         LOG_WARN("The shader record {} is corrupted", hex_string(hash));
         return nullptr;
     }
@@ -311,7 +344,9 @@ static Sha256Hash get_shader_hash(const SceGxmProgram &program) {
 
 void save_untranslated_shader_record(const fs::path &shader_cache_path, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate) {
     fs::create_directories(shader_cache_path);
-    save_shader_record(shader_cache_path, get_shader_hash(program), program, hints, maskupdate);
+    const auto specialized = FragmentProgram::depends_on_surface(program);
+    const auto variant = surface_variant_hash(get_shader_hash(program), specialized, hints);
+    save_shader_record(shader_cache_path, variant, program, hints, maskupdate, specialized);
 }
 
 template <typename R>
@@ -336,7 +371,9 @@ static R load_shader_generic(const fs::path &shader_path) {
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache) {
     // TODO: no need to recompute the hash here
-    const std::string hash_text = hex_string(get_depth_variant_hash(get_shader_hash(program), hints.gl_depth_replacement));
+    const auto specialized = FragmentProgram::depends_on_surface(program);
+    const auto variant = surface_variant_hash(get_shader_hash(program), specialized, hints);
+    const std::string hash_text = hex_string(get_depth_variant_hash(variant, hints.gl_depth_replacement));
     // Set Shader Hash with Version
     const std::string hash_hex_ver = fmt::format("{}-{}", shader_version, hash_text);
     const auto get_shader_path = [&](const char *ext) {
@@ -387,7 +424,7 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     fs::create_directories(shaders_cache_path);
 
     // so that the other backend can generate it too
-    save_shader_record(shader_cache_path, get_shader_hash(program), program, hints, maskupdate);
+    save_shader_record(shader_cache_path, variant, program, hints, maskupdate, specialized);
 
     if (target != shader::Target::GLSLOpenGL) {
         const auto shader_dst_path = get_shader_path("spv");
