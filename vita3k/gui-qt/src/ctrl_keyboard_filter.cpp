@@ -81,6 +81,9 @@ bool CtrlKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
         if (pressed && matches(cfg.keyboard_gui_exit, cfg.keyboard_gui_exit_alt))
             emit exit_requested();
 
+        if (pressed && matches(cfg.keyboard_gui_pause, cfg.keyboard_gui_pause_alt))
+            emit pause_requested();
+
         return false;
     }
     case QEvent::MouseButtonPress:

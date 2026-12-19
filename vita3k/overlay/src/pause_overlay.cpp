@@ -239,4 +239,37 @@ void pause_overlay::draw_focus_ring(compiled_resource &res) const {
     res.add(ring.get_compiled());
 }
 
+pause_indicator::pause_indicator() {
+    visible = true;
+
+    const int16_t x = static_cast<int16_t>(virtual_width - k_margin - k_size);
+    const int16_t y = static_cast<int16_t>(k_margin);
+    m_background.set_pos(x, y);
+    m_background.set_size(k_size, k_size);
+    m_background.back_color = { 0.f, 0.f, 0.f, 0.6f };
+    m_background.border_radius = 8;
+
+    const int16_t bars_x = static_cast<int16_t>(x + (k_size - 2 * k_bar_w - k_bar_gap) / 2);
+    const int16_t bars_y = static_cast<int16_t>(y + (k_size - k_bar_h) / 2);
+    for (int i = 0; i < 2; i++) {
+        m_bars[i].set_pos(static_cast<int16_t>(bars_x + i * (k_bar_w + k_bar_gap)), bars_y);
+        m_bars[i].set_size(k_bar_w, k_bar_h);
+        m_bars[i].back_color = { 1.f, 1.f, 1.f, 1.f };
+        m_bars[i].border_radius = 2;
+    }
+}
+
+compiled_resource pause_indicator::get_compiled() {
+    compiled_resource result;
+
+    if (!visible)
+        return result;
+
+    result.add(m_background.get_compiled());
+    for (auto &bar : m_bars)
+        result.add(bar.get_compiled());
+
+    return result;
+}
+
 } // namespace overlay

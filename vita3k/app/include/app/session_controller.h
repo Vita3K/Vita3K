@@ -39,6 +39,8 @@ enum class AppSessionPauseReason : uint32_t {
     User = 1u << 0,
     Menu = 1u << 1,
     Background = 1u << 2,
+    // Pause hotkey: shows only a pause indicator when it is the only reason
+    Hotkey = 1u << 3,
     All = 0xFFFFFFFF
 };
 
@@ -56,6 +58,7 @@ public:
     bool has_active_session() const;
     bool is_running() const;
     bool is_paused() const;
+    uint32_t pause_reasons() const;
 
     bool begin_launch(const AppLaunchRequest &launch_request, bool update_last_time_used = true);
     bool initialize_renderer(renderer::FrameHost &frame);

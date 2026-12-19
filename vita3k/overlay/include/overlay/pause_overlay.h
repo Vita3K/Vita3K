@@ -81,4 +81,22 @@ private:
     static constexpr uint8_t k_focus_ring_thickness = 2;
 };
 
+// Two bars in a corner, for a pause without the pause menu.
+// An interface without actions, so its input loop can hold the input of an open dialog.
+struct pause_indicator : public user_interface {
+    pause_indicator();
+
+    compiled_resource get_compiled() override;
+
+private:
+    rounded_rect m_background;
+    rounded_rect m_bars[2];
+
+    static constexpr uint16_t k_size = 40;
+    static constexpr uint16_t k_margin = 16;
+    static constexpr uint16_t k_bar_w = 7;
+    static constexpr uint16_t k_bar_h = 20;
+    static constexpr uint16_t k_bar_gap = 6;
+};
+
 } // namespace overlay
