@@ -103,7 +103,10 @@ static bool is_nonpdrm(EmuEnvState &emuenv, const fs::path &output_path) {
         LOG_INFO("Decrypt layer: {}", output_path);
         if (!decrypt_install_nonpdrm(emuenv, licpath, output_path)) {
             LOG_ERROR("NoNpDrm installation failed, deleting data!");
-            fs::remove_all(output_path);
+            std::error_code error;
+            fs_utils::remove_tree(output_path, error);
+            if (error)
+                LOG_WARN("Failed to remove {}: {}", output_path, error.message());
             return false;
         }
         return true;
