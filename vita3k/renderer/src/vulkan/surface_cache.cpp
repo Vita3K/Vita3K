@@ -18,6 +18,7 @@
 #include <renderer/vulkan/surface_cache.h>
 
 #include <gxm/functions.h>
+#include <mem/state.h>
 #include <renderer/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
@@ -130,45 +131,52 @@ static void ensure_surface_sync_buffer(vkutil::Buffer &buffer, vkutil::DestroyQu
 }
 
 static void protect_surface(VKState &state, MemState &mem, ColorSurfaceCacheInfo &info) {
-    const bool trap_reads = (info.tiling == SurfaceTiling::Linear
-        && format_support_surface_sync(info.format));
+    const bool supports_sync = info.tiling == SurfaceTiling::Linear && format_support_surface_sync(info.format);
+    // A read can run directly while sync is off. Keep the write trap installed throughout it.
+    const bool trap_reads = supports_sync && !state.disable_surface_sync;
 
-    uint32_t addr_start = align(info.data.address(), KiB(4));
-    uint32_t addr_end = align_down(info.data.address() + info.total_bytes, KiB(4));
-    bool small_surface = addr_start >= addr_end;
-    if (small_surface) {
-        // we still need to protect something, even if it's not completely accurate
-        addr_start = align_down(info.data.address(), KiB(4));
-        addr_end = align(info.data.address() + info.total_bytes, KiB(4));
+    const Address surface_address = info.data.address();
+    const uint64_t surface_end = static_cast<uint64_t>(surface_address) + info.total_bytes;
+    const uint64_t page_size = mem.host_page_size;
+    const uint64_t aligned_end = align(surface_end, page_size);
+    info.write_watch_lost.reset();
+    info.guest_snapshot.clear();
+    if (aligned_end > std::numeric_limits<Address>::max() || !info.total_bytes) {
+        *info.dirty = true;
+        return;
     }
 
-    // Use MemPerm::None to trap both reads and writes for surfaces that support sync,
-    // MemPerm::ReadOnly to trap only writes for other surfaces
-    MemPerm perm = trap_reads ? MemPerm::None : MemPerm::ReadOnly;
-    std::shared_ptr<bool> need_sync = trap_reads ? info.need_surface_sync : nullptr;
-    // Don't track dirty for small surfaces to avoid false positives from unrelated writes
-    std::shared_ptr<bool> dirty = small_surface ? nullptr : info.dirty;
+    Address addr_start = align(surface_address, KiB(4));
+    Address addr_end = align_down(static_cast<Address>(surface_end), KiB(4));
+    if (addr_start >= addr_end) {
+        addr_start = static_cast<Address>(align_down(static_cast<uint64_t>(surface_address), page_size));
+        addr_end = static_cast<Address>(aligned_end);
+        info.write_watch_lost = std::make_shared<std::atomic_bool>(false);
+        info.guest_snapshot.resize(info.total_bytes);
+        if (!read_guest(mem, info.guest_snapshot.data(), surface_address, info.total_bytes))
+            info.guest_snapshot.clear();
+    }
 
-    // A read of a surface that is synced gets what the GPU drew, instead of what was there at the last sync
-    // (usually nothing). The first read starts the syncing, which keeps going after every scene on the
-    // surface, so it is done before the read goes on, when nothing else holds up the threads it waits for.
-    const Address surface_address = info.data.address();
+    const auto need_sync = supports_sync ? info.need_surface_sync : nullptr;
+    const ProtectCallback on_access = [dirty = info.dirty, lost = info.write_watch_lost, need_sync, surface_address, surface_end](Address addr, bool write) {
+        if (write && (!lost || (addr >= surface_address && addr < surface_end)))
+            dirty->store(true, std::memory_order_relaxed);
+        if (lost)
+            lost->store(true, std::memory_order_release);
+        if (need_sync && write)
+            *need_sync = true;
+        return true;
+    };
+
     ProtectResolveCallback resolve;
-    if (need_sync) {
+    if (trap_reads) {
         resolve = [&state, need_sync, surface_address](Address, bool write) {
             if (!write)
                 renderer::sync_surface_for_cpu_read(state, surface_address);
             *need_sync = true;
         };
     }
-
-    add_protect(mem, addr_start, addr_end - addr_start, perm, [dirty, need_sync](Address, bool write) {
-            if (write && dirty)
-                *dirty = true;
-            // A read is left to the resolve callback, which starts the sync that sets this
-            if (need_sync && write)
-                *need_sync = true;
-            return true; }, resolve);
+    add_protect(mem, addr_start, addr_end - addr_start, trap_reads ? MemPerm::None : MemPerm::ReadOnly, on_access, resolve);
 }
 
 ColorSurfaceCacheInfo::~ColorSurfaceCacheInfo() {
@@ -576,9 +584,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         } else {
             color_surface_queue.set_as_mru(&info);
 
-            if (info.data && *info.dirty)
+            const bool dirty = info.dirty->exchange(false, std::memory_order_relaxed);
+            if (info.data && (dirty || (info.write_watch_lost && *info.write_watch_lost)))
                 protect_surface(state, mem, info);
-            *info.dirty = false;
 
             last_written_surface = &info;
             rendered_surface = &info;
@@ -654,7 +662,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     rendered_surface = &info_added;
     info_added.need_surface_sync.reset();
     info_added.need_surface_sync = std::make_shared<bool>(false);
-    info_added.dirty = std::make_shared<bool>(false);
+    info_added.dirty = std::make_shared<std::atomic_bool>(false);
+    info_added.write_watch_lost.reset();
+    info_added.guest_snapshot.clear();
 
     // we only support surface sync of linear surfaces for now
     if (!can_mprotect_mapped_memory) {
@@ -673,7 +683,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return { info_added.texture.view, &info_added.texture };
 }
 
-std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(MemState &mem, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
     // Create the key to access the cache struct
     const uint32_t address = (texture.data_addr << 2);
 
@@ -698,9 +708,18 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (!overlap)
         return std::nullopt;
 
-    if (*ite->second->dirty)
-        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
+    ColorSurfaceCacheInfo &info = *ite->second;
+    if (*info.dirty)
         return std::nullopt;
+    if (info.write_watch_lost && info.write_watch_lost->load(std::memory_order_acquire)) {
+        // The first access can release a page shared with unrelated data. Check the surface's
+        // bytes until the next render rearms the trap.
+        std::array<uint8_t, 2 * GUEST_PAGE_SIZE> guest_data;
+        if (info.guest_snapshot.empty() || info.total_bytes > guest_data.size()
+            || !read_guest(mem, guest_data.data(), info.data.address(), info.total_bytes)
+            || !std::equal(info.guest_snapshot.begin(), info.guest_snapshot.end(), guest_data.begin()))
+            return std::nullopt;
+    }
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
     vk::Format vk_format = color::translate_surface_format(base_format,
@@ -742,8 +761,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         stride_bytes = pixel_stride * gxm::bits_per_pixel(base_format) / 8;
     }
     uint32_t total_surface_size = stride_bytes * original_height;
-
-    ColorSurfaceCacheInfo &info = *ite->second;
 
     const bool expanded_rgba4 = surface_sync_needs_u4u4u4u4_repack(info)
         || (base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && vk_format != vk::Format::eR4G4B4A4UnormPack16);
