@@ -420,6 +420,11 @@ TEST_F(GuestCopyTest, an_empty_protection_protects_nothing) {
 }
 
 TEST_F(GuestCopyTest, the_null_pages_are_no_guest_memory) {
+    // The null allocation spans a host page, including 0x1000 on 16 KiB hosts.
+    for (Address offset = 0; offset < mem.host_page_size; offset += GUEST_PAGE_SIZE) {
+        EXPECT_FALSE(is_valid_addr(mem, offset));
+        EXPECT_FALSE(is_valid_addr(mem, offset + GUEST_PAGE_SIZE - 1));
+    }
     EXPECT_FALSE(is_valid_addr(mem, 4));
     EXPECT_DEATH_IF_SUPPORTED(*host(4) = 1, "");
 }
