@@ -2177,6 +2177,17 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
         // core in spv 1.3
         b.addExtension("SPV_KHR_storage_buffer_storage_class");
 
+    if (translation_state.is_vulkan && features.use_f16_conversion && features.f16_float_controls) {
+        // the conversions to halves round to the nearest even and keep the subnormals, as a Vita does, where
+        // packHalf2x16 may truncate
+        b.addExtension("SPV_KHR_float_controls");
+        b.addCapability(spv::CapabilityFloat16);
+        b.addCapability(spv::CapabilityRoundingModeRTE);
+        b.addCapability(spv::CapabilityDenormPreserve);
+        b.addExecutionMode(spv_func_main, spv::ExecutionModeRoundingModeRTE, 16);
+        b.addExecutionMode(spv_func_main, spv::ExecutionModeDenormPreserve, 16);
+    }
+
     // Lock/unlock and read texel for shader interlock. Texture barrier will have glTextureBarrier() called so we don't
     // have to worry too much. Texture barrier will not be accurate and may be broken though.
     if (program_type == SceGxmProgramType::Fragment) {

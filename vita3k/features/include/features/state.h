@@ -31,6 +31,7 @@ struct FeatureState {
     bool support_scaled_attribute_formats = true; // can we pass integer to the shader and read them as floats? This is not supported on some Android GPUs
     bool use_texture_viewport = false; ///< Are we using texture viewports in the shader
     bool use_f16_conversion = false; ///< Convert halves with OpFConvert. Vulkan: the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains. OpenGL: packHalf2x16 truncates on AMD
+    bool f16_float_controls = false; ///< Vulkan: the shaders state that halves round to nearest even and keep their subnormals (float controls), as a Vita does, so OpFConvert packs them exactly on any GPU
     bool discard_disabled_side = true; ///< OpenGL only: discard the fragments of a side whose fragment program is disabled
     bool support_zero_to_one_depth = false; ///< Is the OpenGL clip space depth [0,1] like GXM (glClipControl)?
 
