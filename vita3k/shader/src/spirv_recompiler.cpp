@@ -912,14 +912,16 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
 }
 
 // For uniform buffer resigned in registers
-static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_bank, spv::Id block, const int start, const int vec4_count) {
+static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_bank, spv::Id block, const int start, const int vec4_count, const int block_vec4_count) {
     int start_in_vec4_granularity = start / 4;
 
     // Unrolled, so that the registers are only indexed by constants: a register bank indexed by a variable
     // is kept in memory by some drivers (Adreno OpenGL ES), which makes every access to it slow.
-    // A constant index past the bank does not compile, so what would land there is left out.
+    // A constant index past the bank, or past the block (whose size comes from the uniforms declared in it,
+    // which can end before the registers of its container), does not compile, so what is past either is left out.
     constexpr int sa_vec4_count = REG_SA_COUNT / 4;
-    for (int i = 0; i < vec4_count && i + start_in_vec4_granularity < sa_vec4_count; i++) {
+    const int copy_count = std::min(vec4_count, block_vec4_count);
+    for (int i = 0; i < copy_count && i + start_in_vec4_granularity < sa_vec4_count; i++) {
         spv::Id to_copy = utils::create_access_chain(builder, builder.getStorageClass(block), block, { builder.makeIntConstant(i) });
         to_copy = builder.createLoad(to_copy, spv::NoPrecision);
         spv::Id dest = utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.makeIntConstant(i + start_in_vec4_granularity) });
@@ -1214,9 +1216,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
                 usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
             } else {
                 const uint32_t reg_block_size_in_f32v = std::min<uint32_t>(buffer.reg_block_size + 3, REG_SA_COUNT) / 4;
+                const SpirvUniformBufferInfo &buffer_info = spv_params.buffers.at(host_idx);
                 const auto spv_buffer = utils::create_access_chain(b, b.getStorageClass(spv_params.buffer_container), spv_params.buffer_container,
-                    { b.makeIntConstant(spv_params.buffers.at(host_idx).index_in_container) });
-                copy_uniform_block_to_register(b, spv_params.uniforms, spv_buffer, buffer.reg_start_offset, reg_block_size_in_f32v);
+                    { b.makeIntConstant(buffer_info.index_in_container) });
+                copy_uniform_block_to_register(b, spv_params.uniforms, spv_buffer, buffer.reg_start_offset, reg_block_size_in_f32v, static_cast<int>(buffer_info.size / 16));
             }
         }
     }
