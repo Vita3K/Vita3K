@@ -27,8 +27,11 @@
 #include <dynarmic/interface/A32/coprocessor.h>
 #include <dynarmic/interface/exclusive_monitor.h>
 
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -123,7 +126,115 @@ public:
         LOG_TRACE("{} ({}): {} {}", log_hex(self_), self.cpu.thread_id, log_hex(address), disassembly);
     }
 
+    // Some Unity games ship a mono build whose loader lock is compiled out, so threads that load
+    // classes at the same time corrupt the loader's state (KanColle Kai aborts after its opening
+    // movie). The guest's mono_loader_lock and mono_loader_unlock take a host mutex instead.
+    inline static std::recursive_timed_mutex loader_lock_mutex;
+    inline static std::atomic<int> loader_lock_timeouts{ 0 };
+    int loader_lock_held = 0;
+
+    static void MonoLoaderLockAcquire(uint64_t self_, uint64_t, uint64_t) {
+        ArmDynarmicCallback &self = *reinterpret_cast<ArmDynarmicCallback *>(self_);
+        if (self.loader_lock_held > 0) {
+            ++self.loader_lock_held;
+            return;
+        }
+        // Goes on without the lock after 5 s, because the thread holding it is then probably stuck,
+        // and waiting longer would hang the game.
+        if (!loader_lock_mutex.try_lock_for(std::chrono::seconds(5))) {
+            if (loader_lock_timeouts.fetch_add(1) < 20)
+                LOG_WARN("Timed out waiting for the emulated mono loader lock on thread {}, proceeding unserialised", self.cpu.thread_id);
+            return;
+        }
+        self.loader_lock_held = 1;
+    }
+
+    static void MonoLoaderLockRelease(uint64_t self_, uint64_t, uint64_t) {
+        ArmDynarmicCallback &self = *reinterpret_cast<ArmDynarmicCallback *>(self_);
+        if (self.loader_lock_held == 0)
+            return;
+        if (--self.loader_lock_held == 0)
+            loader_lock_mutex.unlock();
+    }
+
+    enum class MonoLoaderOp {
+        None,
+        Lock,
+        Unlock,
+    };
+
+    static constexpr bool is_movw(uint32_t insn, uint32_t rd) {
+        return (insn & 0xFFF0F000) == (0xE3000000 | (rd << 12));
+    }
+    static constexpr bool is_movt(uint32_t insn, uint32_t rd) {
+        return (insn & 0xFFF0F000) == (0xE3400000 | (rd << 12));
+    }
+
+    // Neither mono_loader_lock nor mono_loader_unlock is exported, so they cannot be resolved by NID,
+    // and each mono build places them somewhere different. Recognise them from their own code instead,
+    // as dynarmic translates them. Both are the same 19-instruction body:
+    //
+    //      push {r4, lr}
+    //      movw/movt r0, #<&loader_lock_enabled>   ; immediates vary per build
+    //      ldr  r0, [r0]
+    //      cmp  r0, #0
+    //      beq  epilogue                           ; disabled: no mutex is ever taken
+    //      movw/movt r0, #<&nest_count_tls_key>
+    //      ldr  r4, [r0]
+    //      movw/movt ip, #<&tls_get> ; mov r0, r4 ; blx ip
+    //      movw ip, ... ; add/sub r1, r0, #1       ; the only differing word: +1 lock, -1 unlock
+    //      movt ip, ... ; mov r0, r4 ; blx ip      ; tls_set(key, nest +/- 1)
+    //  epilogue:
+    //      pop  {r4, pc}
+    MonoLoaderOp classify_mono_loader_lock(Dynarmic::A32::VAddr pc) {
+        static constexpr uint32_t PUSH_R4_LR = 0xE92D4010;
+        static constexpr uint32_t LDR_R0_R0 = 0xE5900000;
+        static constexpr uint32_t CMP_R0_0 = 0xE3500000;
+        static constexpr uint32_t BEQ_EPILOGUE = 0x0A00000B; // beq +11 words -> the pop below
+        static constexpr uint32_t LDR_R4_R0 = 0xE5904000;
+        static constexpr uint32_t MOV_R0_R4 = 0xE1A00004;
+        static constexpr uint32_t BLX_IP = 0xE12FFF3C;
+        static constexpr uint32_t ADD_R1_R0_1 = 0xE2801001; // lock:   nest + 1
+        static constexpr uint32_t SUB_R1_R0_1 = 0xE2401001; // unlock: nest - 1
+        static constexpr uint32_t POP_R4_PC = 0xE8BD8010;
+        static constexpr size_t BODY_WORDS = 19;
+
+        // Checks the first word on its own before reading the rest, because this runs for every
+        // instruction dynarmic translates. Dynarmic has just read that word itself, so it is valid.
+        uint32_t w[BODY_WORDS];
+        w[0] = MemoryRead32(pc);
+        if (w[0] != PUSH_R4_LR || !is_valid_addr_len(cpu.mem, pc, BODY_WORDS * 4))
+            return MonoLoaderOp::None;
+        for (size_t i = 1; i < BODY_WORDS; i++)
+            w[i] = MemoryRead32(pc + static_cast<uint32_t>(i * 4));
+
+        const bool shape = is_movw(w[1], 0) && is_movt(w[2], 0) && w[3] == LDR_R0_R0
+            && w[4] == CMP_R0_0 && w[5] == BEQ_EPILOGUE
+            && is_movw(w[6], 0) && is_movt(w[7], 0) && w[8] == LDR_R4_R0
+            && is_movw(w[9], 12) && is_movt(w[10], 12) && w[11] == MOV_R0_R4 && w[12] == BLX_IP
+            && is_movw(w[13], 12) && is_movt(w[15], 12) && w[16] == MOV_R0_R4 && w[17] == BLX_IP
+            && w[18] == POP_R4_PC;
+        if (!shape)
+            return MonoLoaderOp::None;
+
+        if (w[14] == ADD_R1_R0_1)
+            return MonoLoaderOp::Lock;
+        if (w[14] == SUB_R1_R0_1)
+            return MonoLoaderOp::Unlock;
+        return MonoLoaderOp::None;
+    }
+
     void PreCodeTranslationHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
+        if (!is_thumb) {
+            if (const MonoLoaderOp op = classify_mono_loader_lock(pc); op != MonoLoaderOp::None) {
+                static std::once_flag announced;
+                std::call_once(announced, [pc] {
+                    LOG_INFO("Serialising mono's loader lock: found it at 0x{:X}, and it takes no mutex in this build", pc);
+                });
+                ir.CallHostFunction(op == MonoLoaderOp::Lock ? &MonoLoaderLockAcquire : &MonoLoaderLockRelease,
+                    ir.Imm64(reinterpret_cast<uint64_t>(this)), ir.Imm64(0), ir.Imm64(0));
+            }
+        }
         if (cpu.log_code) {
             ir.CallHostFunction(&TraceInstruction, ir.Imm64(reinterpret_cast<uint64_t>(this)), ir.Imm64(pc), ir.Imm64(is_thumb));
         }
