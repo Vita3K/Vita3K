@@ -333,15 +333,19 @@ bool ScreenRenderer::init_fsr(const fs::path &static_assets) {
                          "#define packHalf2x16(v) 0u\n";
 #ifdef __ANDROID__
     // GLSL ES 3.0 has neither textureGather nor the bitfield functions (the library only
-    // uses the latter in helpers we do not call), and defaults to mediump integers
+    // uses the latter in helpers we do not call), and defaults to mediump integers.
+    // Some drivers (Adreno) still declare the bitfield functions in GLSL ES 3.0 and refuse
+    // a redefinition, so the replacements get their own names.
     config += "precision highp int;\n"
               "precision highp sampler2D;\n"
               "#define FSR_EMULATE_GATHER 1\n"
-              "uint bitfieldExtract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
-              "uint bitfieldInsert(uint base, uint insert, int offset, int bits) {\n"
+              "uint fsr_bitfield_extract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
+              "uint fsr_bitfield_insert(uint base, uint insert, int offset, int bits) {\n"
               "    uint mask = ((1u << uint(bits)) - 1u) << uint(offset);\n"
               "    return (base & ~mask) | ((insert << uint(offset)) & mask);\n"
-              "}\n";
+              "}\n"
+              "#define bitfieldExtract fsr_bitfield_extract\n"
+              "#define bitfieldInsert fsr_bitfield_insert\n";
 #endif
 
     const std::string library = std::string(ffx_a.data(), ffx_a.size()) + std::string(ffx_fsr1.data(), ffx_fsr1.size());
