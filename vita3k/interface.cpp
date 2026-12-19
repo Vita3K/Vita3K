@@ -61,6 +61,7 @@
 
 #include <memory>
 #include <regex>
+#include <set>
 
 typedef std::shared_ptr<mz_zip_archive> ZipPtr;
 
@@ -176,7 +177,19 @@ static void set_theme_name(EmuEnvState &emuenv, const vfs::FileBuffer &buffer, c
     }
 }
 
-static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, const std::string &content_path, const std::function<void(ArchiveContents)> &progress_callback, const ReinstallCallback &reinstall_callback) {
+// Writes the entry through a file opened here: mz_zip_reader_extract_to_file also stamps the entry's time on
+// the file, which opens it once more and makes extracting many small files more than twice as slow on Windows
+static bool extract_entry_to_file(const ZipPtr &zip, const mz_uint index, const fs::path &path) {
+    FILE *file = FOPEN(path.c_str(), "wb");
+    if (!file)
+        return false;
+    bool extracted = mz_zip_reader_extract_to_cfile(zip.get(), index, file, 0);
+    if (fclose(file) != 0)
+        extracted = false;
+    return extracted;
+}
+
+static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, const std::vector<std::string> &entry_names, const std::string &content_path, const std::function<void(ArchiveContents)> &progress_callback, const ReinstallCallback &reinstall_callback) {
     std::string sfo_path = "sce_sys/param.sfo";
     std::string theme_path = "theme.xml";
     vfs::FileBuffer buffer, theme;
@@ -224,14 +237,18 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
             progress_callback({ {}, {}, { file_progress * 0.7f + decrypt_progress * 0.3f } });
     };
 
-    mz_uint num_files = mz_zip_reader_get_num_files(zip.get());
+    // fs::create_directories asks the OS about every folder on the path even when it exists, which costs more
+    // than writing a small file, so each folder is created once per content
+    std::set<fs::path> created_directories{ output_path };
+    const auto create_directory = [&](const fs::path &directory) {
+        if (created_directories.insert(directory).second)
+            fs::create_directories(directory);
+    };
+
+    const auto num_files = static_cast<mz_uint>(entry_names.size());
     for (mz_uint i = 0; i < num_files; i++) {
-        mz_zip_archive_file_stat file_stat;
-        if (!mz_zip_reader_file_stat(zip.get(), i, &file_stat)) {
-            continue;
-        }
-        const std::string m_filename = file_stat.m_filename;
-        if (m_filename.contains(content_path)) {
+        const std::string &m_filename = entry_names[i];
+        if (m_filename.starts_with(content_path)) {
             file_progress = static_cast<float>(i) / num_files * 100.0f;
             update_progress();
 
@@ -247,11 +264,11 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
             }
 
             if (mz_zip_reader_is_file_a_directory(zip.get(), i)) {
-                fs::create_directories(file_output);
+                create_directory(file_output);
             } else {
-                fs::create_directories(file_output.parent_path());
+                create_directory(file_output.parent_path());
                 LOG_INFO("Extracting {}", file_output);
-                if (!mz_zip_reader_extract_to_file(zip.get(), i, fs_utils::path_to_utf8(file_output).c_str(), 0)) {
+                if (!extract_entry_to_file(zip, i, file_output)) {
                     LOG_ERROR("Failed to extract {}: {}", file_output, miniz_get_error(zip));
                     std::error_code ec;
                     fs::remove_all(output_path, ec);
@@ -280,18 +297,27 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
     return true;
 }
 
-static std::vector<std::string> get_archive_contents_path(const ZipPtr &zip) {
-    mz_uint num_files = mz_zip_reader_get_num_files(zip.get());
+static std::vector<std::string> get_archive_entry_names(const ZipPtr &zip) {
+    const mz_uint num_files = mz_zip_reader_get_num_files(zip.get());
+    std::vector<std::string> names(num_files);
+    std::vector<char> name;
+    for (mz_uint i = 0; i < num_files; i++) {
+        const mz_uint size = mz_zip_reader_get_filename(zip.get(), i, nullptr, 0);
+        if (size == 0)
+            continue;
+        name.resize(size);
+        mz_zip_reader_get_filename(zip.get(), i, name.data(), size);
+        names[i].assign(name.data());
+    }
+    return names;
+}
+
+static std::vector<std::string> get_archive_contents_path(const std::vector<std::string> &entry_names) {
     std::vector<std::string> content_path;
     std::string sfo_path = "sce_sys/param.sfo";
     std::string theme_path = "theme.xml";
 
-    for (mz_uint i = 0; i < num_files; i++) {
-        mz_zip_archive_file_stat file_stat;
-        if (!mz_zip_reader_file_stat(zip.get(), i, &file_stat))
-            continue;
-
-        std::string m_filename = std::string(file_stat.m_filename);
+    for (std::string m_filename : entry_names) {
         if (m_filename.contains("sce_module/steroid.suprx")) {
             LOG_CRITICAL("A Vitamin dump was detected, aborting installation...");
 #ifdef __ANDROID__
@@ -339,7 +365,9 @@ std::vector<ContentInfo> install_archive(EmuEnvState &emuenv, const fs::path &ar
         return {};
     }
 
-    const auto content_path = get_archive_contents_path(zip);
+    // Read once: each content looks through every entry for its own files
+    const auto entry_names = get_archive_entry_names(zip);
+    const auto content_path = get_archive_contents_path(entry_names);
     if (content_path.empty()) {
         fclose(vpk_fp);
         return {};
@@ -357,7 +385,7 @@ std::vector<ContentInfo> install_archive(EmuEnvState &emuenv, const fs::path &ar
     for (auto &path : content_path) {
         current++;
         update_progress();
-        bool state = install_archive_content(emuenv, zip, path, progress_callback, reinstall_callback);
+        bool state = install_archive_content(emuenv, zip, entry_names, path, progress_callback, reinstall_callback);
         // Can't use emplace_back due to Clang 15 for macos
         content_installed.push_back({ emuenv.app_info.app_title, emuenv.app_info.app_title_id, emuenv.app_info.app_category, emuenv.app_info.app_content_id, path, state });
     }
