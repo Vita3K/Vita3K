@@ -21,7 +21,7 @@ appmgr_app_param_int            fail     # sceAppMgrAppParamGetInt returns 0 for
 appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the NUL and the errors
 appmgr_convert_vs0              fail     # the vs0 sys/external and data/external paths are copied, not turned into their drive names
 appmgr_get_app_state            pass
-appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks, a NULL path throws a host exception
+appmgr_load_exec_checks         pass
 appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
 appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
