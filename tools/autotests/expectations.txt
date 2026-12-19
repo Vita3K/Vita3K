@@ -334,7 +334,7 @@ forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
 gxm_color_surface_init_checks   pass
-gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride, and with surface sync off by default no surface is written back to memory
+gxm_color_surface_wide_stride   fail     # the renderer still uses the full stride and surface sync is off by default
 gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
 gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
 gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
