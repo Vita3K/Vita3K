@@ -2294,7 +2294,8 @@ static std::string convert_spirv_to_glsl(const std::string &shader_name, SpirvCo
     options.version = 320;
     options.es = true;
 #else
-    options.version = 430;
+    // the functions of GL_AMD_gpu_shader_half_float, such as packFloat2x16, need GLSL 4.50
+    options.version = features.use_f16_conversion ? 450 : 430;
     options.es = false;
     options.enable_420pack_extension = true;
 #endif
@@ -2381,8 +2382,18 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
         translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format));
     }
 
+    // OpenGL SPIR-V has no Float16 capability: pack halves with packHalf2x16 there, also when the renderer turned the
+    // AMD half conversion on for GLSL and the shaders were switched to SPIR-V afterwards
+    FeatureState features_without_f16;
+    const FeatureState *used_features = &features;
+    if (target == Target::SpirVOpenGL && features.use_f16_conversion) {
+        features_without_f16 = features;
+        features_without_f16.use_f16_conversion = false;
+        used_features = &features_without_f16;
+    }
+
     GeneratedShader shader{};
-    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, features, translation_state, force_shader_debug, dumper);
+    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, *used_features, translation_state, force_shader_debug, dumper);
 
     if (translation_state.is_target_glsl) {
         // also generate the glsl file
