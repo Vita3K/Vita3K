@@ -225,7 +225,7 @@ EXPORT(int, ksceKernelLockFastMutex) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelLockMutex, SceUID mutexid, int lock_count, unsigned int *timeout) {
+EXPORT(int, ksceKernelLockMutex, SceUID mutexid, int lock_count, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(ksceKernelLockMutex, mutexid, lock_count, timeout);
     return CALL_EXPORT(_sceKernelLockMutex, mutexid, lock_count, timeout);
 }
@@ -395,7 +395,7 @@ EXPORT(int, ksceKernelWaitSema) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelWaitThreadEnd, SceUID thid, int *stat, SceUInt *timeout) {
+EXPORT(int, ksceKernelWaitThreadEnd, SceUID thid, Ptr<SceInt32> stat, Ptr<SceUInt32> timeout) {
     return CALL_EXPORT(_sceKernelWaitThreadEnd, thid, stat, timeout);
 }
 
