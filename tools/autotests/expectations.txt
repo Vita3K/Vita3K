@@ -217,7 +217,7 @@ cpu_fetch_null_callback         pass
 cpu_fetch_null_end_wait         pass
 cpu_fetch_null_thumb            pass
 cpu_fetch_vm_block              pass
-cpu_ple_mcrr                    crash    # a user mcrr p15 c11 hits a dynarmic coprocessor assert, the Vita runs it and patches it to a NOP
+cpu_ple_mcrr                    pass
 cpu_strex_overlap               fail     # a strex whose status register is also its value or base register does nothing and leaves the monitor open
 cpu_undefined_arm               fail     # an undefined instruction is skipped and the app goes on
 cpu_undefined_thumb             fail     # an undefined instruction is skipped and the app goes on
