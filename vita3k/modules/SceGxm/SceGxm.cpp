@@ -2617,6 +2617,15 @@ EXPORT(int, sceGxmDepthStencilSurfaceInit, SceGxmDepthStencilSurface *surface, S
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
+    const bool separate_stencil = depthStencilFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8
+        || depthStencilFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8;
+    if ((!depthData && depthStencilFormat != SCE_GXM_DEPTH_STENCIL_FORMAT_S8)
+        || (!stencilData && (depthStencilFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 || separate_stencil)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    if ((depthData.address() | stencilData.address()) & 0xF)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+
     memset(surface, 0, sizeof(SceGxmDepthStencilSurface));
     surface->unk1 = 1;
     surface->unk2 = 1;

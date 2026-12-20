@@ -377,7 +377,7 @@ gxm_render_target_block_free    pass
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
-gxm_surface_memory              fail     # surface data alignment checks
+gxm_surface_memory              pass
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      pass
