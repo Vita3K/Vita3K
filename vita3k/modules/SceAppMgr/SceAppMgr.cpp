@@ -19,6 +19,7 @@
 
 #include <io/state.h>
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <packages/sfo.h>
 #include <renderer/state.h>
 #include <util/tracy.h>
@@ -437,11 +438,15 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
 
     // The path is copied with at most 0x124 bytes, so a longer one has no end
     constexpr size_t APP_PATH_COPY_MAX = 0x124;
-    const std::string_view path(appPath, strnlen(appPath, APP_PATH_COPY_MAX));
-    if (path.size() == APP_PATH_COPY_MAX)
+    char buffer[APP_PATH_COPY_MAX];
+    const int length = strncpy_from_guest(emuenv.mem, buffer, Ptr<const char>(appPath, emuenv.mem).address(), APP_PATH_COPY_MAX);
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length == APP_PATH_COPY_MAX)
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     // The path is app0: and the name of a file in it, not in a subdirectory
+    const std::string_view path(buffer, length);
     if (!path.starts_with("app0:"))
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
     std::string_view name = path.substr(5);
@@ -450,7 +455,7 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
     if (name.empty() || name.find_first_of("/\\:") != std::string_view::npos)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
 
-    LOG_INFO("sceAppMgrLoadExec run self: {}", appPath);
+    LOG_INFO("sceAppMgrLoadExec run self: {}", path);
 
     // Load exec executable
     vfs::FileBuffer exec_buffer;
