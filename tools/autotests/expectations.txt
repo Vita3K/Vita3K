@@ -217,7 +217,7 @@ cpu_fetch_null_callback         pass
 cpu_fetch_null_end_wait         pass
 cpu_fetch_null_thumb            pass
 cpu_fetch_vm_block              pass
-cpu_ple_mcrr                    crash    # a user mcrr p15 c11 hits a dynarmic coprocessor assert, the Vita runs it and patches it to a NOP
+cpu_ple_mcrr                    pass
 cpu_strex_overlap               fail     # a strex whose status register is also its value or base register does nothing and leaves the monitor open
 cpu_undefined_arm               fail     # an undefined instruction is skipped and the app goes on
 cpu_undefined_thumb             fail     # an undefined instruction is skipped and the app goes on
@@ -371,12 +371,12 @@ gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
 gxm_parameter_buffer_block      pass
-gxm_patcher_pairs               fail     # the patcher create takes any pair of callbacks and region, no invalid value errors
+gxm_patcher_pairs               pass
 gxm_render_target_block_access  pass
 gxm_render_target_block_free    pass
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
-gxm_shader_patcher_memory       fail     # patcher create doesn't check its buffer regions or host allocation callbacks
+gxm_shader_patcher_memory       pass
 gxm_surface_memory              pass
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              pass
@@ -393,7 +393,7 @@ gxm_usse_offset_bits            pass
 gxm_usse_old_app_size           pass
 gxm_usse_remap_offset           pass
 gxm_usse_terminate              pass
-gxm_wait_errors                 fail     # no notification region or display queue thread checks, a finish of a deferred context gives 0x805B0004
+gxm_wait_errors                 pass
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
 head_leaves_more                pass
