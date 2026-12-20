@@ -247,8 +247,21 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
     // just removed output_path, so the first file at its root must create it again
     std::set<fs::path> created_directories;
     const auto create_directory = [&](const fs::path &directory) {
-        if (created_directories.insert(directory).second)
-            fs::create_directories(directory);
+        if (!created_directories.insert(directory).second)
+            return true;
+        std::error_code error;
+        fs::create_directories(directory, error);
+        if (error) {
+            LOG_ERROR("Failed to create {}: {}", directory, error.message());
+            return false;
+        }
+        return true;
+    };
+    const auto remove_partial_install = [&]() {
+        std::error_code error;
+        fs::remove_all(output_path, error);
+        if (error)
+            LOG_WARN("Failed to remove {}: {}", output_path, error.message());
     };
 
     const auto num_files = static_cast<mz_uint>(entry_names.size());
@@ -270,16 +283,19 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
             }
 
             if (mz_zip_reader_is_file_a_directory(zip.get(), i)) {
-                create_directory(file_output);
+                if (!create_directory(file_output)) {
+                    remove_partial_install();
+                    return false;
+                }
             } else {
-                create_directory(file_output.parent_path());
+                if (!create_directory(file_output.parent_path())) {
+                    remove_partial_install();
+                    return false;
+                }
                 LOG_INFO("Extracting {}", file_output);
                 if (!extract_entry_to_file(zip, i, file_output)) {
                     LOG_ERROR("Failed to extract {}: {}", file_output, miniz_get_error(zip));
-                    std::error_code ec;
-                    fs::remove_all(output_path, ec);
-                    if (ec)
-                        LOG_WARN("Failed to remove {}: {}", output_path, ec.message());
+                    remove_partial_install();
                     return false;
                 }
             }
