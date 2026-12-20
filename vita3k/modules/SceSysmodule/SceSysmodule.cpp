@@ -18,6 +18,7 @@
 #include <module/module.h>
 
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <module/load_module.h>
 #include <modules/module_parent.h>
 #include <util/tracy.h>
@@ -296,12 +297,13 @@ EXPORT(int, sceSysmoduleLoadModuleInternal, SceSysmoduleInternalModuleId module_
 }
 
 // WithArg clears the optional result even when flags or the module ID are refused.
-static SceInt32 check_sysmodule_option(EmuEnvState &emuenv, const SceSysmoduleOpt *option, int allowed_flags) {
-    if (!option)
+static SceInt32 check_sysmodule_option(EmuEnvState &emuenv, const SceSysmoduleOpt *option, int allowed_flags, SceSysmoduleOpt &snapshot) {
+    if (!option || !copy_from_guest(emuenv.mem, &snapshot, Ptr<const SceSysmoduleOpt>(option, emuenv.mem).address(), sizeof(snapshot)))
         return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-    const int flags = option->flags;
-    if (option->result)
-        *option->result.get(emuenv.mem) = 0;
+    const int flags = snapshot.flags;
+    const int result = 0;
+    if (snapshot.result && !copy_to_guest(emuenv.mem, snapshot.result.address(), &result, sizeof(result)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
     if (flags & ~allowed_flags)
         return SCE_SYSMODULE_ERROR_INVALID_FLAGS;
     return SCE_KERNEL_OK;
@@ -311,13 +313,14 @@ EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId 
     TRACY_FUNC(sceSysmoduleLoadModuleInternalWithArg, module_id, args, argp, option);
     LOG_TRACE("sceSysmoduleLoadModuleInternalWithArg(module_id:{}, args:{}, argp:{},option:{})", to_debug_str(emuenv.mem, module_id),
         to_debug_str(emuenv.mem, args), to_debug_str(emuenv.mem, argp), to_debug_str(emuenv.mem, option));
-    if (const SceInt32 error = check_sysmodule_option(emuenv, option, 0x10); error < 0)
+    SceSysmoduleOpt snapshot;
+    if (const SceInt32 error = check_sysmodule_option(emuenv, option, 0x10, snapshot); error < 0)
         return RET_ERROR(error);
     if (!is_internal_table(module_id))
         return CALL_EXPORT(sceSysmoduleLoadModuleInternal, module_id);
     if (!is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, option->result.get(emuenv.mem)); error < 0)
+    if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, snapshot.result.get(emuenv.mem)); error < 0)
         return RET_ERROR(error);
     return SCE_SYSMODULE_LOADED;
 }
@@ -350,7 +353,8 @@ EXPORT(int, sceSysmoduleUnloadModuleInternal, SceSysmoduleInternalModuleId modul
 
 EXPORT(int, sceSysmoduleUnloadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, void *argp, const SceSysmoduleOpt *option) {
     TRACY_FUNC(sceSysmoduleUnloadModuleInternalWithArg, module_id, args, argp, option);
-    if (const SceInt32 error = check_sysmodule_option(emuenv, option, 0); error < 0)
+    SceSysmoduleOpt snapshot;
+    if (const SceInt32 error = check_sysmodule_option(emuenv, option, 0, snapshot); error < 0)
         return RET_ERROR(error);
     return CALL_EXPORT(sceSysmoduleUnloadModuleInternal, module_id);
 }
