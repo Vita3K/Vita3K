@@ -972,12 +972,12 @@ syscall_wait_blocks             pass
 syscall_wait_copy_back          pass
 sysmem_model_budget_unmap_calls pass
 sysmodule                       fail     # system modules don't load without firmware
-sysmodule_id_cut                fail     # sysmodule load and unload with arguments and flags succeed for ids and options that are refused
+sysmodule_id_cut                pass
 sysmodule_ids                   pass
 sysmodule_lock_during_start     fail     # libfiber doesn't load without firmware
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
-sysmodule_with_arg_flags_before_id fail     # the WithArg load and unload ignore the flags word and check the module ID with other errors
-sysmodule_with_arg_refused_result fail     # a refused WithArg load or unload gives other errors and leaves the result word alone
+sysmodule_with_arg_flags_before_id pass
+sysmodule_with_arg_refused_result pass
 system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and an opened block has the address of its original
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
