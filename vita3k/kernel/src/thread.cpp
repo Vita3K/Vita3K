@@ -651,6 +651,11 @@ bool ThreadState::held() const {
 void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
     if (!held())
         return;
+    // Count the stop once, even if several ForVM suspends hold the thread.
+    // A debugger hold or emulator pause alone is invisible to the guest.
+    if (vm_suspend_count > 0 && runs())
+        ++intr_preempt_count;
+
     // Held right after a call, the thread is switched out in it
     const bool in_call = stopped_after_kernel_call;
     if (in_call)
@@ -950,6 +955,7 @@ SceKernelThreadInfo ThreadState::info() {
     info.waitId = reported.id;
     info.exitStatus = returned_value;
     info.fNotifyCallback = callback_pending ? 1 : 0;
+    info.intrPreemptCount = intr_preempt_count;
     info.currentCpuId = status == ThreadStatus::running ? last_cpu : -1;
     info.lastExecutedCpuId = last_cpu;
     info.changeCpuCount = change_cpu_count;

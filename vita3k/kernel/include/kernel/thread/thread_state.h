@@ -447,6 +447,9 @@ private:
     IntrusiveList<Mutex, HeldLink<Mutex>> held_mutexes;
     IntrusiveList<RWLock, HeldLink<RWLock>> held_rwlocks;
 
+    // Cumulative across starts, like the other thread counters.
+    SceUInt32 intr_preempt_count = 0;
+
     // ForVM suspend
     // The sceKernelSuspendThreadForVM calls no sceKernelResumeThreadForVM undid yet
     int vm_suspend_count = 0;

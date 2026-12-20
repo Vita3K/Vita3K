@@ -329,8 +329,8 @@ format                          fail     # sceClibSnprintf with %#x and long arg
 forvm_attr_refusal              pass
 forvm_dormant_no_vm_attr        pass
 forvm_suspend_core_handover     fail     # the ForVM suspend hands the core over in the wrong order between T and U
-forvm_suspend_exact_counts      fail     # thread info's preempt counters stay 0
-forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread info stays 0, a ForVM suspend doesn't grow it
+forvm_suspend_exact_counts      pass
+forvm_suspend_preempt_count     pass
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
 gxm_color_surface_init_checks   pass
