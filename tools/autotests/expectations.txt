@@ -382,7 +382,7 @@ gxm_sync_objects                fail     # sync objects before sceGxmInitialize 
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      pass
-gxm_texture_memory              fail     # texture data, stride and palette alignment checks
+gxm_texture_memory              pass
 gxm_texture_strided             pass
 gxm_unmap_kind_mix              pass
 gxm_unmap_list_order            pass
