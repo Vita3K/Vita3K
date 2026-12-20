@@ -28,6 +28,7 @@
 #include <mem/util.h>
 #include <util/fs.h>
 
+#include <array>
 #include <string>
 
 struct MemState;
@@ -74,7 +75,9 @@ int read_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, 
 int write_guest_buffer(const IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, const char *export_name);
 SceSSize pread_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name);
 SceSSize pwrite_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Address buf, SceSize size, SceOff offset, const char *export_name);
-// Answers the buffer cache commands of a file and refuses the rest
+// Shared by synchronous and asynchronous controls before command validation.
+int check_ioctl_fd(IOState &io, SceUID fd, const char *export_name);
+int copy_devctl_name(const MemState &mem, Address dev_name, std::array<char, 0x400> &name, const char *export_name);
 // The descriptor and command checks an ioctl makes before it reads its input and output
 int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name);
 int ioctl_file(IOState &io, SceUID fd, int cmd, const void *in, void *out, SceSize out_size, const char *export_name);

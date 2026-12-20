@@ -1218,12 +1218,16 @@ SceSSize pwrite_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Addres
     return pwrite_file(io, fd, data, size, offset, export_name);
 }
 
+int check_ioctl_fd(IOState &io, SceUID fd, const char *export_name) {
+    const std::lock_guard<std::mutex> lock(io.fd_mutex);
+    if (!io.dir_entries.contains(fd) && !io.std_files.contains(fd) && !io.tty_files.contains(fd))
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    return 0;
+}
+
 int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name) {
-    {
-        const std::lock_guard<std::mutex> lock(io.fd_mutex);
-        if (!io.dir_entries.contains(fd) && !io.std_files.contains(fd) && !io.tty_files.contains(fd))
-            return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    }
+    if (const int error = check_ioctl_fd(io, fd, export_name); error < 0)
+        return error;
     // Commands with these bits are internal or for system programs only
     if ((cmd & 0xE00) && cmd != SCE_IO_IOCTL_CLEAR_INTERNAL)
         return IO_ERROR(SCE_ERROR_ERRNO_EUNSUP);
@@ -1293,9 +1297,7 @@ int ioctl_guest(IOState &io, const MemState &mem, SceUID fd, int cmd, Address in
     return result;
 }
 
-int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_name, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
-    // The device name is copied with a limit of 0x400 bytes
-    std::array<char, 0x400> name;
+int copy_devctl_name(const MemState &mem, Address dev_name, std::array<char, 0x400> &name, const char *export_name) {
     if (dev_name) {
         const int length = strncpy_from_guest(mem, name.data(), dev_name, name.size());
         if (length < 0)
@@ -1303,6 +1305,14 @@ int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_
         if (length == static_cast<int>(name.size()))
             return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
     }
+    return 0;
+}
+
+int devctl_guest(const MemState &mem, const fs::path &vita_fs_path, Address dev_name, SceInt cmd, Address indata, SceSize inlen, Address outdata, SceSize outlen, const char *export_name) {
+    // The device name is copied with a limit of 0x400 bytes
+    std::array<char, 0x400> name;
+    if (const int error = copy_devctl_name(mem, dev_name, name, export_name); error < 0)
+        return error;
     const char *const dev = dev_name ? name.data() : nullptr;
     // Commands with these bits are for system programs
     if (cmd & 0xE00)

@@ -634,9 +634,12 @@ EXPORT(int, sceIoDevctl, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata
     return devctl_guest(emuenv.mem, emuenv.vita_fs_path, dev.address(), cmd, indata.address(), inlen, outdata.address(), outlen, export_name);
 }
 
-EXPORT(int, sceIoDevctlAsync) {
-    TRACY_FUNC(sceIoDevctlAsync);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoDevctlAsync, Ptr<const char> dev, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen) {
+    TRACY_FUNC(sceIoDevctlAsync, dev, cmd, indata, inlen, outdata, outlen);
+    std::array<char, 0x400> name;
+    if (const int error = copy_devctl_name(emuenv.mem, dev.address(), name, export_name); error < 0)
+        return error;
+    return RET_ERROR(SCE_KERNEL_ERROR_UNSUP);
 }
 
 EXPORT(int, sceIoDopen, Ptr<const char> dir) {
@@ -671,9 +674,11 @@ EXPORT(int, sceIoIoctl, SceUID fd, int cmd, Ptr<const void> argp, SceSize arglen
     return ioctl_guest(emuenv.io, emuenv.mem, fd, cmd, argp.address(), arglen, bufp.address(), buflen, export_name);
 }
 
-EXPORT(int, sceIoIoctlAsync) {
-    TRACY_FUNC(sceIoIoctlAsync);
-    return UNIMPLEMENTED();
+EXPORT(int, sceIoIoctlAsync, SceUID fd, SceInt cmd, Ptr<const void> indata, SceSize inlen, Ptr<void> outdata, SceSize outlen) {
+    TRACY_FUNC(sceIoIoctlAsync, fd, cmd, indata, inlen, outdata, outlen);
+    if (const int error = check_ioctl_fd(emuenv.io, fd, export_name); error < 0)
+        return error;
+    return RET_ERROR(SCE_KERNEL_ERROR_UNSUP);
 }
 
 EXPORT(SceOff, sceIoLseek, const SceUID fd, const SceOff offset, const SceIoSeekMode whence) {
