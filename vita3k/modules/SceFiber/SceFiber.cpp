@@ -136,6 +136,8 @@ static void setup_fiber_to_run(EmuEnvState &emuenv, SceFiber *fiber, CPUState &c
 }
 
 static void initialize_fiber(EmuEnvState &emuenv, ThreadState &thread, SceFiber *fiber, const char *name, Ptr<SceFiberEntry> entry, SceUInt32 argOnInitialize, Ptr<void> addrContext, SceSize sizeContext, SceFiberOptParam *params) {
+    const auto state = emuenv.kernel.obj_store.get<FiberState>();
+    const std::lock_guard<std::mutex> lock(state->mutex);
     fiber->entry = entry;
     strncpy(fiber->name, name, 32);
     fiber->argOnInitialize = argOnInitialize;
@@ -166,6 +168,11 @@ EXPORT(int, _sceFiberAttachContextAndRun, SceFiber *fiber, Address addrContext, 
     STUBBED("Todo: not sure for now");
     const auto state = emuenv.kernel.obj_store.get<FiberState>();
     const std::lock_guard<std::mutex> lock(state->mutex);
+    if (!fiber)
+        return RET_ERROR(SCE_FIBER_ERROR_NULL);
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
+
     const auto thread = emuenv.kernel.get_thread(thread_id);
     assert(!get_thread_fiber(*state, thread->id));
     assert(!fiber->addrContext);
@@ -193,6 +200,11 @@ EXPORT(int, _sceFiberAttachContextAndSwitch, SceFiber *fiber, Address addrContex
     STUBBED("Todo: not sure for now");
     const auto state = emuenv.kernel.obj_store.get<FiberState>();
     const std::lock_guard<std::mutex> lock(state->mutex);
+    if (!fiber)
+        return RET_ERROR(SCE_FIBER_ERROR_NULL);
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
+
     const auto thread = emuenv.kernel.get_thread(thread_id);
     auto ctx = get_thread_context(*state, thread->id);
     SceFiber *thread_fiber = get_thread_fiber(*state, thread->id);
@@ -278,6 +290,8 @@ EXPORT(SceInt32, sceFiberFinalize, SceFiber *fiber) {
     if (!fiber) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+    const auto state = emuenv.kernel.obj_store.get<FiberState>();
+    const std::lock_guard<std::mutex> lock(state->mutex);
     if (!fiber->cpu)
         return RET_ERROR(SCE_FIBER_ERROR_INVALID);
 
@@ -306,6 +320,8 @@ EXPORT(int, sceFiberGetInfo, SceFiber *fiber, SceFiberInfo *fiberInfo) {
     if (!fiber || !fiberInfo) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+    const auto state = emuenv.kernel.obj_store.get<FiberState>();
+    const std::lock_guard<std::mutex> lock(state->mutex);
     if (!fiber->cpu)
         return RET_ERROR(SCE_FIBER_ERROR_INVALID);
 
@@ -322,6 +338,7 @@ EXPORT(int, sceFiberGetInfo, SceFiber *fiber, SceFiberInfo *fiberInfo) {
 EXPORT(SceUInt32, sceFiberGetSelf, Ptr<SceFiber> *fiber) {
     TRACY_FUNC(sceFiberGetSelf, fiber);
     const auto state = emuenv.kernel.obj_store.get<FiberState>();
+    const std::lock_guard<std::mutex> lock(state->mutex);
     if (!fiber) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
