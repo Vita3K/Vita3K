@@ -56,8 +56,13 @@ struct SceKernelAllocMemBlockOpt {
     SceSize alignment;
     SceUInt32 uidBaseBlock;
     Ptr<const char> strBaseBlockName;
-    int flags;
-    int reserved[10];
+    // With SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20, the open flags the block allows and the
+    // capabilities an opener must have
+    SceUInt32 openFlags;
+    SceUInt32 capabilities[8];
+    // Only in the largest option
+    SceSize roundupUnitSize;
+    SceUInt32 extAttr;
 };
 static_assert(sizeof(SceKernelAllocMemBlockOpt) == 0x40);
 
@@ -90,17 +95,20 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
         return RET_ERROR(error);
     SceKernelAllocMemBlockOptKernel kernel_opt{};
     if (optp) {
-        // The first 0x14 bytes are copied, then the rest of the size the option says
+        // The first 0x14 bytes are copied, then the rest of the size the option says. An option of
+        // 0x3C is copied as one of 0x40, and its last word is left out after.
         constexpr SceSize SMALL_OPT_SIZE = 0x14;
         SceKernelAllocMemBlockOpt opt{};
         if (!copy_from_guest(emuenv.mem, &opt, optp.address(), SMALL_OPT_SIZE))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        // An app can't choose an address, a physical address or a base block. The option sizes that
-        // have the open restriction words take their attribute too.
+        // An app can't choose an address, a physical address or a base block. Shared pages need a base
+        // block, so alloc_block refuses them. The option sizes that have the open restriction words take
+        // their attribute too.
         constexpr SceUInt32 SMALL_OPT_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN
-            | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
+            | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_SHARE_PHYPAGE;
         constexpr SceUInt32 OPEN_OPT_ATTRS = SMALL_OPT_ATTRS | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20;
         SceUInt32 allowed_attrs;
+        SceSize copy_size = opt.size;
         switch (opt.size) {
         case SMALL_OPT_SIZE:
             allowed_attrs = SMALL_OPT_ATTRS;
@@ -109,27 +117,30 @@ EXPORT(SceUID, sceKernelAllocMemBlock, Ptr<const char> pName, SceKernelMemBlockT
             allowed_attrs = OPEN_OPT_ATTRS;
             break;
         case 0x3C:
+            copy_size = sizeof(opt);
+            [[fallthrough]];
         case 0x40:
             allowed_attrs = OPEN_OPT_ATTRS | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ROUNDUP;
             break;
         default:
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT_SIZE);
         }
-        if (!copy_from_guest(emuenv.mem, &opt, optp.address(), opt.size))
+        if (!copy_from_guest(emuenv.mem, &opt, optp.address(), copy_size))
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         // The last word of the largest option takes only its two clear bits
-        if (opt.size == sizeof(SceKernelAllocMemBlockOpt) && static_cast<SceUInt32>(opt.reserved[9]) > 3)
+        if (opt.size == sizeof(SceKernelAllocMemBlockOpt) && opt.extAttr > 3)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         if (opt.attr & ~allowed_attrs)
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
-        // The open restriction words are only for a block that can be opened
-        if ((opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) && !(opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
         kernel_opt.attr = opt.attr;
         kernel_opt.alignment = opt.alignment;
+        if (opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_0x20) {
+            kernel_opt.openFlags = opt.openFlags;
+            std::ranges::copy(opt.capabilities, kernel_opt.capabilities);
+        }
         // Only the largest option has the word for the unit the size is rounded up to
         if (opt.size == sizeof(SceKernelAllocMemBlockOpt))
-            kernel_opt.roundupUnitSize = opt.reserved[8];
+            kernel_opt.roundupUnitSize = opt.roundupUnitSize;
     }
     const SceSize alignment = kernel_opt.attr & SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT ? kernel_opt.alignment : 0;
     if (const SceInt32 error = check_user_alignment(*info, alignment))

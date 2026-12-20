@@ -33,6 +33,7 @@
 #endif
 
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <net/state.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -43,7 +44,6 @@
 
 #include <memory>
 #include <string>
-#include <thread>
 
 TRACY_MODULE_NAME(SceHttp);
 
@@ -952,6 +952,13 @@ EXPORT(SceInt, sceHttpRequestGetAllHeaders, SceInt reqId, Ptr<char> *header, Sce
     return 0;
 }
 
+// Waits ms milliseconds in a delay of the calling thread, a wait the guest sees, instead of sleeping its
+// host thread. The retries end by their attempt counts, so a delay that ends early only makes them sooner.
+static void delay_thread(EmuEnvState &emuenv, SceUID thread_id, int ms) {
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    static_cast<void>(thread->delay_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(ms), false));
+}
+
 EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize size) {
     TRACY_FUNC(sceHttpSendRequest, reqId, postData, size);
     if (!emuenv.http.inited)
@@ -1088,7 +1095,7 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
                     if (attempts > emuenv.cfg.http_read_end_attempts)
                         break; // we can assume there is no more data to read
                     LOG_TRACE("No data available. Sleep for {}. Attempt {}", emuenv.cfg.http_read_end_sleep_ms, attempts);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.http_read_end_sleep_ms));
+                    delay_thread(emuenv, thread_id, emuenv.cfg.http_read_end_sleep_ms);
                     attempts++;
                     continue;
                 } else {
@@ -1105,7 +1112,7 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
                 if (attempts > emuenv.cfg.http_timeout_attempts)
                     break; // Give up
                 LOG_TRACE("Response is null. Sleep for {}. Attempt {}", emuenv.cfg.http_timeout_sleep_ms, attempts);
-                std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.http_timeout_sleep_ms));
+                delay_thread(emuenv, thread_id, emuenv.cfg.http_timeout_sleep_ms);
                 attempts++;
                 continue;
             }
@@ -1166,7 +1173,7 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
                     if (attempts > emuenv.cfg.http_read_end_attempts)
                         break; // we can assume there is no more data to read
                     LOG_TRACE("No data available. Sleep for {}. Attempt {}", emuenv.cfg.http_read_end_sleep_ms, attempts);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.http_read_end_sleep_ms));
+                    delay_thread(emuenv, thread_id, emuenv.cfg.http_read_end_sleep_ms);
                     attempts++;
                     continue;
                 } else {
@@ -1182,7 +1189,7 @@ EXPORT(SceInt, sceHttpSendRequest, SceInt reqId, const char *postData, SceSize s
             if (attempts > emuenv.cfg.http_timeout_attempts)
                 break; // Give up
             LOG_TRACE("Response is null. Sleep for {}. Attempt {}", emuenv.cfg.http_timeout_sleep_ms, attempts);
-            std::this_thread::sleep_for(std::chrono::milliseconds(emuenv.cfg.http_timeout_sleep_ms));
+            delay_thread(emuenv, thread_id, emuenv.cfg.http_timeout_sleep_ms);
             attempts++;
             continue;
         }

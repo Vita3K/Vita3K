@@ -188,6 +188,27 @@ static void debug_output_callback(GLenum source, GLenum type, GLuint id, GLenum 
 }
 #endif
 
+// The functions of GL_AMD_gpu_shader_half_float, such as packFloat2x16, need GLSL 4.50: with 4.30 the RX 9070 XT's
+// driver takes the half types but not them. Compile them, with the header of the translated shaders, before using them
+// in case a driver lists the extension without them.
+static bool compiles_amd_half_float() {
+    const char *source = "#version 450\n"
+                         "#extension GL_AMD_gpu_shader_half_float : require\n"
+                         "layout(location = 0) out vec4 color;\n"
+                         "uniform uint value;\n"
+                         "void main() {\n"
+                         "    vec2 halves = vec2(unpackFloat2x16(value));\n"
+                         "    color = vec4(uintBitsToFloat(packFloat2x16(f16vec2(halves))), halves, 0.0);\n"
+                         "}\n";
+    const GLuint shader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    glDeleteShader(shader);
+    return compiled == GL_TRUE;
+}
+
 bool create(std::unique_ptr<State> &state, const Config &config) {
     auto &gl_state = dynamic_cast<GLState &>(*state);
 
@@ -221,6 +242,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     int total_extensions = 0;
     glGetIntegerv(GL_NUM_EXTENSIONS, &total_extensions);
 
+    bool support_amd_half_float = false;
     std::unordered_map<std::string, bool *> check_extensions = {
         { "GL_ARB_fragment_shader_interlock", &gl_state.features.support_shader_interlock },
         { "GL_ARB_texture_barrier", &gl_state.features.support_texture_barrier },
@@ -239,6 +261,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
 #ifndef __ANDROID__
         { "GL_ARB_clip_control", &gl_state.features.support_zero_to_one_depth },
 #endif
+        { "GL_AMD_gpu_shader_half_float", &support_amd_half_float },
     };
 
     for (int i = 0; i < total_extensions; i++) {
@@ -316,6 +339,16 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("Mask bit emulation is disabled by the settings");
 #endif
 
+    // packHalf2x16 truncates on AMD, where a Vita rounds each half to the nearest. AMD's half floats convert
+    // rounding to nearest, in one instruction. The SPIR-V path keeps packHalf2x16: OpenGL SPIR-V has no Float16
+    // capability.
+    gl_state.features.use_f16_conversion = support_amd_half_float && !config.spirv_shader && compiles_amd_half_float();
+    if (gl_state.features.use_f16_conversion)
+        LOG_INFO("Converting halves with GL_AMD_gpu_shader_half_float");
+    else if (support_amd_half_float && !config.spirv_shader)
+        LOG_WARN("GL_AMD_gpu_shader_half_float is listed but its packFloat2x16 does not compile, packing halves with packHalf2x16");
+    gl_state.features.emulate_vita_precision = config.current_config.high_accuracy;
+
     // The mask sampler of SPIR-V shaders needs its own unit, and a place among the samplers of the
     // fragment stage next to the ones of the guest
     GLint max_combined_units = 0;
@@ -327,7 +360,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
         gl_state.features.spirv_shader = false;
     }
-    gl_state.spirv_samplers_read_2d = gl_state.features.spirv_shader && is_amd_driver();
+    gl_state.spirv_amd_glsl_fallback = gl_state.features.spirv_shader && is_amd_driver();
 
     // blending into the raw storage goes through a float view of it
     gl_state.features.preserve_f16_nan_as_u16 = !gl_state.features.direct_fragcolor && glTextureView;
