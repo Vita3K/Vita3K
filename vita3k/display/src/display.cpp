@@ -30,8 +30,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <optional>
 #include <motion/functions.h>
+#include <optional>
 #include <touch/functions.h>
 #include <util/log.h>
 
