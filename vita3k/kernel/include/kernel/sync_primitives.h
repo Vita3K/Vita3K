@@ -357,6 +357,9 @@ public:
     // Lists a new condition variable on the mutex, or returns false if the mutex was deleted.
     bool add_condition(Condvar &condition);
 
+    // Unlink on deletion, destruction or failed UID registration.
+    void remove_condition(Condvar &condition);
+
 protected:
     using Waitable::Waitable;
 
@@ -376,9 +379,6 @@ private:
     // The condition variables on the mutex, borrowed, each until it or the mutex is deleted. The lock
     // guards the list also once the mutex was deleted.
     IntrusiveList<Condvar, MutexLink<Condvar>> conditions;
-
-    // Takes a condition variable that is deleted or destroyed off the list.
-    void remove_condition(Condvar &condition);
 };
 
 class Mutex final : public WithClass<Mutex, CondMutex> {

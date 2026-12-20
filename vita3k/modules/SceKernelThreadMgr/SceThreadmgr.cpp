@@ -289,7 +289,10 @@ EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceU
     const auto condvar = Ref<HeavyCond>::make(attr, name.data(), mutex);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    return emuenv.kernel.objects.add_sync(condvar, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.objects.add_sync(condvar, emuenv.kernel.get_next_uid());
+    if (uid < 0)
+        mutex->remove_condition(*condvar);
+    return uid;
 }
 
 EXPORT(SceUID, _sceKernelCreateEventFlag, Ptr<const char> pName, SceUInt32 attr, SceUInt32 initPattern, Ptr<const SceKernelEventFlagOptParam> pOptParam) {
@@ -337,8 +340,10 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
     const SceUID uid = emuenv.kernel.objects.add_sync(condvar, emuenv.kernel.get_next_uid());
-    if (uid < 0)
+    if (uid < 0) {
+        mutex->remove_condition(*condvar);
         return RET_ERROR(uid);
+    }
     // The whole work area is written, and a failed write deletes the new condition variable
     const SceKernelLwCondWork work = { .uid = uid, .lwMutexUid = assoc_mutex_uid, .unknown = {} };
     if (!copy_out(emuenv.mem, workarea, work)) {
