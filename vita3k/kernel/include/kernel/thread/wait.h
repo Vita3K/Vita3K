@@ -122,5 +122,6 @@ struct ThreadWait {
     SceInt32 result = SCE_KERNEL_OK;
     // Where whoever ends the current wait writes the time left before the deadline, or null
     SceUInt32 *time_left = nullptr;
-    Deadline deadline;
+    // The timer service holds the deadline of the current wait, so whoever ends it disarms the timeout
+    bool timeout_armed = false;
 };

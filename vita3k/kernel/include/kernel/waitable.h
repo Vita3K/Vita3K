@@ -48,8 +48,9 @@ public:
     // Moves thread to its place for the priority of its wait node.
     void requeue(ThreadState &thread);
     // Ends the wait of thread with result: takes it off the queue of the object it waits on if there
-    // is one, stores the result and writes the time left, runs the object's hook, clears the target
-    // and makes it READY. With thread's lock held, and the object's when there is one.
+    // is one, takes its timeout off the timer service, stores the result and writes the time left,
+    // runs the object's hook, clears the target and makes it READY. With thread's lock held, and the
+    // object's when there is one. The timer service's lock is taken last.
     static void end_wait(ThreadState &thread, SceInt32 result);
 
 protected:

@@ -39,15 +39,26 @@ struct _sceIoControlOpt {
     SceSize outlen;
 };
 
+// The block libkernel passes to the path syscalls, copied in but not read
+struct _sceIoPathOpt {
+    SceUInt32 reserved[2];
+};
+
+// The block of the rename syscall, which is bigger
+struct _sceIoRenameOpt {
+    SceUInt32 reserved[4];
+};
+
 // The syscalls the libkernel user exports call
-DECL_EXPORT(int, _sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits, Ptr<const void> opt);
+DECL_EXPORT(int, _sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits, Ptr<const _sceIoPathOpt> opt);
 DECL_EXPORT(int, _sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits);
-DECL_EXPORT(int, _sceIoDopen, Ptr<const char> dir);
+DECL_EXPORT(int, _sceIoDopen, Ptr<const char> dir, Ptr<const _sceIoPathOpt> opt);
 DECL_EXPORT(int, _sceIoDread, const SceUID fd, Ptr<SceIoDirent> dir);
-DECL_EXPORT(int, _sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat);
+DECL_EXPORT(int, _sceIoGetstat, Ptr<const char> file, Ptr<SceIoStat> stat, Ptr<const _sceIoPathOpt> opt);
 DECL_EXPORT(int, _sceIoGetstatByFd, const SceUID fd, Ptr<SceIoStat> stat);
-DECL_EXPORT(int, _sceIoMkdir, Ptr<const char> dir, const SceMode mode);
-DECL_EXPORT(int, _sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode);
-DECL_EXPORT(int, _sceIoRemove, Ptr<const char> path);
-DECL_EXPORT(int, _sceIoRename, Ptr<const char> old_name, Ptr<const char> new_name);
-DECL_EXPORT(int, _sceIoRmdir, Ptr<const char> path);
+DECL_EXPORT(int, _sceIoMkdir, Ptr<const char> dir, const SceMode mode, Ptr<const _sceIoPathOpt> opt);
+DECL_EXPORT(int, _sceIoOpen, Ptr<const char> file, const int flags, const SceMode mode, Ptr<const _sceIoPathOpt> opt);
+DECL_EXPORT(int, _sceIoRemove, Ptr<const char> path, Ptr<const _sceIoPathOpt> opt);
+DECL_EXPORT(int, _sceIoRename, Ptr<const char> old_name, Ptr<const char> new_name, Ptr<const _sceIoRenameOpt> opt);
+DECL_EXPORT(int, _sceIoRmdir, Ptr<const char> path, Ptr<const _sceIoPathOpt> opt);
+DECL_EXPORT(int, _sceIoSync, Ptr<const char> device, const SceUInt32 flag, Ptr<const _sceIoPathOpt> opt);
