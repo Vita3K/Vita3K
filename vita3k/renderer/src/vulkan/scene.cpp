@@ -382,7 +382,10 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         // same as in SceGxm.cpp
         for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
             const SceGxmAttributeFormat attribute_format = static_cast<SceGxmAttributeFormat>(attribute.format);
-            const size_t attribute_size = gxm::attribute_format_size(attribute_format) * attribute.componentCount;
+            size_t attribute_size = gxm::attribute_format_size(attribute_format) * attribute.componentCount;
+            // a copied stream must hold everything the pipeline fetches, which is more for a matrix input
+            if ((repacked_streams & (1u << attribute.streamIndex)) && vkvert->attribute_infos.contains(attribute.regIndex))
+                attribute_size = attribute_fetch_size(attribute, vkvert->attribute_infos.at(attribute.regIndex));
             const SceGxmVertexStream &stream = vertex_program.streams[attribute.streamIndex];
             const SceGxmIndexSource index_source = static_cast<SceGxmIndexSource>(stream.indexSource);
             const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((instance_count - 1) * stream.stride) : (max_index * stream.stride);
@@ -414,6 +417,10 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         if (state.vertex_streams[i].data) {
             if (context.state.features.enable_memory_mapping && !(repacked_streams & (1u << i))) {
                 auto [buffer, offset] = context.state.get_matching_mapping(state.vertex_streams[i].data.cast<void>());
+
+                // the draw fetches its vertices from base_index, see draw
+                if (base_index != 0 && !gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(vertex_program.streams[i].indexSource)))
+                    offset += base_index * vertex_program.streams[i].stride;
 
                 context.vertex_stream_offsets[i] = offset;
                 context.vertex_stream_buffers[i] = buffer;
@@ -802,16 +809,32 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             // the vertices are fetched at index + base_vertex
             max_index = trapped_buffer->extra + static_cast<uint32_t>(std::max(base_vertex, 0));
-        } else if (count && has_repacked_stream(*context.record.vertex_program.get(mem))) {
-            // the streams copied to be repacked need their size
-            if (format == SCE_GXM_INDEX_FORMAT_U16) {
-                const uint16_t *data = indices.cast<uint16_t>().get(mem);
-                max_index = *std::max_element(&data[0], &data[count]);
-            } else {
-                const uint32_t *data = indices.cast<uint32_t>().get(mem);
-                max_index = *std::max_element(&data[0], &data[count]);
-            }
-            max_index += static_cast<uint32_t>(std::max(base_vertex, 0));
+        }
+        const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
+        if (count && has_repacked_stream(gxm_vertex_program)) {
+            // The streams copied to be repacked need their size, and are only copied from the first vertex of
+            // the draw: the indices are read in place, so the draw is rebased on that vertex instead, and the
+            // streams read in place start there too (see bind_vertex_streams).
+            // The shader reads the original index when it uses the INDEX semantic, the draw is not rebased then.
+            const bool index_used = gxm_vertex_program.program.get(mem)->program_flags & SCE_GXM_PROGRAM_FLAG_INDEX_USED;
+            const bool rebase = instance_count == 1 && !index_used;
+            uint32_t highest = 0;
+            uint32_t lowest = UINT32_MAX;
+            const auto scan = [&](const auto *data) {
+                for (size_t i = 0; i < count; i++) {
+                    highest = std::max<uint32_t>(highest, data[i]);
+                    lowest = std::min<uint32_t>(lowest, data[i]);
+                }
+            };
+            if (format == SCE_GXM_INDEX_FORMAT_U16)
+                scan(indices.cast<uint16_t>().get(mem));
+            else
+                scan(indices.cast<uint32_t>().get(mem));
+            if (context.state.mapping_method != MappingMethod::DoubleBuffer)
+                max_index = highest + static_cast<uint32_t>(std::max(base_vertex, 0));
+            // the first vertex fetched, the base vertex is never negative
+            if (rebase)
+                min_index = lowest + static_cast<uint32_t>(base_vertex);
         }
         context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
     } else if (!ordered_indices) {
@@ -887,6 +910,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.fragment_uniform_storage_allocated = false;
         return;
     }
+
+    // with memory mapping the indices are not rebased on min_index, the draw is (min_index includes base_vertex there)
+    if (use_memory_mapping)
+        base_vertex -= static_cast<int32_t>(min_index);
 
     if (ordered_fetch) {
         if (ordered_indices) {
