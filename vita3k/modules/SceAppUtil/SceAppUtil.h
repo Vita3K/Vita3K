@@ -19,4 +19,7 @@
 
 #include <module/module.h>
 
+// Destination holds SCE_SYSTEM_PARAM_USERNAME_MAXSIZE bytes.
+void copy_system_user_name(const EmuEnvState &emuenv, SceChar8 *buf);
+
 DECL_EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize);

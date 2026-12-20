@@ -170,6 +170,7 @@ void io_deinit(IOState &io) {
     }
 
     io.device_paths = {};
+    io.app_util_inited = false;
     io.addcont.clear();
     io.content_id.clear();
     io.savedata.clear();

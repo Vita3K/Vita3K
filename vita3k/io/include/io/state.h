@@ -22,6 +22,7 @@
 #include <io/util.h>
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -120,6 +121,8 @@ struct IOState {
         std::string addcont0;
         std::string cache0;
     } device_paths;
+    // Set by sceAppUtilInit and cleared by sceAppUtilShutdown. Cache calls before that are not initialized.
+    std::atomic_bool app_util_inited{ false };
 
     std::string addcont;
     std::string content_id;

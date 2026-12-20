@@ -294,7 +294,7 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         };
 
         std::vector<int8_t> username(SCE_SYSTEM_PARAM_USERNAME_MAXSIZE);
-        CALL_EXPORT(sceAppUtilSystemParamGetString, SCE_SYSTEM_PARAM_ID_USER_NAME, username.data(), sizeof(selfInfo.username));
+        copy_system_user_name(emuenv, username.data());
         CALL_EXPORT(sceNpManagerGetNpId, &selfInfo.npId);
         std::strncpy(selfInfo.username, reinterpret_cast<const char *>(username.data()), sizeof(selfInfo.username) - 1);
         selfInfo.username[sizeof(selfInfo.username) - 1] = '\0';

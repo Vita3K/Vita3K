@@ -193,7 +193,8 @@ EXPORT(SceInt32, sceAppUtilDrmOpen, const SceAppUtilDrmAddcontId *dirName, const
 
 EXPORT(int, sceAppUtilInit, void *initParam, void *bootParam) {
     TRACY_FUNC(sceAppUtilInit, initParam, bootParam);
-    return UNIMPLEMENTED();
+    emuenv.io.app_util_inited = true;
+    return 0;
 }
 
 EXPORT(int, sceAppUtilLaunchWebBrowser) {
@@ -683,7 +684,9 @@ EXPORT(SceInt32, sceAppUtilSaveSafeMemory, const void *buf, SceSize bufSize, Sce
 
 EXPORT(int, sceAppUtilShutdown) {
     TRACY_FUNC(sceAppUtilShutdown);
-    return UNIMPLEMENTED();
+    emuenv.io.app_util_inited = false;
+    emuenv.io.device_paths.cache0.clear();
+    return 0;
 }
 
 EXPORT(int, sceAppUtilStoreBrowse) {
@@ -693,6 +696,9 @@ EXPORT(int, sceAppUtilStoreBrowse) {
 
 EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32 *value) {
     TRACY_FUNC(sceAppUtilSystemParamGetInt, paramId, value);
+    if (!emuenv.io.app_util_inited)
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_INITIALIZED);
+
     if (!value)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
@@ -719,29 +725,36 @@ EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32
     }
 }
 
+void copy_system_user_name(const EmuEnvState &emuenv, SceChar8 *buf) {
+    constexpr auto copySize = SCE_SYSTEM_PARAM_USERNAME_MAXSIZE;
+    std::strncpy(reinterpret_cast<char *>(buf), emuenv.io.user_name.c_str(), copySize - 1);
+    buf[copySize - 1] = '\0';
+    // fallback to hostname
+    if (buf[0] == '\0') {
+        char devname[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE];
+        if (gethostname(devname, SCE_SYSTEM_PARAM_USERNAME_MAXSIZE) == 0) {
+            std::strncpy(reinterpret_cast<char *>(buf), devname, copySize - 1);
+            buf[copySize - 1] = '\0';
+        }
+        // double fallback to "Vita3K"
+        if (buf[0] == '\0') {
+            std::strncpy(reinterpret_cast<char *>(buf), "Vita3K", copySize - 1);
+            buf[copySize - 1] = '\0';
+        }
+    }
+}
+
 EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize) {
     TRACY_FUNC(sceAppUtilSystemParamGetString, paramId, buf, bufSize);
+    if (!emuenv.io.app_util_inited)
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_INITIALIZED);
+
     switch (paramId) {
     case SCE_SYSTEM_PARAM_ID_USER_NAME: {
         if (!buf || bufSize < SCE_SYSTEM_PARAM_USERNAME_MAXSIZE)
             return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
-        constexpr auto copySize = SCE_SYSTEM_PARAM_USERNAME_MAXSIZE;
-        std::strncpy(reinterpret_cast<char *>(buf), emuenv.io.user_name.c_str(), copySize - 1);
-        buf[copySize - 1] = '\0';
-        // fallback to hostname
-        if (buf[0] == '\0') {
-            char devname[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE];
-            if (gethostname(devname, SCE_SYSTEM_PARAM_USERNAME_MAXSIZE) == 0) {
-                std::strncpy(reinterpret_cast<char *>(buf), devname, copySize - 1);
-                buf[copySize - 1] = '\0';
-            }
-            // double fallback to "Vita3K"
-            if (buf[0] == '\0') {
-                std::strncpy(reinterpret_cast<char *>(buf), "Vita3K", copySize - 1);
-                buf[copySize - 1] = '\0';
-            }
-        }
+        copy_system_user_name(emuenv, buf);
         break;
     }
     default:
