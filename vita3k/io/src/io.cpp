@@ -2098,60 +2098,99 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
     return 0;
 }
 
-static std::string standardize_path(std::string_view path) {
-    // replace app0:... by app0:/...
-    bool start_with_app0 = path.starts_with("app0:");
-    if (start_with_app0 && path.size() >= 6 && path[5] != '/')
-        return "app0:/" + std::string(path.substr(5));
-    else
-        return std::string(path);
-}
-
-SceUID create_overlay(IOState &io, SceFiosProcessOverlay *fios_overlay) {
-    std::lock_guard<std::mutex> lock(io.overlay_mutex);
-
-    FiosOverlay overlay{
-        .id = io.next_overlay_id++,
-        .type = fios_overlay->type,
-        .order = fios_overlay->order,
-        .process_id = fios_overlay->process_id,
-        .dst = standardize_path(fios_overlay->dst),
-        .src = standardize_path(fios_overlay->src)
-    };
-
-    // find location where to put it
-    size_t overlay_index = 0;
-    // lower order first and in case of equality, last one inserted first
-    while (overlay_index < io.overlays.size() && overlay.order < io.overlays[overlay_index].order)
-        overlay_index++;
-    auto res = overlay.id;
-    io.overlays.insert(io.overlays.begin() + overlay_index, std::move(overlay));
-
-    return res;
-}
-
-std::string resolve_path(IOState &io, const char *input, const SceUInt32 min_order, const SceUInt32 max_order) {
-    std::lock_guard<std::mutex> lock(io.overlay_mutex);
-
-    std::string curr_path = input;
-
-    size_t overlay_idx = 0;
-    while (overlay_idx < io.overlays.size() && io.overlays[overlay_idx].order < min_order)
-        overlay_idx++;
-
-    while (overlay_idx < io.overlays.size()) {
-        const FiosOverlay &overlay = io.overlays[overlay_idx];
-        overlay_idx++;
-
-        if (overlay.order > max_order)
-            break;
-
-        if (!curr_path.starts_with(overlay.dst))
+// Resolve dot components within the device root, preserving device and name case.
+static std::string normalize_overlay_path(std::string_view path) {
+    std::string result;
+    const auto colon = path.find(':');
+    if (colon != std::string_view::npos) {
+        result = path.substr(0, colon + 1);
+        path.remove_prefix(colon + 1);
+    }
+    const auto root = result.size();
+    const bool absolute = root || (!path.empty() && is_path_separator(path.front()));
+    while (!path.empty()) {
+        const auto end = path.find_first_of(PATH_SEPARATORS);
+        const auto part = path.substr(0, end);
+        path.remove_prefix(end == std::string_view::npos ? path.size() : end + 1);
+        if (part.empty() || part == ".")
             continue;
+        if (part == "..") {
+            const auto slash = result.rfind('/');
+            result.resize(slash == std::string::npos ? root : slash);
+            continue;
+        }
+        if (absolute || !result.empty())
+            result += '/';
+        result += part;
+    }
+    if (absolute && result.size() == root)
+        result += '/';
+    return result;
+}
 
-        // replace dst with src
-        curr_path = overlay.src + curr_path.substr(overlay.dst.size());
+SceUID create_overlay(IOState &io, SceUID pid, const SceFiosProcessOverlay &input) {
+    if (input.type > SCE_FIOS_OVERLAY_TYPE_WRITABLE)
+        return SCE_FIOS_ERROR_INVALID_OVERLAY;
+
+    FiosOverlay overlay{};
+    overlay.type = input.type;
+    overlay.order = input.order;
+    overlay.process_id = pid;
+    const auto read_path = [](const char *path, std::string &out) -> int {
+        const auto length = strnlen(path, SCE_FIOS_OVERLAY_POINT_MAX);
+        if (length == SCE_FIOS_OVERLAY_POINT_MAX)
+            return SCE_FIOS_ERROR_PATH_TOO_LONG;
+        out = normalize_overlay_path({ path, length });
+        if (out.empty() || out == "/" || out.ends_with(":/"))
+            return SCE_FIOS_ERROR_INVALID_PATH;
+        if (out.size() >= SCE_FIOS_OVERLAY_POINT_MAX)
+            return SCE_FIOS_ERROR_PATH_TOO_LONG;
+        return 0;
+    };
+    if (const auto error = read_path(input.dst, overlay.dst))
+        return error;
+    if (const auto error = read_path(input.src, overlay.src))
+        return error;
+
+    std::lock_guard lock(io.overlay_mutex);
+    if (io.overlays.size() >= SCE_FIOS_OVERLAY_MAX_OVERLAYS)
+        return SCE_FIOS_ERROR_OVERLAY_LIMIT;
+    const auto id = io.next_overlay_id++;
+    overlay.id = id;
+    // Lower orders first, newest first within a single order.
+    const auto pos = std::ranges::lower_bound(io.overlays, overlay.order, {}, &FiosOverlay::order);
+    io.overlays.insert(pos, std::move(overlay));
+    return id;
+}
+
+std::string resolve_path(IOState &io, const fs::path &vita_fs_path, SceUID pid, std::string_view input, bool write, uint32_t min_order, uint32_t max_order) {
+    auto path = normalize_overlay_path(input);
+    std::vector<FiosOverlay> overlays;
+    {
+        // Do not hold the table lock over file lookups.
+        std::lock_guard lock(io.overlay_mutex);
+        for (const auto &overlay : io.overlays) {
+            if (overlay.process_id == pid && overlay.order >= min_order && overlay.order <= max_order)
+                overlays.push_back(overlay);
+        }
     }
 
-    return curr_path;
+    for (const auto &overlay : overlays) {
+        if (!path.starts_with(overlay.dst) || (path.size() > overlay.dst.size() && path[overlay.dst.size()] != '/'))
+            continue;
+        auto candidate = overlay.src + path.substr(overlay.dst.size());
+        if (overlay.type != SCE_FIOS_OVERLAY_TYPE_OPAQUE && !(write && overlay.type == SCE_FIOS_OVERLAY_TYPE_WRITABLE)) {
+            SceIoStat source{};
+            if (stat_file(io, candidate.c_str(), &source, vita_fs_path, __func__) < 0)
+                continue;
+            if (overlay.type == SCE_FIOS_OVERLAY_TYPE_NEWER) {
+                SceIoStat destination{};
+                if (stat_file(io, path.c_str(), &destination, vita_fs_path, __func__) == 0
+                    && __RtcPspTimeToTicks(&source.st_mtime) <= __RtcPspTimeToTicks(&destination.st_mtime))
+                    continue;
+            }
+        }
+        path = std::move(candidate);
+    }
+    return path;
 }

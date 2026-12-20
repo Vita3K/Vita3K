@@ -176,6 +176,18 @@ enum SceFiosOverlayType : uint8_t {
     SCE_FIOS_OVERLAY_TYPE_WRITABLE
 };
 
+enum SceFiosOverlayError : int {
+    SCE_FIOS_ERROR_INVALID_PATH = static_cast<int>(0x80820005),
+    SCE_FIOS_ERROR_NULL_OUT_ID = static_cast<int>(0x80820006),
+    SCE_FIOS_ERROR_INVALID_SIZE = static_cast<int>(0x80820008),
+    SCE_FIOS_ERROR_INVALID_PROCESS = static_cast<int>(0x80820013),
+    SCE_FIOS_ERROR_PATH_TOO_LONG = static_cast<int>(0x80820018),
+    SCE_FIOS_ERROR_OVERLAY_LIMIT = static_cast<int>(0x80820019),
+    SCE_FIOS_ERROR_INVALID_OVERLAY = static_cast<int>(0x8082001A),
+    SCE_FIOS_ERROR_INVALID_RANGE = static_cast<int>(0x8082001B),
+    SCE_FIOS_ERROR_INVALID_MODE = static_cast<int>(0x80820020)
+};
+
 enum SceFiosOverlayLimits {
     SCE_FIOS_OVERLAY_MAX_OVERLAYS = 64,
     SCE_FIOS_OVERLAY_POINT_MAX = 292
@@ -184,10 +196,11 @@ enum SceFiosOverlayLimits {
 struct SceFiosProcessOverlay {
     SceFiosOverlayType type;
     uint8_t order;
-    int16_t src_size;
-    int16_t dst_size;
+    uint16_t dst_size;
+    uint16_t src_size;
+    uint16_t reserved;
     SceUID process_id;
-    uint32_t reserved;
+    SceUID id;
     char dst[SCE_FIOS_OVERLAY_POINT_MAX];
     char src[SCE_FIOS_OVERLAY_POINT_MAX];
 };

@@ -46,11 +46,12 @@ std::string to_debug_str<SceFiosOverlayResolveMode>(const MemState &mem, SceFios
 
 EXPORT(int, sceFiosOverlayAddForProcess02, SceUID processId, SceFiosProcessOverlay *pOverlay, SceFiosOverlayID *pOutID) {
     TRACY_FUNC(sceFiosOverlayAddForProcess02, processId, pOverlay, pOutID);
-    if (pOverlay->type != SCE_FIOS_OVERLAY_TYPE_OPAQUE)
-        LOG_WARN("Using unimplemented overlay type {}.", fmt::underlying(pOverlay->type));
-
-    *pOutID = create_overlay(emuenv.io, pOverlay);
-
+    if (!pOverlay || !pOutID)
+        return SCE_FIOS_ERROR_NULL_OUT_ID;
+    const auto id = create_overlay(emuenv.io, processId, *pOverlay);
+    *pOutID = id < 0 ? 0 : id;
+    if (id < 0)
+        return id;
     return SCE_FIOS_OK;
 }
 
@@ -65,7 +66,7 @@ EXPORT(int, sceFiosOverlayGetList02, SceUID processId, uint32_t minOrder, uint32
 
     std::vector<SceFiosOverlayID> overlay_ids;
     for (const auto &overlay : emuenv.io.overlays) {
-        if (overlay.order >= minOrder && overlay.order <= maxOrder)
+        if (overlay.process_id == processId && overlay.order >= minOrder && overlay.order <= maxOrder)
             overlay_ids.push_back(overlay.id);
     }
 
@@ -108,7 +109,7 @@ EXPORT(int, sceFiosOverlayResolveSync02) {
 
 EXPORT(int, sceFiosOverlayResolveWithRangeSync02, SceUID processId, SceFiosOverlayResolveMode resolveFlag, const char *pInPath, char *pOutPath, SceUInt32 maxPath, SceUInt32 min_order, SceUInt32 max_order) {
     TRACY_FUNC(sceFiosOverlayResolveWithRangeSync02, processId, resolveFlag, pInPath, pOutPath, maxPath, min_order, max_order);
-    const std::string resolved = resolve_path(emuenv.io, pInPath, min_order, max_order);
+    const std::string resolved = resolve_path(emuenv.io, emuenv.vita_fs_path, processId, pInPath, resolveFlag == SCE_FIOS_OVERLAY_RESOLVE_FOR_WRITE, min_order, max_order);
     strncpy(pOutPath, resolved.c_str(), maxPath);
 
     return SCE_FIOS_OK;

@@ -114,6 +114,8 @@ public:
     // The thread's place in the queue of the object it waits on
     WaitNode wait_node{ *this };
 
+    bool fios_overlays_disabled = false;
+
     // Fixed when the thread is created
     const SceUID id;
     const ThreadEntry entry;

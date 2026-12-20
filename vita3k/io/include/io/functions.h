@@ -29,6 +29,7 @@
 #include <util/fs.h>
 
 #include <string>
+#include <string_view>
 
 struct MemState;
 
@@ -101,5 +102,5 @@ int close_dir(IOState &io, SceUID fd, const char *export_name);
 int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const char *export_name, const bool recursive = false);
 
 // SceFios functions
-SceUID create_overlay(IOState &io, SceFiosProcessOverlay *fios_overlay);
-std::string resolve_path(IOState &io, const char *input, const SceUInt32 min_order = 0, const SceUInt32 max_order = 0x7F);
+SceUID create_overlay(IOState &io, SceUID pid, const SceFiosProcessOverlay &overlay);
+std::string resolve_path(IOState &io, const fs::path &vita_fs_path, SceUID pid, std::string_view input, bool write, uint32_t min_order, uint32_t max_order);

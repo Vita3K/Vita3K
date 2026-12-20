@@ -15,34 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include <module/module.h>
-
-#include <util/tracy.h>
-TRACY_MODULE_NAME(SceFios2Kernel);
-
-struct sceFiosKernelOverlayResolveWithRangeSync02_opt {
-    Ptr<char> out_path;
-    SceSize max_path;
-    SceUInt8 min_order;
-    SceUInt8 max_order;
-    SceUInt8 reserved0[2];
-    SceUInt32 reserved1;
-    SceSize out_path_buffer_size;
-    SceUInt32 reserved2[2];
-};
-static_assert(sizeof(sceFiosKernelOverlayResolveWithRangeSync02_opt) == 0x1C);
-
-EXPORT(int, sceFiosKernelOverlayAddForProcess02) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, sceFiosKernelOverlayGetInfoForProcess02) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, sceFiosKernelOverlayGetList02) {
-    return UNIMPLEMENTED();
-}
+#include "SceFios2Kernel.h"
 
 EXPORT(int, sceFiosKernelOverlayGetRecommendedScheduler02) {
     return UNIMPLEMENTED();
@@ -52,26 +25,34 @@ EXPORT(int, sceFiosKernelOverlayModifyForProcess02) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceFiosKernelOverlayRemoveForProcess02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayAddForProcess02, SceUID pid, const SceFiosProcessOverlay *overlay, SceUID *out_id) {
+    return CALL_EXPORT(_sceFiosKernelOverlayAddForProcess, pid, overlay, out_id);
 }
 
-EXPORT(int, sceFiosKernelOverlayResolveSync02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayGetInfoForProcess02, SceUID pid, SceUID id, SceFiosProcessOverlay *out) {
+    return CALL_EXPORT(_sceFiosKernelOverlayGetInfoForProcess, pid, id, out);
 }
 
-EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, SceUID pid, int resolveFlag, const char *pInPath, sceFiosKernelOverlayResolveWithRangeSync02_opt *opt) {
-    TRACY_FUNC(sceFiosKernelOverlayResolveWithRangeSync02, pid, resolveFlag, pInPath, opt);
-    STUBBED("Using strncpy");
-    strncpy(opt->out_path.get(emuenv.mem), pInPath, opt->max_path);
+EXPORT(int, sceFiosKernelOverlayGetList02, SceUID pid, uint8_t low, uint8_t high, const FiosListOptions *opt) {
+    return CALL_EXPORT(_sceFiosKernelOverlayGetList, pid, low, high, opt);
+}
 
-    return 0;
+EXPORT(int, sceFiosKernelOverlayRemoveForProcess02, SceUID pid, SceUID id) {
+    return CALL_EXPORT(_sceFiosKernelOverlayRemoveForProcess, pid, id);
 }
 
 EXPORT(int, sceFiosKernelOverlayThreadIsDisabled02) {
-    return UNIMPLEMENTED();
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadIsDisabled);
 }
 
-EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosKernelOverlayThreadSetDisabled02, int disabled) {
+    return CALL_EXPORT(_sceFiosKernelOverlayThreadSetDisabled, disabled);
+}
+
+EXPORT(int, sceFiosKernelOverlayResolveWithRangeSync02, SceUID pid, int mode, const char *input, const FiosRangeOptions *opt) {
+    return CALL_EXPORT(_sceFiosKernelOverlayResolveWithRangeSync, pid, mode, input, opt);
+}
+
+EXPORT(int, sceFiosKernelOverlayResolveSync02, SceUID pid, int mode, const char *input, const FiosResolveOptions *opt) {
+    return CALL_EXPORT(_sceFiosKernelOverlayResolveSync, pid, mode, input, opt);
 }
