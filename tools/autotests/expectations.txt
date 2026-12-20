@@ -875,6 +875,7 @@ sema_poll_negative              pass
 sema_requeue_wake               pass
 sema_signal_serve_order         pass
 sema_take_past_waiters          pass
+sema_timeout_then_fresh_wait    pass
 sema_waits                      pass
 semaphore                       pass
 shader_patcher_callback         pass
@@ -1136,8 +1137,10 @@ timer_event_interval_zero       pass
 timer_event_replaced_armed      pass
 timer_event_retype_started      pass
 timer_event_schedule_offset     pass
+timer_event_under_short_waits   pass
 timer_event_wakes_all           pass
 timer_failed_calls_tpidruro     pass
+timer_info_base_steps           pass
 timer_info_cancel               pass
 timer_info_opened_attr          pass
 timer_info_stop_fire_cancel     pass

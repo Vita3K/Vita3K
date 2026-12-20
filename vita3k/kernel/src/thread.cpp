@@ -102,8 +102,10 @@ void VfpArea::give_back(CPUContext &context) const {
 void ThreadState::begin_wait(WaitTarget target, Waitable *object, Deadline deadline, SceUInt32 *timeout) {
     wait_state.target = target;
     wait_state.object = object;
-    wait_state.deadline = deadline;
     wait_state.time_left = deadline == Deadline::max() ? nullptr : timeout;
+    wait_state.timeout_armed = deadline != Deadline::max();
+    if (wait_state.timeout_armed)
+        kernel.timers.arm(*this, deadline);
     vfp_area.save(cpu->get_context());
     update_status(ThreadStatus::waiting);
 }
@@ -605,7 +607,7 @@ SceInt32 ThreadState::wait_for_signal(SceUInt32 *timeout, bool callbacks) {
                 return SCE_KERNEL_ERROR_THREAD_STOPPED;
             // A signal wait sleeps with a callback pending, only a notify during the sleep ends it
             begin_wait({ wait_type(SCE_KERNEL_WAITTYPE_SIGNAL, callbacks), SCE_KERNEL_SIGNAL_WAIT_ID }, nullptr, deadline, timeout);
-            r = sleep(lock, deadline);
+            r = sleep(lock);
         }
         // A signal sent during the sleep ends it with 0, a notify runs the callbacks and waits again
         if (r != SCE_KERNEL_ERROR_NOTIFY_CALLBACK)
@@ -723,33 +725,31 @@ SceInt32 ThreadState::wait(WaitTarget target, Deadline deadline) {
     std::unique_lock<std::mutex> lock(thread_mutex);
     if (exiting())
         return SCE_KERNEL_ERROR_THREAD_STOPPED;
-    // A deadline already gone comes before a pending callback, so the wait still sleeps and its
-    // timeout ends it at once
+    // A deadline already gone comes before a pending callback, so the wait still sleeps and the timer
+    // service ends it with its timeout
     if ((target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && callback_pending && std::chrono::steady_clock::now() < deadline)
         return SCE_KERNEL_ERROR_NOTIFY_CALLBACK;
     begin_wait(target, nullptr, deadline, nullptr);
-    return sleep(lock, deadline);
+    return sleep(lock);
 }
 
-SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock, Deadline deadline) {
-    const auto ended = [&] { return status != ThreadStatus::waiting; };
-    if (deadline == Deadline::max()) {
-        cv.wait(lock, ended);
-    } else if (!cv.wait_until(lock, deadline, ended)) {
-        // A delay ends with 0, any other wait with WAIT_TIMEOUT, unless another ender came first
-        // while the lock was dropped
-        const bool delay = (wait_state.target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
-        const SceInt32 result = delay ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT;
-        change_wait(lock, [&] {
-            if (status == ThreadStatus::waiting)
-                Waitable::end_wait(*this, result);
-        });
-        lock.lock();
-    }
+SceInt32 ThreadState::sleep(std::unique_lock<std::mutex> &lock) {
+    cv.wait(lock, [&] { return status != ThreadStatus::waiting; });
     // Before the call writes its result to the registers. A thread something holds goes on to its
     // holds, which keep it from its callbacks and its code.
     switch_in();
     return wait_state.result;
+}
+
+void ThreadState::expire_wait(uint64_t cutoff) {
+    std::unique_lock<std::mutex> lock(thread_mutex);
+    // The wait the service picked may have ended meanwhile, and a newer one ends only if it is due too
+    change_wait(lock, [&] {
+        if (!kernel.timers.due(*this, cutoff))
+            return;
+        const bool delay = (wait_state.target.type & ~SCE_KERNEL_WAITTYPE_CB_BIT) == SCE_KERNEL_WAITTYPE_DELAY;
+        Waitable::end_wait(*this, delay ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT);
+    });
 }
 
 SceInt32 ThreadState::run_callbacks() {
