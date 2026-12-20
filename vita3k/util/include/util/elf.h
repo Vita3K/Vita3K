@@ -91,6 +91,9 @@ enum Elf_Ident {
 #define ET_SCE_RELEXEC (0xFE04) // SCE relocatable executable
 #define ET_SCE_PSP2RELEXEC (0xFFA5) // Old SCE relocatable format (unsupported)
 
+// e_flags bit of an SCE app image whose code block gets no pages with no memory around it
+#define EF_SCE_NO_CODE_EXTRAS (0x1000U)
+
 // Expected value for e_machine
 #define EM_ARM (0x28)
 
