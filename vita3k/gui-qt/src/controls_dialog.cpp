@@ -755,8 +755,8 @@ void ControlsDialog::build_controller_page(int index) {
     auto *analog_layout = new QHBoxLayout();
     t.slider_analog_multiplier = new QSlider(Qt::Horizontal, behavior_group);
     t.slider_analog_multiplier->setRange(10, 200);
-    t.lbl_analog_multiplier_value = new QLabel(QStringLiteral("1.0x"), behavior_group);
-    t.lbl_analog_multiplier_value->setMinimumWidth(36);
+    t.lbl_analog_multiplier_value = new QLabel(QStringLiteral("1.00x"), behavior_group);
+    t.lbl_analog_multiplier_value->setMinimumWidth(44);
     t.lbl_analog_multiplier_value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     analog_layout->addWidget(t.slider_analog_multiplier, 1);
     analog_layout->addWidget(t.lbl_analog_multiplier_value);
@@ -832,7 +832,7 @@ void ControlsDialog::refresh_shared_controller_settings() {
         if (tab.slider_analog_multiplier && tab.lbl_analog_multiplier_value) {
             const QSignalBlocker slider_blocker(tab.slider_analog_multiplier);
             tab.slider_analog_multiplier->setValue(slider_value);
-            tab.lbl_analog_multiplier_value->setText(QStringLiteral("%1x").arg(slider_value / 100.0, 0, 'f', 1));
+            tab.lbl_analog_multiplier_value->setText(QStringLiteral("%1x").arg(slider_value / 100.0, 0, 'f', 2));
         }
         if (tab.chk_disable_motion) {
             const QSignalBlocker check_blocker(tab.chk_disable_motion);
