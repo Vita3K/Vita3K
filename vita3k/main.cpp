@@ -294,6 +294,10 @@ int main(int argc, char *argv[]) {
         };
 
         const int exit_code = sdl_frontend::run(emuenv, session, AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path }, hooks);
+#if USE_DISCORD
+        // Release the SDK while its callbacks can still use the logger.
+        discordrpc::shutdown();
+#endif
 #ifdef _WIN32
         CoUninitialize();
 #endif
