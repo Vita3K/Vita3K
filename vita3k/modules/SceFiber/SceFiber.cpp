@@ -114,7 +114,7 @@ static void log_fiber(FiberState &state, ThreadState &thread, SceFiber *fiber, c
     LOG_INFO("{}\n{}", function_name, describe_fiber(state, thread, fiber));
 }
 
-static void setup_fiber_to_run(EmuEnvState &emuenv, SceFiber *fiber, uint32_t thread_sp, const uint32_t &argOnRunTo) {
+static void setup_fiber_to_run(EmuEnvState &emuenv, SceFiber *fiber, CPUState &cpu, uint32_t thread_sp, const uint32_t &argOnRunTo) {
     assert(fiber->status != FiberStatus::RUN);
     if (!fiber->addrContext) {
         fiber->cpu->set_sp(thread_sp);
@@ -122,6 +122,8 @@ static void setup_fiber_to_run(EmuEnvState &emuenv, SceFiber *fiber, uint32_t th
     }
 
     if (fiber->status == FiberStatus::INIT) {
+        // A new fiber inherits the caller's FPSCR on entry. Resumes use the saved context.
+        fiber->cpu->fpscr = cpu.get_fpscr();
         fiber->cpu->cpu_registers[0] = fiber->argOnInitialize;
         fiber->cpu->cpu_registers[1] = argOnRunTo;
         fiber->cpu->set_pc(fiber->entry.address());
@@ -177,7 +179,7 @@ EXPORT(int, _sceFiberAttachContextAndRun, SceFiber *fiber, Address addrContext, 
         fiber->cpu->set_sp(addrContext + sizeContext);
     }
 
-    setup_fiber_to_run(emuenv, fiber, thread->cpu->get_sp(), argOnRunTo);
+    setup_fiber_to_run(emuenv, fiber, *thread->cpu, thread->cpu->get_sp(), argOnRunTo);
     set_thread_context(*state, thread->id, thread->cpu->get_context());
     set_thread_fiber(*state, thread->id, fiber);
 
@@ -207,7 +209,7 @@ EXPORT(int, _sceFiberAttachContextAndSwitch, SceFiber *fiber, Address addrContex
     }
 
     *thread_fiber->cpu = thread->cpu->get_context();
-    setup_fiber_to_run(emuenv, fiber, ctx.get_sp(), argOnRunTo);
+    setup_fiber_to_run(emuenv, fiber, *thread->cpu, ctx.get_sp(), argOnRunTo);
     thread_fiber->status = FiberStatus::SUSPEND;
     thread_fiber->argOnRun = argOnRun;
     thread_fiber->cpu->cpu_registers[0] = SCE_FIBER_OK;
@@ -222,6 +224,9 @@ EXPORT(SceInt32, _sceFiberInitializeImpl, SceFiber *fiber, const char *name, Ptr
     if (!fiber || !entry || !name) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+
+    if ((reinterpret_cast<uintptr_t>(fiber) & 7) || (addrContext.address() & 7))
+        return RET_ERROR(SCE_FIBER_ERROR_ALIGNMENT);
 
     if ((sizeContext != 0) && (sizeContext < SCE_FIBER_CONTEXT_MINIMUM_SIZE)) {
         return RET_ERROR(SCE_FIBER_ERROR_RANGE);
@@ -247,6 +252,9 @@ EXPORT(int, _sceFiberInitializeWithInternalOptionImpl, SceFiber *fiber, const ch
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
 
+    if ((reinterpret_cast<uintptr_t>(fiber) & 7) || (addrContext.address() & 7))
+        return RET_ERROR(SCE_FIBER_ERROR_ALIGNMENT);
+
     if ((sizeContext != 0) && (sizeContext < SCE_FIBER_CONTEXT_MINIMUM_SIZE)) {
         return RET_ERROR(SCE_FIBER_ERROR_RANGE);
     }
@@ -270,6 +278,8 @@ EXPORT(SceInt32, sceFiberFinalize, SceFiber *fiber) {
     if (!fiber) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
 
     if (fiber->status == FiberStatus::RUN) {
         return RET_ERROR(SCE_FIBER_ERROR_STATE);
@@ -296,6 +306,9 @@ EXPORT(int, sceFiberGetInfo, SceFiber *fiber, SceFiberInfo *fiberInfo) {
     if (!fiber || !fiberInfo) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
+
     fiberInfo->entry = fiber->entry;
     fiberInfo->argOnInitialize = fiber->argOnInitialize;
     fiberInfo->addrContext = fiber->addrContext;
@@ -382,20 +395,22 @@ EXPORT(SceUInt32, sceFiberRun, SceFiber *fiber, SceUInt32 argOnRunTo, Ptr<SceUIn
     if (!fiber) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
-
-    if (fiber->status == FiberStatus::RUN) {
-        return RET_ERROR(SCE_FIBER_ERROR_STATE);
-    }
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
 
     if (get_thread_fiber(*state, thread->id)) {
         return RET_ERROR(SCE_FIBER_ERROR_PERMISSION);
+    }
+
+    if (fiber->status == FiberStatus::RUN) {
+        return RET_ERROR(SCE_FIBER_ERROR_STATE);
     }
 
     if (LOG_FIBER) {
         log_fiber(*state, *thread, fiber, "Run");
     }
 
-    setup_fiber_to_run(emuenv, fiber, thread->cpu->get_sp(), argOnRunTo);
+    setup_fiber_to_run(emuenv, fiber, *thread->cpu, thread->cpu->get_sp(), argOnRunTo);
     set_thread_context(*state, thread->id, thread->cpu->get_context());
     set_thread_fiber(*state, thread->id, fiber);
 
@@ -422,6 +437,8 @@ EXPORT(SceUInt32, sceFiberSwitch, SceFiber *fiber, SceUInt32 argOnRunTo, Ptr<Sce
     if (!fiber) {
         return RET_ERROR(SCE_FIBER_ERROR_NULL);
     }
+    if (!fiber->cpu)
+        return RET_ERROR(SCE_FIBER_ERROR_INVALID);
 
     if (fiber->status == FiberStatus::RUN) {
         return RET_ERROR(SCE_FIBER_ERROR_STATE);
@@ -441,7 +458,7 @@ EXPORT(SceUInt32, sceFiberSwitch, SceFiber *fiber, SceUInt32 argOnRunTo, Ptr<Sce
     thread_fiber->argOnRun = argOnRun;
     thread_fiber->cpu->cpu_registers[0] = SCE_FIBER_OK;
     set_thread_fiber(*state, thread->id, fiber);
-    setup_fiber_to_run(emuenv, fiber, ctx.get_sp(), argOnRunTo);
+    setup_fiber_to_run(emuenv, fiber, *thread->cpu, ctx.get_sp(), argOnRunTo);
     load_fiber_context(*thread, *fiber->cpu);
 
     return fiber->cpu->cpu_registers[0];
