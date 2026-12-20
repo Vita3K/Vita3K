@@ -24,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -128,7 +129,7 @@ struct GxmState {
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
-    std::mutex callback_lock;
+    std::shared_mutex callback_lock;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
     Address last_immediate_context = 0;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;

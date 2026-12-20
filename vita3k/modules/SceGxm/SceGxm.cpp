@@ -943,9 +943,10 @@ static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
     return true;
 }
 
-static Ptr<void> gxmRunDeferredMemoryCallback(KernelState &kernel, const MemState &mem, std::mutex &global_lock, std::uint32_t &return_size, Ptr<SceGxmDeferredContextCallback> callback, Ptr<void> userdata,
+static Ptr<void> gxmRunDeferredMemoryCallback(KernelState &kernel, const MemState &mem, std::shared_mutex &global_lock, std::uint32_t &return_size, Ptr<SceGxmDeferredContextCallback> callback, Ptr<void> userdata,
     const std::uint32_t size, const SceUID thread_id) {
-    const std::lock_guard<std::mutex> guard(global_lock);
+    // Independent contexts may call back concurrently. Shutdown takes the exclusive lock.
+    const std::shared_lock guard(global_lock);
     // A context without the callback gets no memory
     if (!callback) {
         return_size = 0;
@@ -1001,7 +1002,7 @@ struct SceGxmContext {
 
     std::unique_ptr<renderer::Context> renderer;
 
-    std::mutex &callback_lock;
+    std::shared_mutex &callback_lock;
 
     Ptr<uint8_t> alloc_space{};
     Ptr<uint8_t> alloc_space_end{};
@@ -1029,7 +1030,7 @@ struct SceGxmContext {
     bool was_vert_default_uniform_reserved = false;
     bool was_frag_default_uniform_reserved = false;
 
-    explicit SceGxmContext(std::mutex &callback_lock_)
+    explicit SceGxmContext(std::shared_mutex &callback_lock_)
         : callback_lock(callback_lock_) {
     }
 
@@ -1355,7 +1356,7 @@ void shutdown(EmuEnvState &emuenv) {
     emuenv.renderer->command_finish_one.notify_all();
 
     // wait for any deferred GXM callback to finish before continuing shutdown
-    const std::lock_guard<std::mutex> callback_guard(emuenv.gxm.callback_lock);
+    const std::lock_guard callback_guard(emuenv.gxm.callback_lock);
 }
 
 // Compatibility mask libgxm computes at module start, older apps get more permissive checks
@@ -2001,24 +2002,7 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
     // in case the same vdm buffer was used for two consecutive command lists
     deferredContext->alloc_space_start = deferredContext->alloc_space;
 
-    if (!deferredContext->state.vertex_ring_buffer) {
-        deferredContext->state.vertex_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, deferredContext->state.vertex_ring_buffer_size,
-            deferredContext->state.vertex_memory_callback, deferredContext->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-        if (!deferredContext->state.vertex_ring_buffer) {
-            return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        }
-    }
-
-    if (!deferredContext->state.fragment_ring_buffer) {
-        deferredContext->state.fragment_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, deferredContext->state.fragment_ring_buffer_size,
-            deferredContext->state.fragment_memory_callback, deferredContext->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-        if (!deferredContext->state.fragment_ring_buffer) {
-            return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        }
-    }
-
+    // Vertex and fragment buffers are acquired on the first uniform reservation.
     // Set command allocate functions
     KernelState *kernel = &emuenv.kernel;
     MemState *mem = &emuenv.mem;
