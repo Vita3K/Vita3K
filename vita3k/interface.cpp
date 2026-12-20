@@ -180,12 +180,17 @@ static void set_theme_name(EmuEnvState &emuenv, const vfs::FileBuffer &buffer, c
 // Writes the entry through a file opened here: mz_zip_reader_extract_to_file also stamps the entry's time on
 // the file, which opens it once more and makes extracting many small files more than twice as slow on Windows
 static bool extract_entry_to_file(const ZipPtr &zip, const mz_uint index, const fs::path &path) {
+    // Errors are set on the archive as mz_zip_reader_extract_to_file sets them, so the caller logs this failure
     FILE *file = FOPEN(path.c_str(), "wb");
-    if (!file)
+    if (!file) {
+        mz_zip_set_last_error(zip.get(), MZ_ZIP_FILE_OPEN_FAILED);
         return false;
+    }
     bool extracted = mz_zip_reader_extract_to_cfile(zip.get(), index, file, 0);
-    if (fclose(file) != 0)
+    if (fclose(file) != 0 && extracted) {
+        mz_zip_set_last_error(zip.get(), MZ_ZIP_FILE_CLOSE_FAILED);
         extracted = false;
+    }
     return extracted;
 }
 
@@ -238,8 +243,9 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
     };
 
     // fs::create_directories asks the OS about every folder on the path even when it exists, which costs more
-    // than writing a small file, so each folder is created once per content
-    std::set<fs::path> created_directories{ output_path };
+    // than writing a small file, so each folder is created once per content. It starts empty: a reinstall has
+    // just removed output_path, so the first file at its root must create it again
+    std::set<fs::path> created_directories;
     const auto create_directory = [&](const fs::path &directory) {
         if (created_directories.insert(directory).second)
             fs::create_directories(directory);
