@@ -361,7 +361,8 @@ EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 ty
         return RET_ERROR(error);
 
     std::optional<SceUInt32> limit;
-    if (opt.attr & SCE_KERNEL_MSG_PIPE_OPT_OPEN_LIMIT) {
+    // The last word only sets a limit in a full option with the open-limit selector.
+    if (opt.size == sizeof(opt) && opt.attr == SCE_KERNEL_MSG_PIPE_OPT_OPEN_LIMIT) {
         if (opt.openLimit > 0x7F)
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_OPEN_LIMIT);
         limit = opt.openLimit;
