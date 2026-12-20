@@ -123,6 +123,8 @@ struct VKState : public renderer::State {
     uint64_t last_frame_waited = 0;
 
     vkutil::Image default_image;
+    // bound in place of the mask of the render targets which have none
+    vkutil::Image default_mask;
     vkutil::Buffer default_buffer;
 
     bool support_fsr = false;
@@ -175,7 +177,8 @@ struct VKState : public renderer::State {
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 
-    void precompile_shader(const ShadersHash &hash) override;
+    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
+    void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 
     inline FrameObject &frame() {

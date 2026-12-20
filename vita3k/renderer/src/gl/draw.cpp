@@ -67,12 +67,30 @@ static void drop_draw_data(GLContext &context) {
     clear_previous_uniform_storage(context);
 }
 
+static void recompile_fragment_shaders(GLState &renderer, GLContext &context) {
+    renderer.update_shader_version();
+    renderer.fragment_shader_cache.clear();
+    renderer.program_cache.clear();
+    // what is in flight was built without the test as well
+    renderer.pending_programs.clear();
+    renderer.worker_programs.clear();
+    renderer.shader_sources[0].clear();
+    renderer.shader_sources[1].clear();
+    {
+        std::lock_guard<std::mutex> guard(renderer.shader_translations_mutex);
+        renderer.shader_translations.clear();
+    }
+    context.last_draw_fragment_program_hash = {};
+}
+
 void draw(GLState &renderer, GLContext &context, const FeatureState &features, SceGxmPrimitiveType type, SceGxmIndexFormat format, void *indices, size_t count, uint32_t instance_count,
     MemState &mem, const Config &config, int32_t base_vertex) {
     R_PROFILE(__func__);
 
-    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect
-    if (context.record.skip_color_output && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
+    // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
+    // unless its samples are counted for the visibility buffer
+    const bool counts_visibility = !context.record.is_maskupdate && context.visibility_buffer && context.visibility_index >= 0;
+    if (context.record.skip_color_output && !counts_visibility && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
         drop_draw_data(context);
         return;
     }
@@ -87,6 +105,21 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         LOG_ERROR_IF(!has_happened, "Mask bit is disabled!");
         has_happened = true;
         return;
+    }
+
+    // a background mask of 0 rejects fragments before any mask update draw
+    if (renderer.features.use_mask_bit && (gxm_fragment_program.is_maskupdate || !context.record.depth_stencil_surface.mask) && !renderer.mask_used) {
+        LOG_INFO("The game uses the mask, recompiling shaders with the mask test");
+        renderer.mask_used = true;
+        recompile_fragment_shaders(renderer, context);
+    }
+
+    const bool front_disabled = context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    const bool back_disabled = (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED) ? front_disabled : context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
+    if (front_disabled != back_disabled && !renderer.side_disable_used) {
+        LOG_INFO("The game disables the fragment program of one side, recompiling shaders to discard it");
+        renderer.side_disable_used = true;
+        recompile_fragment_shaders(renderer, context);
     }
 
     // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
@@ -110,18 +143,24 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     if (renderer.defer_gl_status_checks || renderer.compile_worker || !renderer.pending_programs.empty())
         renderer.poll_pending_programs();
 
+    const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
+    const auto &vert_hash = gxm_vertex_program.renderer_data->hash;
+    const auto &frag_hash = gxm_fragment_program.renderer_data->hash;
+
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.
-    if (context.record.vertex_program.get(mem)->renderer_data->hash != context.last_draw_vertex_program_hash || context.record.fragment_program.get(mem)->renderer_data->hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth) {
+    if (vert_hash != context.last_draw_vertex_program_hash || frag_hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth) {
         // Need to recompile!
         bool is_compiling = false;
-        SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
+        SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache && !renderer.generated_shaders_stale, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
 
         if (!program) {
             // Drop the draw. The last draw hashes are left untouched on purpose, so the next
             // draw using this pair goes through the cache lookup again and picks the program
             // up as soon as the driver is done with it.
             LOG_ERROR_IF(!is_compiling, "Fail to get program!");
+            if (counts_visibility)
+                context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
             drop_draw_data(context);
             return;
         }
@@ -130,15 +169,13 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         program_id = program->get();
         context.last_draw_program = program_id;
         context.last_depth_replacement = unclamped_depth;
-        context.last_draw_vertex_program_hash = context.record.vertex_program.get(mem)->renderer_data->hash;
-        context.last_draw_fragment_program_hash = context.record.fragment_program.get(mem)->renderer_data->hash;
     } else {
         program_id = context.last_draw_program;
     }
 
     if (config.log_active_shaders) {
-        const std::string hash_text_f = hex_string(context.record.fragment_program.get(mem)->renderer_data->hash);
-        const std::string hash_text_v = hex_string(context.record.vertex_program.get(mem)->renderer_data->hash);
+        const std::string hash_text_f = hex_string(frag_hash);
+        const std::string hash_text_v = hex_string(vert_hash);
 
         LOG_DEBUG("\nVertex  : {}\nFragment: {}", hash_text_v, hash_text_f);
         LOG_DEBUG(fmt::runtime("Vertex default uniform buffer: {}\n"), spdlog::to_hex(context.ubo_data[0], 16));
@@ -150,7 +187,10 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         glGetIntegerv(GL_CURRENT_PROGRAM, reinterpret_cast<GLint *>(&program_id));
     }
 
-    glUseProgram(program_id);
+    if (context.bound_program != program_id) {
+        glUseProgram(program_id);
+        context.bound_program = program_id;
+    }
 
     const bool use_raw_image = renderer.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(gxm::get_base_format(context.record.color_surface.colorFormat));
 
@@ -168,30 +208,36 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     renderer.surface_cache.refresh_gamma_samplings();
 
     if (fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()) {
-        if (both_side_fragment_program_disabled) {
-            // The color mask does not stop image stores, but stores to an unbound image have no effect
-            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
-            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, surface_format);
-        } else if (use_raw_image) {
-            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, context.current_color_attachment, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
-            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, surface_format);
-        } else {
-            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
-            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, context.current_color_attachment, 0, GL_FALSE, 0, GL_READ_WRITE, surface_format);
+        GLuint desired_raw_tex = 0;
+        GLuint desired_color_tex = 0;
+        if (!both_side_fragment_program_disabled) {
+            if (use_raw_image)
+                desired_raw_tex = context.current_color_attachment;
+            else
+                desired_color_tex = context.current_color_attachment;
+        }
+        if (context.bound_raw_image_tex != desired_raw_tex) {
+            glBindImageTexture(shader::COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE, desired_raw_tex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16UI);
+            context.bound_raw_image_tex = desired_raw_tex;
+        }
+        if (context.bound_color_image_tex != desired_color_tex || (desired_color_tex != 0 && context.bound_color_image_format != surface_format)) {
+            glBindImageTexture(shader::COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE, desired_color_tex, 0, GL_FALSE, 0, GL_READ_WRITE, surface_format);
+            context.bound_color_image_tex = desired_color_tex;
+            context.bound_color_image_format = surface_format;
         }
     }
 
-    if (renderer.features.use_mask_bit) {
-        // The shader only reads it, but on AMD integrated GPUs a read-only binding does not see the
-        // fast clear done by glClearTexImage in sync_mask: every load returns 0 and all fragments are discarded
-        glBindImageTexture(shader::MASK_TEXTURE_SLOT_IMAGE, context.render_target->masktexture[0], 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA8);
-        // SPIR-V shaders read the mask from this sampler. The setting can change while programs
-        // built with it are cached, so bind it for every draw; GLSL programs do not declare it.
-        // Without that unit glActiveTexture would fail and the mask would replace texture 0.
-        if (renderer.support_mask_sampler) {
+    if (renderer.features.use_mask_bit && renderer.mask_used) {
+        const GLuint mask_tex = context.render_target->masktexture[0];
+        if (context.bound_mask_image_tex != mask_tex) {
+            glBindImageTexture(shader::MASK_TEXTURE_SLOT_IMAGE, mask_tex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA8);
+            context.bound_mask_image_tex = mask_tex;
+        }
+        if (renderer.support_mask_sampler && context.bound_mask_sampler_tex != mask_tex) {
             glActiveTexture(GL_TEXTURE0 + shader::MASK_TEXTURE_SLOT_SAMPLER);
-            glBindTexture(GL_TEXTURE_2D, context.render_target->masktexture[0]);
+            glBindTexture(GL_TEXTURE_2D, mask_tex);
             glActiveTexture(GL_TEXTURE0);
+            context.bound_mask_sampler_tex = mask_tex;
         }
     }
 
@@ -218,6 +264,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         frag_ublock.front_disabled = 0.0f;
         frag_ublock.back_disabled = 0.0f;
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        context.state_cache.color_mask_valid = false;
     } else {
         frag_ublock.front_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) ? 1.0f : 0.0f;
         if (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED)
@@ -227,13 +274,17 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     // nothing can observe the color of this scene, see cmd_handle_draw
-    if (context.record.skip_color_output)
+    if (context.record.skip_color_output) {
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        context.state_cache.color_mask_valid = false;
+    }
 
     if (context.record.is_maskupdate) {
+        context.render_target->mask_clear_value = -1;
         // Tests bypassed in maskupdate
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_STENCIL_TEST);
+        context.state_cache.invalidate();
 
         glBindFramebuffer(GL_FRAMEBUFFER, context.render_target->maskbuffer[0]);
     }
@@ -242,7 +293,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // must match the format used by the surface cache
     frag_ublock.is_srgb = (context.record.color_surface.gamma && renderer.surface_cache.support_srgb_decode && surface_format == GL_RGBA8) ? 1.0f : 0.0f;
     frag_ublock.res_multiplier = renderer.res_multiplier;
-    frag_ublock.surface_lod = std::log2(renderer.res_multiplier);
+    if (context.cached_res_multiplier != renderer.res_multiplier) {
+        context.cached_res_multiplier = renderer.res_multiplier;
+        context.cached_surface_lod = std::log2(renderer.res_multiplier);
+    }
+    frag_ublock.surface_lod = context.cached_surface_lod;
     const bool has_msaa = context.render_target->multisample_mode;
     const bool has_downscale = context.record.color_surface.downscale;
     if (has_msaa && !has_downscale)
@@ -260,7 +315,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     // Upload vertex stream
-    sync_vertex_streams_and_attributes(context, context.record, mem);
+    sync_vertex_streams_and_attributes(renderer, context, context.record, mem);
 
     GLenum mode = translate_primitive(type);
     const GLenum gl_type = format == SCE_GXM_INDEX_FORMAT_U16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
@@ -279,19 +334,40 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const std::size_t upload_count = expand_to_triangles ? (count > 2 ? (count - 2) * 3 : 0) : count;
     const std::size_t index_buffer_size = index_size * upload_count;
 
+    const bool use_float_blend_fb = use_raw_image && !context.record.is_maskupdate
+        && !fragment_program_gxp.is_frag_color_used()
+        && static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->blend_enabled;
+    GLuint float_blend_fb = 0;
+    if (use_float_blend_fb) {
+        float_blend_fb = renderer.surface_cache.retrieve_float_blend_framebuffer_handle(context.current_color_attachment, context.current_ds_attachment);
+        if (float_blend_fb) {
+            glBindFramebuffer(GL_FRAMEBUFFER, float_blend_fb);
+            if (features.support_texture_barrier)
+                glTextureBarrier();
+            // earlier draws may have stored the color through an image
+            if (features.should_use_shader_interlock())
+                glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
+        }
+    }
+
     // Restore context for normal draws
     const auto restore_state = [&]() {
+        if (float_blend_fb) {
+            if (features.support_texture_barrier)
+                glTextureBarrier();
+            glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
+        }
         if (context.record.is_maskupdate) {
             sync_depth_data(renderer, context.record);
             sync_stencil_data(context.record, mem);
             // sync_stencil_data writes every stencil bit, restore the write masks
-            sync_stencil_func(context.record, true);
-            sync_stencil_func(context.record, false);
+            sync_stencil_func(context, context.record, true);
+            sync_stencil_func(context, context.record, false);
             glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
         }
 
         if (both_side_fragment_program_disabled || context.record.skip_color_output) {
-            sync_blending(context.record, features, mem);
+            sync_blending(context, context.record, features, mem);
         }
     };
 
@@ -328,7 +404,13 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         if (features.should_use_shader_interlock())
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
         glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + std::countr_zero(used_mipmap_units)));
-        generate_surface_mipmaps(context.current_color_attachment, renderer.res_multiplier);
+        // the unit may sample the sRGB view sync_texture bound, which shares the mips of the storage
+        // and must average them decoded
+        GLint sampled_texture = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &sampled_texture);
+        const GLuint view = renderer.surface_cache.srgb_view_of(context.current_color_attachment);
+        generate_surface_mipmaps((view && static_cast<GLuint>(sampled_texture) == view) ? view : context.current_color_attachment, renderer.res_multiplier);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(sampled_texture));
     }
 
     // The shader reads the color attachment whenever it uses the fragment color, so writes from the previous draws
@@ -360,6 +442,21 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         }
     }
 
+    GLuint visibility_query = 0;
+    if (counts_visibility && both_side_fragment_program_disabled && fragment_program_gxp.is_discard_used()) {
+        // the disabled program still runs here, its discards must not hide the samples
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, 0 });
+    } else if (counts_visibility) {
+        if (renderer.free_visibility_queries.empty()) {
+            glGenQueries(1, &visibility_query);
+        } else {
+            visibility_query = renderer.free_visibility_queries.back();
+            renderer.free_visibility_queries.pop_back();
+        }
+        context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, visibility_query });
+        glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
+    }
+
     // Draw.
     if (order_primitives) {
         const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
@@ -375,7 +472,15 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
     }
 
+    if (visibility_query)
+        glEndQuery(GL_SAMPLES_PASSED);
+
     restore_state();
+
+    context.last_draw_vertex_program_hash = vert_hash;
+    context.last_draw_fragment_program_hash = frag_hash;
+    if (context.record.color_surface.gamma)
+        renderer.surface_cache.flush_srgb_attachment(context.current_color_attachment);
 
     context.vertex_stream_ring_buffer.draw_call_done();
     context.index_stream_ring_buffer.draw_call_done();

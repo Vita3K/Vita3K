@@ -26,6 +26,7 @@ using Deadline = std::chrono::steady_clock::time_point;
 
 struct ThreadState;
 struct MultipleEventWait;
+class Waitable;
 
 // A place in the wait queue of an object, which the waiting thread owns: its own wait, or one entry
 // of a multiple event wait
@@ -107,3 +108,20 @@ inline void writeback_timeout(SceUInt32 *timeout, Deadline deadline) {
         return;
     *timeout = time_left_until(deadline);
 }
+
+// A thread's current or last wait
+struct ThreadWait {
+    // What the thread waits on, empty otherwise. The wait sets it and whoever ends the wait clears it.
+    WaitTarget target;
+    // The object whose queue the thread is linked in, set and cleared with the link. Borrowed: the
+    // thread links only inside its own wait call on the object, which holds it until the link is gone.
+    Waitable *object = nullptr;
+    // What the thread asked for, which the wakers of the object read
+    WaitRequest request;
+    // The result of the current or last wait, set by whoever ends it
+    SceInt32 result = SCE_KERNEL_OK;
+    // Where whoever ends the current wait writes the time left before the deadline, or null
+    SceUInt32 *time_left = nullptr;
+    // The timer service holds the deadline of the current wait, so whoever ends it disarms the timeout
+    bool timeout_armed = false;
+};

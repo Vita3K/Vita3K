@@ -40,7 +40,15 @@ static void apply_sampler_state(const SceGxmTexture &gxm_texture, const GLenum t
     glTexParameterf(texture_bind_type, GL_TEXTURE_LOD_BIAS, (static_cast<float>(gxm_texture.lod_bias) - 31.f) / 8.f);
 #endif
     glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_LOD, gxm_texture.true_lod_min());
-    glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_FILTER, min_filter);
+    // select the mips as Vulkan does: a streamed texture keeps its minimum LOD above the mips it has not loaded yet
+    GLenum mip_min_filter = min_filter;
+    if (has_mipmaps) {
+        if (min_filter == GL_NEAREST)
+            mip_min_filter = gxm_texture.mip_filter ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST;
+        else
+            mip_min_filter = gxm_texture.mip_filter ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST;
+    }
+    glTexParameteri(texture_bind_type, GL_TEXTURE_MIN_FILTER, mip_min_filter);
     glTexParameteri(texture_bind_type, GL_TEXTURE_MAG_FILTER, mag_filter);
 
     // anisotropic filtering
@@ -80,13 +88,14 @@ bool GLTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
             support_srgb_rg8 = true;
     }
 
-    return textures.init(glGenTextures, glDeleteTextures);
+    return textures.init(glGenTextures, glDeleteTextures) && upload_pbo.init(glGenBuffers, glDeleteBuffers);
 }
 
 void GLTextureCache::cleanup() {
     textures.cleanup();
     targets.fill(0);
     internal_formats.fill(0);
+    upload_pbo.cleanup();
     texture_lookup.clear();
     texture_queue.items.clear();
     texture_queue.head = nullptr;
@@ -192,7 +201,6 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     const GLenum texture_bind_type = get_gl_texture_type(gxm_texture);
 
-    // TODO Support mip-mapping.
     if (mip_count)
         glTexParameteri(texture_bind_type, GL_TEXTURE_MAX_LEVEL, mip_count - 1);
 
@@ -269,6 +277,34 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     }
 }
 
+static constexpr uint32_t PBO_UPLOAD_MIN_PIXELS = 256 * 256;
+
+static bool is_pbo_upload_format(SceGxmTextureBaseFormat base_format) {
+    switch (base_format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void GLTextureCache::upload_uncompressed_through_pbo(GLenum upload_type, uint32_t mip_index, uint32_t width, uint32_t height, GLenum format, GLenum type, const void *pixels, size_t size) {
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, upload_pbo[0]);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(size), nullptr, GL_STREAM_DRAW);
+    glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(size), pixels);
+    glTexSubImage2D(upload_type, mip_index, 0, 0, width, height, format, type, nullptr);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GL_NONE);
+}
+
 void GLTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, uint32_t mip_index, const void *pixels, int face, uint32_t pixels_per_stride) {
     R_PROFILE(__func__);
 
@@ -308,11 +344,20 @@ void GLTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     } else {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(pixels_per_stride));
+        // rows are tightly packed, the default 4 byte alignment reads past rows of 1 or 2 byte texels
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
         const GLenum format = translate_format(base_format);
         const GLenum type = translate_type(base_format);
-        glTexSubImage2D(upload_type, mip_index, 0, 0, width, height, format, type, pixels);
+        // rows overlapping a shorter stride read past what a staged copy of the rows would hold
+        if (width * height >= PBO_UPLOAD_MIN_PIXELS && pixels_per_stride >= width && is_pbo_upload_format(base_format)) {
+            const size_t size = static_cast<size_t>(pixels_per_stride) * height * ((gxm::bits_per_pixel(base_format) + 7) >> 3);
+            upload_uncompressed_through_pbo(upload_type, mip_index, width, height, format, type, pixels, size);
+        } else {
+            glTexSubImage2D(upload_type, mip_index, 0, 0, width, height, format, type, pixels);
+        }
 
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     }
 }
@@ -365,8 +410,8 @@ void GLTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
             } else {
                 glTexImage2D(upload_type, mip, internal_format, mip_width, mip_height, 0, format, type, nullptr);
             }
-            mip_width /= 2;
-            mip_height /= 2;
+            mip_width = std::max(mip_width / 2, 1U);
+            mip_height = std::max(mip_height / 2, 1U);
         }
 
         upload_type++;

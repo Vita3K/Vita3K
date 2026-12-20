@@ -38,6 +38,8 @@ struct Image {
     uint32_t height;
     vk::Format format;
     ImageLayout layout = ImageLayout::Undefined;
+    // was the image created with the storage usage (which can keep a GPU from compressing it)
+    bool has_storage = false;
 
     // should the existing image, view, sampler be destroyed when this image is destroyed?
     bool destroy_on_deletion = true;
@@ -86,7 +88,8 @@ struct Buffer {
     Buffer(const Buffer &) = delete;
     Buffer &operator=(Buffer const &) = delete;
 
-    void init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info = vma_auto_alloc);
+    // min_alignment (when not 0) is the minimum alignment of the buffer inside its memory block
+    void init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info = vma_auto_alloc, vk::DeviceSize min_alignment = 0);
     // called by ~Image
     void destroy();
 };

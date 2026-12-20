@@ -34,6 +34,7 @@
 #include <util/log.h>
 
 #include <memory>
+#include <optional>
 #include <thread>
 
 #ifdef TRACY_ENABLE
@@ -111,6 +112,7 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
     const static std::map<CommandOpcode, CommandHandlerFunc *> handlers = {
         { CommandOpcode::SetContext, cmd_handle_set_context },
         { CommandOpcode::SyncSurfaceData, cmd_handle_sync_surface_data },
+        { CommandOpcode::SyncSurfaceForCpuRead, cmd_handle_sync_surface_for_cpu_read },
         { CommandOpcode::MidSceneFlush, cmd_handle_mid_scene_flush },
         { CommandOpcode::CreateContext, cmd_handle_create_context },
         { CommandOpcode::CreateRenderTarget, cmd_handle_create_render_target },
@@ -276,6 +278,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         ~ClearThreadId() { state.render_thread_id = std::thread::id(); }
     } clear_thread_id{ state };
 
+    renderer::mark_renderer_thread();
     if (state.precompile_requested) {
         auto progress_overlay = state.overlay_manager
             ? state.overlay_manager->create<overlay::shader_precompile_progress>()
@@ -289,21 +292,43 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
         const int total = static_cast<int>(state.precompile_queue.size());
         state.precompile_total = total;
+        const auto precompile_start = std::chrono::steady_clock::now();
+        auto stage_start = precompile_start;
+        auto last_overlay_update = precompile_start;
+        std::optional<renderer::State::PrecompileStage> current_stage;
+        double loading_ms = 0;
 
-        for (int i = 0; i < total && !state.render_abort.load(std::memory_order_relaxed); ++i) {
-            if (!state.set_current())
-                break;
+        if (state.set_current()) {
+            state.precompile_shaders(state.precompile_queue, config, [&](renderer::State::PrecompileStage stage, int done, int stage_total) {
+                using Stage = renderer::State::PrecompileStage;
+                const auto now = std::chrono::steady_clock::now();
+                const bool stage_changed = current_stage != stage;
+                if (stage_changed) {
+                    if (current_stage == Stage::Loading)
+                        loading_ms = std::chrono::duration<double, std::milli>(now - stage_start).count();
+                    current_stage = stage;
+                    stage_start = now;
+                }
+                // the stages count shaders and links, this is in programs
+                if (stage == Stage::Compiling)
+                    state.precompile_progress = stage_total > 0 ? static_cast<int>(static_cast<int64_t>(done) * total / stage_total) : total;
 
-            state.precompile_shader(state.precompile_queue[i]);
-            state.precompile_progress = i + 1;
-            run_render_tasks(state);
-
-            if (progress_overlay) {
-                progress_overlay->set_progress(i + 1, total);
-                state.render_frame(display, gxm, mem);
-                state.swap_window();
-            }
+                run_render_tasks(state);
+                // Show each stage from its start and once it ends, otherwise about once a frame:
+                // fast GPUs go through the whole cache in a few frames
+                if (progress_overlay && (stage_changed || done == stage_total || now - last_overlay_update >= std::chrono::milliseconds(16))) {
+                    progress_overlay->set_progress(stage == Stage::Loading ? overlay::shader_precompile_progress::stage::loading : overlay::shader_precompile_progress::stage::compiling, done, stage_total);
+                    state.render_frame(display, gxm, mem);
+                    state.swap_window();
+                    // after the swap: with v-sync it waits for the next retrace, which must not count as work
+                    last_overlay_update = std::chrono::steady_clock::now();
+                }
+            });
         }
+        const auto precompile_end = std::chrono::steady_clock::now();
+        const double precompile_ms = std::chrono::duration<double, std::milli>(precompile_end - precompile_start).count();
+        LOG_INFO("Processed {} of {} programs to precompile in {:.1f} ms (loading {:.1f} ms, compiling {:.1f} ms)", state.precompile_progress, total, precompile_ms,
+            loading_ms, current_stage == renderer::State::PrecompileStage::Compiling ? std::chrono::duration<double, std::milli>(precompile_end - stage_start).count() : 0.0);
 
         state.precompile_queue.clear();
 
@@ -335,12 +360,12 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             state.swap_window();
         }
     }
-
 #ifdef TRACY_ENABLE
     uint64_t last_vblank_count = display.vblank_count.load(std::memory_order_relaxed);
     auto last_frame_time = std::chrono::steady_clock::now();
 #endif
 
+    auto last_present = std::chrono::steady_clock::now();
     while (!state.render_abort.load(std::memory_order_relaxed)) {
 #ifdef TRACY_ENABLE
         ZoneScopedN("Game rendering");
@@ -357,6 +382,18 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             break;
 
         run_render_tasks(state);
+
+        // OpenGL with vsync returns whenever the queue is empty; presenting the same frame again only burns CPU
+        if (!state.should_display && !state.async_flip_requested.load(std::memory_order_relaxed)
+            && state.current_backend == Backend::OpenGL && config.current_config.v_sync
+            && std::chrono::steady_clock::now() - last_present < std::chrono::milliseconds(100)) {
+            auto next = state.command_buffer_queue.top(1000);
+            // top only waits while the queue is empty, a list waiting on a sync object must be waited on here
+            if (next && !is_cmd_ready(mem, *next))
+                wait_cmd(mem, *next);
+            continue;
+        }
+        last_present = std::chrono::steady_clock::now();
 
         if (state.overlay_manager) {
             auto precompile = state.overlay_manager->get<overlay::shader_precompile_progress>();
@@ -386,11 +423,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         last_frame_time = now;
 
         if (TracyIsConnected) {
-            uint64_t total_mapped = 0;
-            {
-                const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-                total_mapped = (static_cast<uint64_t>(mem.allocator.max_offset) * 4096U) - mem_available(mem);
-            }
+            const uint64_t total_mapped = GiB(4) - mem_available(mem);
 
             TracyPlotConfig("Frame Time (ms)", tracy::PlotFormatType::Number, false, true, 0);
             TracyPlotConfig("VBlanks / Frame", tracy::PlotFormatType::Number, true, false, 0);

@@ -53,6 +53,7 @@ Image &Image::operator=(Image &&other) noexcept {
     height = other.height;
     format = other.format;
     layout = std::exchange(other.layout, ImageLayout::Undefined);
+    has_storage = std::exchange(other.has_storage, false);
     destroy_on_deletion = other.destroy_on_deletion;
     return *this;
 }
@@ -106,6 +107,7 @@ void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, 
     };
 
     std::tie(image, allocation) = allocator.createImage(image_info, vma_auto_alloc);
+    has_storage = static_cast<bool>(usage & vk::ImageUsageFlagBits::eStorage);
 
     // only create a view if one of these flags is set
     constexpr vk::ImageUsageFlags view_usages = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eStorage;
@@ -176,14 +178,17 @@ Buffer::~Buffer() {
     destroy();
 }
 
-void Buffer::init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info) {
+void Buffer::init_buffer(vk::BufferUsageFlags usage_flags, const vma::AllocationCreateInfo &alloc_create_info, vk::DeviceSize min_alignment) {
     vk::BufferCreateInfo buffer_info{
         .size = size,
         .usage = usage_flags,
         .sharingMode = vk::SharingMode::eExclusive
     };
     vma::AllocationInfo alloc_info;
-    std::tie(buffer, allocation) = allocator.createBuffer(buffer_info, alloc_create_info, alloc_info);
+    if (min_alignment > 0)
+        std::tie(buffer, allocation) = allocator.createBufferWithAlignment(buffer_info, alloc_create_info, min_alignment, alloc_info);
+    else
+        std::tie(buffer, allocation) = allocator.createBuffer(buffer_info, alloc_create_info, alloc_info);
     mapped_data = alloc_info.pMappedData;
 }
 

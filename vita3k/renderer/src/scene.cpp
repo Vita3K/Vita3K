@@ -15,6 +15,9 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <future>
+#include <memory>
+
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/commands.h>
@@ -26,6 +29,8 @@
 #include <renderer/gl/types.h>
 
 #include <renderer/vulkan/functions.h>
+#include <renderer/vulkan/state.h>
+#include <renderer/vulkan/types.h>
 
 #include <config/state.h>
 #include <util/log.h>
@@ -58,6 +63,10 @@ void destroy_command_payload(Command &cmd) {
 
     case CommandOpcode::SetScreenFilter:
         delete read_payload<std::string *>(cmd, 0);
+        break;
+
+    case CommandOpcode::SyncSurfaceForCpuRead:
+        delete read_payload<std::shared_ptr<std::promise<void>> *>(cmd, sizeof(Address));
         break;
 
     case CommandOpcode::TransferCopy:
@@ -135,6 +144,28 @@ void signal_notifications(State &state, MemState &mem, const SceGxmNotification 
     state.notification_ready.notify_all();
 }
 
+COMMAND(handle_sync_surface_for_cpu_read) {
+    TRACY_FUNC_COMMANDS(handle_sync_surface_for_cpu_read);
+
+    const Address address = helper.pop<Address>();
+    // The callback keeps the promise alive, whatever happens to the thread that waits for it
+    const std::unique_ptr<std::shared_ptr<std::promise<void>>> holder(helper.pop<std::shared_ptr<std::promise<void>> *>());
+    const std::shared_ptr<std::promise<void>> promise = *holder;
+
+    bool pending = false;
+    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
+        vulkan::CallbackRequestFunction done = [promise]() {
+            promise->set_value();
+        };
+        pending = dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, address, done, 0);
+    }
+
+    // Without a sync to wait for, the client doesn't have to wait for anything
+    if (!pending)
+        promise->set_value();
+    complete_command(renderer, helper, 0);
+}
+
 COMMAND(handle_sync_surface_data) {
     TRACY_FUNC_COMMANDS(handle_sync_surface_data);
 
@@ -151,11 +182,28 @@ COMMAND(handle_sync_surface_data) {
 
         were_notifications_signaled = true;
         // earlier notifications must not be overtaken
-        renderer.complete_readbacks(mem, true);
-        renderer::signal_notifications(renderer, mem, vertex_notification, fragment_notification);
+        if (!renderer.defer_notifications(vertex_notification, fragment_notification))
+            renderer::signal_notifications(renderer, mem, vertex_notification, fragment_notification);
     };
 
-    if (renderer.disable_surface_sync)
+    // the visibility results must be in memory when the game sees the scene end
+    if (renderer.current_backend == Backend::OpenGL)
+        static_cast<gl::GLState &>(renderer).queue_visibility_results(*reinterpret_cast<gl::GLContext *>(render_context));
+
+    SceGxmColorSurface *surface = &render_context->record.color_surface;
+    if (helper.cmd->status)
+        surface = helper.pop<SceGxmColorSurface *>();
+
+    // additional check to make sure we never try to perform surface sync on OpenGL with a non-integer resolution multiplier
+    const bool non_integer_multiplier = renderer.current_backend == Backend::OpenGL && static_cast<int>(renderer.res_multiplier * 4.0f) % 4 != 0;
+    if (non_integer_multiplier)
+        renderer.disable_surface_sync = true;
+
+    bool sync_surface = !renderer.disable_surface_sync;
+    if (!sync_surface && surface && renderer.current_backend == Backend::OpenGL && !non_integer_multiplier)
+        sync_surface = gl::is_surface_read_by_cpu(static_cast<gl::GLState &>(renderer), mem, *surface);
+
+    if (!sync_surface)
         // do it as soon as possible
         signal_notifications();
 
@@ -168,21 +216,13 @@ COMMAND(handle_sync_surface_data) {
         static_cast<gl::GLState &>(renderer).surface_cache.end_scene();
     }
 
-    SceGxmColorSurface *surface = &render_context->record.color_surface;
-    if (helper.cmd->status) {
-        surface = helper.pop<SceGxmColorSurface *>();
-        if (!surface) {
-            signal_notifications();
-            complete_command(renderer, helper, 1);
-            return;
-        }
+    if (!surface) {
+        signal_notifications();
+        complete_command(renderer, helper, 1);
+        return;
     }
 
-    // additional check to make sure we never try to perform surface sync on OpenGL with a non-integer resolution multiplier
-    if (renderer.current_backend == Backend::OpenGL && static_cast<int>(renderer.res_multiplier * 4.0f) % 4 != 0)
-        renderer.disable_surface_sync = true;
-
-    if (renderer.disable_surface_sync || renderer.current_backend == Backend::Vulkan) {
+    if (!sync_surface || renderer.current_backend == Backend::Vulkan) {
         if (helper.cmd->status) {
             complete_command(renderer, helper, 0);
         }
@@ -207,7 +247,7 @@ COMMAND(handle_sync_surface_data) {
             // the notifications are signaled once the readback lands in guest memory
             const SceGxmNotification none{};
             gl::queue_surface_data(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), mem, *surface,
-                were_notifications_signaled ? none : vertex_notification, were_notifications_signaled ? none : fragment_notification);
+                were_notifications_signaled ? none : vertex_notification, were_notifications_signaled ? none : fragment_notification, renderer.disable_surface_sync);
             were_notifications_signaled = true;
         }
         break;

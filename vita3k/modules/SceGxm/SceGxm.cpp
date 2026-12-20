@@ -1384,12 +1384,318 @@ void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
 
 } // namespace gxm
 
+// Registers the block the app has this UID for with the GPU driver, like libgxm does for its driver
+// block, its parameter buffer and a render target's driver memory. The driver takes a lock ref on it,
+// so the app's free of it gives BLOCK_IN_USE, and with restoreMapping it takes the block away from
+// the app. False for a UID with no block, a block of a type the driver doesn't take, one the app
+// mapped with sceGxmMapMemory and one registered already.
+static bool register_memblock(EmuEnvState &emuenv, SceUID uid, SceUInt32 restoreMapping) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    auto &blocks = emuenv.gxm.gpu_mem_blocks;
+    if (std::ranges::contains(blocks, uid, &GpuMemBlock::inputUid))
+        return false;
+    const auto found = find_block(emuenv.kernel, uid);
+    if (!found)
+        return false;
+    const MemBlockRef &block = *found;
+    switch (block->type) {
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RX_UNCACHE:
+    case SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_RW_UNCACHE:
+        break;
+    default:
+        return false;
+    }
+    // A mapping is inside one block, so the ones of this block start in it
+    if (std::ranges::any_of(emuenv.gxm.memory_mapped_regions, [&](const MemoryMapInfo &mapped) { return mapped.base - block->vbase < block->size; }))
+        return false;
+    // The lock ref comes after the checks, so a block the driver doesn't take never has one
+    auto lock = lock_block(emuenv.kernel, uid);
+    if (!lock)
+        return false;
+    if (restoreMapping)
+        unmap_block(emuenv.kernel, emuenv.mem, *emuenv.kernel.obj_store.get<SysmemState>(), *lock);
+    blocks.emplace_back(uid, std::move(*lock), restoreMapping);
+    return true;
+}
+
+// Unregisters a block from the GPU driver, which gives its lock ref back. A block it took away from
+// the app is mapped for the app again, unless the app freed it meanwhile.
+static void unregister_memblock(EmuEnvState &emuenv, SceUID uid) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    auto &blocks = emuenv.gxm.gpu_mem_blocks;
+    const auto registered = std::ranges::find(blocks, uid, &GpuMemBlock::inputUid);
+    if (registered == blocks.end())
+        return;
+    if (registered->restoreMapping)
+        map_block(emuenv.mem, *emuenv.kernel.obj_store.get<SysmemState>(), registered->referenced);
+    blocks.erase(registered);
+}
+
+// Takes a mapping away from the GPU, which gives the lock ref on its block back, with
+// gpu_mem_blocks_mutex held
+static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iterator mapping) {
+    const Address base = mapping->base;
+    const uint32_t size = mapping->size;
+    // The renderer only knows the mappings of sceGxmMapMemory
+    if (mapping->heap == GpuHeap::Memory) {
+        // this memory range may contain trapped region, so untrap everything to make sure
+        // we don't run into issues later
+        // TODO: call a mem function to invalidate the range instead
+        uint8_t *addr_start = Ptr<uint8_t>(base).get(emuenv.mem);
+        for (volatile uint8_t *addr = addr_start; addr < addr_start + size; addr += emuenv.mem.host_page_size) {
+            // this should cause a read and a write
+            *addr = *addr;
+        }
+
+        if (emuenv.renderer->features.enable_memory_mapping && size > 0)
+            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, base);
+    }
+
+    emuenv.gxm.memory_mapped_regions.erase(mapping);
+}
+
+// The first system software version whose apps may map size 0 at the base of a mapping
+static constexpr SceUInt32 SIZE_ZERO_AT_MAPPING_VERSION = 0x02100000;
+
+// The most mappings an app holds at once, in all its blocks and heaps together
+static constexpr size_t MAX_MAPPINGS = 38380;
+
+// The compatibility bit of the apps whose USSE maps libgxm doesn't check the size of, the ones made
+// for a system software below 3.10
+static constexpr SceUInt32 COMPAT_USSE_ANY_SIZE = 0x20000;
+
+// A USSE heap is a range of the GPU's addresses, which point at the memory an app maps into it. It
+// has four banks, and no mapping crosses from one bank into the next.
+static constexpr uint32_t USSE_HEAP_BANKS = 4;
+static constexpr uint32_t USSE_BANK_SIZE = MiB(8);
+static constexpr uint32_t USSE_HEAP_SIZE = USSE_HEAP_BANKS * USSE_BANK_SIZE;
+
+// The place a new mapping of this size gets in a USSE heap, which is the heap's base when the heap is
+// empty. Else the search starts at the end of the lowest mapping and takes the first gap that holds
+// the size, so the space below the lowest mapping is never given. Nothing when no gap holds it.
+static std::optional<uint32_t> find_usse_heap_offset(const std::vector<MemoryMapInfo> &mappings, GpuHeap heap, uint32_t size) {
+    // The lowest mapping of the heap at an offset or above
+    const auto lowest_from = [&](uint32_t offset) {
+        const MemoryMapInfo *lowest = nullptr;
+        for (const MemoryMapInfo &mapped : mappings) {
+            if (mapped.heap == heap && mapped.heap_offset >= offset && (!lowest || mapped.heap_offset < lowest->heap_offset))
+                lowest = &mapped;
+        }
+        return lowest;
+    };
+    const MemoryMapInfo *below = lowest_from(0);
+    if (!below)
+        return 0;
+    while (true) {
+        uint32_t offset = below->heap_offset + below->size;
+        if (offset % USSE_BANK_SIZE + size > USSE_BANK_SIZE)
+            offset = align(offset, USSE_BANK_SIZE);
+        const MemoryMapInfo *above = lowest_from(offset);
+        if (static_cast<uint64_t>(offset) + size <= (above ? above->heap_offset : USSE_HEAP_SIZE))
+            return offset;
+        if (!above)
+            return std::nullopt;
+        below = above;
+    }
+}
+
+// Maps a range of the app's memory into a heap for the GPU, with a lock ref on the block that holds
+// it. Gives where the range is in a USSE heap, 0 for the heap of sceGxmMapMemory, and nothing for a
+// range that can't be mapped.
+static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_id, GpuHeap heap, Address address, uint32_t size, uint32_t attribs) {
+    // Whole pages, to read or to write, and in the low byte of the attributes only READ and WRITE
+    if (address % KiB(4) || size % KiB(4) || !(attribs & SCE_GXM_MEMORY_ATTRIB_RW) || ((attribs & 0xFF) & ~SCE_GXM_MEMORY_ATTRIB_RW))
+        return std::nullopt;
+    // Only sceGxmMapMemory maps size 0
+    if (!size && heap != GpuHeap::Memory)
+        return std::nullopt;
+
+    // The checks and the insertion are under the lock, so no block registration comes between them
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    // It keeps the block that holds the base with a lock ref
+    auto lock = lock_block_at(*emuenv.kernel.obj_store.get<SysmemState>(), address);
+    if (!lock)
+        return std::nullopt;
+    const MemBlock &block = *lock->block();
+    const SceUInt32 access = (block.type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
+    const SceUInt32 memory_type = (block.type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) >> MEMBLOCK_TYPE_MEMORY_ATTR_SHIFT;
+    // Not a block for code, and CDRAM or main memory of a normal type
+    if (access & SCE_KERNEL_MEMORY_ACCESS_X)
+        return std::nullopt;
+    if (block.part != PhyMemPart::GameCdram && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL && memory_type != SCE_KERNEL_MEMORY_TYPE_NORMAL_NC)
+        return std::nullopt;
+    if ((attribs & SCE_GXM_MEMORY_ATTRIB_WRITE) && !(access & SCE_KERNEL_MEMORY_ACCESS_W))
+        return std::nullopt;
+    // The whole range is in the block, in pages the app has
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    if (end > static_cast<uint64_t>(block.vbase) + block.size || (size && !is_valid_addr_len(emuenv.mem, address, size)))
+        return std::nullopt;
+
+    auto &mappings = emuenv.gxm.memory_mapped_regions;
+    // The mapping goes before the first one of its heap that starts at its end or above
+    auto next = mappings.begin();
+    for (; next != mappings.end(); ++next) {
+        if (next->heap != heap)
+            continue;
+        if (end <= next->base)
+            break;
+        // One that starts below the end of the range doesn't reach into it
+        if (address < static_cast<uint64_t>(next->base) + next->size)
+            return std::nullopt;
+    }
+    // An older app can't map size 0 at the base of a mapping that has a size
+    if (next != mappings.end() && next->base == address && next->size && CALL_EXPORT(sceKernelGetMainModuleSdkVersion) < SIZE_ZERO_AT_MAPPING_VERSION)
+        return std::nullopt;
+    if (mappings.size() >= MAX_MAPPINGS)
+        return std::nullopt;
+    const std::optional<uint32_t> heap_offset = heap == GpuHeap::Memory ? std::optional<uint32_t>(0) : find_usse_heap_offset(mappings, heap, size);
+    if (!heap_offset)
+        return std::nullopt;
+    mappings.emplace(next, address, size, attribs, heap, *heap_offset, std::move(*lock));
+
+    // little big planet maps regions of size 0
+    if (heap == GpuHeap::Memory && emuenv.renderer->features.enable_memory_mapping && size > 0)
+        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, address, size);
+    return heap_offset;
+}
+
+// Unmaps what a heap for the GPU has at a base. False when it has no mapping there.
+static bool unmap_gpu_range(EmuEnvState &emuenv, GpuHeap heap, Address base) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+    auto &mappings = emuenv.gxm.memory_mapped_regions;
+    if (std::ranges::none_of(mappings, [&](const MemoryMapInfo &mapped) { return mapped.base == base && mapped.heap == heap; }))
+        return false;
+    // The first mapping at the base that is of the heap or of sceGxmMapMemory goes. So the size 0
+    // mappings there go before the one with a size, and a USSE unmap removes a sceGxmMapMemory
+    // mapping that was made at its base before the USSE one.
+    remove_mapping(emuenv, std::ranges::find_if(mappings, [&](const MemoryMapInfo &mapped) { return mapped.base == base && (mapped.heap == heap || mapped.heap == GpuHeap::Memory); }));
+    return true;
+}
+
+// The offset libgxm gives for a place in a USSE heap: the place in its bank, and in the top byte the
+// number of that bank, which counts from first_bank
+static uint32_t usse_offset(uint32_t heap_offset, uint32_t first_bank) {
+    return heap_offset % USSE_BANK_SIZE | (heap_offset / USSE_BANK_SIZE + first_bank) << 24;
+}
+
+// The number of the first bank of each heap
+static constexpr uint32_t VERTEX_USSE_FIRST_BANK = 0;
+static constexpr uint32_t FRAGMENT_USSE_FIRST_BANK = 4;
+static constexpr uint32_t FRAGMENT_USSE_INTERNAL_BANK = 9;
+
+// The render target flags the create takes, and the ones the parameter check takes
+static constexpr SceUInt32 RENDER_TARGET_CREATE_FLAGS = 0xFF13;
+static constexpr SceUInt32 RENDER_TARGET_FLAGS = 0xFF1F;
+// The flag that splits a render target into tiles, with their counts in bits 8 to 11 and 12 to 15
+static constexpr SceUInt32 RENDER_TARGET_SPLIT = 0x2;
+// The flag that buffers a render target as deep as the display queue
+static constexpr SceUInt32 RENDER_TARGET_QUEUE_BUFFERED = 0x10;
+
+// Returns the error the parameters of a render target give, or 0
+static int check_render_target_params(const EmuEnvState &emuenv, const SceGxmRenderTargetParams &params) {
+    if ((params.flags & ~RENDER_TARGET_FLAGS) || (params.flags & 12) == 12)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    if ((params.flags & RENDER_TARGET_QUEUE_BUFFERED) && !emuenv.gxm.display_queue.thread)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    if (params.width < 1 || params.width > 4096 || params.height < 1 || params.height > 4096)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    if (params.scenesPerFrame < 1 || params.scenesPerFrame > 8 || params.multisampleMode > SCE_GXM_MULTISAMPLE_4X)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    if (!(params.flags & RENDER_TARGET_SPLIT))
+        return params.flags & 0xFF00 ? SCE_GXM_ERROR_INVALID_VALUE : 0;
+    const SceUInt32 x = (params.flags >> 8) & 0xF;
+    const SceUInt32 y = (params.flags >> 12) & 0xF;
+    if (x < 1 || x > 4 || y < 1 || y > 4 || (x <= 1 && y <= 1))
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    if (params.width % (128 * x) || params.height % (128 * y) || params.width / x > 1024 || params.height / y > 1024)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    return params.multisampleMode != SCE_GXM_MULTISAMPLE_NONE ? SCE_GXM_ERROR_INVALID_VALUE : 0;
+}
+
+// The driver memory a render target with checked parameters takes, its scene buffers, tile control
+// streams and macrotile tables
+static SceSize render_target_driver_memory_size(const EmuEnvState &emuenv, const SceGxmRenderTargetParams &params) {
+    const auto fit_in_page = [](SceUInt32 offset, SceUInt32 size) {
+        const SceUInt32 boundary = align(offset, KiB(4));
+        return boundary - offset < size ? boundary : offset;
+    };
+    const auto next_power_of_two = [](SceUInt32 value) {
+        return std::bit_ceil(std::max(value, 1u));
+    };
+    const SceUInt32 scenes = params.scenesPerFrame;
+    const SceUInt32 buffering = (params.flags & RENDER_TARGET_QUEUE_BUFFERED) ? emuenv.gxm.display_queue.max_pending + 1 : 3;
+    const SceUInt32 buffered_scenes = buffering * scenes;
+    const SceUInt32 tiles_x = (params.width + 31u) / 32;
+    const SceUInt32 tiles_y = (params.height + 31u) / 32;
+    const SceUInt32 samples_x = params.multisampleMode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    const SceUInt32 samples_y = params.multisampleMode != SCE_GXM_MULTISAMPLE_NONE ? 2 : 1;
+
+    SceUInt32 split_x = 4;
+    SceUInt32 split_y = 4;
+    SceUInt32 tile_factor = 4;
+    if (params.flags & RENDER_TARGET_SPLIT) {
+        split_x = (params.flags >> 8) & 0xF;
+        split_y = (params.flags >> 12) & 0xF;
+        if (split_x <= 2 && split_y <= 2)
+            tile_factor = 2;
+    }
+    const SceUInt32 x = align((tiles_x + split_x - 1) / split_x, 4) * tile_factor * samples_x;
+    const SceUInt32 y = align((tiles_y + split_y - 1) / split_y, 4) * tile_factor * samples_y;
+
+    SceUInt32 buffered_offset = 0;
+    SceUInt32 small_offset = 0;
+    for (SceUInt32 i = 0; i < buffered_scenes; i++) {
+        buffered_offset = fit_in_page(buffered_offset, 608) + 608;
+        buffered_offset = fit_in_page(buffered_offset, 64) + 64;
+        small_offset = fit_in_page(small_offset, 16) + 32;
+    }
+    SceUInt32 buffered_size = 2 * KiB(4) + align(buffered_offset, KiB(4));
+    if (buffered_scenes)
+        buffered_size += align(small_offset, KiB(4));
+
+    const SceUInt32 extent = next_power_of_two(std::max(x, y));
+    const SceUInt32 square_block = align(std::max(8 * extent * extent, 16u), 64);
+    SceUInt32 render_offset = square_block;
+    for (SceUInt32 i = 0; i < 4; i++) {
+        render_offset = fit_in_page(render_offset, 128) + 128;
+        render_offset = fit_in_page(render_offset, 144) + 144;
+        if (i != 3) {
+            render_offset = align(render_offset, 64);
+            render_offset = fit_in_page(render_offset, square_block) + square_block;
+        }
+    }
+
+    SceUInt32 tile_bytes = 12 * x * y;
+    if (x == tiles_x * samples_x && y == tiles_y * samples_y)
+        tile_bytes += 256;
+    const SceUInt32 tile_block = align(std::max(tile_bytes, 16u), 64);
+    const SceUInt32 scene_block = 16 * tile_factor * tile_factor;
+    SceUInt32 scene_offset = 320 * scenes + 32;
+    scene_offset += scene_offset > KiB(4) - 32 ? KiB(4) : 32;
+    for (SceUInt32 i = 0; i < 2 * scenes; i++) {
+        render_offset = align(render_offset, 64);
+        for (SceUInt32 j = 0; j < 4; j++)
+            render_offset = fit_in_page(render_offset, tile_block) + tile_block;
+        render_offset = fit_in_page(render_offset, 1776) + 1776;
+        scene_offset = fit_in_page(scene_offset, scene_block) + scene_block;
+    }
+
+    const SceUInt32 linear_size = 1600 + 1120 * scenes + 720 * buffered_scenes;
+    return align(linear_size, KiB(4)) + align(scene_offset, KiB(4)) + buffered_size + align(render_offset, KiB(4));
+}
+
 struct SceGxmRenderTarget {
     std::unique_ptr<renderer::RenderTarget> renderer;
     std::uint16_t width;
     std::uint16_t height;
     std::uint16_t scenesPerFrame;
+    // What the app passed, -1 when libgxm made the block
     SceUID driverMemBlock;
+    // The driver memory block, registered with the GPU driver while the render target lives
+    SceUID driver_block;
 };
 
 static int destroy_gxm_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *render_target, const Address render_target_addr, const bool force_backend_destroy) {
@@ -1406,10 +1712,15 @@ static int destroy_gxm_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *re
         renderer::destroy_render_target_during_shutdown(*emuenv.renderer, render_target->renderer);
     } else {
         renderer::destroy_render_target(*emuenv.renderer, render_target->renderer);
+        // The GPU driver gives its lock ref on the driver memory back, and libgxm's own block is
+        // freed. On shutdown the blocks go with sysmem.
+        unregister_memblock(emuenv, render_target->driver_block);
+        if (render_target->driverMemBlock == -1)
+            free_block_by_uid(emuenv.kernel, emuenv.mem, *emuenv.kernel.obj_store.get<SysmemState>(), render_target->driver_block, 0);
     }
 
     emuenv.gxm.render_targets.erase(tracked_render_target);
-    free(emuenv.mem, Ptr<SceGxmRenderTarget>(render_target_addr));
+    deallocate(emuenv.mem, Ptr<SceGxmRenderTarget>(render_target_addr));
     return 0;
 }
 
@@ -1593,6 +1904,23 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     }
 }
 
+// OpenGL counts the samples with queries (not on GLES, which only has boolean ones),
+// Vulkan needs the mapped memory to write the results
+static bool renders_visibility(const renderer::State &renderer) {
+#ifdef __ANDROID__
+    return renderer.features.enable_memory_mapping;
+#else
+    return renderer.features.enable_memory_mapping || renderer.current_backend == renderer::Backend::OpenGL;
+#endif
+}
+
+// back face visibility is not emulated, report everything as visible rather than nothing
+static void fill_back_visibility(const renderer::State &renderer, const MemState &mem, GxmContextState &state) {
+    if (state.back_visibility_used && !renderer.features.enable_memory_mapping && state.visibility_buffer)
+        memset(state.visibility_buffer.get(mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * state.visibility_stride);
+    state.back_visibility_used = state.back_visibility_enable;
+}
+
 static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context, const bool sync_viewport_and_clip) {
     if (sync_viewport_and_clip) {
         renderer::set_region_clip(state, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
@@ -1623,7 +1951,7 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_stencil_ref(state, context->renderer.get(), true, context->state.front_stencil.ref);
     renderer::set_stencil_ref(state, context->renderer.get(), false, context->state.back_stencil.ref);
 
-    if (state.features.enable_memory_mapping) {
+    if (renders_visibility(state)) {
         context->state.visibility_enable = false;
         context->state.visibility_index = 0;
         context->state.visibility_is_increment = true;
@@ -2094,6 +2422,12 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
+    // The fragment USSE ring buffer has the offset of a fragment USSE mapping, whose top byte is one
+    // of the four banks of that heap, or the bank that sceGxmMapFragmentUsseMemoryInternal maps into
+    const uint32_t bank = params->fragmentUsseRingBufferOffset >> 24;
+    if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
     // This structure needs 8-byte alignment
     *context = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
 
@@ -2167,35 +2501,68 @@ EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Pt
 
 EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Ptr<SceGxmRenderTarget> *renderTarget) {
     TRACY_FUNC(sceGxmCreateRenderTarget, params, renderTarget);
-    if (!params) {
+    if (!params)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (params->flags & 0xFFFF00EC) {
+    if (params->flags & ~RENDER_TARGET_CREATE_FLAGS)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (!renderTarget) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (const int error = check_render_target_params(emuenv, *params))
+        return RET_ERROR(error);
+    if (!renderTarget)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+    const SceSize size = render_target_driver_memory_size(emuenv, *params);
 
-    *renderTarget = alloc<SceGxmRenderTarget>(emuenv.mem, __FUNCTION__);
-    if (!*renderTarget) {
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+    // The driver memory: a block libgxm makes, or the app's, which must hold the size
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    SceUID driver_block = params->driverMemBlock;
+    const bool owned = driver_block == -1;
+    bool cdram = false;
+    if (owned) {
+        const auto made = alloc_block(emuenv.mem, sysmem, "SceGxmRenderTarget", *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE), align(size, KiB(4)), {});
+        if (!made)
+            return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        open_block(emuenv.kernel, sysmem, *made);
+        driver_block = (*made)->uid;
+    } else {
+        // Read the block's info by its address, which a block taken away from the app has none of
+        const auto found = find_block(emuenv.kernel, driver_block);
+        if (!found || !is_valid_addr(emuenv.mem, (*found)->mapped_base()) || (*found)->mapped_size() < size)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        cdram = find_type_info((*found)->type)->attr & MEMBLOCK_TYPE_ATTR_CDRAM;
     }
-
-    SceGxmRenderTarget *const rt = renderTarget->get(emuenv.mem);
-    if (!renderer::create_render_target(*emuenv.renderer, rt->renderer, params)) {
-        free(emuenv.mem, *renderTarget);
+    // libgxm registers it with the GPU driver until the destroy
+    if (!register_memblock(emuenv, driver_block, 1)) {
+        if (owned)
+            free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, driver_block, thread_id);
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
+    // The driver makes a render target in main memory only
+    Ptr<SceGxmRenderTarget> target;
+    int error = 0;
+    if (cdram) {
+        error = SCE_GXM_ERROR_DRIVER;
+    } else if (!(target = alloc<SceGxmRenderTarget>(emuenv.mem, __FUNCTION__))) {
+        error = SCE_GXM_ERROR_OUT_OF_MEMORY;
+    } else if (!renderer::create_render_target(*emuenv.renderer, target.get(emuenv.mem)->renderer, params)) {
+        deallocate(emuenv.mem, target);
+        error = SCE_GXM_ERROR_DRIVER;
+    }
+    if (error) {
+        unregister_memblock(emuenv, driver_block);
+        if (owned)
+            free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, driver_block, thread_id);
+        return RET_ERROR(error);
+    }
 
+    SceGxmRenderTarget *const rt = target.get(emuenv.mem);
     rt->width = params->width;
     rt->height = params->height;
     rt->scenesPerFrame = params->scenesPerFrame;
-    rt->driverMemBlock = params->driverMemBlock;
-    emuenv.gxm.render_targets.emplace(rt, renderTarget->address());
-
+    rt->driverMemBlock = owned ? -1 : driver_block;
+    rt->driver_block = driver_block;
+    emuenv.gxm.render_targets.emplace(rt, target.address());
+    *renderTarget = target;
     return 0;
 }
 
@@ -2437,19 +2804,17 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
             continue;
         }
 
+        const Address address = buffers[i].address();
         uint32_t bytes_to_copy = sizes.at(i) * 4;
         // The bytes left in the mapped region that holds the buffer
         uint32_t region_left = UINT32_MAX;
         if (sizes.at(i) == SCE_GXM_MAX_UB_IN_FLOAT_UNIT) {
-            // The region containing the address is the last one starting at or before it
-            auto ite = gxm.memory_mapped_regions.upper_bound(buffers[i].address());
-            if (ite != gxm.memory_mapped_regions.begin()) {
-                --ite;
-                if ((ite->first + ite->second.size) > buffers[i].address()) {
-                    // Bound the size
-                    region_left = ite->first + ite->second.size - buffers[i].address();
-                    bytes_to_copy = std::min(region_left, bytes_to_copy);
-                }
+            // Bound the size by the mapping that holds the address
+            const std::lock_guard<std::mutex> guard(gxm.gpu_mem_blocks_mutex);
+            const auto region = std::ranges::find_if(gxm.memory_mapped_regions, [&](const MemoryMapInfo &mapped) { return mapped.heap == GpuHeap::Memory && address - mapped.base < mapped.size; });
+            if (region != gxm.memory_mapped_regions.end()) {
+                region_left = region->size - (address - region->base);
+                bytes_to_copy = std::min(region_left, bytes_to_copy);
             }
 
             // Check other UB friends and bound the size
@@ -2458,13 +2823,19 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
                     continue;
                 }
 
-                if (buffers[j].address() > buffers[i].address()) {
-                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - buffers[i].address(), bytes_to_copy);
+                if (buffers[j].address() > address) {
+                    bytes_to_copy = std::min<std::uint32_t>(buffers[j].address() - address, bytes_to_copy);
                 }
             }
         }
+
         // The copy is rounded up to whole vectors, but never past the end of the region
         bytes_to_copy = std::min(align(bytes_to_copy, 16), region_left);
+        // a buffer read through dynamic indices is declared bigger than what follows it in memory
+        while (bytes_to_copy && !is_valid_addr_len(mem, address, bytes_to_copy)) {
+            const Address last_page = (address + bytes_to_copy - 1) & ~Address(KiB(4) - 1);
+            bytes_to_copy = last_page > address ? last_page - address : 0;
+        }
         renderer::set_uniform_buffer(state, context->renderer.get(), !program.is_fragment(), i, bytes_to_copy, buffers[i]);
     }
 }
@@ -2789,6 +3160,8 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     // Add command to end the scene
     renderer::sync_surface_data(*emuenv.renderer, context->renderer.get(), vertexNotification ? *vertexNotification : empty_notification, fragmentNotification ? *fragmentNotification : empty_notification);
 
+    fill_back_visibility(*emuenv.renderer, mem, context->state);
+
     if (context->state.fragment_sync_object) {
         SceGxmSyncObject *sync = context->state.fragment_sync_object.get(mem);
         uint32_t cmd_timestamp = ++sync->timestamp_ahead;
@@ -2850,12 +3223,18 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    if (emuenv.gxm.deferred_contexts.contains(context))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
     const Address context_addr = Ptr<SceGxmContext>(context, emuenv.mem).address();
     const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
     if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE
         || immediate_context == emuenv.gxm.immediate_contexts.end()
         || immediate_context->second != context_addr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
 
     renderer::Context *renderer_context = context->renderer.get();
     if (!renderer_context)
@@ -3008,11 +3387,16 @@ EXPORT(SceUInt32, sceGxmGetPrecomputedVertexStateSize, const SceGxmVertexProgram
 
 EXPORT(int, sceGxmGetRenderTargetMemSize, const SceGxmRenderTargetParams *params, uint32_t *hostMemSize) {
     TRACY_FUNC(sceGxmGetRenderTargetMemSize, params, hostMemSize);
-    if (!params || !hostMemSize)
+    if (!params)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    *hostMemSize = static_cast<uint32_t>(KiB(64));
-    return STUBBED("64KiB emuenv mem");
+    if (params->flags & ~RENDER_TARGET_CREATE_FLAGS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (const int error = check_render_target_params(emuenv, *params))
+        return RET_ERROR(error);
+    if (!hostMemSize)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    *hostMemSize = render_target_driver_memory_size(emuenv, *params);
+    return 0;
 }
 
 // Sets up the display queue of entry_count entries and starts its thread
@@ -3052,7 +3436,7 @@ static int display_queue_create(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
     if (!queue.callback_data)
         return SCE_GXM_ERROR_OUT_OF_MEMORY;
     if (const int err = display_queue_init(emuenv, thread_id, max_pending_count, entry_count, callback, callback_data_size)) {
-        free(emuenv.mem, queue.callback_data);
+        deallocate(emuenv.mem, queue.callback_data);
         return err;
     }
     return 0;
@@ -3072,9 +3456,71 @@ static int display_queue_destroy(EmuEnvState &emuenv, SceUID thread_id) {
     }
     emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
     emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
-    free(emuenv.mem, queue.callback_data);
+    deallocate(emuenv.mem, queue.callback_data);
     queue.thread = 0;
     return SCE_KERNEL_OK;
+}
+
+// The GPU driver's page table pool for the app, a kernel block in its main memory that no block call
+// shows, sized from its main and CDRAM parts
+// TODO: a game program gets it when its process starts, not at sceGxmInitialize
+static SceSize gpu_page_table_pool_size(const SysmemState &sysmem) {
+    return (align(sysmem.game_size, MiB(64)) >> 10) + (align(GAME_CDRAM_PART_SIZE, MiB(64)) >> 10) + KiB(640);
+}
+
+// Where the notification region is in the driver block. It has 8 words kept for development tools,
+// then the words the app gets.
+static constexpr Address NOTIFICATION_REGION_OFFSET = 0x26400;
+static constexpr SceUInt32 NOTIFICATION_RESERVED_WORDS = 8;
+static constexpr SceSize NOTIFICATION_REGION_SIZE = (NOTIFICATION_RESERVED_WORDS + SCE_GXM_NOTIFICATION_COUNT) * sizeof(SceUInt32);
+static constexpr Address NOTIFICATION_WORDS_OFFSET = NOTIFICATION_RESERVED_WORDS * sizeof(SceUInt32);
+
+// Gives back what take_memory took, for the thread that terminates or failed to initialize
+static void give_back_memory(EmuEnvState &emuenv, SceUID thread_id) {
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    emuenv.gxm.notification_region = Ptr<uint32_t>(0);
+    unregister_memblock(emuenv, emuenv.gxm.parameter_buffer_uid);
+    unregister_memblock(emuenv, emuenv.gxm.driver_block_uid);
+    // After the app's free of one of them its UID is gone: this frees nothing and the block stays
+    free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, std::exchange(emuenv.gxm.parameter_buffer_uid, 0), thread_id);
+    free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, std::exchange(emuenv.gxm.driver_block_uid, 0), thread_id);
+    uncharge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem));
+}
+
+// Takes what libgxm takes at initialize: its 1 MiB driver block with the notification region in it,
+// the GPU driver's page table pool, and the parameter buffer, which the driver takes away from the
+// app. Takes nothing when one of them doesn't fit.
+static int take_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_buffer_size) {
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    const auto driver_block = alloc_block(emuenv.mem, sysmem, "SceGxmDriver", *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE), MiB(1), {});
+    if (!driver_block)
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    const auto parameter_buffer = alloc_block(emuenv.mem, sysmem, "SceGxmParamBuffer", *find_type_info(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW), parameter_buffer_size, {});
+    if (!parameter_buffer) {
+        free_block(emuenv.mem, sysmem, *driver_block);
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    }
+    if (charge_part(sysmem, PhyMemPart::Game, gpu_page_table_pool_size(sysmem))) {
+        free_block(emuenv.mem, sysmem, *parameter_buffer);
+        free_block(emuenv.mem, sysmem, *driver_block);
+        return SCE_GXM_ERROR_OUT_OF_MEMORY;
+    }
+    open_block(emuenv.kernel, sysmem, *driver_block);
+    open_block(emuenv.kernel, sysmem, *parameter_buffer);
+    emuenv.gxm.driver_block_uid = (*driver_block)->uid;
+    emuenv.gxm.parameter_buffer_uid = (*parameter_buffer)->uid;
+    if (!register_memblock(emuenv, emuenv.gxm.driver_block_uid, 0) || !register_memblock(emuenv, emuenv.gxm.parameter_buffer_uid, 1)) {
+        give_back_memory(emuenv, thread_id);
+        return SCE_GXM_ERROR_DRIVER;
+    }
+    const Address region = (*driver_block)->vbase + NOTIFICATION_REGION_OFFSET;
+    {
+        // Under the lock the renderer writes notifications with
+        const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
+        memset(Ptr<uint8_t>(region).get(emuenv.mem), 0, NOTIFICATION_REGION_SIZE);
+    }
+    emuenv.gxm.notification_region = Ptr<uint32_t>(region + NOTIFICATION_WORDS_OFFSET);
+    return 0;
 }
 
 EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
@@ -3101,22 +3547,14 @@ EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     // Set before the display queue thread starts, so a second initialize meanwhile is refused
     emuenv.gxm.initialized = true;
     emuenv.gxm.params = *params;
-    // The region is allocated once and kept after a terminate, so a notification write the renderer
-    // still has queued never lands in freed memory
-    if (!emuenv.gxm.notification_region)
-        emuenv.gxm.notification_region = Ptr<uint32_t>(alloc(emuenv.mem, MiB(1), "SceGxmNotificationRegion"));
-    if (!emuenv.gxm.notification_region) {
+    if (const int error = take_memory(emuenv, thread_id, params->parameterBufferSize)) {
         emuenv.gxm.initialized = false;
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
-    }
-    {
-        // Under the lock the renderer writes notifications with
-        const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
-        memset(emuenv.gxm.notification_region.get(emuenv.mem), 0, MiB(1));
+        return RET_ERROR(error);
     }
     // Without a callback there is no display queue
     if (params->displayQueueCallback) {
         if (const int error = display_queue_create(emuenv, thread_id, params->displayQueueMaxPendingCount, params->displayQueueCallback.address(), params->displayQueueCallbackDataSize)) {
+            give_back_memory(emuenv, thread_id);
             emuenv.gxm.initialized = false;
             return RET_ERROR(error);
         }
@@ -3131,87 +3569,47 @@ EXPORT(int, sceGxmIsDebugVersion) {
 
 EXPORT(int, sceGxmMapFragmentUsseMemory, Ptr<void> base, uint32_t size, uint32_t *offset) {
     TRACY_FUNC(sceGxmMapFragmentUsseMemory, base, size, offset);
-    STUBBED("always return success");
-
-    if (!base || !offset) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base || !offset)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+    // An older app gets SCE_GXM_ERROR_DRIVER for a size over a bank
+    if (size > USSE_BANK_SIZE)
+        return RET_ERROR(emuenv.gxm.compat_mask & COMPAT_USSE_ANY_SIZE ? SCE_GXM_ERROR_DRIVER : SCE_GXM_ERROR_INVALID_VALUE);
 
-    // TODO What should this be?
-    *offset = base.address();
-
+    const auto heap_offset = map_gpu_range(emuenv, thread_id, GpuHeap::FragmentUsse, base.address(), size, SCE_GXM_MEMORY_ATTRIB_READ);
+    if (!heap_offset)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    *offset = usse_offset(*heap_offset, FRAGMENT_USSE_FIRST_BANK);
     return 0;
-}
-
-// Whether a range stays in the memory block that holds its base, memory outside the blocks only needs to be mapped
-static bool is_map_range_in_block(EmuEnvState &emuenv, Address base, uint32_t size) {
-    // The renderer maps whole pages, so an unaligned base with size 0 still maps its page
-    const Address first_page = align_down(base, KiB(4));
-    const uint64_t end = align(static_cast<uint64_t>(base) + size, KiB(4));
-    const uint64_t length = end - first_page;
-    // The pages and the blocks are checked together, so a block freed meanwhile isn't half seen
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const std::lock_guard<std::mutex> guard(state->mutex);
-    // A span of 4 GiB doesn't fit the length
-    if (end > (UINT64_C(1) << 32) || length > UINT32_MAX || !is_valid_addr_len(emuenv.mem, first_page, static_cast<uint32_t>(length)))
-        return false;
-    if (const MemBlockRef block = state->find_containing(base))
-        return size <= block->size - (base - block->vbase);
-    return true;
 }
 
 EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
     TRACY_FUNC(sceGxmMapMemory, base, size, attribs);
-    if (!base) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
 
-    if (!is_map_range_in_block(emuenv, base.address(), size))
+    if (!map_gpu_range(emuenv, thread_id, GpuHeap::Memory, base.address(), size, attribs))
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-
-    if ((base.address() % KiB(4) != 0) || (size % KiB(4) != 0))
-        LOG_WARN_ONCE("Mapping unaligned GPU memory");
-
-    // Make sure the base address and size are 4KiB-aligned
-    Address aligned_base = align_down(base.address(), KiB(4));
-    size = align(base.address() + size, KiB(4)) - aligned_base;
-
-    // Check if it has already been mapped
-    // Some games intentionally overlapping mapped region. Nothing we can do. Allow it, bear your own consequences.
-    GxmState &gxm = emuenv.gxm;
-    auto ite = gxm.memory_mapped_regions.lower_bound(aligned_base);
-    if ((ite == gxm.memory_mapped_regions.end()) || (ite->first != aligned_base)) {
-        if ((ite != gxm.memory_mapped_regions.end()) && ((aligned_base + size) > ite->first)) {
-            LOG_ERROR("Overlapping mapped memory detected");
-
-            if (emuenv.renderer->features.enable_memory_mapping) {
-                // overlapping memory mapping is not supported
-                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-            }
-        }
-        gxm.memory_mapped_regions.emplace(aligned_base, MemoryMapInfo{ aligned_base, size, attribs });
-
-        // little big planet maps regions of size 0
-        if (emuenv.renderer->features.enable_memory_mapping && size > 0)
-            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, aligned_base, size);
-
-        return 0;
-    }
-
-    return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, uint32_t *offset) {
     TRACY_FUNC(sceGxmMapVertexUsseMemory, base, size, offset);
-    STUBBED("always return success");
-
-    if (!base || !offset) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base || !offset)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+    // An older app gets SCE_GXM_ERROR_DRIVER for a size over a bank
+    if (size > USSE_BANK_SIZE)
+        return RET_ERROR(emuenv.gxm.compat_mask & COMPAT_USSE_ANY_SIZE ? SCE_GXM_ERROR_DRIVER : SCE_GXM_ERROR_INVALID_VALUE);
 
-    // TODO What should this be?
-    *offset = base.address();
-
+    const auto heap_offset = map_gpu_range(emuenv, thread_id, GpuHeap::VertexUsse, base.address(), size, SCE_GXM_MEMORY_ATTRIB_READ);
+    if (!heap_offset)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    *offset = usse_offset(*heap_offset, VERTEX_USSE_FIRST_BANK);
     return 0;
 }
 
@@ -3251,14 +3649,24 @@ EXPORT(int, _sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flag
 
 EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     TRACY_FUNC(sceGxmNotificationWait, notification);
-    if (!notification) {
+    // Unlike Finish, the display queue thread check precedes argument validation.
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!notification)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+
+    const auto region = emuenv.gxm.notification_region;
+    const Address offset = notification->address.address() - region.address();
+    if (!region || offset > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     std::uint32_t volatile *value = notification->address.get(emuenv.mem);
     const std::uint32_t target_value = notification->value;
 
     const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+    // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
+    // page of a synced surface, can't wait for the renderer to sync that surface
+    const renderer::NoCpuReadSync no_sync;
     std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
     if (*value != target_value) {
         emuenv.renderer->notification_ready.wait(lock, [&]() { return *value == target_value || emuenv.display.abort.load(); });
@@ -4080,6 +4488,8 @@ EXPORT(void, sceGxmSetBackStencilRef, SceGxmContext *context, uint8_t sref) {
 EXPORT(void, sceGxmSetBackVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestEnable, context, enable);
     UNIMPLEMENTED();
+    context->state.back_visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    context->state.back_visibility_used |= context->state.back_visibility_enable;
 }
 
 EXPORT(void, sceGxmSetBackVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
@@ -4337,37 +4747,28 @@ EXPORT(void, sceGxmSetFrontStencilRef, SceGxmContext *context, uint8_t sref) {
 EXPORT(void, sceGxmSetFrontVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestEnable, context, enable);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestIndex, context, index);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_index = index;
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestOp, context, op);
 
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        UNIMPLEMENTED();
-        return;
-    }
-
     context->state.visibility_is_increment = (op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
-    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    if (renders_visibility(*emuenv.renderer)) {
+        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
+    }
 }
 
 EXPORT(void, sceGxmSetPrecomputedFragmentState, SceGxmContext *context, Ptr<SceGxmPrecomputedFragmentState> state) {
@@ -4687,11 +5088,15 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if (bufferBase.address() & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    if (emuenv.renderer->features.enable_memory_mapping) {
+    fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
+    immediateContext->state.visibility_buffer = bufferBase.cast<uint32_t>();
+    immediateContext->state.visibility_stride = stridePerCore;
+    if (renders_visibility(*emuenv.renderer)) {
         renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
     } else {
         STUBBED("Set all visible");
-        memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
+        if (bufferBase)
+            memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
     }
 
     return 0;
@@ -4787,12 +5192,36 @@ EXPORT(int, sceGxmShaderPatcherAddRefVertexProgram, SceGxmShaderPatcher *shaderP
 
 EXPORT(int, sceGxmShaderPatcherCreate, const SceGxmShaderPatcherParams *params, Ptr<SceGxmShaderPatcher> *shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherCreate, params, shaderPatcher);
-    if (!params || !shaderPatcher)
+    if (!params || !shaderPatcher || !params->hostAllocCallback || !params->hostFreeCallback)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    // Each pool uses either a pair of callbacks or a fixed region.
+    const auto valid_pool = [](auto alloc, auto free, Ptr<void> base, uint32_t size) {
+        if (alloc || free)
+            return alloc && free && !base && !size;
+        return base && size;
+    };
+    if (!valid_pool(params->bufferAllocCallback, params->bufferFreeCallback, params->bufferMem, params->bufferMemSize)
+        || !valid_pool(params->vertexUsseAllocCallback, params->vertexUsseFreeCallback, params->vertexUsseMem, params->vertexUsseMemSize)
+        || !valid_pool(params->fragmentUsseAllocCallback, params->fragmentUsseFreeCallback, params->fragmentUsseMem, params->fragmentUsseMemSize))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    // Only the two USSE pools may share memory, and only the entire region.
+    const auto overlaps = [](uint64_t a, uint32_t a_size, uint64_t b, uint32_t b_size) {
+        return a < b + b_size && b < a + a_size;
+    };
+    const auto buffer = params->bufferMem.address();
+    const auto vertex = params->vertexUsseMem.address();
+    const auto fragment = params->fragmentUsseMem.address();
+    const bool shared_usse = vertex == fragment && params->vertexUsseMemSize == params->fragmentUsseMemSize;
+    if (overlaps(buffer, params->bufferMemSize, vertex, params->vertexUsseMemSize)
+        || overlaps(buffer, params->bufferMemSize, fragment, params->fragmentUsseMemSize)
+        || (!shared_usse && overlaps(vertex, params->vertexUsseMemSize, fragment, params->fragmentUsseMemSize)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     *shaderPatcher = alloc_callbacked<SceGxmShaderPatcher>(emuenv, thread_id, *params);
     if (!*shaderPatcher) {
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        return RET_ERROR(SCE_GXM_ERROR_HOST_ALLOC_FAILED);
     }
     shaderPatcher->get(emuenv.mem)->params = *params;
     return 0;
@@ -5169,7 +5598,7 @@ EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
         emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem));
     }
     renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer);
-    free(emuenv.mem, syncObject);
+    deallocate(emuenv.mem, syncObject);
 
     return 0;
 }
@@ -5184,8 +5613,25 @@ EXPORT(int, sceGxmTerminate) {
         if (const int err = display_queue_destroy(emuenv, thread_id))
             return err;
     }
+    {
+        // The renderer runs behind the app: every notification write it still has queued lands
+        // before the region goes with the driver block
+        const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+        renderer::finish(*emuenv.renderer, nullptr);
+    }
     gxm::destroy_all_contexts(emuenv, false);
     gxm::destroy_all_render_targets(emuenv, false);
+    // The mappings the app left go with libgxm
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+        while (!emuenv.gxm.memory_mapped_regions.empty())
+            remove_mapping(emuenv, std::prev(emuenv.gxm.memory_mapped_regions.end()));
+    }
+    // On shutdown the renderer stops without finishing the writes and unmaps it was sent, and the
+    // memory stays until it goes with the emulator
+    if (emuenv.renderer->render_abort.load(std::memory_order_relaxed))
+        return 0;
+    give_back_memory(emuenv, thread_id);
     emuenv.gxm.initialized = false;
     return 0;
 }
@@ -5952,54 +6398,39 @@ EXPORT(int, sceGxmTransferFinish) {
     return 0;
 }
 
-EXPORT(int, sceGxmUnmapFragmentUsseMemory, void *base) {
+EXPORT(int, sceGxmUnmapFragmentUsseMemory, Ptr<void> base) {
     TRACY_FUNC(sceGxmUnmapFragmentUsseMemory, base);
-    if (!base) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
 
+    if (!unmap_gpu_range(emuenv, GpuHeap::FragmentUsse, base.address()))
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
 }
 
 EXPORT(int, sceGxmUnmapMemory, Ptr<void> base) {
     TRACY_FUNC(sceGxmUnmapMemory, base);
-    if (!base) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
 
-    if (base.address() % KiB(4) != 0)
-        LOG_WARN_ONCE("Unmapping unaligned GPU memory");
-
-    // Make sure the base address are 4KiB-aligned
-    Address aligned_base = align_down(base.address(), KiB(4));
-
-    auto ite = emuenv.gxm.memory_mapped_regions.find(aligned_base);
-    if (ite == emuenv.gxm.memory_mapped_regions.end()) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    // this memory range may contain trapped region, so untrap everything to make sure
-    // we don't run into issues later
-    // TODO: call a mem function to invalidate the range instead
-    uint8_t *addr_start = base.cast<uint8_t>().get(emuenv.mem);
-    for (volatile uint8_t *addr = addr_start; addr < addr_start + ite->second.size; addr += emuenv.mem.host_page_size) {
-        // this should cause a read and a write
-        *addr = *addr;
-    }
-
-    if (emuenv.renderer->features.enable_memory_mapping && ite->second.size > 0)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, aligned_base);
-
-    emuenv.gxm.memory_mapped_regions.erase(ite);
+    if (!unmap_gpu_range(emuenv, GpuHeap::Memory, base.address()))
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
 }
 
-EXPORT(int, sceGxmUnmapVertexUsseMemory, void *base) {
+EXPORT(int, sceGxmUnmapVertexUsseMemory, Ptr<void> base) {
     TRACY_FUNC(sceGxmUnmapVertexUsseMemory, base);
-    if (!base) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
 
+    if (!unmap_gpu_range(emuenv, GpuHeap::VertexUsse, base.address()))
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
 }
 

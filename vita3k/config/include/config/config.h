@@ -190,6 +190,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "disable-motion", false, disable_motion)                                                 \
     code(bool, "android-trigger-tilt", false, android_trigger_tilt)                                     \
     code(int, "android-trigger-tilt-sensitivity", 100, android_trigger_tilt_sensitivity)                \
+    code(bool, "stick-touch-pointer", false, stick_touch_pointer)                                       \
     code(float, "controller-analog-multiplier", 1.0f, controller_analog_multiplier)                     \
     CONFIG_KEYBOARD(code)                                                                               \
     code(std::string, "user-id", std::string{}, user_id)                                                \

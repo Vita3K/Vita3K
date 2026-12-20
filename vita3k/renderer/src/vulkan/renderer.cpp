@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
@@ -675,6 +676,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_depth_clip_enable = false;
         bool support_depth_range_unrestricted = false;
         bool support_depth_clamp_zero_one = false;
+        bool support_float_controls = false;
         const std::map<std::string_view, bool *> optional_extensions = {
             { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
             // can be used by vma to improve performance
@@ -695,6 +697,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             { vk::KHRUniformBufferStandardLayoutExtensionName, &support_standard_layout },
             // needed for FSR
             { vk::KHRShaderFloat16Int8ExtensionName, &support_fsr },
+            // halves that round as a Vita's do, on any GPU
+            { vk::KHRShaderFloatControlsExtensionName, &support_float_controls },
             // used for accurate programmable blending on desktop GPUs
             { vk::EXTFragmentShaderInterlockExtensionName, &support_shader_interlock },
             // Preserve unnormalized floating-point depth without clipping or clamping.
@@ -815,8 +819,17 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderFloat16Int8Features>();
             support_fsr = static_cast<bool>(props.get<vk::PhysicalDeviceShaderFloat16Int8Features>().shaderFloat16);
         }
-        // shaderFloat16 is only enabled along with FSR
-        features.use_f16_conversion = support_fsr && physical_device_properties.vendorID == 0x1002;
+        // AMD already rounds halves to nearest without them, and declaring them made a frame 5% slower on a Vega iGPU
+        if (support_fsr && support_float_controls && physical_device_properties.vendorID != 0x1002) {
+            auto props = physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties>();
+            const auto &float_controls = props.get<vk::PhysicalDeviceFloatControlsProperties>();
+            features.f16_float_controls = float_controls.shaderRoundingModeRTEFloat16 && float_controls.shaderDenormPreserveFloat16;
+        }
+        // shaderFloat16 is only enabled along with FSR. AMD rounds halves to nearest without float controls. Elsewhere,
+        // packHalf2x16 may truncate, where a Vita rounds each half to the nearest even.
+        features.use_f16_conversion = support_fsr && (features.f16_float_controls || physical_device_properties.vendorID == 0x1002);
+        if (features.use_f16_conversion)
+            LOG_INFO("Converting halves with OpFConvert{}", features.f16_float_controls ? ", rounding to nearest even with float controls" : "");
 
         if (support_rasterized_order_access) {
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
@@ -970,6 +983,15 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         default_image.transition_to(cmd_buffer, vkutil::ImageLayout::StorageImage);
         vkutil::end_single_time_command(device, general_queue, general_command_pool, cmd_buffer);
 
+        // the mask of the render targets that don't need one
+        default_mask = vkutil::Image(1, 1, vk::Format::eR8G8B8A8Unorm);
+        default_mask.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+        {
+            vk::CommandBuffer mask_cmd = vkutil::create_single_time_command(device, general_command_pool);
+            default_mask.transition_to(mask_cmd, vkutil::ImageLayout::StorageImage);
+            vkutil::end_single_time_command(device, general_queue, general_command_pool, mask_cmd);
+        }
+
         // create the default sampler
         vk::SamplerCreateInfo sampler_info{
             .magFilter = vk::Filter::eLinear,
@@ -1020,6 +1042,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     this->mem = &mem;
 
     bool use_high_accuracy = cfg.current_config.high_accuracy;
+    features.emulate_vita_precision = use_high_accuracy;
 
     // shader interlock is more accurate but slower
     if (features.support_shader_interlock && use_high_accuracy) {
@@ -1083,6 +1106,11 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     pipeline_cache.init(support_rasterized_order_access);
 
     texture_cache.init(true, texture_folder(), game_id);
+
+    // The gpu wait thread runs before any command, so a request queued without a context, like a
+    // transfer's sync signal, and a finish both find it
+    if (features.enable_memory_mapping && !gpu_request_wait_thread.joinable())
+        gpu_request_wait_thread = std::thread(&VKState::wait_thread_function, this, std::cref(mem));
 }
 
 void VKState::cleanup() {
@@ -1145,6 +1173,7 @@ void VKState::cleanup() {
     buffer_trapping.trapped_buffers.clear();
 
     default_image.destroy();
+    default_mask.destroy();
     default_buffer.destroy();
 
     for (auto &pool : frame_descriptor_pools)
@@ -1239,7 +1268,11 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             screen_renderer.swapchain_image_idx);
     }
 
-    if (frame.base) {
+    // a frame larger than the device can create as an image can't be shown, it is left black
+    const uint32_t max_image_dimension = physical_device_properties.limits.maxImageDimension2D;
+    const bool frame_too_large = frame.base && (static_cast<uint32_t>(frame.image_size.x) > max_image_dimension || static_cast<uint32_t>(frame.image_size.y) > max_image_dimension);
+
+    if (frame.base && !frame_too_large) {
         // Check if the surface exists
         Viewport viewport;
         viewport.width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
@@ -1249,7 +1282,10 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         vk::ImageView surface_handle = surface_cache.sourcing_color_surface_for_presentation(
             frame.base, frame.pitch, viewport);
 
-        if (!surface_handle) {
+        // the frame is uploaded through the staging buffer, a frame that doesn't fit in it is left black
+        const bool fits_in_staging = static_cast<uint64_t>(frame.pitch) * static_cast<uint64_t>(frame.image_size.y) * 4 <= ScreenRenderer::STAGING_SIZE;
+
+        if (!surface_handle && fits_in_staging) {
             vkutil::Image &vita_surface = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
             if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
                 // re-create the image
@@ -1258,12 +1294,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
             }
 
-            // copy surface to staging buffer, a frame larger than the display takes shows black
+            // copy surface to staging buffer
             const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            if (texture_data_size <= ScreenRenderer::STAGING_SIZE)
-                memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
-            else
-                std::memset(screen_renderer.vita_surface_staging_info.pMappedData, 0, ScreenRenderer::STAGING_SIZE);
+            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;
@@ -1292,9 +1325,13 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             layout = vk::ImageLayout::eShaderReadOnlyOptimal;
         }
 
-        screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
-        screen_renderer.render(surface_handle, layout, viewport);
-    } else if (has_overlays) {
+        if (surface_handle) {
+            screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
+            screen_renderer.render(surface_handle, layout, viewport);
+        } else {
+            screen_renderer.begin_default_render_pass();
+        }
+    } else if (has_overlays || frame_too_large) {
         screen_renderer.begin_default_render_pass();
     }
 
@@ -1341,6 +1378,8 @@ uint32_t VKState::get_features_mask() {
             bool use_scaled_attributes : 1;
             bool use_f16_conversion : 1;
             bool use_unclamped_depth : 1;
+            bool f16_float_controls : 1;
+            bool emulate_vita_precision : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1354,6 +1393,8 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_scaled_attributes = pipeline_cache.support_scaled_vertex_attribute;
     features_mask.use_f16_conversion = features.use_f16_conversion;
     features_mask.use_unclamped_depth = support_unclamped_depth;
+    features_mask.f16_float_controls = features.f16_float_controls;
+    features_mask.emulate_vita_precision = features.emulate_vita_precision;
 
     return features_mask.value;
 }
@@ -1506,10 +1547,13 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent,
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
-        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
+        // ask for a 4 KiB aligned buffer so the host memory already is, the offset below is then 0 and
+        // the buffer offsets (surface copies for example) keep the alignment of the guest address
+        buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc, KiB(4));
         const uintptr_t buffer_ptr_val = std::bit_cast<uintptr_t>(buffer.mapped_data);
         const uintptr_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
         buffer.mapped_data = std::bit_cast<void *>(buffer_ptr_val + buffer_offset);
+        LOG_DEBUG_IF(buffer_offset != 0, "The page table buffer for 0x{:X} starts {} bytes before the 4 KiB boundary", address.address(), buffer_offset);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
@@ -1518,7 +1562,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         const vk::Buffer mapped_buffer = buffer.buffer;
 
         add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
         break;
     }
 
@@ -1665,7 +1709,8 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
         return { nullptr, 0 };
     }
 
-    return std::make_tuple(mapped_memory->second.buffer, address.address() - mapped_memory->first);
+    // the mapped guest memory may start after the beginning of the buffer (page table method)
+    return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
 uintptr_t VKState::get_matching_device_address(const Address address) {
@@ -1851,7 +1896,7 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
 
 namespace renderer::vulkan {
 
-void VKState::precompile_shader(const ShadersHash &hash) {
+void VKState::precompile_shader(const ShadersHash &hash, const Config &) {
     Sha256Hash empty_hash{};
     if (hash.vert != empty_hash) {
         pipeline_cache.precompile_shader(hash.vert);
@@ -1862,6 +1907,50 @@ void VKState::precompile_shader(const ShadersHash &hash) {
 
     programs_count_pre_compiled++;
     LOG_INFO("Program Compiled {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
+}
+
+void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &, const PrecompileProgress &on_progress) {
+    const auto report = [&](PrecompileStage stage, int done, int total) {
+        if (on_progress)
+            on_progress(stage, done, total);
+    };
+
+    // the shaders of these programs, each one once
+    std::vector<Sha256Hash> to_load;
+    {
+        const Sha256Hash empty_hash{};
+        std::set<Sha256Hash> listed;
+        for (const ShadersHash &hash : hashes) {
+            for (const Sha256Hash &shader : { hash.vert, hash.frag }) {
+                if (shader != empty_hash && !pipeline_cache.has_shader(shader) && listed.insert(shader).second)
+                    to_load.push_back(shader);
+            }
+        }
+    }
+
+    // Loading: read the shaders, or translate them again
+    const int total = static_cast<int>(to_load.size());
+    std::vector<std::vector<uint32_t>> sources(to_load.size());
+    report(PrecompileStage::Loading, 0, total);
+    for (int i = 0; i < total; i++) {
+        if (render_abort.load(std::memory_order_relaxed))
+            return;
+        sources[i] = pipeline_cache.load_precompiled_source(to_load[i], true);
+        report(PrecompileStage::Loading, i + 1, total);
+    }
+
+    // Compiling: make the shader modules, the pipelines come from the pipeline cache once used
+    report(PrecompileStage::Compiling, 0, total);
+    for (int i = 0; i < total; i++) {
+        if (render_abort.load(std::memory_order_relaxed))
+            return;
+        pipeline_cache.create_precompiled_module(to_load[i], sources[i]);
+        sources[i] = {};
+        report(PrecompileStage::Compiling, i + 1, total);
+    }
+
+    programs_count_pre_compiled += static_cast<uint32_t>(hashes.size());
+    LOG_INFO("Programs compiled: {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
 }
 
 void VKState::preclose_action() {

@@ -137,6 +137,9 @@ struct MappedMemory {
     vk::Buffer buffer;
     uint32_t size;
     vk::DeviceAddress buffer_address;
+    // Bytes from the start of the vk::Buffer to the start of the mapped guest memory.
+    // The page table method aligns the host memory to 4 KiB inside its buffer, so this is not always 0.
+    uint32_t buffer_offset = 0;
 };
 
 enum struct BufferType {
@@ -346,12 +349,16 @@ struct VKContext : public renderer::Context {
     vk::Pipeline current_pipeline;
 
     vk::Framebuffer current_framebuffer;
+    vk::Extent2D current_framebuffer_extent;
     vk::Framebuffer current_shader_interlock_framebuffer = nullptr;
     // we need the format or image for some cases
     vkutil::Image *current_color_base_image;
     vk::Format current_color_format;
     vk::ImageView current_color_view;
     vk::ImageView current_ds_view;
+    // surfaces of the current scene (null when it has none), kept to retrieve the framebuffers again
+    SceGxmColorSurface *scene_color_surface = nullptr;
+    SceGxmDepthStencilSurface *scene_ds_surface = nullptr;
 
     bool is_recording = false;
     bool in_renderpass = false;
@@ -389,6 +396,11 @@ struct VKContext : public renderer::Context {
     void begin_visibility_query();
     void end_visibility_query();
     void resolve_visibility_queries();
+    // the color surface of the scene became a storage image, use it from now on
+    // clear the mask of the scene, outside of a render pass
+    void clear_mask();
+    void refresh_scene_framebuffers();
+    void write_rendertarget_descriptors();
     void stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit = true);
 
     // check (when the render target has macroblock set) if we are drawing to another block
@@ -397,6 +409,7 @@ struct VKContext : public renderer::Context {
 
 struct VKRenderTarget : public renderer::RenderTarget {
     vk::Device device;
+    VKState &state;
     uint16_t width;
     uint16_t height;
     vkutil::Image color;
@@ -404,6 +417,9 @@ struct VKRenderTarget : public renderer::RenderTarget {
     vkutil::Image mask;
     vk::Framebuffer mask_framebuffer;
     bool mask_may_reject = true;
+    // the mask is cleared with this value before it is first used by the scene
+    bool mask_clear_pending = false;
+    float mask_initial_value = 1.0f;
 
     uint64_t last_used_frame = 0;
 
@@ -420,6 +436,12 @@ struct VKRenderTarget : public renderer::RenderTarget {
 
     VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params);
     ~VKRenderTarget() override;
+
+    // The color image is only used by the scenes without a color surface and the mask by the scenes using it,
+    // so they are only created once needed.
+    // Both must be called while recording, outside of a render pass.
+    void ensure_color(vk::CommandBuffer cmd_buffer);
+    void ensure_mask();
 };
 
 struct VKFragmentProgram : public renderer::FragmentProgram {

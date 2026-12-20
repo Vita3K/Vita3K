@@ -29,13 +29,27 @@
 #include <cpu/state.h>
 #include <mem/ptr.h>
 #include <util/log.h>
-
-#include <SDL3/SDL_mutex.h>
-#include <SDL3/SDL_thread.h>
+#include <util/thread.h>
+#include <util/time.h>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
+#include <thread>
 #include <utility>
+
+SceInt32 copy_uid_name(const MemState &mem, Ptr<const char> name, SceUInt32 attr, UidName &out) {
+    if (!name)
+        return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
+    // Only the first 32 bytes are read, so a name that fills them may end at a page the app can't read
+    const int length = strncpy_from_guest(mem, out.data(), name.address(), out.size());
+    if (length < 0)
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    if (length < static_cast<int>(out.size()))
+        return SCE_KERNEL_OK;
+    out.back() = '\0';
+    return (attr & SCE_KERNEL_ATTR_OPENABLE) ? SCE_KERNEL_ERROR_UID_NAME_TOO_LONG : SCE_KERNEL_OK;
+}
 
 int CorenumAllocator::new_corenum() {
     const std::lock_guard<std::mutex> guard(lock);
@@ -54,19 +68,9 @@ void CorenumAllocator::set_max_core_count(const std::size_t max) {
     alloc.set_maximum(max);
 }
 
-// TODO implement cross platform debug thread name setter and eliminate SDL thread
-struct ThreadParams {
-    KernelState *kernel = nullptr;
-    // Passed in rather than looked up, since the guest may delete the thread before it starts
-    ThreadStateRef thread;
-    SDL_Semaphore *host_may_destroy_params = nullptr;
-};
-
-static int SDLCALL thread_function(void *data) {
-    assert(data != nullptr);
-    ThreadParams params = *static_cast<const ThreadParams *>(data);
-    SDL_SignalSemaphore(params.host_may_destroy_params);
-    ThreadStateRef thread = std::move(params.thread);
+// The thread is passed in rather than looked up, since the guest may delete it before it starts
+static void thread_function(KernelState &kernel, ThreadStateRef thread) {
+    util::set_current_thread_name(thread->name);
 #ifdef TRACY_ENABLE
     if (thread->name[0] != '\0') {
         tracy::SetThreadName(thread->name);
@@ -77,20 +81,17 @@ static int SDLCALL thread_function(void *data) {
 #endif
 
     thread->run_loop();
-    const uint32_t r0 = thread->cpu->get_reg(0);
     const SceUID id = thread->id;
     const int processor_id = thread->cpu->processor_id;
     // release our reference first so the erase below destroys the ThreadState before process_exit() is woken
     thread = nullptr;
 
     {
-        std::lock_guard<std::mutex> lock(params.kernel->mutex);
-        params.kernel->threads.erase(id);
-        params.kernel->corenum_allocator.free_corenum(processor_id);
-        params.kernel->thread_deleted_cond.notify_all();
+        std::lock_guard<std::mutex> lock(kernel.mutex);
+        kernel.threads.erase(id);
+        kernel.corenum_allocator.free_corenum(processor_id);
+        kernel.thread_deleted_cond.notify_all();
     }
-
-    return r0;
 }
 
 KernelState::KernelState()
@@ -103,13 +104,13 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     libkernel_addresses = {};
     timers.start();
     corenum_allocator.set_max_core_count(MAX_CORE_COUNT);
-    start_tick = rtc_get_ticks(rtc_base_ticks());
+    process_start = util::steady_time_us();
     base_tick = { rtc_base_ticks() };
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
 
     // Generate halt instruction (NOP + WFI)
-    halt_instruction = alloc_first_fit(mem, user_main_memory_start, 0 - user_main_memory_start, 4, 0, "halt_instruction");
+    halt_instruction = alloc(mem, 4, "halt_instruction");
     if (!halt_instruction)
         return false;
     const auto halt_ptr = Ptr<uint16_t>(halt_instruction).get(mem);
@@ -127,6 +128,7 @@ void KernelState::load_process_param(MemState &mem, Ptr<uint32_t> ptr) {
         return;
     }
     process_param = ptr.cast<SceProcessParam>();
+    objects.any_uid_kind = param->fw_version < 0x03100000;
     // VAR_NID(__sce_libcparam, 0xDF084DFA)
     // no memory leak because we don't allocate memory for this variable intially
     export_nids[0xDF084DFA] = process_param.get(mem)->sce_libc_param.address();
@@ -158,9 +160,12 @@ void KernelState::random_numbers(std::span<uint64_t> out) {
     std::ranges::generate(out, std::ref(random_generator));
 }
 
-uint64_t KernelState::process_time_at(uint64_t clock_time) const {
-    // The process started at the host clock time start_tick - base_tick.tick
-    return clock_time - (start_tick - base_tick.tick);
+uint64_t KernelState::process_time() const {
+    return util::steady_time_us() - process_start;
+}
+
+uint64_t KernelState::process_time_at(uint64_t time) const {
+    return time - process_start;
 }
 
 ThreadStateRef KernelState::get_thread(SceUID thread_id) {
@@ -168,7 +173,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, const char *name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)
@@ -201,14 +206,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
             thread->remove();
     }
 
-    ThreadParams params;
-    params.kernel = this;
-    params.thread = thread;
-
-    params.host_may_destroy_params = SDL_CreateSemaphore(0);
-    SDL_DetachThread(SDL_CreateThread(&thread_function, thread->name, &params));
-    SDL_WaitSemaphore(params.host_may_destroy_params);
-    SDL_DestroySemaphore(params.host_may_destroy_params);
+    std::thread(thread_function, std::ref(*this), thread).detach();
 
     return thread;
 }
@@ -336,9 +334,10 @@ void KernelState::deinit(MemState &mem) {
     codec_blocks.clear();
 
     if (halt_instruction)
-        free(mem, std::exchange(halt_instruction, 0));
+        deallocate(mem, std::exchange(halt_instruction, 0));
 
     process_param = nullptr;
+    objects.any_uid_kind = false;
     client_vtable = Ptr<void>(0);
     shellsvc_client = Ptr<Address>(0);
     libc_dso_handle_main = Ptr<void>(0);

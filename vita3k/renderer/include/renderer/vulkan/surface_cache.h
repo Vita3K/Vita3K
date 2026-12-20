@@ -24,6 +24,7 @@
 #include <vkutil/objects.h>
 
 #include <optional>
+#include <set>
 
 struct SwsContext;
 
@@ -60,6 +61,7 @@ struct Framebuffer {
     vk::Framebuffer shader_interlock;
     // base color image used by the framebuffer
     vkutil::Image *base_image;
+    vk::Extent2D extent;
 };
 
 struct CastedTexture {
@@ -74,6 +76,12 @@ struct CastedTexture {
     SceGxmColorBaseFormat format;
     uint32_t mip_levels = 1;
     vk::ImageView mip_view = nullptr;
+    // the texture holds the surface content as of the last copy, except for the dirty rectangle (surface coordinates)
+    bool valid = false;
+    int32_t dirty_x0 = 0;
+    int32_t dirty_y0 = 0;
+    int32_t dirty_x1 = 0;
+    int32_t dirty_y1 = 0;
 };
 
 struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
@@ -158,6 +166,7 @@ struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
 
     // used when texture viewport is not enabled
     std::vector<DepthSurfaceView> read_surfaces;
+    bool has_stored_data = false;
 };
 
 // result when looking in the surface cache for a texture
@@ -200,9 +209,22 @@ private:
 
     VKRenderTarget *target = nullptr;
     ColorSurfaceCacheInfo *last_written_surface = nullptr;
+    // color surface the current scene renders to
+    ColorSurfaceCacheInfo *rendered_surface = nullptr;
+
+    // addresses of the color surfaces drawn with shader interlock, which need the storage usage
+    std::set<Address> storage_surfaces;
+
+    // area drawn by the scene since the last flush_scene_writes (surface coordinates)
+    int32_t written_x0 = INT32_MAX;
+    int32_t written_y0 = INT32_MAX;
+    int32_t written_x1 = 0;
+    int32_t written_y1 = 0;
 
     // destroy all framebuffers using view as their color or depth-stencil
     void destroy_framebuffers(vk::ImageView view);
+
+    void init_color_surface_image(vkutil::Image &image, bool storage, uint32_t mip_levels);
 
     void destroy_surface(ColorSurfaceCacheInfo &info);
     void destroy_surface(DepthStencilSurfaceCacheInfo &info);
@@ -213,6 +235,21 @@ private:
     vk::ImageView retrieve_alternate_view(ColorSurfaceCacheInfo &info, vk::Format format, vk::ComponentMapping mapping, uint32_t levels, bool sampled_only);
 
 public:
+    // a draw of the current scene may write anywhere in this area of its color surface
+    void note_draw_scissor(const vk::Rect2D &scissor) {
+        written_x0 = std::min(written_x0, scissor.offset.x);
+        written_y0 = std::min(written_y0, scissor.offset.y);
+        written_x1 = std::max(written_x1, scissor.offset.x + static_cast<int32_t>(scissor.extent.width));
+        written_y1 = std::max(written_y1, scissor.offset.y + static_cast<int32_t>(scissor.extent.height));
+    }
+    // the draws noted so far changed the color surface, the copies made of it must be updated
+    void flush_scene_writes();
+
+    // Color surfaces are created without the storage usage as it prevents some GPUs from compressing them.
+    // Replace the color surface of the current scene by a copy with it, outside of a render pass.
+    // Returns whether the surface changed, the framebuffers of the scene must then be retrieved again.
+    bool add_storage_to_rendered_surface();
+
     // when creating a mutable image, can we pass as an argument
     // the possible format used for an image view to improve performance ?
     bool support_image_format_specifier = false;
@@ -266,5 +303,7 @@ public:
     void clear_surfaces_changed() {
         cpu_surfaces_changed.clear();
     }
+
+    bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);
 };
 } // namespace renderer::vulkan

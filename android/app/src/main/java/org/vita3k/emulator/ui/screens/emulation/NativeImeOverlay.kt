@@ -213,11 +213,13 @@ private fun buildImePreview(state: NativeImeState): AnnotatedString {
 
         var cursor = 0
         while (cursor < text.length) {
-            val segmentEnd = when {
+            val boundary = when {
                 cursor < preeditStart -> preeditStart
                 cursor < preeditEnd -> preeditEnd
                 else -> text.length
             }
+            // A caret inside a segment splits it, so the marker shows there too
+            val segmentEnd = if (caretIndex in (cursor + 1) until boundary) caretIndex else boundary
             val segment = text.substring(cursor, segmentEnd)
             if (cursor >= preeditStart && cursor < preeditEnd) {
                 withStyle(preeditStyle) {

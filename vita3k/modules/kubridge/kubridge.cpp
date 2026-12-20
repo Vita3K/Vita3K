@@ -79,7 +79,7 @@ static MemPerm ku_prot_to_memperm(uint32_t prot) {
 
 // kuKernelMemProtect — change memory protection on a range.
 // Uses add_protect for restrictive permissions (so fault handler can catch access),
-// and unprotect_inner to restore access.
+// and remove_protect to restore access.
 EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
     TRACY_FUNC(kuKernelMemProtect, addr, len, prot);
     if (!addr || len == 0)
@@ -97,7 +97,7 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
         });
     } else {
         // ReadWrite or more permissive — just unprotect
-        unprotect_inner(emuenv.mem, addr.address(), len);
+        remove_protect(emuenv.mem, addr.address(), len);
     }
 
     LOG_DEBUG("kuKernelMemProtect: addr={} len={} prot=0x{:02X} -> perm={}",
@@ -117,15 +117,15 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
 
     auto &mem = emuenv.mem;
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    MemBlockRef block;
-    if (const SceInt32 error = reserve_block(mem, *state, "kubridge_reserve", *info, size, (*addr.get(mem)).address(), block))
-        return RET_ERROR(error);
-    open_block(emuenv.kernel, *state, block);
-    *addr.get(mem) = Ptr<void>(block->vbase);
+    const auto block = reserve_block(mem, *state, "kubridge_reserve", *info, size, (*addr.get(mem)).address());
+    if (!block)
+        return RET_ERROR(block.error());
+    open_block(emuenv.kernel, *state, *block);
+    *addr.get(mem) = Ptr<void>((*block)->vbase);
 
     LOG_DEBUG("kuKernelMemReserve: addr=0x{:08X} size={} type=0x{:08X} uid=0x{:08X}",
-        block->vbase, size, static_cast<uint32_t>(memBlockType), block->uid);
-    return block->uid;
+        (*block)->vbase, size, static_cast<uint32_t>(memBlockType), (*block)->uid);
+    return (*block)->uid;
 }
 
 // kuKernelMemCommit — commit physical pages to a reserved range.
@@ -152,7 +152,7 @@ EXPORT(int, kuKernelMemCommit, Ptr<void> addr, SceSize len, uint32_t prot, Ptr<K
             return abort_aware_fault_callback(fault_addr, write, va, len);
         });
     } else {
-        unprotect_inner(emuenv.mem, va, len);
+        remove_protect(emuenv.mem, va, len);
     }
 
     LOG_DEBUG("kuKernelMemCommit: addr={} len={} prot=0x{:02X} -> perm={}",

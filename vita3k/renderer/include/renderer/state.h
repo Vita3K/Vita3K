@@ -119,6 +119,11 @@ struct State {
     std::mutex notification_mutex;
 
     std::vector<ShadersHash> shaders_cache_hashs;
+    // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
+    std::array<uint32_t, 2> shaders_cache_features{ ~0u, ~0u };
+    // the generated shaders of this backend were made with other features and could not be removed:
+    // they are not read, and the manifest keeps their features so that they are removed next time
+    bool generated_shaders_stale = false;
     std::string shader_version;
 
     int last_scene_id = 0;
@@ -143,6 +148,13 @@ struct State {
     // lets the batch loop hand over to the render loop, which runs the tasks
     std::atomic<bool> render_tasks_pending{ false };
 
+    // Precompiling first loads the shaders (from the cache or translated again), then compiles them
+    enum class PrecompileStage {
+        Loading,
+        Compiling,
+    };
+    using PrecompileProgress = std::function<void(PrecompileStage stage, int done, int total)>;
+
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
     int precompile_progress = 0;
@@ -160,6 +172,14 @@ struct State {
     // Non-owning pointer to the overlay display manager
     overlay::display_manager *overlay_manager = nullptr;
     bool show_compile_shaders = true;
+
+    // front touchscreen pointer driven by the gamepad right stick, written by the touch module
+    // (positions are normalized 0..1 on the touchscreen) and drawn as an overlay
+    std::atomic<bool> stick_cursor_visible{ false };
+    std::atomic<bool> stick_cursor_pressed{ false };
+    std::atomic<bool> stick_cursor_rear{ false };
+    std::atomic<float> stick_cursor_x{ 0.5f };
+    std::atomic<float> stick_cursor_y{ 0.5f };
 
     uint32_t m_shaders_compiled_count = 0;
     std::chrono::steady_clock::time_point m_shaders_compiled_time{};
@@ -233,6 +253,10 @@ struct State {
     }
     virtual void complete_readbacks(MemState &mem, bool wait) {}
     virtual void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) {}
+    // signals the notifications once the pending readbacks complete, returns false if none is pending
+    virtual bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
+        return false;
+    }
 
     virtual uint32_t get_gpu_version() {
         return 0;
@@ -240,7 +264,18 @@ struct State {
 
     virtual std::string_view get_gpu_name() = 0;
 
-    virtual void precompile_shader(const ShadersHash &hash) = 0;
+    virtual void precompile_shader(const ShadersHash &hash, const Config &cfg) = 0;
+    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
+        const int total = static_cast<int>(hashes.size());
+        int done = 0;
+        for (const ShadersHash &hash : hashes) {
+            if (render_abort.load(std::memory_order_relaxed))
+                break;
+            precompile_shader(hash, cfg);
+            if (on_progress)
+                on_progress(PrecompileStage::Compiling, ++done, total);
+        }
+    }
     virtual void preclose_action() = 0;
 
     virtual ~State() = default;

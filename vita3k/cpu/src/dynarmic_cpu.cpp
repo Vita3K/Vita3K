@@ -65,6 +65,11 @@ public:
     }
 
     CallbackOrAccessTwoWords CompileSendTwoWords(bool two, unsigned opc, CoprocReg CRm) override {
+        // The preload engine request is a cache hint. A Vita accepts it and
+        // leaves the instruction in guest memory unchanged.
+        if (!two && opc == 0 && CRm == CoprocReg::C11) {
+            return Callback{ [](void *, uint32_t, uint32_t) -> uint64_t { return 0; }, std::nullopt };
+        }
         return CallbackOrAccessTwoWords{};
     }
 
@@ -129,11 +134,9 @@ public:
         }
     }
 
-    // Logs and returns true if guest code may not access addr
-    bool invalid_access(const char *access, Dynarmic::A32::VAddr addr) {
+    // Logs the access to addr and stops the guest code with a fault
+    void fault(const char *access, Dynarmic::A32::VAddr addr) {
         MemState &mem = cpu.mem;
-        if (addr >= mem.host_page_size && is_valid_addr(mem, addr))
-            return false;
         const uint32_t pc = cpu.get_pc();
         if (LOG_INVALID_ACCESS) {
             LOG_ERROR("Invalid {} at 0x{:x}\n{}", access, addr, cpu.get_context().description());
@@ -146,13 +149,15 @@ public:
         } else {
             LOG_ERROR("Invalid {} at 0x{:x} by thread {} (pc 0x{:x})", access, addr, cpu.thread_id, pc);
         }
-        return true;
+        cpu.jit->HaltExecution(HALT_FAULT);
     }
 
     template <typename T>
     T MemoryRead(Dynarmic::A32::VAddr addr) {
-        if (invalid_access("read", addr))
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("read", addr);
             return 0;
+        }
         const T ret = *Ptr<T>(addr).get(cpu.mem);
         if (cpu.log_mem) {
             LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
@@ -178,8 +183,10 @@ public:
 
     template <typename T>
     void MemoryWrite(Dynarmic::A32::VAddr addr, T value) {
-        if (invalid_access("write", addr))
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("write", addr);
             return;
+        }
         *Ptr<T>(addr).get(cpu.mem) = value;
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
@@ -204,8 +211,11 @@ public:
 
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
-        if (invalid_access("exclusive write", addr))
+        // An exclusive access also faults at an address that isn't a multiple of its size
+        if (addr % sizeof(T) != 0 || !is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+            fault("exclusive write", addr);
             return false;
+        }
         const bool result = Ptr<T>(addr).atomic_compare_and_swap(cpu.mem, value, expected);
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}, expected = 0x{:x}", sizeof(T) * 8, addr, value, expected);
@@ -327,10 +337,11 @@ GuestExit DynarmicCPU::run(RunMode mode) {
         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
     }
     // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
-    if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+    // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
+    if (Dynarmic::Has(reason, HALT_IMPORT))
+        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };

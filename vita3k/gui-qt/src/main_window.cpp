@@ -968,7 +968,9 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     if (m_controls_dialog)
         m_controls_dialog->sync_controller_state();
 
-    const bool update_last_time_used = launch_request.reason != AppLaunchReason::LoadExec && !m_live_area_widget;
+    // The live area of this app already counted the launch, one of another app has not
+    const bool live_area_of_app = m_live_area_widget && m_live_area_title_id == launch_request.app_path;
+    const bool update_last_time_used = launch_request.reason != AppLaunchReason::LoadExec && !live_area_of_app;
     if (!m_app_session.begin_launch(launch_request, update_last_time_used)) {
         QMessageBox::critical(this, tr("Error"),
             tr("Could not find app '%1' in apps list.").arg(QString::fromStdString(launch_request.app_path)));
@@ -981,6 +983,9 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     if (m_game_container) {
         launch_fullscreen = m_game_container->visibility() == QWindow::FullScreen;
     }
+
+    if (m_apps_list_widget)
+        m_apps_list_widget->set_size_scan_paused(true);
 
     m_game_window = new GameWindow(emuenv, m_gui_settings, emuenv.backend_renderer, screen());
     m_game_window->setTitle(tr("%1 (%2) | Loading...")
@@ -1025,6 +1030,8 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
             m_game_window = nullptr;
         }
         m_game_container = nullptr;
+        if (m_apps_list_widget)
+            m_apps_list_widget->set_size_scan_paused(false);
     };
 
     if (emuenv.backend_renderer == renderer::Backend::OpenGL) {
@@ -1126,6 +1133,9 @@ void MainWindow::on_game_closed() {
 
     m_game_window = nullptr;
     m_game_container = nullptr;
+
+    if (m_apps_list_widget)
+        m_apps_list_widget->set_size_scan_paused(false);
 
     if (closed_window)
         delete closed_window;
@@ -1274,9 +1284,11 @@ void MainWindow::show_live_area(const std::string &title_id) {
 }
 
 void MainWindow::on_live_area_play() {
+    // The launch compares the app with the live area's, so the title id stays until the live area is gone
     const auto title_id = m_live_area_title_id;
-    m_live_area_title_id.clear();
     boot_game(title_id);
+    if (!m_live_area_widget)
+        m_live_area_title_id.clear();
 }
 
 void MainWindow::on_live_area_closed() {

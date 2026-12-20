@@ -40,6 +40,7 @@ public:
     void resize_icons(int slider_pos);
     void set_search_text(const QString &text);
     const app::AppEntry *selected_app() const;
+    void set_size_scan_paused(bool paused);
 
     void save_settings(class GuiSettings &settings) const;
     void load_settings(const class GuiSettings &settings);

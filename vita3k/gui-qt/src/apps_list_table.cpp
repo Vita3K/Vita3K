@@ -22,11 +22,11 @@
 #include <gui-qt/apps_list_table.h>
 
 #include <config/settings.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <QActionGroup>
 #include <QDateTime>
-#include <QDirIterator>
 #include <QFile>
 #include <QHash>
 #include <QHeaderView>
@@ -42,6 +42,7 @@
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QTableWidgetItem>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVersionNumber>
@@ -83,12 +84,22 @@ QString format_play_time(int64_t seconds) {
     return QStringLiteral("%1m").arg(m);
 }
 
-quint64 directory_size(const QString &path) {
+// Reads the file sizes from the directory listing, which is much faster than a stat per file
+quint64 directory_size(const QString &path, const std::atomic<bool> &paused, const std::atomic<bool> &cancelled) {
     quint64 total = 0;
-    QDirIterator it(path, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        total += it.fileInfo().size();
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(fs_utils::utf8_to_path(path.toUtf8().toStdString()), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        while (paused && !cancelled)
+            QThread::msleep(250);
+        if (cancelled)
+            break;
+
+        std::error_code size_ec;
+        if (!it->is_regular_file(size_ec) || size_ec)
+            continue;
+        const std::uintmax_t size = it->file_size(size_ec);
+        if (!size_ec)
+            total += size;
     }
     return total;
 }
@@ -175,6 +186,9 @@ AppsListTable::AppsListTable(QWidget *parent)
     setMouseTracking(true);
     setColumnCount(APPS_LIST_COLUMN_COUNT);
 
+    m_size_pool.setMaxThreadCount(1);
+    m_size_pool.setThreadPriority(QThread::LowestPriority);
+
     setup_header();
     verticalHeader()->setDefaultSectionSize(m_icon_size.height());
 
@@ -246,6 +260,13 @@ void AppsListTable::repaint_icons() {
 
         icon_item->setData(Qt::DecorationRole, render_icon_pixmap(orig));
     }
+}
+
+AppsListTable::~AppsListTable() {
+    // a running or paused scan would otherwise keep the pool from finishing
+    m_size_scan_cancelled = true;
+    m_size_pool.clear();
+    m_size_pool.waitForDone();
 }
 
 void AppsListTable::adjust_icon_column() {
@@ -372,6 +393,7 @@ void AppsListTable::populate(const std::vector<app::AppEntry> &apps,
     };
 
     m_sort_refresh_queued = false;
+    m_size_pool.clear();
     clearContents();
     verticalHeader()->setDefaultSectionSize(m_icon_size.height());
     setRowCount(static_cast<int>(apps.size()));
@@ -502,8 +524,11 @@ void AppsListTable::populate(const std::vector<app::AppEntry> &apps,
     }
 
     for (const PendingSizeLoad &pending : pending_size_loads) {
-        QThreadPool::globalInstance()->start([this, pending]() {
-            const quint64 size = directory_size(pending.app_dir);
+        m_size_pool.start([this, pending]() {
+            const quint64 size = directory_size(pending.app_dir, m_size_scan_paused, m_size_scan_cancelled);
+            // an unfinished scan gives a partial size
+            if (m_size_scan_cancelled)
+                return;
             QMetaObject::invokeMethod(
                 this, [this, pending, size]() {
                     m_size_cache[pending.app_key] = size;

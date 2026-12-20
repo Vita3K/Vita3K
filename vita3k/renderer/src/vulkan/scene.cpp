@@ -565,6 +565,23 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (masked_fetch)
         LOG_INFO_ONCE("Using late-tested framebuffer fetch for rejecting GXM masks; programmable blending is ordered per primitive when rasterization-order attachment access is unavailable");
 
+    // the mask is only read by the draws testing it, and written by the mask updates
+    const bool mask_test = context.state.features.use_mask_bit && context.render_target->mask_may_reject;
+    if (context.shader_hints.mask_test != mask_test) {
+        context.shader_hints.mask_test = mask_test;
+        context.refresh_pipeline = true;
+    }
+    if (context.render_target->mask_clear_pending && (maskupdate || mask_test)) {
+        if (context.in_renderpass)
+            context.stop_render_pass();
+        if (!context.render_target->mask.image) {
+            context.render_target->ensure_mask();
+            // the descriptors written for the scene so far have the default mask
+            context.write_rendertarget_descriptors();
+        }
+        context.clear_mask();
+    }
+
     if (context.in_renderpass && context.in_maskupdate_pass != maskupdate)
         context.stop_render_pass();
 
@@ -592,12 +609,19 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.is_first_scene_draw = false;
     }
 
+    context.state.surface_cache.note_draw_scissor(context.scissor);
+
     const bool uses_interlock = uses_framebuffer_fetch && context.state.features.support_shader_interlock && !masked_fetch;
     if (!maskupdate && context.state.features.support_shader_interlock
         && uses_interlock != context.last_draw_was_framebuffer_fetch) {
         // restart the render pass to act as a barrier
         context.end_visibility_query();
         context.render_cmd.endRenderPass();
+
+        if (uses_interlock && !context.current_color_base_image->has_storage && context.state.surface_cache.add_storage_to_rendered_surface()) {
+            context.refresh_scene_framebuffers();
+            context.write_rendertarget_descriptors();
+        }
 
         if (uses_interlock) {
             context.curr_renderpass_info.framebuffer = context.current_shader_interlock_framebuffer;
