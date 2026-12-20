@@ -312,6 +312,7 @@ private:
     void switch_in();
     // Choose a logical CPU allowed by the current affinity, with thread_mutex held.
     void select_cpu();
+    void release_cpu();
     // The status the guest sees: SUSPENDED for a thread a ForVM suspend holds at its stop
     ThreadStatus shown_status() const;
     // Whether the thread is ending

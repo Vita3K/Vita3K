@@ -4,7 +4,7 @@
 # must be listed, and one that doesn't do what its line says fails the run.
 active_cpu_mask_level           pass
 address_ranges                  pass
-affinity_mask_values            fail     # an unpinned thread stays on its last CPU even when that core is busy
+affinity_mask_values            pass
 affinity_migrate                pass
 affinity_self_change_timing     pass
 affinity_waiting_change         pass
@@ -196,7 +196,7 @@ cond_suspend_relock_no_timeout  fail     # a waiter suspended for VM waits for t
 cond_timeout_claim_races        fail     # a woken thread runs at once, so it has relocked before the main thread acts
 cond_waits                      pass
 core_affinity                   fail     # threads ignore their core affinity and the priorities on a core
-core_choice                     fail     # the CPU fields of thread info, threads ignore their core
+core_choice                     pass
 cpu_bkpt_arm                    timeout  # a BKPT in guest code parks the thread forever instead of killing the app
 cpu_bkpt_thumb                  timeout  # a BKPT in guest code parks the thread forever instead of killing the app
 cpu_data_abort_exclusive_unaligned pass

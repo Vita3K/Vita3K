@@ -195,6 +195,17 @@ struct KernelState {
     KernelObjects kernel_objects;
 
     ThreadStateRefs threads;
+
+    // Logical user CPUs can have overlapping host threads. Keep their assignments
+    // separate from the thread map so selection never needs another thread's lock.
+    struct RunningThread {
+        SceUID id;
+        int cpu;
+        int priority;
+    };
+    std::mutex running_threads_mutex;
+    std::vector<RunningThread> running_threads;
+
     void *jni_env;
     void *jni_activity;
 

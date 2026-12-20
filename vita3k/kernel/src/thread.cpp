@@ -29,6 +29,7 @@
 #include <util/log.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cassert>
 #include <cstring>
@@ -568,6 +569,8 @@ std::expected<uint32_t, int> ThreadState::start_and_wait(SceSize args, const Ptr
 }
 
 void ThreadState::update_status(ThreadStatus status) {
+    if (this->status == ThreadStatus::running && status != ThreadStatus::running)
+        release_cpu();
     this->status = status;
     cv.notify_all();
 }
@@ -652,6 +655,7 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
     const bool in_call = stopped_after_kernel_call;
     if (in_call)
         vfp_area.save(cpu->get_context());
+    release_cpu();
     parked = true;
     cv.notify_all();
     // The holds can change while the thread waits
@@ -980,6 +984,8 @@ int ThreadState::change_base_priority(int new_priority) {
 
 void ThreadState::set_priority(int new_priority) {
     priority = new_priority;
+    if (runs())
+        select_cpu();
     if (tls)
         tls_slot(TLS_CURRENT_PRIORITY) = new_priority;
 }
@@ -1027,17 +1033,45 @@ SceInt32 ThreadState::get_cpu_id() const {
     return last_cpu;
 }
 
+void ThreadState::release_cpu() {
+    const std::lock_guard lock(kernel.running_threads_mutex);
+    std::erase_if(kernel.running_threads, [this](const auto &thread) { return thread.id == id; });
+}
+
 void ThreadState::select_cpu() {
     // User cores occupy bits 16 to 18. A zero mask leaves the thread unpinned.
-    // Without a guest scheduler, keep the previous core if possible and otherwise
-    // choose the first allowed core. This does not pin the host thread.
     const unsigned mask = affinity_mask & SCE_KERNEL_CPU_MASK_USER_ALL;
     const unsigned allowed = (mask ? mask : SCE_KERNEL_CPU_MASK_USER_ALL) >> 16;
-    if (last_cpu >= 0 && (allowed & (1U << last_cpu)))
+    const std::lock_guard lock(kernel.running_threads_mutex);
+    auto &threads = kernel.running_threads;
+    const auto current = std::ranges::find(threads, id, &KernelState::RunningThread::id);
+    const bool can_stay = last_cpu >= 0 && (allowed & (1U << last_cpu));
+    // A priority change or a wider mask need not move a running thread.
+    if (current != threads.end() && can_stay) {
+        current->priority = priority;
         return;
-    last_cpu = std::countr_zero(allowed);
-    // Both fields start at -1, so the first assignment brings the count to zero.
-    ++change_cpu_count;
+    }
+
+    // On a fresh dispatch prefer an idle CPU, then the one whose highest
+    // priority thread has the lowest priority. Smaller numbers run first.
+    std::array<int, 3> top;
+    top.fill(SCE_KERNEL_LOWEST_PRIORITY_KERNEL + 1);
+    for (const auto &thread : threads)
+        top[thread.cpu] = std::min(top[thread.cpu], thread.priority);
+
+    int chosen = can_stay ? last_cpu : std::countr_zero(allowed);
+    for (unsigned cpu = 0; cpu < top.size(); ++cpu) {
+        if ((allowed & (1U << cpu)) && top[cpu] > top[chosen])
+            chosen = cpu;
+    }
+    if (chosen != last_cpu) {
+        last_cpu = chosen;
+        ++change_cpu_count;
+    }
+    if (current == threads.end())
+        threads.push_back({ id, chosen, priority });
+    else
+        *current = { id, chosen, priority };
 }
 
 SceInt32 ThreadState::change_affinity_mask(SceInt32 new_affinity_mask) {
