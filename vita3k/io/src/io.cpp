@@ -36,6 +36,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #else
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1374,7 +1377,12 @@ static bool stat_host_entry(const IOState &io, const fs::path &file_path, const 
 #endif
 
     last_access_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_atime) * VITA_CLOCKS_PER_SEC;
+#ifdef __APPLE__
+    // st_ctime tracks metadata changes, including chmod.
+    creation_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_birthtimespec.tv_sec) * VITA_CLOCKS_PER_SEC;
+#else
     creation_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_ctime) * VITA_CLOCKS_PER_SEC;
+#endif
     last_modification_time_ticks = RTC_OFFSET + static_cast<uint64_t>(sb.st_mtime) * VITA_CLOCKS_PER_SEC;
 
 #ifndef _WIN32
@@ -1527,8 +1535,26 @@ static int check_stat_change(const IOState &io, const SceIoStat &stat, const int
     return 0;
 }
 
-// Sets the modification time and the mode of a chstat, Vita3K doesn't store the creation and access times
 static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIoStat &stat, const int bits) {
+#ifdef __APPLE__
+    // setattrlist takes only the selected fields, in attribute bit order.
+    struct attrlist attrs{};
+    attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+    std::array<timespec, 3> times{};
+    size_t count = 0;
+    const auto add_time = [&](attrgroup_t attribute, const SceDateTime &date) {
+        attrs.commonattr |= attribute;
+        times[count++].tv_sec = static_cast<time_t>((__RtcPspTimeToTicks(&date) - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
+    };
+    if (bits & SCE_CST_CT)
+        add_time(ATTR_CMN_CRTIME, stat.st_ctime);
+    if (bits & SCE_CST_MT)
+        add_time(ATTR_CMN_MODTIME, stat.st_mtime);
+    if (bits & SCE_CST_AT)
+        add_time(ATTR_CMN_ACCTIME, stat.st_atime);
+    if (count && setattrlist(host_path.c_str(), &attrs, times.data(), count * sizeof(timespec), 0) < 0)
+        return host_open_error(errno);
+#else
     if (bits & SCE_CST_MT) {
         const auto seconds = static_cast<std::time_t>((__RtcPspTimeToTicks(&stat.st_mtime) - RTC_OFFSET) / VITA_CLOCKS_PER_SEC);
         std::error_code error;
@@ -1536,6 +1562,7 @@ static int apply_stat_change(IOState &io, const fs::path &host_path, const SceIo
         if (error)
             return host_open_error(error.default_error_condition().value());
     }
+#endif
     if (bits & SCE_CST_MODE)
         return set_read_only_with_open_files(io, host_path, *entry_read_only(io, stat.st_mode));
     return 0;
