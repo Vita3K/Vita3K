@@ -580,17 +580,23 @@ EXPORT(SceInt32, sceAppUtilSaveDataSlotSearch, SceAppUtilWorkBuffer *workBuf, co
     if (!cond || !result)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
+    // The Vita refuses a search starting at 250 with a range of 6.
+    // Check the endpoint without adding untrusted 32-bit values.
+    if (cond->from >= SCE_APPUTIL_SAVEDATA_SLOT_MAX || cond->range >= SCE_APPUTIL_SAVEDATA_SLOT_MAX - cond->from)
+        return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+
     if (workBuf)
         result->slotList = Ptr<SceAppUtilSaveDataSlot>(workBuf->buf.address());
 
     result->hitNum = 0;
     auto slotList = result->slotList.get(emuenv.mem);
-    for (auto i = cond->from; i < std::min<uint32_t>(cond->from + cond->range, SCE_APPUTIL_SAVEDATA_SLOT_MAX); i++) {
+    for (uint32_t offset = 0; offset < cond->range; ++offset) {
+        const auto i = cond->from + offset;
         if (slotList) {
-            slotList[i].id = -1;
-            slotList[i].status = 0;
-            slotList[i].userParam = 0;
-            slotList[i].emptyParam = Ptr<SceAppUtilSaveDataSlotEmptyParam>(0);
+            slotList[offset].id = -1;
+            slotList[offset].status = 0;
+            slotList[offset].userParam = 0;
+            slotList[offset].emptyParam = Ptr<SceAppUtilSaveDataSlotEmptyParam>(0);
         }
 
         SceAppUtilSaveDataSlotParam param{};
