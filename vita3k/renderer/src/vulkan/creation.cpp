@@ -65,6 +65,27 @@ VKContext::VKContext(VKState &state, MemState &mem)
     vertex_stream_ring_buffer.max_capacity = MiB(256);
     index_stream_ring_buffer.max_capacity = MiB(256);
 
+    // default values for the viewport and scissors
+    viewport = vk::Viewport{
+        .x = 0.f,
+        .y = 0.f,
+        .width = 960.f * state.res_multiplier,
+        .height = 544.f * state.res_multiplier,
+        .minDepth = 0.f,
+        .maxDepth = 1.f
+    };
+    scissor = vk::Rect2D{
+        .offset = { 0, 0 },
+        .extent = { static_cast<uint32_t>(960 * state.res_multiplier), static_cast<uint32_t>(544U * state.res_multiplier) }
+    };
+}
+
+// A context may never record a scene. Keep its stream buffers and their
+// descriptor sets unallocated until the first recording.
+void VKContext::ensure_stream_buffers() {
+    if (global_descriptor_pool)
+        return;
+
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
@@ -80,20 +101,6 @@ VKContext::VKContext(VKState &state, MemState &mem)
 
     vertex_info_uniform_buffer.create();
     fragment_info_uniform_buffer.create();
-
-    // default values for the viewport and scissors
-    viewport = vk::Viewport{
-        .x = 0.f,
-        .y = 0.f,
-        .width = 960.f * state.res_multiplier,
-        .height = 544.f * state.res_multiplier,
-        .minDepth = 0.f,
-        .maxDepth = 1.f
-    };
-    scissor = vk::Rect2D{
-        .offset = { 0, 0 },
-        .extent = { static_cast<uint32_t>(960 * state.res_multiplier), static_cast<uint32_t>(544U * state.res_multiplier) }
-    };
 
     // allocate descriptor pools
     {

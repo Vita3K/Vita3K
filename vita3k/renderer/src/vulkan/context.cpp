@@ -232,6 +232,8 @@ void VKContext::start_recording(bool first_in_scene) {
         return;
     }
 
+    ensure_stream_buffers();
+
     if (render_target->last_used_frame != state.frame_timestamp) {
         // reset idx if we are in a new frame
         render_target->cmd_buffer_idx = 0;

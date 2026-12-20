@@ -2428,6 +2428,10 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    constexpr size_t max_immediate_contexts = 64;
+    if (emuenv.gxm.immediate_contexts.size() >= max_immediate_contexts)
+        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+
     // This structure needs 8-byte alignment
     *context = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
 

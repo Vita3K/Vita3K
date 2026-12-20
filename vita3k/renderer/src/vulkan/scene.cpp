@@ -52,6 +52,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
             context.curr_frag_ublock.set_buffer_address(block_num, buffer_address);
         }
     } else {
+        context.ensure_stream_buffers();
         const uint32_t offset_start_upload = offset * 4;
 
         if (vertex_shader) {
