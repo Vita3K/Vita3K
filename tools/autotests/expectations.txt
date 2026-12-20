@@ -725,12 +725,12 @@ object_limits                   pass
 open                            pass
 open_close_kinds                pass
 open_flag_checks                pass
-open_link_cap_per_object        fail     # there is no limit on the opens of one object
+open_link_cap_per_object        pass
 open_missing_name_flag_order    pass
 open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
 open_uid_limits                 pass
-openable_cap_held_by_opened_uid fail     # there is no limit on openable objects
-openable_cap_mixed_kinds        fail     # there is no limit on openable objects
+openable_cap_held_by_opened_uid pass
+openable_cap_mixed_kinds        pass
 openable_name_limit_each_kind   pass
 opened_cancel_after_close       pass
 opened_cancel_msgpipe_timer     pass
