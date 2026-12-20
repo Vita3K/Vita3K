@@ -31,6 +31,7 @@
 #include <span>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceThreadmgr);
@@ -1072,14 +1073,36 @@ EXPORT(SceInt32, _sceKernelGetThreadRunStatus, SceKernelThreadRunStatus *status,
     TRACY_FUNC(_sceKernelGetThreadRunStatus, status, size);
     if (!status || !size)
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
-    if (*size > sizeof(*status))
+    const SceSize bytes = *size;
+    if (bytes > sizeof(*status))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-    const SceKernelThreadInfo info = emuenv.kernel.get_thread(thread_id)->info();
+    if (!bytes)
+        return SCE_KERNEL_OK;
+
+    // Keep the threads alive without holding the kernel lock while reading their state.
+    std::vector<ThreadStateRef> threads;
+    {
+        const std::lock_guard lock(emuenv.kernel.mutex);
+        threads.reserve(emuenv.kernel.threads.size());
+        for (const auto &[_, thread] : emuenv.kernel.threads)
+            threads.push_back(thread);
+    }
+
     SceKernelThreadRunStatus record{};
-    memcpy(&record, status, *size);
     record.size = sizeof(record);
-    record.cpuInfo[info.lastExecutedCpuId] = { info.processId, thread_id, info.currentPriority };
-    memcpy(status, &record, *size);
+    for (const auto &thread : threads) {
+        const SceKernelThreadInfo info = thread->info();
+        if (info.status != SCE_KERNEL_THREAD_STATUS_RUNNING || static_cast<unsigned>(info.currentCpuId) >= std::size(record.cpuInfo))
+            continue;
+        // Host threads can overlap on a logical CPU. The caller owns its CPU during
+        // this call. On other CPUs report the highest-priority running thread.
+        auto &entry = record.cpuInfo[info.currentCpuId];
+        if (entry.threadId == thread_id)
+            continue;
+        if (!entry.threadId || thread->id == thread_id || info.currentPriority < entry.priority)
+            entry = { info.processId, thread->id, info.currentPriority };
+    }
+    memcpy(status, &record, bytes);
     return SCE_KERNEL_OK;
 }
 

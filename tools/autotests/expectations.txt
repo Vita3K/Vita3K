@@ -1072,7 +1072,7 @@ thread_restart                  fail     # the stack free size of a thread start
 thread_run_clocks               fail     # the run clocks don't count the time a thread spins
 thread_run_order                fail     # threads ignore their core and priority
 thread_run_status               pass
-thread_run_status_cores         fail     # threads ignore their core, so sceKernelGetThreadRunStatus fills only the caller's entry, on core 0
+thread_run_status_cores         pass
 thread_run_status_in_handler    pass
 thread_run_status_waiting_thread pass
 thread_self_calls               pass
