@@ -552,7 +552,7 @@
     <string name="settings_controls_behavior_title">Controller Behavior</string>
     <string name="settings_controls_analog_multiplier">Analog Stick Multiplier</string>
     <string name="settings_controls_analog_multiplier_desc">Scale analog stick input before it reaches the emulator. Higher values make sticks feel more aggressive.</string>
-    <string name="settings_controls_multiplier_value">%1$.1fx</string>
+    <string name="settings_controls_multiplier_value">%1$.2fx</string>
     <string name="settings_controls_disable_motion">Disable Motion Controls</string>
     <string name="settings_controls_disable_motion_desc">Ignore controller and device motion sensors for games that expect gyro or accelerometer input.</string>
     <string name="settings_controls_capture_button_prompt">Press a controller button now, or choose a mapping from the list below.</string>

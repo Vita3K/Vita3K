@@ -65,6 +65,11 @@ public:
     }
 
     CallbackOrAccessTwoWords CompileSendTwoWords(bool two, unsigned opc, CoprocReg CRm) override {
+        // The preload engine request is a cache hint. A Vita accepts it and
+        // leaves the instruction in guest memory unchanged.
+        if (!two && opc == 0 && CRm == CoprocReg::C11) {
+            return Callback{ [](void *, uint32_t, uint32_t) -> uint64_t { return 0; }, std::nullopt };
+        }
         return CallbackOrAccessTwoWords{};
     }
 
