@@ -141,7 +141,7 @@ SceInt32 MultipleEventWait::run_passes(KernelState &kernel, SceUInt32 *timeout, 
         // The thread waits on no queue, its entries' nodes are in their events' queues
         scanning = false;
         thread.begin_wait({ wait_type(SCE_KERNEL_WAITTYPE_MP_EVENTS, callbacks), SCE_KERNEL_MULTIPLE_EVENTS_WAIT_ID }, nullptr, deadline, timeout);
-        result = thread.sleep(lock, deadline);
+        result = thread.sleep(lock);
         lock.unlock();
         clean_up();
         // A notify ends the sleep, and the next pass runs the callbacks

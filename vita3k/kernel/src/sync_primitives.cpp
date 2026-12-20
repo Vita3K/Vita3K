@@ -62,8 +62,11 @@ void Waitable::end_wait(ThreadState &thread, SceInt32 result) {
         queue->waiters.remove(thread.wait_node);
     // The result and the time left are stored before the class's hook runs
     thread.wait_state.result = result;
-    if (thread.wait_state.time_left)
-        *std::exchange(thread.wait_state.time_left, nullptr) = time_left_until(thread.wait_state.deadline);
+    if (std::exchange(thread.wait_state.timeout_armed, false)) {
+        const Deadline deadline = thread.kernel.timers.disarm(thread);
+        if (thread.wait_state.time_left)
+            *std::exchange(thread.wait_state.time_left, nullptr) = time_left_until(deadline);
+    }
     if (queue)
         queue->wait_ended(thread, result);
     thread.make_ready();
@@ -154,7 +157,7 @@ SceInt32 Waitable::wait(std::unique_lock<std::mutex> &lock, ThreadState &thread,
         // Whoever ends the wait takes the thread off the queue, writes the time left and serves the
         // others
         std::unique_lock<std::mutex> thread_lock(thread.thread_mutex);
-        result = thread.sleep(thread_lock, deadline);
+        result = thread.sleep(thread_lock);
     }
     lock.lock();
     return result;
@@ -296,7 +299,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
         std::unique_lock<std::mutex> lock(owner->thread_mutex);
         // Read in the step, since the wait may have ended or changed while no lock was held
         owner->change_wait(lock, [&] {
-            if (owner->wait_state.object && owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT) && owner->callback_pending)
+            if (owner->wait_state.object && owner->waits_for_callback())
                 Waitable::end_wait(*owner, SCE_KERNEL_ERROR_NOTIFY_CALLBACK);
         });
         guard.lock();
@@ -666,7 +669,8 @@ SceInt32 Timer::check_create(SceUInt32 attr, SceSize opt_size) {
     return SCE_KERNEL_OK;
 }
 
-// Minimum time until the worker starts its next batch.
+// Minimum time until the next batch, from the last batch or from when a timer was armed as the first.
+// A wait with a deadline ends without it.
 constexpr uint64_t TIMER_EVENT_FLOOR = 200;
 // Longest single wait of the worker, so a far deadline is waited for in steps
 constexpr uint64_t TIMER_MAX_WAIT = 1000000;
@@ -691,6 +695,8 @@ void TimerService::stop() {
     stopping = false;
     while (!timers.empty())
         timers.remove(timers.front());
+    // Every thread ended before the service stops, and the end of a wait disarms it
+    assert(waits.empty());
 }
 
 void TimerService::arm(Timer &timer, uint64_t deadline) {
@@ -703,8 +709,10 @@ void TimerService::arm(Timer &timer, uint64_t deadline) {
         ++pos;
     const bool first = pos == timers.begin();
     timers.insert(pos, timer);
-    if (first)
+    if (first) {
+        batch_floor = util::steady_time_us() + TIMER_EVENT_FLOOR;
         wake.notify_one();
+    }
 }
 
 void TimerService::disarm(Timer &timer) {
@@ -720,6 +728,31 @@ bool TimerService::take_due(Timer &timer, uint64_t cutoff) {
     return true;
 }
 
+void TimerService::arm(ThreadState &thread, Deadline deadline) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    thread.timeout_deadline = deadline;
+    // After the waits that end at the same time
+    auto pos = waits.begin();
+    while (pos != waits.end() && pos->timeout_deadline <= thread.timeout_deadline)
+        ++pos;
+    const bool first = pos == waits.begin();
+    waits.insert(pos, thread);
+    if (first)
+        wake.notify_one();
+}
+
+Deadline TimerService::disarm(ThreadState &thread) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    assert(thread.timeout_link.linked());
+    waits.remove(thread);
+    return thread.timeout_deadline;
+}
+
+bool TimerService::due(ThreadState &thread, uint64_t cutoff) {
+    const std::lock_guard<std::mutex> guard(mutex);
+    return thread.timeout_link.linked() && thread.timeout_deadline <= Deadline(std::chrono::microseconds(cutoff));
+}
+
 void TimerService::unlink(Timer &timer) {
     if (!timer.service_link.linked())
         return;
@@ -730,32 +763,63 @@ void TimerService::unlink(Timer &timer) {
 }
 
 void TimerService::run() {
+    // The first wait's deadline in microseconds, or the maximum with none. Rounded up, so a wait due by
+    // this time is one that due() lets the service end.
+    const auto first_wait_end = [this] {
+        return waits.empty() ? std::numeric_limits<uint64_t>::max() : std::chrono::ceil<std::chrono::microseconds>(waits.begin()->timeout_deadline.time_since_epoch()).count();
+    };
     std::unique_lock<std::mutex> lock(mutex);
     while (!stopping) {
-        if (timers.empty()) {
-            wake.wait(lock);
+        const uint64_t now = util::steady_time_us();
+        const uint64_t batch = timers.empty() ? std::numeric_limits<uint64_t>::max() : std::max(timers.begin()->deadline, batch_floor);
+        const uint64_t wait_end = first_wait_end();
+        // Whichever of a due wait and a due batch came first goes first, so neither holds the other back
+        if (wait_end <= now && wait_end <= batch) {
+            {
+                // The thread's lock comes before the list's, and the thread ends only a wait still due by
+                // the batch, so a wait armed again past a due batch waits for it
+                const ThreadStateRef thread = Ref<ThreadState>::from(*waits.begin());
+                lock.unlock();
+                thread->expire_wait(std::min(now, batch));
+            }
+            lock.lock();
             continue;
         }
-        // The next batch starts at the first deadline, but never sooner than the floor from now
-        const uint64_t now = util::steady_time_us();
-        const uint64_t first = timers.begin()->deadline;
-        const uint64_t wait = first > now ? std::min(first - now, TIMER_MAX_WAIT) : 0;
-        if (wake.wait_for(lock, std::chrono::microseconds(std::max(wait, TIMER_EVENT_FLOOR))) != std::cv_status::timeout)
+        if (batch > now) {
+            wake.wait_for(lock, std::chrono::microseconds(std::min(std::min(batch, wait_end) - now, TIMER_MAX_WAIT)));
             continue;
-        // Fires the timers due by this time in list order. A repeat armed again in front of the
+        }
+        // A batch fires the timers due by now in list order and first ends each wait due no later than
+        // the next timer, all as one pass with the floor after it. A repeat armed again in front of the
         // cursor fires in the next batch, and a stop ends the batch.
-        const uint64_t cutoff = util::steady_time_us();
-        for (auto it = timers.begin(); it != timers.end() && it->deadline <= cutoff && !stopping; it = cursor) {
+        cursor = timers.begin();
+        while (cursor != timers.end() && cursor->deadline <= now && !stopping) {
+            const auto it = cursor;
+            // Each step ends only what is still due before the other list's first, read with the lock
+            // held, so a timer or wait armed again while the list is unlocked keeps the deadline order
+            const uint64_t first_wait = first_wait_end();
+            if (first_wait <= it->deadline) {
+                // The cursor stays on the timer, and a disarm of it meanwhile moves the cursor on
+                const uint64_t timer_deadline = it->deadline;
+                {
+                    const ThreadStateRef thread = Ref<ThreadState>::from(*waits.begin());
+                    lock.unlock();
+                    thread->expire_wait(timer_deadline);
+                }
+                lock.lock();
+                continue;
+            }
             cursor = std::next(it);
             {
                 // The timer's lock comes before the list's, so the list is unlocked to take it
                 const TimerRef timer = Ref<Timer>::from(*it);
                 lock.unlock();
-                timer->expire(cutoff);
+                timer->expire(std::min(now, first_wait - 1));
             }
             lock.lock();
         }
         cursor = timers.end();
+        batch_floor = util::steady_time_us() + TIMER_EVENT_FLOOR;
     }
 }
 
@@ -1004,8 +1068,10 @@ void Mutex::end_waits(SceUID, std::unique_lock<std::mutex> &guard) {
     // The owner runs at its new priority already, and moves in the queue of another object it may
     // wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 }
 
 void Mutex::set_owner(ThreadState &thread) {
@@ -1191,8 +1257,10 @@ SceInt32 Mutex::cancel(ThreadState &thread, SceInt32 new_count, SceUInt32 *num_w
     // The freed owner runs at its new priority already, and moves in the queue of another object it
     // may wait on once the lock is let go
     guard.unlock();
-    if (freed)
-        freed->take_priority_place();
+    if (freed) {
+        std::unique_lock<std::mutex> lock(freed->thread_mutex);
+        freed->take_priority_place(lock);
+    }
 
     return SCE_KERNEL_OK;
 }
@@ -1456,16 +1524,17 @@ void RWLock::end_waits(SceUID, std::unique_lock<std::mutex> &) {
 void RWLock::set_write_owner(ThreadState &thread) {
     if (write_owner == &thread)
         return;
-    if (write_owner)
-        write_owner->remove_held(*this);
+    clear_write_owner();
     write_owner = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_rwlocks.push_back(*this);
 }
 
 void RWLock::clear_write_owner() {
     if (!write_owner)
         return;
-    write_owner->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(write_owner->thread_mutex);
+    write_owner->held_rwlocks.remove(*this);
     write_owner = nullptr;
 }
 
@@ -1527,30 +1596,6 @@ SceInt32 RWLock::try_acquire(ThreadState &thread, bool is_write) {
         return SCE_KERNEL_ERROR_UNKNOWN_RW_LOCK_ID;
 
     return try_take(thread, is_write);
-}
-
-SceInt32 RWLock::try_acquire_read(ThreadState &thread) {
-    return try_acquire(thread, false);
-}
-
-SceInt32 RWLock::try_acquire_write(ThreadState &thread) {
-    return try_acquire(thread, true);
-}
-
-SceInt32 RWLock::acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, false, timeout, callbacks);
-}
-
-SceInt32 RWLock::acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks) {
-    return acquire(thread, true, timeout, callbacks);
-}
-
-SceInt32 RWLock::release_read(ThreadState &thread) {
-    return release(thread, false);
-}
-
-SceInt32 RWLock::release_write(ThreadState &thread) {
-    return release(thread, true);
 }
 
 SceInt32 RWLock::release(ThreadState &thread, bool is_write) {
@@ -1963,7 +2008,7 @@ void EventFlag::wait_ended(ThreadState &thread, SceInt32 result) {
         *thread.wait_request().out_pattern = flags;
     // The holder is the waiter, since a second wait gets EVF_MULTI, and its lock is held here
     if (holds > 0 && --holds == 0) {
-        thread.unlist_held(*this);
+        thread.held_flags.remove(*this);
         holder = nullptr;
     }
 }
@@ -1976,13 +2021,15 @@ void EventFlag::drop_hold() {
 void EventFlag::set_holder(ThreadState &thread) {
     assert(!holder);
     holder = &thread;
-    thread.add_held(*this);
+    const std::lock_guard<std::mutex> lock(thread.thread_mutex);
+    thread.held_flags.push_back(*this);
 }
 
 void EventFlag::clear_holder() {
     if (!holder)
         return;
-    holder->remove_held(*this);
+    const std::lock_guard<std::mutex> lock(holder->thread_mutex);
+    holder->held_flags.remove(*this);
     holder = nullptr;
 }
 

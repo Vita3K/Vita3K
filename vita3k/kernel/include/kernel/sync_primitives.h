@@ -267,7 +267,8 @@ private:
 
 using TimerRef = Ref<Timer>;
 
-// Armed timers in deadline order, fired by one host thread.
+// Armed timers and the threads of waits with a deadline, each in deadline order, which one host
+// thread fires and ends.
 class TimerService {
 public:
     ~TimerService();
@@ -278,6 +279,14 @@ public:
     void arm(Timer &timer, uint64_t deadline);
     void disarm(Timer &timer);
     bool take_due(Timer &timer, uint64_t cutoff);
+
+    // Called with the thread lock held, and the lock of the object it waits on if there is one. The
+    // service lock comes after them.
+    void arm(ThreadState &thread, Deadline deadline);
+    // Takes the armed thread off the list and gives back its deadline
+    Deadline disarm(ThreadState &thread);
+    // Whether thread is still armed with a deadline at or before cutoff
+    bool due(ThreadState &thread, uint64_t cutoff);
 
 private:
     void run();
@@ -290,6 +299,10 @@ private:
     IntrusiveList<Timer, MemberLink<&Timer::service_link>> timers;
     // The next timer of the batch being fired, guarded by the lock
     decltype(timers)::iterator cursor = timers.end();
+    // No batch starts before this time, set after each batch and when a timer is armed as the first
+    uint64_t batch_floor = 0;
+    // The threads of the waits with a deadline by deadline, borrowed. The end of a wait disarms it.
+    IntrusiveList<ThreadState, MemberLink<&ThreadState::timeout_link>> waits;
     bool stopping = false;
     std::thread thread;
 };
@@ -478,12 +491,9 @@ public:
     // word of the option, 0 without one.
     static SceInt32 check_create(SceUInt32 attr, SceSize opt_size);
 
-    SceInt32 acquire_read(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
-    SceInt32 acquire_write(ThreadState &thread, SceUInt32 *timeout, bool callbacks);
-    SceInt32 try_acquire_read(ThreadState &thread);
-    SceInt32 try_acquire_write(ThreadState &thread);
-    SceInt32 release_read(ThreadState &thread);
-    SceInt32 release_write(ThreadState &thread);
+    SceInt32 acquire(ThreadState &thread, bool is_write, SceUInt32 *timeout, bool callbacks);
+    SceInt32 try_acquire(ThreadState &thread, bool is_write);
+    SceInt32 release(ThreadState &thread, bool is_write);
     SceInt32 cancel(ThreadState &thread, SceUInt32 *num_read_wait_threads, SceUInt32 *num_write_wait_threads, SceInt32 flag);
     // Releases the write lock if thread, which is ending, still holds it. A read lock stays held, like on
     // a Vita.
@@ -493,14 +503,11 @@ public:
 
 private:
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
-    SceInt32 acquire(ThreadState &thread, bool is_write, SceUInt32 *timeout, bool callbacks);
-    SceInt32 try_acquire(ThreadState &thread, bool is_write);
-    SceInt32 release(ThreadState &thread, bool is_write);
     // Takes the lock if it is free for this kind of lock, or returns why it can't. The lock must be held.
     SceInt32 try_take(ThreadState &thread, bool is_write);
-    // Makes thread the writer and lists the lock in what it holds. The lock must be held.
+    // Makes thread the writer and lists the lock in what it holds, taking thread's lock. The lock must be held.
     void set_write_owner(ThreadState &thread);
-    // Leaves the lock with no writer and unlists it. The lock must be held.
+    // Leaves the lock with no writer and unlists it, taking the writer's lock. The lock must be held.
     void clear_write_owner();
     // Gives the lock to the waiters that get it next: every waiting reader while no writer holds or
     // waits for it, or else the first waiting writer once nobody holds it.
@@ -566,9 +573,9 @@ private:
     void wait_ended(ThreadState &thread, SceInt32 result) override;
     // Gives back one hold of the holder for its own take. The lock must be held.
     void drop_hold();
-    // Makes thread the holder and lists the flag in what it holds. The lock must be held.
+    // Makes thread the holder and lists the flag in what it holds, taking thread's lock. The lock must be held.
     void set_holder(ThreadState &thread);
-    // Leaves the flag with no holder and unlists it. The lock must be held.
+    // Leaves the flag with no holder and unlists it, taking the holder's lock. The lock must be held.
     void clear_holder();
 
     // Guarded by the lock

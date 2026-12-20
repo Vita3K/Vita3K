@@ -390,9 +390,10 @@ bool sdslot_read_slot_param(EmuEnvState &emuenv, uint32_t slot_id, SceAppUtilSav
     return n == static_cast<int>(SDSLOT_PARAM_SIZE);
 }
 
+// Callers hold this across a slot lookup and update when both are required.
+static std::mutex sdslot_write_mutex;
+
 static bool sdslot_write_slot(EmuEnvState &emuenv, uint32_t slot_id, const void *data, const char *export_name) {
-    static std::mutex mutex;
-    const std::lock_guard lock(mutex);
     if (slot_id >= SDSLOT_MAX_SLOTS || !sdslot_ensure_file(emuenv, export_name))
         return false;
 
@@ -412,10 +413,12 @@ static bool sdslot_write_slot(EmuEnvState &emuenv, uint32_t slot_id, const void 
 }
 
 static bool sdslot_write_slot_param(EmuEnvState &emuenv, uint32_t slot_id, const SceAppUtilSaveDataSlotParam *param, const char *export_name) {
+    const std::lock_guard lock(sdslot_write_mutex);
     return sdslot_write_slot(emuenv, slot_id, param, export_name);
 }
 
 static bool sdslot_delete_slot(EmuEnvState &emuenv, uint32_t slot_id, const char *export_name) {
+    const std::lock_guard lock(sdslot_write_mutex);
     return sdslot_write_slot(emuenv, slot_id, nullptr, export_name);
 }
 
@@ -551,13 +554,19 @@ EXPORT(int, sceAppUtilSaveDataSlotDelete, unsigned int slotId, SceAppUtilMountPo
     TRACY_FUNC(sceAppUtilSaveDataSlotDelete, slotId, mountPoint);
     if (slotId >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
-    if (!sdslot_delete_slot(emuenv, slotId, export_name))
+    const std::lock_guard lock(sdslot_write_mutex);
+    SceAppUtilSaveDataSlotParam existing{};
+    if (!sdslot_read_slot_param(emuenv, slotId, &existing, export_name))
+        return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    if (!sdslot_write_slot(emuenv, slotId, nullptr, export_name))
         return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_NO_SPACE_FS);
     return 0;
 }
 
 EXPORT(int, sceAppUtilSaveDataSlotGetParam, unsigned int slotId, SceAppUtilSaveDataSlotParam *param, SceAppUtilMountPoint *mountPoint) {
     TRACY_FUNC(sceAppUtilSaveDataSlotGetParam, slotId, param, mountPoint);
+    if (slotId >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
     if (!sdslot_read_slot_param(emuenv, slotId, param, export_name))
         return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND);
     param->status = 0;
