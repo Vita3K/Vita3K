@@ -1824,9 +1824,14 @@ static bool operator<(const VertexProgramCacheKey &a, const VertexProgramCacheKe
 
 static int init_texture_base(const char *export_name, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat tex_format, uint32_t width, uint32_t height, uint32_t mipCount,
     const SceGxmTextureType &texture_type) {
-    if (width > 4096 || height > 4096 || mipCount > 13) {
+    if (!width || !height || width > 4096 || height > 4096 || mipCount > 13)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
+    if (texture_type == SCE_GXM_TEXTURE_TILED && width == 1 && height == 1)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    // The descriptor stores the data address in units of four bytes.
+    if (data.address() & 3)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+
     memset(texture, 0, sizeof(SceGxmTexture));
 
     texture->mip_count = std::min<std::uint32_t>(15, mipCount - 1);
@@ -2352,12 +2357,19 @@ EXPORT(int, sceGxmColorSurfaceSetData, SceGxmColorSurface *surface, Ptr<void> da
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    // A disabled surface keeps having no data
+    if (surface->disabled) {
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
+
     if (data.address() & 3) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
     surface->data = data;
-    return CALL_EXPORT(sceGxmTextureSetData, &surface->backgroundTex, data);
+    // Keep both addresses in sync using the surface's four-byte alignment.
+    surface->backgroundTex.data_addr = data.address() >> 2;
+    return 0;
 }
 
 EXPORT(int, sceGxmColorSurfaceSetDitherMode, SceGxmColorSurface *surface, SceGxmColorSurfaceDitherMode ditherMode) {
@@ -5840,11 +5852,10 @@ EXPORT(int, sceGxmTextureInitLinearStrided, SceGxmTexture *texture, Ptr<const vo
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if ((width > 4096) || (height > 4096)) {
+    if (!width || !height || width > 4096 || height > 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
 
-    if (byteStride & 3) {
+    if ((data.address() | byteStride) & 3) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
@@ -5909,13 +5920,85 @@ EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data
     return result;
 }
 
+// A format without a data alignment accepts only a null address.
+static uint32_t texture_data_alignment(const SceGxmTexture &texture) {
+    switch (gxm::get_base_format(gxm::get_format(texture))) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC3:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
+        return 16;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16U16U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC4:
+        return 8;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
 EXPORT(int, sceGxmTextureSetData, SceGxmTexture *texture, Ptr<const void> data) {
     TRACY_FUNC(sceGxmTextureSetData, texture, data);
     if (!texture) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    texture->data_addr = data.address() >> 2;
+    const Address address = data.address();
+    if (address & 3) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+    if (address) {
+        const uint32_t alignment = texture_data_alignment(*texture);
+        if (alignment == 0 || (address & (alignment - 1)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+
+    texture->data_addr = address >> 2;
     return 0;
 }
 
@@ -6080,7 +6163,7 @@ EXPORT(int, sceGxmTextureSetNormalizeMode, SceGxmTexture *texture, SceGxmTexture
 
 EXPORT(int, sceGxmTextureSetPalette, SceGxmTexture *texture, Ptr<const void> paletteData) {
     TRACY_FUNC(sceGxmTextureSetPalette, texture, paletteData);
-    if (!texture)
+    if (!texture || !paletteData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (paletteData.address() & 0x3F)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
@@ -6209,7 +6292,9 @@ EXPORT(int, sceGxmTextureValidate, const SceGxmTexture *texture) {
     if (!texture) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
-    return UNIMPLEMENTED();
+    if (!texture->data_addr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_TEXTURE_DATA_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmTransferCopy, uint32_t width, uint32_t height, uint32_t colorKeyValue, uint32_t colorKeyMask, SceGxmTransferColorKeyMode colorKeyMode,
