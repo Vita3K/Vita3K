@@ -449,13 +449,12 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
         name.remove_prefix(1);
     if (name.empty() || name.find_first_of("/\\:") != std::string_view::npos)
         return RET_ERROR(SCE_APPMGR_ERROR_INVALID_SELF_PATH);
-    std::string exec_path(name);
 
     LOG_INFO("sceAppMgrLoadExec run self: {}", appPath);
 
     // Load exec executable
     vfs::FileBuffer exec_buffer;
-    if (vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, exec_path)) {
+    if (vfs::read_app_file(exec_buffer, emuenv.vita_fs_path, emuenv.io.app_path, name)) {
         std::vector<std::string> exec_argv;
         if (argv && argv->get(emuenv.mem)) {
             size_t args = 0;
@@ -470,7 +469,7 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
                 return RET_ERROR(SCE_APPMGR_ERROR_TOO_LONG_ARGV);
         }
 
-        emuenv.kernel.request_process_exit(0, AppLaunchRequest{ .app_path = emuenv.io.app_path, .self_path = std::move(exec_path), .argv = std::move(exec_argv), .reason = AppLaunchReason::LoadExec });
+        emuenv.kernel.request_process_exit(0, AppLaunchRequest{ .app_path = emuenv.io.app_path, .self_path = std::string(name), .argv = std::move(exec_argv), .reason = AppLaunchReason::LoadExec });
 
         return SCE_KERNEL_OK;
     }
