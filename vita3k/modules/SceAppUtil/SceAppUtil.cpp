@@ -723,11 +723,10 @@ EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf,
     TRACY_FUNC(sceAppUtilSystemParamGetString, paramId, buf, bufSize);
     switch (paramId) {
     case SCE_SYSTEM_PARAM_ID_USER_NAME: {
-        if (bufSize == 0) {
+        if (!buf || bufSize < SCE_SYSTEM_PARAM_USERNAME_MAXSIZE)
             return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
-        }
-        // copy user name into buf with size SCE_SYSTEM_PARAM_USERNAME_MAXSIZE or bufSize, whichever is smaller
-        const auto copySize = std::min(bufSize, static_cast<unsigned int>(SCE_SYSTEM_PARAM_USERNAME_MAXSIZE));
+
+        constexpr auto copySize = SCE_SYSTEM_PARAM_USERNAME_MAXSIZE;
         std::strncpy(reinterpret_cast<char *>(buf), emuenv.io.user_name.c_str(), copySize - 1);
         buf[copySize - 1] = '\0';
         // fallback to hostname
