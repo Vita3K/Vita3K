@@ -1591,19 +1591,23 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
     return true;
 }
 
-ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
-    if (!last_written_surface)
-        return nullptr;
+bool VKSurfaceCache::needs_staged_readback() const {
+    if (state.disable_surface_sync || state.features.enable_memory_mapping || !last_written_surface
+        || last_written_surface != rendered_surface || last_written_surface->tiling != SurfaceTiling::Linear)
+        return false;
 
+    // The staging path handles native, unpacked 8-bit color channels.
+    const auto format = last_written_surface->format;
+    return format == SCE_GXM_COLOR_BASE_FORMAT_U8 || format == SCE_GXM_COLOR_BASE_FORMAT_U8U8
+        || format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
+}
+
+ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
     const bool staged = !state.features.enable_memory_mapping;
     if (staged) {
-        // The staging path handles native, unpacked 8-bit color channels.
-        const auto format = last_written_surface->format;
-        if (last_written_surface != rendered_surface || last_written_surface->tiling != SurfaceTiling::Linear
-            || (format != SCE_GXM_COLOR_BASE_FORMAT_U8 && format != SCE_GXM_COLOR_BASE_FORMAT_U8U8
-                && format != SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8))
+        if (!needs_staged_readback())
             return nullptr;
-    } else if (!*last_written_surface->need_surface_sync) {
+    } else if (!last_written_surface || !*last_written_surface->need_surface_sync) {
         return nullptr;
     }
 
