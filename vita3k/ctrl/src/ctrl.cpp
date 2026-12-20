@@ -371,12 +371,13 @@ SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port) {
 int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, Ptr<SceCtrlData2> data, int count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
     const char *export_name = "sceCtrl*Buffer*";
     CtrlState &state = emuenv.ctrl;
-    if (port < 0 || port > SCE_CTRL_MAX_WIRELESS_NUM || count < 1 || count > CtrlState::max_samples)
+    // Only Vita TV exposes the numbered wireless ports, including unpaired ones.
+    const int last_port = emuenv.cfg.current_config.pstv_mode ? SCE_CTRL_MAX_WIRELESS_NUM : 0;
+    if (port < 0 || port > last_port || count < 1 || count > CtrlState::max_samples)
         return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
     if (!data || !is_writable_addr_len(emuenv.mem, data.address(), count * sizeof(SceCtrlData2)))
         return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
 
-    // Unpaired ports can be polled. Only the primary port receives input in handheld mode.
     auto &display = emuenv.display;
     std::array<SceCtrlData2, CtrlState::max_samples> samples;
     int returned = count;

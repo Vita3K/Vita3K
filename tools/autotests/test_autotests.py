@@ -150,7 +150,13 @@ def test_autotest(autotest: str, vita: dict[str, str], logs: Path, tests: dict[s
     log = logs / f"{name}.log"
     # So a run that never starts the test can't pass with an older output
     output_file(name, vita).unlink(missing_ok=True)
-    code = run_vita3k(["-r", TITLE_ID, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg={name}"], log, vita)
+    args = ["-r", TITLE_ID, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg={name}"]
+    if name == "ctrl_args_modes_samples":
+        # This recording comes from a Vita TV. A handheld rejects ports 1 through 4.
+        config = logs / "ctrl-pstv.yml"
+        config.write_text("pstv-mode: true\n", encoding="utf-8")
+        args.extend(["-c", str(config), "-f"])
+    code = run_vita3k(args, log, vita)
     output = guest_output(name, vita, log)
     (logs / f"{name}.output").write_bytes(output)
 
