@@ -393,7 +393,7 @@ gxm_usse_offset_bits            pass
 gxm_usse_old_app_size           pass
 gxm_usse_remap_offset           pass
 gxm_usse_terminate              pass
-gxm_wait_errors                 fail     # no notification region or display queue thread checks, a finish of a deferred context gives 0x805B0004
+gxm_wait_errors                 pass
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
 head_leaves_more                pass

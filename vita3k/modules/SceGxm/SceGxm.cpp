@@ -3223,12 +3223,18 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    if (emuenv.gxm.deferred_contexts.contains(context))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
     const Address context_addr = Ptr<SceGxmContext>(context, emuenv.mem).address();
     const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
     if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE
         || immediate_context == emuenv.gxm.immediate_contexts.end()
         || immediate_context->second != context_addr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
 
     renderer::Context *renderer_context = context->renderer.get();
     if (!renderer_context)
@@ -3643,9 +3649,16 @@ EXPORT(int, _sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flag
 
 EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     TRACY_FUNC(sceGxmNotificationWait, notification);
-    if (!notification) {
+    // Unlike Finish, the display queue thread check precedes argument validation.
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!notification)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+
+    const auto region = emuenv.gxm.notification_region;
+    const Address offset = notification->address.address() - region.address();
+    if (!region || offset > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     std::uint32_t volatile *value = notification->address.get(emuenv.mem);
     const std::uint32_t target_value = notification->value;
