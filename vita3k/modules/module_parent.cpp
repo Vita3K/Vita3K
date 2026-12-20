@@ -530,6 +530,14 @@ static bool is_skipped(uint8_t index) {
     return module.flags & (SYSMODULE_MODULE_DEVELOPMENT | SYSMODULE_MODULE_DIPSW_D4 | SYSMODULE_MODULE_DIPSW_C2);
 }
 
+// Keep the built-in fiber exports available on firmware-free installations.
+// Explicit module choices and errors loading installed firmware still take precedence.
+static bool use_hle_fiber(const EmuEnvState &emuenv, uint8_t index) {
+    return emuenv.cfg.current_config.modules_mode == ModulesMode::AUTOMATIC
+        && index == sysmodule_ids[SCE_SYSMODULE_FIBER].modules.front()
+        && !fs::exists(emuenv.vita_fs_path / "vs0/sys/external");
+}
+
 // Loads and starts the modules of an id that aren't loaded yet. A failure keeps the modules loaded
 // so far and a later load goes on from the module that failed. result gets the start status of the
 // last module started.
@@ -547,7 +555,7 @@ static SceInt32 load_sysmodule_id(EmuEnvState &emuenv, const SysmoduleId &id, Sy
         SysmoduleRecord &record = emuenv.kernel.sysmodules.records[index];
         if (record.count) {
             record.count++;
-        } else if (is_skipped(index)) {
+        } else if (is_skipped(index) || use_hle_fiber(emuenv, index)) {
             record = { 1, -1 };
         } else {
             const SysmoduleModule &module = sysmodule_modules[index];
