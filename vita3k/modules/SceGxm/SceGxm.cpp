@@ -5179,12 +5179,36 @@ EXPORT(int, sceGxmShaderPatcherAddRefVertexProgram, SceGxmShaderPatcher *shaderP
 
 EXPORT(int, sceGxmShaderPatcherCreate, const SceGxmShaderPatcherParams *params, Ptr<SceGxmShaderPatcher> *shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherCreate, params, shaderPatcher);
-    if (!params || !shaderPatcher)
+    if (!params || !shaderPatcher || !params->hostAllocCallback || !params->hostFreeCallback)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    // Each pool uses either a pair of callbacks or a fixed region.
+    const auto valid_pool = [](auto alloc, auto free, Ptr<void> base, uint32_t size) {
+        if (alloc || free)
+            return alloc && free && !base && !size;
+        return base && size;
+    };
+    if (!valid_pool(params->bufferAllocCallback, params->bufferFreeCallback, params->bufferMem, params->bufferMemSize)
+        || !valid_pool(params->vertexUsseAllocCallback, params->vertexUsseFreeCallback, params->vertexUsseMem, params->vertexUsseMemSize)
+        || !valid_pool(params->fragmentUsseAllocCallback, params->fragmentUsseFreeCallback, params->fragmentUsseMem, params->fragmentUsseMemSize))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    // Only the two USSE pools may share memory, and only the entire region.
+    const auto overlaps = [](uint64_t a, uint32_t a_size, uint64_t b, uint32_t b_size) {
+        return a < b + b_size && b < a + a_size;
+    };
+    const auto buffer = params->bufferMem.address();
+    const auto vertex = params->vertexUsseMem.address();
+    const auto fragment = params->fragmentUsseMem.address();
+    const bool shared_usse = vertex == fragment && params->vertexUsseMemSize == params->fragmentUsseMemSize;
+    if (overlaps(buffer, params->bufferMemSize, vertex, params->vertexUsseMemSize)
+        || overlaps(buffer, params->bufferMemSize, fragment, params->fragmentUsseMemSize)
+        || (!shared_usse && overlaps(vertex, params->vertexUsseMemSize, fragment, params->fragmentUsseMemSize)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     *shaderPatcher = alloc_callbacked<SceGxmShaderPatcher>(emuenv, thread_id, *params);
     if (!*shaderPatcher) {
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        return RET_ERROR(SCE_GXM_ERROR_HOST_ALLOC_FAILED);
     }
     shaderPatcher->get(emuenv.mem)->params = *params;
     return 0;
