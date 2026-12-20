@@ -756,11 +756,11 @@ owner_end_more                  pass
 owner_exit_opened_only_mutex    pass
 path_call_orders                pass
 path_copy_in                    pass
-path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
+path_device_prefix              pass
 path_device_prefix_calls        pass
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  pass
-path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
+path_second_device              pass
 path_spelling_limits            pass
 path_utf8_forms                 pass
 plain_long_name_beside_openable pass

@@ -412,6 +412,13 @@ static const char *skip_spaces(const char *path) {
     return path;
 }
 
+// Unlike ordinary filesystem paths, the app0: mount must start at the
+// beginning of the lookup string (or after an accepted dot prefix).
+static const char *lookup_path_start(const char *path) {
+    const char *trimmed = skip_spaces(path);
+    return std::string_view(trimmed).starts_with("app0:") ? path : trimmed;
+}
+
 // The longest path in characters, with a '/' after the device name, and the most names after it
 constexpr size_t IO_PATH_CHARS_MAX = 259;
 constexpr int IO_PATH_NAMES_MAX = 10;
@@ -509,6 +516,8 @@ static int check_name(const std::string_view name, const bool last) {
 // clean the path with its separators collapsed, its "." and ".." names resolved and the dots at the
 // end of each name dropped
 static int check_path_names(const char *path, std::string &clean) {
+    if (is_path_separator(*path))
+        return SCE_ERROR_ERRNO_EINVAL;
     const std::string_view text(path);
     const size_t colon = text.find(':');
     if (colon == std::string_view::npos) {
@@ -524,6 +533,8 @@ static int check_path_names(const char *path, std::string &clean) {
     if (*chars > IO_PATH_CHARS_MAX || colon > IO_DEVICE_NAME_MAX)
         return SCE_ERROR_ERRNO_ENAMETOOLONG;
     const VitaIoDevice device = device::get_device(path);
+    if (device == VitaIoDevice::app0 && text.substr(0, colon) != "app0")
+        return SCE_ERROR_ERRNO_ENODEV;
     // An unknown device gives its own error first
     if (device == VitaIoDevice::_INVALID) {
         clean = text;
@@ -777,7 +788,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
-    const char *trimmed = skip_spaces(path);
+    const char *trimmed = lookup_path_start(path);
     path = skip_dot_names(trimmed);
     const bool prefixed = path != trimmed;
     std::string clean_path;
@@ -1397,7 +1408,7 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
     // A null path is refused by the lookup
     if (!file)
         return SCE_ERROR_ERRNO_EFAULT;
-    const char *trimmed = skip_spaces(file);
+    const char *trimmed = lookup_path_start(file);
     file = skip_dot_names(trimmed);
     if (const int error = check_path_names(file, clean_file); error != 0)
         return error;
