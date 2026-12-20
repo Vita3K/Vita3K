@@ -218,7 +218,12 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
         return false;
     }
 
-    const auto created = fs::create_directories(output_path);
+    std::error_code error;
+    const auto created = fs::create_directories(output_path, error);
+    if (error) {
+        LOG_ERROR("Failed to create {}: {}", output_path, error.message());
+        return false;
+    }
     if (!created) {
         if (reinstall_callback) {
             if (!reinstall_callback(emuenv.app_info.app_title, emuenv.app_info.app_title_id)) {
@@ -226,7 +231,6 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
                 return true;
             }
         }
-        std::error_code error;
         fs_utils::remove_tree(output_path, error);
         if (error) {
             LOG_ERROR("Failed to remove {}: {}", output_path, error.message());
