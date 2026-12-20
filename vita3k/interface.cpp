@@ -308,10 +308,12 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
 
     if (fs::exists(output_path / "sce_sys/package/") && emuenv.app_info.app_title_id.starts_with("PCS")) {
         update_progress();
-        if (is_nonpdrm(emuenv, output_path))
-            decrypt_progress = 100.f;
-        else
+        if (!is_nonpdrm(emuenv, output_path)) {
+            LOG_ERROR("{} [{}] could not be decrypted, not installing it", emuenv.app_info.app_title, emuenv.app_info.app_title_id);
+            remove_partial_install();
             return false;
+        }
+        decrypt_progress = 100.f;
     }
     if (!copy_path(output_path, emuenv.vita_fs_path, emuenv.app_info.app_title_id, emuenv.app_info.app_category))
         return false;
