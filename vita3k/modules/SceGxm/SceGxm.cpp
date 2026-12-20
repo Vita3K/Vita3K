@@ -2415,17 +2415,50 @@ EXPORT(void, sceGxmColorSurfaceSetScaleMode, SceGxmColorSurface *surface, SceGxm
 
 EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmContext> *context) {
     TRACY_FUNC(sceGxmCreateContext, params, context);
-    if (!params || !context || !params->hostMem)
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!params)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (params->hostMemSize < sizeof(SceGxmContext)) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    // Check each buffer in order. Use only the known lower bounds for the
+    // rings: 4 KiB works for VDM and USSE, but not for vertex or fragment.
+    struct Buffer {
+        uint64_t base;
+        uint32_t size;
+        uint32_t min_size;
+    };
+    const Buffer buffers[] = {
+        { params->hostMem.address(), params->hostMemSize, 2048 },
+        { params->vdmRingBufferMem.address(), params->vdmRingBufferMemSize, 4 },
+        { params->vertexRingBufferMem.address(), params->vertexRingBufferMemSize, 4096 + 4 },
+        { params->fragmentRingBufferMem.address(), params->fragmentRingBufferMemSize, 4096 + 4 },
+        { params->fragmentUsseRingBufferMem.address(), params->fragmentUsseRingBufferMemSize, 4096 },
+    };
+    for (const auto &buffer : buffers) {
+        if (!buffer.base)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (buffer.base & 3)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+        if (buffer.size < buffer.min_size)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (buffer.size & 3)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
     // The fragment USSE ring buffer has the offset of a fragment USSE mapping, whose top byte is one
     // of the four banks of that heap, or the bank that sceGxmMapFragmentUsseMemoryInternal maps into
     const uint32_t bank = params->fragmentUsseRingBufferOffset >> 24;
     if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    // Check the four ring ranges, excluding host memory. Adjacent rings are valid.
+    for (size_t i = 1; i < std::size(buffers); ++i) {
+        for (size_t j = 1; j < i; ++j) {
+            if (buffers[i].base < buffers[j].base + buffers[j].size && buffers[j].base < buffers[i].base + buffers[i].size)
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        }
+    }
+    if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     // This structure needs 8-byte alignment
@@ -5072,7 +5105,7 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if (immediateContext->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    if (bufferBase.address() & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
+    if ((bufferBase.address() | stridePerCore) & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
     fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
