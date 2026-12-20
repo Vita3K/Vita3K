@@ -25,6 +25,7 @@
 #include <mem/ptr.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <expected>
 #include <functional>
@@ -295,6 +296,8 @@ private:
 
     // The private methods are called with thread_mutex held, unless they say otherwise
     void update_status(ThreadStatus status);
+    // Account for changes to runs() under thread_mutex.
+    void update_run_clock();
     // Marks the thread deleted, takes its UID out of the object table, so no guest call finds it, and
     // gives back its memory
     void set_deleted();
@@ -400,6 +403,9 @@ private:
 
     // Lifecycle. RUNNING, READY, WAITING, DORMANT or DELETED, SUSPENDED is only reported.
     ThreadStatus status = ThreadStatus::dormant;
+    // The total survives restarts. An active interval counts only once the thread switches out.
+    std::chrono::steady_clock::duration run_time{};
+    std::optional<std::chrono::steady_clock::time_point> run_start;
     // The exit status the guest sees: DORMANT until the first start, NOT_DORMANT while the thread
     // runs, then what it returned or exited with
     uint32_t returned_value = SCE_KERNEL_ERROR_DORMANT;

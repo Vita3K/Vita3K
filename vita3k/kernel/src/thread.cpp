@@ -570,8 +570,19 @@ std::expected<uint32_t, int> ThreadState::start_and_wait(SceSize args, const Ptr
     return returned_value;
 }
 
+void ThreadState::update_run_clock() {
+    if (runs()) {
+        if (!run_start)
+            run_start = std::chrono::steady_clock::now();
+    } else if (run_start) {
+        run_time += std::chrono::steady_clock::now() - *run_start;
+        run_start.reset();
+    }
+}
+
 void ThreadState::update_status(ThreadStatus status) {
     this->status = status;
+    update_run_clock();
     cv.notify_all();
 }
 
@@ -656,10 +667,12 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
     if (in_call)
         vfp_area.save(cpu->get_context());
     parked = true;
+    update_run_clock();
     cv.notify_all();
     // The holds can change while the thread waits
     cv.wait(lock, [&] { return !held(); });
     parked = false;
+    update_run_clock();
     // Without the fill, since an import's float result is already in d0
     if (in_call) {
         CPUContext context = cpu->get_context();
@@ -953,6 +966,7 @@ SceKernelThreadInfo ThreadState::info() {
     info.currentCpuId = status == ThreadStatus::running ? last_cpu : -1;
     info.lastExecutedCpuId = last_cpu;
     info.changeCpuCount = change_cpu_count;
+    info.runClocks = std::chrono::duration_cast<std::chrono::microseconds>(run_time).count();
     return info;
 }
 

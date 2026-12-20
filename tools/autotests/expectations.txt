@@ -842,7 +842,7 @@ rtc                             pass
 rtc_format_limits               pass
 rtc_local_time                  pass
 rtc_parse_forms                 pass
-run_clocks_ready_time           fail     # run clocks don't grow while a thread runs, and M reports DORMANT after T ends
+run_clocks_ready_time           fail     # M reports DORMANT instead of READY after T ends
 running_mask_change_targets     fail     # a running thread moved off its core isn't moved to READY or STANDBY
 rwlock                          pass
 rwlock_attr_bits                pass
@@ -1053,7 +1053,7 @@ thread_for_vm_errors            pass
 thread_fpscr                    pass
 thread_id_registers             pass
 thread_info                     pass
-thread_info_fields              fail     # thread info's run time, the last CPU is 0 since threads ignore their core
+thread_info_fields              fail     # the last CPU is 0 since threads ignore their core
 thread_info_sizes               pass
 thread_lifecycle                pass
 thread_limit_count              fail     # sceKernelCreateThread has no thread limit, creates never fail with 0x8002450D
@@ -1065,11 +1065,11 @@ thread_nouse_vfp                pass
 thread_null_name                pass
 thread_opt_fields               pass
 thread_opt_param                pass
-thread_own_run_clocks           fail     # thread info's run clocks stay 0
+thread_own_run_clocks           pass
 thread_priority                 pass
 thread_ready_status             fail     # a thread that can run but doesn't reports RUNNING instead of READY
 thread_restart                  fail     # the stack free size of a thread started again
-thread_run_clocks               fail     # the run clocks don't count the time a thread spins
+thread_run_clocks               pass
 thread_run_order                fail     # threads ignore their core and priority
 thread_run_status               pass
 thread_run_status_cores         fail     # threads ignore their core, so sceKernelGetThreadRunStatus fills only the caller's entry, on core 0
