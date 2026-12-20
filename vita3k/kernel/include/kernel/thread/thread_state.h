@@ -185,6 +185,8 @@ public:
     // below the ceiling of a mutex it holds, which applies it at its free. Returns the priority it ran
     // at before.
     int change_base_priority(int new_priority);
+    // The last logical user CPU, or -1 before the first run.
+    SceInt32 get_cpu_id() const;
     // Changes the cores the thread may run on, and the ones its TLS shows. Returns the old mask.
     SceInt32 change_affinity_mask(SceInt32 new_affinity_mask);
 
@@ -308,6 +310,8 @@ private:
     // Gives the thread its VFP state back as it runs again in its call, and shows it RUNNING. The lock
     // must be held.
     void switch_in();
+    // Choose a logical CPU allowed by the current affinity, with thread_mutex held.
+    void select_cpu();
     // The status the guest sees: SUSPENDED for a thread a ForVM suspend holds at its stop
     ThreadStatus shown_status() const;
     // Whether the thread is ending

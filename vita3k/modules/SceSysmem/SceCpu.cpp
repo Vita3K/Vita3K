@@ -17,6 +17,9 @@
 
 #include <module/module.h>
 
+#include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+
 EXPORT(int, sceKernelGetCpuId) {
-    return UNIMPLEMENTED();
+    return emuenv.kernel.get_thread(thread_id)->get_cpu_id();
 }

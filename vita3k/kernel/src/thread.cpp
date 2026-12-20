@@ -120,6 +120,7 @@ void ThreadState::switch_in() {
     CPUContext context = cpu->get_context();
     vfp_area.resume(context);
     cpu->set_context(context);
+    select_cpu();
     update_status(ThreadStatus::running);
 }
 
@@ -219,11 +220,6 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     assert(held_flags.empty() && held_mutexes.empty() && held_rwlocks.empty());
     run_start_callback = true;
     returned_value = SCE_KERNEL_ERROR_NOT_DORMANT;
-    // Vita3K runs every thread as CPU 0, and a later start keeps the CPU fields
-    if (last_cpu == -1) {
-        last_cpu = 0;
-        change_cpu_count = 0;
-    }
     // A start clears a callback notification and a signal left from before, which its end keeps
     callback_pending = false;
     signal_pending = false;
@@ -239,6 +235,7 @@ int ThreadState::start(SceSize arglen, const Ptr<void> argp) {
     if (const auto guest_entry = std::get_if<Ptr<const void>>(&entry))
         ctx.place_call(mem, guest_entry->address(), cpu->return_pc, { arglen, data_addr });
     cpu->set_context(ctx);
+    select_cpu();
     update_status(ThreadStatus::running);
     return SCE_KERNEL_OK;
 }
@@ -666,6 +663,8 @@ void ThreadState::stop_for_holds(std::unique_lock<std::mutex> &lock) {
         vfp_area.give_back(context);
         cpu->set_context(context);
     }
+    if (runs())
+        select_cpu();
 }
 
 int ThreadState::stack_free_size() const {
@@ -1023,11 +1022,32 @@ void ThreadState::take_priority_place(std::unique_lock<std::mutex> &lock) {
         lock.lock();
 }
 
+SceInt32 ThreadState::get_cpu_id() const {
+    const std::lock_guard<std::mutex> lock(thread_mutex);
+    return last_cpu;
+}
+
+void ThreadState::select_cpu() {
+    // User cores occupy bits 16 to 18. A zero mask leaves the thread unpinned.
+    // Without a guest scheduler, keep the previous core if possible and otherwise
+    // choose the first allowed core. This does not pin the host thread.
+    const unsigned mask = affinity_mask & SCE_KERNEL_CPU_MASK_USER_ALL;
+    const unsigned allowed = (mask ? mask : SCE_KERNEL_CPU_MASK_USER_ALL) >> 16;
+    if (last_cpu >= 0 && (allowed & (1U << last_cpu)))
+        return;
+    last_cpu = std::countr_zero(allowed);
+    // Both fields start at -1, so the first assignment brings the count to zero.
+    ++change_cpu_count;
+}
+
 SceInt32 ThreadState::change_affinity_mask(SceInt32 new_affinity_mask) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     if (tls)
         tls_slot(TLS_CPU_AFFINITY_MASK) = new_affinity_mask;
-    return std::exchange(affinity_mask, new_affinity_mask);
+    const SceInt32 old_mask = std::exchange(affinity_mask, new_affinity_mask);
+    if (runs())
+        select_cpu();
+    return old_mask;
 }
 
 void ThreadState::set_suspended(bool suspended) {
