@@ -441,8 +441,8 @@ int touch_get(const SceUID thread_id, EmuEnvState &emuenv, const SceUInt32 &port
     std::unique_lock lock(touch.samples_mutex);
     int nb_returned_data = nBufs;
     if (!is_peek) {
-        while (emuenv.display.vblank_count.load() <= touch.last_vcount[port_idx]) {
-            const auto target = touch.last_vcount[port_idx] + 1;
+        const auto target = touch.last_vcount[port_idx] + 1;
+        while (emuenv.display.vblank_count.load() < target) {
             lock.unlock();
             const auto thread = emuenv.kernel.get_thread(thread_id);
             if (!thread)
