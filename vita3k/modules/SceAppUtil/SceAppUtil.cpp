@@ -720,12 +720,15 @@ EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32
         STUBBED("No support Time Zone and Summer Time, give 0 value");
         *value = 0;
         return 0;
+    // Undocumented IDs, with the values a retail Vita gives
     case 9:
+        *value = 0x8000;
+        return 0;
     case 11:
+        *value = 1;
+        return 0;
     case 12:
-        // The Vita accepts these undocumented IDs, what they hold is not known yet
-        STUBBED("Undocumented system param, give 0 value");
-        *value = 0;
+        *value = 1000000000;
         return 0;
     default:
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
@@ -766,14 +769,14 @@ EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf,
     }
     case 8:
     case 10: {
-        // The Vita accepts these undocumented string IDs with a buffer of at least 3 and 17 bytes,
-        // what they hold is not known yet
+        // Undocumented string IDs, which need a buffer of at least 3 and 17 bytes. A retail Vita
+        // gives "gb" for 8 and "np" for 10, and writes only the string and its NUL
         const SceSize min_size = paramId == 8 ? 3 : 17;
         if (!buf || bufSize < min_size)
             return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
-        STUBBED("Undocumented system param, give an empty string");
-        buf[0] = '\0';
+        const char *str = paramId == 8 ? "gb" : "np";
+        std::memcpy(buf, str, std::strlen(str) + 1);
         break;
     }
     default:
