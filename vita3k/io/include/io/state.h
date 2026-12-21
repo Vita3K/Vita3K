@@ -30,6 +30,8 @@
 class FileStats : public VitaStats {
     // Host file pointer
     FilePtr wrapped_file;
+    // A legal guest position beyond the host filesystem's maximum offset.
+    mutable SceOff virtual_offset = -1;
 
 public:
     std::mutex mutex;

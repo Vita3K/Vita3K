@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include <cerrno>
 #include <io/state.h>
 #include <mem/functions.h>
 
@@ -49,7 +50,7 @@ SceOff FileStats::read(void *input_data, const int element_size, const SceSize e
     if (!wrapped_file)
         return -1;
 
-    if (element_size == 0 || element_count == 0)
+    if (virtual_offset >= 0 || element_size == 0 || element_count == 0)
         return 0;
 
     // Notify protected-memory callbacks before preserving each byte, then touch each page for host I/O.
@@ -65,6 +66,11 @@ SceOff FileStats::read(void *input_data, const int element_size, const SceSize e
 SceOff FileStats::write(const void *data, const SceSize size, const int count) const {
     if (!can_write_file())
         return -1;
+
+    if (virtual_offset >= 0 && size && count) {
+        errno = EFBIG;
+        return -1;
+    }
 
     return fwrite(data, size, count, get_file_pointer());
 }
@@ -107,15 +113,27 @@ bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
     }
 
 #ifdef _WIN32
-    return _fseeki64(wrapped_file.get(), offset, base) == 0;
+    const int result = _fseeki64(wrapped_file.get(), offset, base);
 #else
-    return fseeko(wrapped_file.get(), offset, base) == 0;
+    const int result = fseeko(wrapped_file.get(), offset, base);
 #endif
+    if (result == 0) {
+        virtual_offset = -1;
+        return true;
+    }
+    // Some filesystems reject seeks past their maximum file size even without a write.
+    if (base == SEEK_SET && offset > 0 && is_regular_file() && (errno == EINVAL || errno == EOVERFLOW)) {
+        virtual_offset = offset;
+        return true;
+    }
+    return false;
 }
 
 SceOff FileStats::tell() const {
     if (!wrapped_file)
         return -1;
+    if (virtual_offset >= 0)
+        return virtual_offset;
 
 #ifdef _WIN32
     return _ftelli64(wrapped_file.get());
