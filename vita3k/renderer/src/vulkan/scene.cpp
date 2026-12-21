@@ -652,6 +652,17 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.refresh_pipeline = true;
     }
 
+    // the shader of the fragment program for the hints its translation reads, which is part of the pipeline key
+    const FragmentProgram &fragment = *gxm_fragment_program.renderer_data;
+    if (fragment.hint_usage.any()) {
+        context.shader_hints.color_format = context.record.color_surface.colorFormat;
+        const Sha256Hash variant = fragment.variant_hash(context.shader_hints);
+        if (context.record.fragment_program_hash != variant) {
+            context.record.fragment_program_hash = variant;
+            context.refresh_pipeline = true;
+        }
+    }
+
     // do we need to check for a pipeline change?
     if (context.refresh_pipeline || type != context.last_primitive || context.current_pipeline == nullptr) {
         context.refresh_pipeline = false;

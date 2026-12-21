@@ -23,6 +23,7 @@
 
 #include <features/state.h>
 
+#include <bitset>
 #include <string>
 #include <vector>
 
@@ -33,7 +34,7 @@ static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
 // texture unit of the mask in OpenGL SPIR-V shaders, after the fragment and vertex textures
 static constexpr int MASK_TEXTURE_SLOT_SAMPLER = 32;
-static constexpr uint32_t CURRENT_VERSION = 27;
+static constexpr uint32_t CURRENT_VERSION = 28;
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
@@ -66,6 +67,34 @@ struct Hints {
     SceGxmTextureFormat vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS];
     SceGxmTextureFormat fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS];
 };
+
+// The hints whose value changes what convert_gxp generates for a program, besides the ones the renderer
+// keys already (the attributes of a vertex program, gl_depth_replacement and the mask). A shader is kept
+// for each value of them, so a translation that reads another hint must add it here.
+// The formats of the sampled textures are read too, but only to choose the sampled type and they are not keyed.
+struct HintUsage {
+    // the color format of the surface
+    bool color_format = false;
+    // the formats of these fragment texture units
+    std::bitset<SCE_GXM_MAX_TEXTURE_UNITS> fragment_textures;
+
+    bool any() const {
+        return color_format || fragment_textures.any();
+    }
+    // as stored in the shader cache records
+    uint32_t to_u32() const {
+        return (color_format ? 1u : 0u) | (static_cast<uint32_t>(fragment_textures.to_ulong()) << 16);
+    }
+    static HintUsage from_u32(uint32_t value) {
+        HintUsage usage;
+        usage.color_format = value & 1;
+        usage.fragment_textures = value >> 16;
+        return usage;
+    }
+    bool operator==(const HintUsage &) const = default;
+};
+
+HintUsage get_hint_usage(const SceGxmProgram &program);
 
 struct GeneratedShader {
     std::string glsl;

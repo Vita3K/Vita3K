@@ -229,13 +229,18 @@ struct ShaderProgram {
 };
 
 struct FragmentProgram : ShaderProgram {
+    // the hints its translation reads, which select one of its shaders
+    shader::HintUsage hint_usage;
+    // the hash of the shader of these hints: the program hash when it reads none
+    Sha256Hash variant_hash(const shader::Hints &hints) const;
 };
 
 struct VertexProgram : ShaderProgram {
     shader::usse::AttributeInformationMap attribute_infos;
 };
 
-// A program of the shader cache manifest, shared by both backends. The hashes are those of the gxp programs.
+// A program of the shader cache manifest, shared by both backends. The hashes are those of the gxp programs,
+// with the hints the fragment program reads (see shader::HintUsage).
 struct ShadersHash {
     // OpenGL only: the variant of the program which writes the window depth (see shader::Hints::gl_depth_replacement)
     static constexpr uint32_t GL_DEPTH_REPLACEMENT = 1 << 0;

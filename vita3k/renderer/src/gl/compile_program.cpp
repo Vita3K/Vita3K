@@ -898,7 +898,12 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
         && (needs_fallback_glsl_on_amd(*fragment_program_gxm.program.get(mem), features) || needs_fallback_glsl_on_amd(*vertex_program_gxm.program.get(mem), features));
     const bool program_spirv = use_spirv && !glsl_fallback;
 
-    Sha256Hash fragment_hash = fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
+    context.shader_hints.color_format = state.color_surface.colorFormat;
+    const Sha256Hash fragment_variant = fragment_program.variant_hash(context.shader_hints);
+    // the depth variant of the program hash is kept in the statics, that of a hint variant is computed
+    Sha256Hash fragment_hash = fragment_program.hint_usage.any()
+        ? get_depth_variant_hash(fragment_variant, context.shader_hints.gl_depth_replacement)
+        : fragment_program.statics.get_hash(fragment_program.hash, context.shader_hints.gl_depth_replacement);
     Sha256Hash vertex_hash = vertex_program.statics.get_hash(vertex_program.hash, context.shader_hints.gl_depth_replacement);
     if (glsl_fallback) {
         fragment_hash = get_glsl_fallback_hash(fragment_hash);
@@ -906,7 +911,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     }
     const ProgramHashes hashes(fragment_hash, vertex_hash);
     // the manifest is shared with the vulkan renderer, so it lists the gxp programs and the variant
-    const ShadersHash manifest_entry{ fragment_program.hash, vertex_program.hash,
+    const ShadersHash manifest_entry{ fragment_variant, vertex_program.hash,
         context.shader_hints.gl_depth_replacement ? ShadersHash::GL_DEPTH_REPLACEMENT : 0u };
 
     // Draws with effects that cannot be dropped wait for their program instead of being skipped while
@@ -928,7 +933,6 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     // of compile it again.
 
     // update the hints
-    context.shader_hints.color_format = state.color_surface.colorFormat;
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
     // the fragment shaders skip the per-pixel tests that may discard until the game needs them

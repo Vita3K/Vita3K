@@ -670,6 +670,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             tex_query_info.store_type = static_cast<int>(store_type);
             tex_query_info.dim = (dim_type == spv::Dim2D) ? 2 : 3;
 
+            // the raw types are keyed by get_hint_usage
             const SceGxmTextureFormat texture_format = translation_state.is_fragment ? translation_state.hints->fragment_textures[sampler_resource_index] : translation_state.hints->vertex_textures[sampler_resource_index];
             tex_query_info.component_type = get_texture_component_type(texture_format);
             tex_query_info.component_count = get_texture_component_count(texture_format);
@@ -1697,6 +1698,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     color_val_operand.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
     color_val_operand.type = std::get<0>(shader::get_parameter_type_store_and_name(param_type));
     // if the shader tries to write a INT32 or UINT32, it means the raw content
+    // (the reads of the color format are keyed by get_hint_usage)
     if (color_val_operand.type == DataType::INT32 || color_val_operand.type == DataType::UINT32)
         color_val_operand.type = (gxm::get_base_format(translate_state.hints->color_format) == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16) ? DataType::F16 : DataType::F32;
 
@@ -2372,6 +2374,32 @@ static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat forma
 // ***************************
 // * Functions (exposed API) *
 // ***************************
+
+HintUsage get_hint_usage(const SceGxmProgram &program) {
+    HintUsage usage;
+    if (!program.is_fragment())
+        return usage;
+
+    // The output is written in the type of the surface for raw outputs (see frag_output_finalize) and for
+    // the framebuffer fetch, and a F16 output of more than 2 components is packed into F32F32 surfaces.
+    // The framebuffer fetch can also need the format of a storage image.
+    const SceGxmParameterType output_type = program.get_fragment_output_type();
+    usage.color_format = program.is_frag_color_used()
+        || output_type == SCE_GXM_PARAMETER_TYPE_U32 || output_type == SCE_GXM_PARAMETER_TYPE_S32
+        || (output_type == SCE_GXM_PARAMETER_TYPE_F16 && program.get_fragment_output_component_count() > 2);
+
+    // A non-dependent texture query returning the texel's bits (component type 0 or 1) copies them
+    // in the layout of the texture format (see create_fragment_inputs)
+    const SceGxmProgramVertexVaryings *varyings = program.vertex_varyings();
+    const SceGxmProgramAttributeDescriptor *descriptor = varyings->frag_attribute_descriptor();
+    for (uint16_t i = 0; i < varyings->varyings_count; ++i, ++descriptor) {
+        const uint32_t component_type = (descriptor->component_info >> 4) & 3;
+        if ((descriptor->attribute_info & 0x40F) != 0xF && component_type <= 1 && descriptor->resource_index < SCE_GXM_MAX_TEXTURE_UNITS)
+            usage.fragment_textures[descriptor->resource_index] = true;
+    }
+
+    return usage;
+}
 
 GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &shader_hash, const FeatureState &features, const Target target, const Hints &hints, bool maskupdate,
     bool force_shader_debug, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper) {
