@@ -1185,9 +1185,9 @@ tls_slot_reads                  pass
 tls_stack_guard                 pass
 tls_start_slots                 pass
 touch_args_panel_state          fail     # the touch calls take a count of 0, the panel reserved bytes and the sampling state differ, and the time stamps are 0
-tty_excl_name_order             fail     # a tty open with O_CREAT and O_EXCL works
-tty_open_names                  fail     # only tty0: to tty3: open as the tty device
-tty_write_lseek                 fail     # a seek on a tty descriptor gives 0x80010009
+tty_excl_name_order             pass
+tty_open_names                  pass
+tty_write_lseek                 pass
 uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass

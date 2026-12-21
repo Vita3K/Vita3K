@@ -784,6 +784,18 @@ static SceMode entry_permissions(const IOState &io, const char *path, const bool
     return IO_MODE_WRITABLE;
 }
 
+// Tells if a guest path names the tty device. On firmware 3.65 "tty:" and "tty0:" to "tty7:" open
+// it, whatever follows the colon, and other names such as "tty10:" are unknown devices.
+static bool is_tty_path(std::string_view path) {
+    const auto colon = path.find(':');
+    if (colon == std::string_view::npos)
+        return false;
+    const auto name = path.substr(0, colon);
+    if (name.size() < 3 || name.size() > 4 || string_utils::tolower(std::string(name.substr(0, 3))) != "tty")
+        return false;
+    return name.size() == 3 || (name[3] >= '0' && name[3] <= '7');
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const SceMode mode, const fs::path &vita_fs_path, const char *export_name) {
     // A null path is refused by the lookup
     if (!path)
@@ -801,15 +813,11 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     if (clean_path == "app0:/")
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     path = clean_path.c_str();
-    auto device = device::get_device(path);
-    auto device_for_icase = device;
-    if (device == VitaIoDevice::_INVALID) {
-        LOG_ERROR("Cannot find device for path: {}", path);
-        return IO_ERROR(unknown_device_error(path));
-    }
-
-    if ((device == VitaIoDevice::tty0) || (device == VitaIoDevice::tty1) || (device == VitaIoDevice::tty2) || (device == VitaIoDevice::tty3)) {
+    if (is_tty_path(path)) {
         assert(flags >= 0);
+        // The tty can't be created, a create with EXCL is refused after the device name is known
+        if ((flags & SCE_O_CREAT) && (flags & SCE_O_EXCL))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
 
         auto tty_type = TTY_UNKNOWN;
         if (flags & SCE_O_RDONLY)
@@ -824,8 +832,15 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
             io.tty_files.emplace(fd, tty_type);
         }
 
-        LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}:", export_name, device);
+        LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}", export_name, path);
         return fd;
+    }
+
+    auto device = device::get_device(path);
+    auto device_for_icase = device;
+    if (device == VitaIoDevice::_INVALID) {
+        LOG_ERROR("Cannot find device for path: {}", path);
+        return IO_ERROR(unknown_device_error(path));
     }
 
     const auto translated_path = translate_path(path, device, io.device_paths);
@@ -1064,6 +1079,12 @@ int truncate_file(const SceUID fd, unsigned long long length, const IOState &io,
 
 // A seek needs an open file, a directory gives EBADF whatever the whence, then whence and the new position are checked
 SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whence, IOState &io, const char *export_name) {
+    {
+        // A seek on the tty does nothing and gives 0
+        const std::lock_guard<std::mutex> lock(io.fd_mutex);
+        if (io.tty_files.contains(fd))
+            return 0;
+    }
     const auto file = find_file(io, fd);
     if (!file)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
