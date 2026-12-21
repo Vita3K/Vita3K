@@ -198,21 +198,28 @@ bool ScreenRenderer::setup() {
     // the only drawback for mailbox is that it draws more power, so maybe on a portable device use something else
     // this one should always be available
     present_mode = vk::PresentModeKHR::eImmediate;
-    const auto present_modes = state.physical_device.getSurfacePresentModesKHR(surface);
-    for (const auto &mode : present_modes) {
-        if (mode == vk::PresentModeKHR::eMailbox) {
-            present_mode = mode;
-            break;
-        }
+    if (state.is_adreno_stock) {
+        // Stock Adreno drivers (notably Adreno 610/685) can stay at ~100% GPU
+        // with mailbox and freeze the device. FIFO is guaranteed by the Vulkan
+        // spec and throttles presentation to the display refresh rate.
+        present_mode = vk::PresentModeKHR::eFifo;
+    } else {
+        const auto present_modes = state.physical_device.getSurfacePresentModesKHR(surface);
+        for (const auto &mode : present_modes) {
+            if (mode == vk::PresentModeKHR::eMailbox) {
+                present_mode = mode;
+                break;
+            }
 
-        if (mode == vk::PresentModeKHR::eFifoRelaxed) {
-            present_mode = mode;
-        }
-        if (present_mode == vk::PresentModeKHR::eFifoRelaxed)
-            continue;
+            if (mode == vk::PresentModeKHR::eFifoRelaxed) {
+                present_mode = mode;
+            }
+            if (present_mode == vk::PresentModeKHR::eFifoRelaxed)
+                continue;
 
-        if (mode == vk::PresentModeKHR::eFifo) {
-            present_mode = mode;
+            if (mode == vk::PresentModeKHR::eFifo) {
+                present_mode = mode;
+            }
         }
     }
     LOG_INFO("Present mode: {}", vk::to_string(present_mode));
