@@ -1785,10 +1785,10 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
     // A new name without a device is a name in the source's directory, so it can't hold a separator
     std::string bare_new_name;
     if (!std::strchr(new_name, ':')) {
-        if (std::strchr(new_name, '/'))
+        if (std::strpbrk(new_name, "/\\"))
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         const std::string_view old_view = old_name;
-        const auto parent_end = old_view.find_last_of("/:");
+        const auto parent_end = old_view.find_last_of("/\\:");
         bare_new_name = std::string(old_view.substr(0, parent_end + 1)) + new_name;
         new_name = bare_new_name.c_str();
     }
