@@ -45,7 +45,9 @@ Arg read_bridged_arg(CPUState &cpu, const MemState &mem) {
 }
 
 // Creates a bridge function that reads arguments from the CPU state and calls the export function.
-template <auto ExportFn, typename Ret, typename... Args>
+// Syscall marks the results of a syscall's export, which leaves its own values in the scratch
+// registers on the Vita.
+template <auto ExportFn, bool Syscall, typename Ret, typename... Args>
 ImportFn make_bridge(const char *name, Ret (*)(EmuEnvState &, SceUID, const char *, Args...)) {
     static const char *export_name = name;
     static constexpr auto layout = lay_out<typename BridgeTypes<Args>::ArmType...>();
@@ -57,7 +59,7 @@ ImportFn make_bridge(const char *name, Ret (*)(EmuEnvState &, SceUID, const char
 #endif
         constexpr auto arr = std::get<0>(layout);
         constexpr auto vargs_state = std::get<1>(layout);
-        return [&]<size_t... Is>(std::index_sequence<Is...>) -> CallResult {
+        CallResult result = [&]<size_t... Is>(std::index_sequence<Is...>) -> CallResult {
             if constexpr (std::is_void_v<Ret>) {
                 ExportFn(emuenv, thread_id, export_name, read_bridged_arg<arr[Is], vargs_state, Args>(cpu, emuenv.mem)...);
                 return {};
@@ -65,5 +67,7 @@ ImportFn make_bridge(const char *name, Ret (*)(EmuEnvState &, SceUID, const char
                 return call_result(ExportFn(emuenv, thread_id, export_name, read_bridged_arg<arr[Is], vargs_state, Args>(cpu, emuenv.mem)...));
             }
         }(std::index_sequence_for<Args...>{});
+        result.syscall = Syscall;
+        return result;
     };
 }

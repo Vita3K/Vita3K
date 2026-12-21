@@ -65,6 +65,8 @@ struct CallResult {
     uint8_t count = 0;
     // A float result, in s0 with its bits in regs[0]
     bool in_s0 = false;
+    // A syscall's result: r1 to r3 and r12, except those holding the result, read 0xDEADBEEF after it
+    bool syscall = false;
 };
 
 struct CPUContext {

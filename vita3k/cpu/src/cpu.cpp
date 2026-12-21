@@ -76,6 +76,12 @@ void CPUState::write_call_result(const CallResult &result) {
     }
     for (uint8_t i = 0; i < result.count; i++)
         set_reg(i, result.regs[i]);
+    if (result.syscall) {
+        constexpr uint32_t SYSCALL_SCRATCH = 0xDEADBEEF;
+        for (uint8_t i = std::max<uint8_t>(result.count, 1); i < arm::AAPCS_ARG_REG_COUNT; i++)
+            set_reg(i, SYSCALL_SCRATCH);
+        set_reg(12, SYSCALL_SCRATCH);
+    }
 }
 
 uint32_t CPUState::stack_alloc(size_t size) {

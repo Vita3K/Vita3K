@@ -959,8 +959,8 @@ syscall_module_flags            pass
 syscall_msgpipe_blocks          fail     # a read only result word isn't refused, and a freed block lookup gives 0x80024700
 syscall_msgpipe_create_block    pass
 syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
-syscall_registers               fail     # r1 to r3 and r12 after a syscall
-syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
+syscall_registers               pass
+syscall_result_modes            pass
 syscall_timer_args              fail     # a freed spacer isn't found as 0x80022007 and outputs in read only memory are written
 syscall_timer_info_block        fail     # a freed spacer isn't found as 0x80022007 and an info in read only memory is written
 syscall_vfp_clobber             pass
