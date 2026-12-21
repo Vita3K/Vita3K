@@ -719,18 +719,27 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
 
     spv::Id buffer_idx_val;
     if (buffer_idx == -1) {
-        // buffer index is in the upper 4 bits of addr
-        buffer_idx_val = b.createBinOp(spv::OpShiftRightLogical, i32, addr, b.makeIntConstant(28));
-        // remove the buffer index bits from the address
-        addr = b.createBinOp(spv::OpBitwiseAnd, i32, addr, b.makeIntConstant((1 << 28) - 1));
+        // The register holds (index << 28) + offset, and the offset a shader adds can be negative: an index
+        // register holds its byte offset plus 0x10000. So the buffer is the closest multiple of 1 << 28,
+        // and the offset is the signed distance to it.
+        const spv::Id biased = b.createBinOp(spv::OpIAdd, i32, addr, b.makeIntConstant(1 << 27));
+        buffer_idx_val = b.createBinOp(spv::OpShiftRightLogical, i32, biased, b.makeIntConstant(28));
+        // buffer_addresses has buffer_count entries, so never read past them
+        if (params.buffer_count > 0) {
+            const spv::Id last = b.makeIntConstant(params.buffer_count - 1);
+            const spv::Id past = b.createBinOp(spv::OpSGreaterThan, b.makeBoolType(), buffer_idx_val, last);
+            buffer_idx_val = b.createTriOp(spv::OpSelect, i32, past, last, buffer_idx_val);
+        }
+        const spv::Id buffer_start = b.createBinOp(spv::OpShiftLeftLogical, i32, buffer_idx_val, b.makeIntConstant(28));
+        addr = b.createBinOp(spv::OpISub, i32, addr, buffer_start);
     } else {
         buffer_idx_val = b.makeIntConstant(buffer_idx);
     }
 
     spv::Id buffer_address = utils::create_access_chain(b, spv::StorageClassUniform, params.render_info_id, { b.makeIntConstant(params.buffer_addresses_id), buffer_idx_val });
     buffer_address = b.createLoad(buffer_address, spv::NoPrecision);
-    // add the offset from the base address
-    buffer_address = add_uvec2_uint(b, buffer_address, addr);
+    // add the signed offset from the base address
+    buffer_address = add_uvec2_int(b, buffer_address, addr);
 
     if (component_size == sizeof(uint32_t)) {
         int buffer_idx_vec4 = 0;
@@ -1716,6 +1725,25 @@ spv::Id add_uvec2_uint(spv::Builder &b, spv::Id vec, spv::Id to_add) {
     upper = b.createBinOp(spv::OpIAdd, u32, upper, carry);
     lower = b.createCompositeExtract(lower_add, u32, 0);
     return b.createCompositeConstruct(uvec2, { lower, upper });
+}
+
+spv::Id add_uvec2_int(spv::Builder &b, spv::Id vec, spv::Id to_add) {
+    if (b.isConstant(to_add) && b.getConstantScalar(to_add) == 0)
+        return vec;
+
+    const spv::Id i32 = b.makeIntType(32);
+    const spv::Id u32 = b.makeUintType(32);
+    if (b.isUintType(b.getTypeId(to_add)))
+        to_add = b.createUnaryOp(spv::OpBitcast, i32, to_add);
+
+    // the upper half of to_add sign extended to 64 bits, 0 or 0xFFFFFFFF
+    spv::Id sign = b.createBinOp(spv::OpShiftRightArithmetic, i32, to_add, b.makeIntConstant(31));
+    sign = b.createUnaryOp(spv::OpBitcast, u32, sign);
+
+    const spv::Id sum = add_uvec2_uint(b, vec, to_add);
+    spv::Id upper = b.createCompositeExtract(sum, u32, 1);
+    upper = b.createBinOp(spv::OpIAdd, u32, upper, sign);
+    return b.createCompositeInsert(upper, sum, b.getTypeId(sum), 1);
 }
 
 } // namespace shader::usse::utils

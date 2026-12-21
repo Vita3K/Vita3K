@@ -1083,6 +1083,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     int curr_field_id = 0;
 
     const uint16_t uniform_buffer_count = features.enable_memory_mapping ? buffer_count : 0;
+    spv_params.buffer_count = uniform_buffer_count;
     const uint16_t uniform_texture_count = features.use_texture_viewport ? texture_count : 0;
 
     if (program_type == SceGxmProgramType::Vertex) {
