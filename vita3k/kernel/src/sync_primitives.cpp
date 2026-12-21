@@ -2543,22 +2543,7 @@ bool MsgPipe::goes_first(const WaitRequest &request, int priority) {
     return by_priority(attr, request) && head->wait_node.priority > priority && !head_partial;
 }
 
-// Whether the whole list of pieces can be read. A list longer than the address space can't.
-static bool list_readable(const MemState &mem, Ptr<const MsgPipeVector> vectors, SceUInt32 count) {
-    return count <= std::numeric_limits<SceUInt32>::max() / sizeof(MsgPipeVector) && is_valid_addr_len(mem, vectors.address(), count * sizeof(MsgPipeVector));
-}
-
 SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
-    // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
-    // writes no size, and a wait with callbacks runs them after it
-    if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        if (!list_readable(thread.mem, vectors, count))
-            return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-        const SceInt32 result = try_receive(thread, wait_mode, vectors, count, Ptr<SceSize>());
-        if (callbacks)
-            thread.process_callbacks();
-        return result;
-    }
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;
@@ -2601,16 +2586,6 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
 }
 
 SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks) {
-    // DONT_WAIT reads the whole list first and fails at once if it can't, then ends like a try that
-    // writes no size, and a wait with callbacks runs them after it
-    if (wait_mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
-        if (!list_readable(thread.mem, vectors, count))
-            return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
-        const SceInt32 result = try_send(thread, wait_mode, vectors, count, Ptr<SceSize>());
-        if (callbacks)
-            thread.process_callbacks();
-        return result;
-    }
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID;

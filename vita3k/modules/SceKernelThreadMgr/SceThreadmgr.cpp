@@ -28,6 +28,7 @@
 #include <util/time.h>
 
 #include <chrono>
+#include <deque>
 #include <span>
 #include <thread>
 #include <utility>
@@ -1325,7 +1326,7 @@ static SceInt32 check_msg_pipe_args(Ptr<const MsgPipeVector> vectors, SceUInt32 
 }
 
 // Reads the block of a message pipe syscall that may wait and checks the call, giving the pipe or the
-// error
+// error. A DONT_WAIT call to an object that isn't a pipe is accepted and gives a null pipe.
 static std::expected<MsgPipeRef, SceInt32> check_msg_pipe_wait(EmuEnvState &emuenv, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt, SceUInt32 modes, SceKernelMsgPipeVectorOpt &opt) {
     // The block is read whole before anything else, and a bad one runs no callbacks
     if (!copy_from_guest(emuenv.mem, &opt, pOpt.address(), sizeof(opt)))
@@ -1336,9 +1337,121 @@ static std::expected<MsgPipeRef, SceInt32> check_msg_pipe_wait(EmuEnvState &emue
     if (const SceInt32 error = check_msg_pipe_args(vectors, count, opt.mode, modes))
         return std::unexpected(error);
     MsgPipeRef msgpipe = emuenv.kernel.objects.find<MsgPipe>(msgPipeId);
-    if (!msgpipe)
+    if (!msgpipe && !(opt.mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT))
         return std::unexpected(SCE_KERNEL_ERROR_UNKNOWN_MSG_PIPE_ID);
     return msgpipe;
+}
+
+// A DONT_WAIT message pipe call returns at once and goes to a queue of the process, which 8 kernel
+// threads serve in order. Each makes the call as a waiting one, at the priority its caller had,
+// without the size and result words, and the pipe's event shows how it ended. At most 255 calls
+// are queued or running, and a call refused at that limit keeps one of them for good.
+constexpr SceInt32 SCE_KERNEL_ERROR_MSG_PIPE_ASYNC_LIMIT = static_cast<SceInt32>(0x80028225);
+constexpr SceUInt32 MSG_PIPE_ASYNC_SLOTS = 255;
+constexpr int MSG_PIPE_ASYNC_WORKERS = 8;
+// The list is copied for the call, which fails with NO_MEMORY for a list of 4 MiB and works for
+// one of 2 MiB
+constexpr SceUInt32 MSG_PIPE_ASYNC_MAX_LIST = 2 * 1024 * 1024;
+
+struct MsgPipeAsyncCall {
+    // Null for an object that isn't a pipe, which the call then leaves alone
+    MsgPipeRef pipe;
+    bool sending;
+    SceUInt32 mode;
+    // The kernel's copy of the list, which the worker frees
+    Ptr<const MsgPipeVector> vectors;
+    SceUInt32 count;
+    Ptr<SceUInt32> timeout;
+    int priority;
+};
+
+struct MsgPipeAsyncState {
+    std::mutex mutex;
+    std::deque<MsgPipeAsyncCall> queue;
+    SceUInt32 in_use = 0;
+    SceUInt32 lost = 0;
+    bool started = false;
+    // Counts the queued calls, for the workers to wait on
+    SemaphoreRef work = Ref<Semaphore>::make(0, "SceKernelMsgPipeAsync", 0, static_cast<SceInt32>(MSG_PIPE_ASYNC_SLOTS));
+};
+
+LIBRARY_INIT(SceThreadmgr) {
+    emuenv.kernel.obj_store.create<MsgPipeAsyncState>();
+}
+
+static uint32_t msg_pipe_async_worker(EmuEnvState &emuenv, ThreadState &worker) {
+    MsgPipeAsyncState &state = *emuenv.kernel.obj_store.get<MsgPipeAsyncState>();
+    while (state.work->wait(worker, 1, nullptr, false) == SCE_KERNEL_OK) {
+        MsgPipeAsyncCall call;
+        {
+            const std::lock_guard<std::mutex> lock(state.mutex);
+            call = std::move(state.queue.front());
+            state.queue.pop_front();
+        }
+        worker.change_base_priority(call.priority);
+        if (call.pipe) {
+            if (call.sending)
+                call.pipe->send(worker, call.mode, call.vectors, call.count, Ptr<SceSize>(), call.timeout, false);
+            else
+                call.pipe->receive(worker, call.mode, call.vectors, call.count, Ptr<SceSize>(), call.timeout, false);
+        }
+        deallocate(emuenv.mem, call.vectors.address());
+        call.pipe = MsgPipeRef();
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        --state.in_use;
+    }
+    return 0;
+}
+
+// Queues a DONT_WAIT call, after the checks it fails at once
+static SceInt32 queue_msg_pipe_call(EmuEnvState &emuenv, ThreadState &thread, const MsgPipeRef &pipe, bool sending, SceUInt32 mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceUInt32> timeout) {
+    if (count > std::numeric_limits<SceUInt32>::max() / sizeof(MsgPipeVector) || !is_valid_addr_len(emuenv.mem, vectors.address(), count * sizeof(MsgPipeVector)))
+        return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
+    const SceUInt32 list_size = count * sizeof(MsgPipeVector);
+    if (list_size > MSG_PIPE_ASYNC_MAX_LIST)
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+    MsgPipeAsyncState &state = *emuenv.kernel.obj_store.get<MsgPipeAsyncState>();
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        if (state.in_use >= MSG_PIPE_ASYNC_SLOTS - state.lost) {
+            ++state.lost;
+            return SCE_KERNEL_ERROR_MSG_PIPE_ASYNC_LIMIT;
+        }
+        // The workers start with the first call
+        if (!state.started) {
+            for (int i = 0; i < MSG_PIPE_ASYNC_WORKERS; i++) {
+                const HostEntry entry = [&emuenv](ThreadState &worker) { return msg_pipe_async_worker(emuenv, worker); };
+                const auto worker = emuenv.kernel.create_thread(emuenv.mem, "SceKernelMsgPipeAsync", entry, SCE_KERNEL_DEFAULT_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
+                if (!worker || (*worker)->start(0, Ptr<void>()) < 0)
+                    return SCE_KERNEL_ERROR_NO_MEMORY;
+            }
+            state.started = true;
+        }
+        // The call returns before the worker reads the list, which libkernel keeps on the caller's
+        // stack, so the kernel takes its own copy
+        const Address list = alloc(emuenv.mem, list_size, "SceKernelMsgPipeAsyncList");
+        if (!list)
+            return SCE_KERNEL_ERROR_NO_MEMORY;
+        memcpy(Ptr<uint8_t>(list).get(emuenv.mem), vectors.cast<const uint8_t>().get(emuenv.mem), list_size);
+        vectors = Ptr<const MsgPipeVector>(list);
+        ++state.in_use;
+        state.queue.push_back({ .pipe = pipe, .sending = sending, .mode = mode & ~SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT, .vectors = vectors, .count = count, .timeout = timeout, .priority = thread.get_priority() });
+    }
+    state.work->signal(1);
+    return SCE_KERNEL_OK;
+}
+
+// Makes a message pipe call that may wait, or queues it with DONT_WAIT and runs the callbacks after
+static SceInt32 msg_pipe_wait_call(EmuEnvState &emuenv, SceUID thread_id, const MsgPipeRef &pipe, bool sending, const SceKernelMsgPipeVectorOpt &opt, Ptr<const MsgPipeVector> vectors, SceUInt32 count, bool callbacks) {
+    ThreadState &thread = *emuenv.kernel.get_thread(thread_id);
+    if (opt.mode & SCE_KERNEL_MSG_PIPE_MODE_DONT_WAIT) {
+        const SceInt32 result = queue_msg_pipe_call(emuenv, thread, pipe, sending, opt.mode, vectors, count, opt.timeout);
+        if (callbacks)
+            thread.process_callbacks();
+        return result;
+    }
+    return sending ? pipe->send(thread, opt.mode, vectors, count, opt.result, opt.timeout, callbacks)
+                   : pipe->receive(thread, opt.mode, vectors, count, opt.result, opt.timeout, callbacks);
 }
 
 // Reads the block of a message pipe try syscall and checks the call, giving the pipe or the error
@@ -1359,7 +1472,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVector, SceUID msgPipeId, Ptr<const Msg
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
+    return msg_pipe_wait_call(emuenv, thread_id, *msgpipe, false, opt, vectors, count, false);
 }
 
 EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1368,7 +1481,7 @@ EXPORT(SceInt32, _sceKernelReceiveMsgPipeVectorCB, SceUID msgPipeId, Ptr<const M
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_RECEIVE_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->receive(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
+    return msg_pipe_wait_call(emuenv, thread_id, *msgpipe, false, opt, vectors, count, true);
 }
 
 EXPORT(SceUID, _sceKernelRegisterThreadEventHandler, Ptr<const char> name, SceUID thread_mask, SceUInt32 mask, sceKernelRegisterThreadEventHandlerOpt *opt) {
@@ -1398,7 +1511,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVector, SceUID msgPipeId, Ptr<const MsgPip
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, false);
+    return msg_pipe_wait_call(emuenv, thread_id, *msgpipe, true, opt, vectors, count, false);
 }
 
 EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<const SceKernelMsgPipeVectorOpt> pOpt) {
@@ -1407,7 +1520,7 @@ EXPORT(SceInt32, _sceKernelSendMsgPipeVectorCB, SceUID msgPipeId, Ptr<const MsgP
     const auto msgpipe = check_msg_pipe_wait(emuenv, msgPipeId, vectors, count, pOpt, MSG_PIPE_SEND_MODES, opt);
     if (!msgpipe)
         return RET_ERROR(msgpipe.error());
-    return (*msgpipe)->send(*emuenv.kernel.get_thread(thread_id), opt.mode, vectors, count, opt.result, opt.timeout, true);
+    return msg_pipe_wait_call(emuenv, thread_id, *msgpipe, true, opt, vectors, count, true);
 }
 
 EXPORT(SceInt32, _sceKernelSetEventWithNotifyCallback, SceUID event_id, SceUInt32 set_pattern, const SceKernelEventNotifyOpt *opt) {

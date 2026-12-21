@@ -729,9 +729,9 @@ public:
     static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
-    // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call
-    // ends at once like a try and writes no size. The app's timeout word, which may be null, is
-    // read and written in place during the wait.
+    // ASAP call any. The size moved so far is kept in size, which may be null. The app's timeout
+    // word, which may be null, is read and written in place during the wait. The syscalls queue a
+    // DONT_WAIT call for a kernel thread, which makes it without DONT_WAIT.
     SceInt32 receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     SceInt32 send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPipeVector> vectors, SceUInt32 count, Ptr<SceSize> size, Ptr<SceUInt32> timeout, bool callbacks);
     // Both move what they can at once, without waiting
