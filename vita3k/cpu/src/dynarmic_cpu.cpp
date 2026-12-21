@@ -101,6 +101,7 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+static constexpr Dynarmic::HaltReason HALT_FETCH_FAULT = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
@@ -250,8 +251,8 @@ public:
             cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
             break;
         case Dynarmic::A32::Exception::NoExecuteFault:
-            LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", pc, cpu.thread_id, cpu.get_context().description());
-            cpu.jit->HaltExecution(HALT_FAULT);
+            cpu.jit->HaltExecution(HALT_FETCH_FAULT);
+            cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
             break;
         case Dynarmic::A32::Exception::WaitForInterrupt:
             cpu.jit->HaltExecution(HALT_RETURN);
@@ -340,6 +341,8 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     // A fault comes first, since the code up to an import ran on with the access left out
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
+    if (Dynarmic::Has(reason, HALT_FETCH_FAULT))
+        return { GuestExit::Kind::fetch_fault, get_pc(), step };
     if (Dynarmic::Has(reason, HALT_IMPORT))
         return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
     // A run that halted stopped at the return address, and a step never returns

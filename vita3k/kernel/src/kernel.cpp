@@ -318,6 +318,7 @@ void KernelState::deinit(MemState &mem) {
         var_stubs.clear();
         libraries = nullptr;
         func_binding_infos.clear();
+        import_stubs.clear();
         var_binding_infos.clear();
         module_uid_by_nid.clear();
     }

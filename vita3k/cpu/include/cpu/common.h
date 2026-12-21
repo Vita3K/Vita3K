@@ -48,8 +48,10 @@ struct GuestExit {
         import,
         // A request_stop(), a breakpoint or a finished step
         stopped,
-        // Guest code fetched from memory it may not run
+        // A fault accessing guest memory.
         fault,
+        // A fault fetching an instruction. The value is the fetch address.
+        fetch_fault,
     };
     Kind kind;
     uint32_t value = 0;

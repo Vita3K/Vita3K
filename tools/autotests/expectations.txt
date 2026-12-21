@@ -567,10 +567,10 @@ memblock_unit_size_small_or_odd pass
 memblock_user_shared_types      pass
 memblock_vaddr_paddr            pass
 misc_edges                      pass
-module_library_copies           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_library_nolink           fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
+module_library_copies           pass
+module_library_nolink           pass
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
-module_library_partial_stop     fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
+module_library_partial_stop     pass
 module_list_truncation          pass
 module_start_no_thread          fail     # there is no thread limit per process, so the threads for module start and stop are always made
 module_start_thread             pass
