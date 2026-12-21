@@ -428,8 +428,9 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
 
         lock.unlock();
         GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
-        // A BKPT that isn't one of the debugger's breakpoints ends the app like on the Vita
-        if (!step && exit.kind == GuestExit::Kind::stopped && exit.debugger_stop && !kernel.debugger.has_breakpoint(cpu->get_pc())) {
+        // VM workers suspend on BKPT. Only a non-VM guest breakpoint ends the app.
+        if (!step && exit.kind == GuestExit::Kind::stopped && exit.debugger_stop
+            && !(thread_attr & SCE_KERNEL_THREAD_ATTR_VM) && !kernel.debugger.has_breakpoint(cpu->get_pc())) {
             LOG_CRITICAL("BKPT at 0x{:x} in thread {}, ending the app", cpu->get_pc() & ~arm::THUMB_BIT, id);
             exit = { GuestExit::Kind::fault };
         }
