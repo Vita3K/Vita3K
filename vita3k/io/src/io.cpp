@@ -384,6 +384,7 @@ static int host_open_error(const int error) {
     case EMFILE: return SCE_ERROR_ERRNO_EMFILE;
     case EEXIST: return SCE_ERROR_ERRNO_EEXIST;
     case ENOMEM: return SCE_ERROR_ERRNO_ENOMEM;
+    case EFBIG: return SCE_ERROR_ERRNO_EFBIG;
     case ENOSPC: return SCE_ERROR_ERRNO_ENOSPC;
     case ENAMETOOLONG: return SCE_ERROR_ERRNO_ENAMETOOLONG;
     default: return SCE_ERROR_ERRNO_EIO;
@@ -967,6 +968,8 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
 // Writes at the stream position and flushes, so the other descriptors of the file see the data at once
 static SceSSize write_and_flush(const FileStats &file, const void *data, SceSize size, const char *export_name) {
     const SceOff written = file.write(data, 1, size);
+    if (written < 0)
+        return IO_ERROR(host_open_error(errno));
     if (std::fflush(file.get_file_pointer()) != 0)
         return IO_ERROR(host_open_error(errno));
     return static_cast<SceSSize>(written);

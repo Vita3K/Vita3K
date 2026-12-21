@@ -27,6 +27,7 @@
 #endif
 
 #include <cerrno>
+#include <limits>
 #include <io/state.h>
 #include <mem/functions.h>
 
@@ -122,7 +123,7 @@ bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
         return true;
     }
     // Some filesystems reject seeks past their maximum file size even without a write.
-    if (base == SEEK_SET && offset > 0 && is_regular_file() && (errno == EINVAL || errno == EOVERFLOW)) {
+    if (base == SEEK_SET && offset > 0 && offset < std::numeric_limits<SceOff>::max() && is_regular_file() && (errno == EINVAL || errno == EOVERFLOW)) {
         virtual_offset = offset;
         return true;
     }

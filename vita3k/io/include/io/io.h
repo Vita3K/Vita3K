@@ -31,6 +31,7 @@ constexpr int SCE_ERROR_ERRNO_ENOTDIR = 0x80010014; // Not a directory
 constexpr int SCE_ERROR_ERRNO_EISDIR = 0x80010015; // Is a directory
 constexpr int SCE_ERROR_ERRNO_EINVAL = 0x80010016; // Invalid argument
 constexpr int SCE_ERROR_ERRNO_EMFILE = 0x80010018; // Too many files are open
+constexpr int SCE_ERROR_ERRNO_EFBIG = 0x8001001B; // File too large
 constexpr int SCE_ERROR_ERRNO_ENOSPC = 0x8001001C; // No space left on device
 constexpr int SCE_ERROR_ERRNO_EUNSUP = 0x80010030; // Not supported
 constexpr int SCE_ERROR_ERRNO_EBADFD = 0x80010051; // File descriptor is invalid for this operation
