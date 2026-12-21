@@ -19,6 +19,7 @@
 #include <motion/functions.h>
 #include <motion/state.h>
 
+#include <config/state.h>
 #include <ctrl/state.h>
 
 #include <util/log.h>
@@ -233,8 +234,13 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
             default: // ROTATION_0 or unknown: no transform
                 break;
             }
-        } else
+        } else {
             std::tie(data.x, data.y, data.z) = std::make_tuple(data.x, -data.z, data.y);
+            if (emuenv.cfg.invert_motion) { // gamepad held upside down
+                data.x *= -1.f;
+                data.y *= -1.f;
+            }
+        }
 
         return data;
     };
