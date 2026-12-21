@@ -128,6 +128,8 @@ public:
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
+    // Deferred GXM contexts can share the same guest callback stack.
+    std::recursive_mutex gxm_callback_mutex;
     // The guest memory its calls read and write
     MemState &mem;
     // The priority and the cores it was created with, which each start goes back to
