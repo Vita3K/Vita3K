@@ -75,6 +75,7 @@ struct SceKernelFreeMemorySizeInfo {
 
 LIBRARY_INIT(SceSysmem) {
     emuenv.kernel.obj_store.create<SysmemState>();
+    emuenv.kernel.obj_store.get<SysmemState>()->uid_peak = &emuenv.kernel.objects.peak;
 }
 
 // Whether [addr, addr + size) runs past the end of the address space

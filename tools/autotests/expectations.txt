@@ -513,14 +513,14 @@ memblock_for_vm_thread_end      pass
 memblock_for_vm_uid_kinds       pass
 memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
-memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
+memblock_free_steps             pass
 memblock_freed_range_access     pass
 memblock_freed_range_probe      pass
 memblock_info_check_order       pass
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
-memblock_many                   fail     # blocks take only their own size and all of it comes back
+memblock_many                   pass
 memblock_native_layout          fail     # Vita3K's own allocations take the IO partition right after the timer block, so the first USER_MAIN_DEVICE_RW block isn't at 0x80020000
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit

@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <concepts>
 #include <cstring>
@@ -174,6 +175,7 @@ public:
         obj->uid = uid;
         ++obj->handles;
         objects.emplace(uid, Entry{ std::move(obj) });
+        note_peak_locked();
         return uid;
     }
 
@@ -210,6 +212,7 @@ public:
             return 0;
         ++obj->handles;
         objects.emplace(uid, Entry{ obj, UID_ATTR_OPENED });
+        note_peak_locked();
         return uid;
     }
 
@@ -273,10 +276,15 @@ public:
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex);
         objects.clear();
+        peak = 0;
     }
 
     // Set for an app built for system software below 3.10, whose delete and close take any UID
     bool any_uid_kind = false;
+
+    // The most UIDs the table held at once. The UID table of the process grows with it and never
+    // shrinks, see uid_table_charge().
+    std::atomic<size_t> peak = 0;
 
 private:
     // A UID and what it names
@@ -288,6 +296,12 @@ private:
         bool ending = false;
     };
     using Map = std::map<SceUID, Entry>;
+
+    // Keeps peak up to date after a UID was added, with the mutex held
+    void note_peak_locked() {
+        if (objects.size() > peak.load(std::memory_order_relaxed))
+            peak.store(objects.size(), std::memory_order_relaxed);
+    }
 
     // Returns the openable object with this name, or null, with the mutex held.
     Ref<KernelObject> find_openable_locked(std::string_view name) const {

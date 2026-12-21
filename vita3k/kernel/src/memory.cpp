@@ -638,6 +638,20 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
     return 0;
 }
 
+// The UID table of a process takes a 4 KiB page of the Game part for each 128 UIDs, as many pages as
+// the most UIDs it held at once need, and gives none back. It holds the UIDs the app starts with
+// before the app makes any: with those, its second page comes with the 129th.
+constexpr size_t UID_TABLE_PAGE_ENTRIES = 128;
+constexpr size_t UID_TABLE_START_ENTRIES = 113;
+
+SceSize uid_table_charge(const SysmemState &state) {
+    if (!state.uid_peak)
+        return 0;
+    const auto pages = [](size_t entries) { return (entries + UID_TABLE_PAGE_ENTRIES - 1) / UID_TABLE_PAGE_ENTRIES; };
+    const size_t peak = state.uid_peak->load(std::memory_order_relaxed);
+    return static_cast<SceSize>((pages(UID_TABLE_START_ENTRIES + peak) - pages(UID_TABLE_START_ENTRIES)) * KiB(4));
+}
+
 SceSize free_size(const SysmemState &state, PhyMemPart part) {
     SceSize size = 0;
     switch (part) {
@@ -656,7 +670,9 @@ SceSize free_size(const SysmemState &state, PhyMemPart part) {
     default:
         break;
     }
-    const SceSize used = state.part_used[static_cast<size_t>(part)];
+    SceSize used = state.part_used[static_cast<size_t>(part)];
+    if (part == PhyMemPart::Game)
+        used += uid_table_charge(state);
     return used < size ? size - used : 0;
 }
 
