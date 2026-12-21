@@ -378,7 +378,7 @@ gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       pass
 gxm_surface_memory              fail     # surface data alignment checks
-gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
+gxm_sync_objects                pass
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      pass
 gxm_texture_data_alignment      pass

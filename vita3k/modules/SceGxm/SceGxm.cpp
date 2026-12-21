@@ -5581,10 +5581,21 @@ EXPORT(int, sceGxmShaderPatcherUnregisterProgram, SceGxmShaderPatcher *shaderPat
     return 0;
 }
 
+// libgxm lets 48 sync objects live at once, whatever the display queue size, and a create past them
+// gives SCE_GXM_ERROR_DRIVER
+constexpr size_t MAX_SYNC_OBJECTS = 48;
+
 EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     TRACY_FUNC(sceGxmSyncObjectCreate, syncObject);
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!syncObject)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    {
+        std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+        if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    }
 
     *syncObject = alloc<SceGxmSyncObject>(emuenv.mem, __FUNCTION__);
     if (!*syncObject) {
