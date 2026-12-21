@@ -18,6 +18,7 @@
 #include <module/module.h>
 
 #include "io/functions.h"
+#include "../SceFios2Kernel/SceFios2Kernel.h"
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceFios2User);
@@ -48,11 +49,7 @@ EXPORT(int, sceFiosOverlayAddForProcess02, SceUID processId, SceFiosProcessOverl
     TRACY_FUNC(sceFiosOverlayAddForProcess02, processId, pOverlay, pOutID);
     if (!pOverlay || !pOutID)
         return SCE_FIOS_ERROR_NULL_OUT_ID;
-    const auto id = create_overlay(emuenv.io, processId, *pOverlay);
-    *pOutID = id < 0 ? 0 : id;
-    if (id < 0)
-        return id;
-    return SCE_FIOS_OK;
+    return CALL_EXPORT(_sceFiosKernelOverlayAddForProcess, processId, pOverlay, pOutID);
 }
 
 EXPORT(int, sceFiosOverlayGetInfoForProcess02) {
@@ -97,9 +94,9 @@ EXPORT(int, sceFiosOverlayModifyForProcess02) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceFiosOverlayRemoveForProcess02) {
-    TRACY_FUNC(sceFiosOverlayRemoveForProcess02);
-    return UNIMPLEMENTED();
+EXPORT(int, sceFiosOverlayRemoveForProcess02, SceUID processId, SceFiosOverlayID id) {
+    TRACY_FUNC(sceFiosOverlayRemoveForProcess02, processId, id);
+    return CALL_EXPORT(_sceFiosKernelOverlayRemoveForProcess, processId, id);
 }
 
 EXPORT(int, sceFiosOverlayResolveSync02) {
@@ -109,7 +106,13 @@ EXPORT(int, sceFiosOverlayResolveSync02) {
 
 EXPORT(int, sceFiosOverlayResolveWithRangeSync02, SceUID processId, SceFiosOverlayResolveMode resolveFlag, const char *pInPath, char *pOutPath, SceUInt32 maxPath, SceUInt32 min_order, SceUInt32 max_order) {
     TRACY_FUNC(sceFiosOverlayResolveWithRangeSync02, processId, resolveFlag, pInPath, pOutPath, maxPath, min_order, max_order);
+    if (!pInPath || !pOutPath)
+        return SCE_FIOS_ERROR_INVALID_PATH;
+    if (strnlen(pInPath, maxPath) == maxPath)
+        return SCE_FIOS_ERROR_PATH_TOO_LONG;
     const std::string resolved = resolve_path(emuenv.io, emuenv.vita_fs_path, processId, pInPath, resolveFlag == SCE_FIOS_OVERLAY_RESOLVE_FOR_WRITE, min_order, max_order);
+    if (resolved.size() >= maxPath)
+        return SCE_FIOS_ERROR_INVALID_PATH;
     strncpy(pOutPath, resolved.c_str(), maxPath);
 
     return SCE_FIOS_OK;
