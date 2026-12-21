@@ -320,7 +320,11 @@ EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId 
         return CALL_EXPORT(sceSysmoduleLoadModuleInternal, module_id);
     if (!is_internal_id_usable(emuenv.kernel, module_id))
         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
-    if (const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, snapshot.result.get(emuenv.mem)); error < 0)
+    int result = 0;
+    const SceInt32 error = load_sys_module_internal_with_arg(emuenv, module_id, args, argp, snapshot.result ? &result : nullptr);
+    if (snapshot.result && !copy_to_guest(emuenv.mem, snapshot.result.address(), &result, sizeof(result)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (error < 0)
         return RET_ERROR(error);
     return SCE_SYSMODULE_LOADED;
 }
