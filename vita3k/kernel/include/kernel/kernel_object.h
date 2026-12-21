@@ -32,6 +32,21 @@
 #include <string_view>
 #include <type_traits>
 
+// The bytes an object takes in the kernel object heap of its process, by kind. On a PS Vita TV on
+// firmware 3.65, 0x100 semaphores, mutexes, event flags, condition variables, reader writer locks
+// or timers take 32 KiB, 0x100 simple events take 36 KiB and 234 callbacks take 36 KiB. A thread
+// leaves 512 bytes taken once it was deleted, which threads made after deleted semaphores take
+// again, not the semaphores' bytes.
+constexpr SceSize OBJECT_HEAP_SIZE = 128;
+constexpr SceSize OBJECT_HEAP_SIZE_EVENT = 144;
+constexpr SceSize OBJECT_HEAP_SIZE_THREAD = 512;
+// The bytes of the last page of the heap of an object size the objects the process started with
+// take. The page of the threads has room for 7 more: a thread made at the start takes no page, 64
+// take 8 pages and 127 take 16.
+constexpr SceSize object_heap_start(SceSize size) {
+    return size == OBJECT_HEAP_SIZE_THREAD ? 512 : 0;
+}
+
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
 enum class UidClass : SceUInt32 {
     // A class the thread manager doesn't report, like a waitable or a memory block
@@ -86,6 +101,9 @@ public:
     UidClass get_uid_class() const { return get_class().uid_class; }
     // Whether open calls find the object by its name.
     virtual bool is_openable() const { return false; }
+    // The bytes the object takes in the kernel object heap of the process, see
+    // KernelObjects::heap_peak
+    virtual SceSize heap_size() const { return 0; }
     // Run when a delete call by the thread deleter is about to take the creating UID, or a close
     // call by the thread closer an opened one, before on_delete() if that is the last UID. One that
     // returns false refuses the call, and the UID stays.
@@ -174,6 +192,7 @@ public:
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
         obj->uid = uid;
         ++obj->handles;
+        heap_add_locked(obj->heap_size());
         objects.emplace(uid, Entry{ std::move(obj) });
         note_peak_locked();
         return uid;
@@ -259,7 +278,8 @@ public:
         const auto it = objects.find(uid);
         if (it == objects.end())
             return;
-        --it->second.object->handles;
+        if (--it->second.object->handles == 0)
+            heap_remove_locked(it->second.object->heap_size());
         objects.erase(it);
     }
 
@@ -277,6 +297,29 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         objects.clear();
         peak = 0;
+        heaps.clear();
+    }
+
+    // Starts counting the kernel object heap of the app from the objects there now, which the
+    // process started with
+    void start_heap() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        for (auto &[_, heap] : heaps) {
+            heap.base = heap.used;
+            heap.peak = heap.used;
+        }
+    }
+
+    // The 4 KiB pages the app's objects took in the kernel object heap of the process, past the
+    // ones it started with. Objects of each size have pages of their own, which grow with the most
+    // bytes those objects took at once and are never given back, see object_heap_charge().
+    size_t heap_pages() const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        size_t pages = 0;
+        const auto pages_for = [](size_t bytes) { return (bytes + KiB(4) - 1) / KiB(4); };
+        for (const auto &[size, heap] : heaps)
+            pages += pages_for(object_heap_start(size) + heap.peak - heap.base) - pages_for(object_heap_start(size));
+        return pages;
     }
 
     // Set for an app built for system software below 3.10, whose delete and close take any UID
@@ -297,10 +340,33 @@ private:
     };
     using Map = std::map<SceUID, Entry>;
 
-    // Keeps peak up to date after a UID was added, with the mutex held
+    // Keeps peak and heap_peak up to date after a UID was added, with the mutex held
     void note_peak_locked() {
         if (objects.size() > peak.load(std::memory_order_relaxed))
             peak.store(objects.size(), std::memory_order_relaxed);
+    }
+
+    // The objects of one size in the kernel object heap: the bytes the live ones take, the most they
+    // took at once, and what they took when the app started
+    struct Heap {
+        size_t used = 0;
+        size_t peak = 0;
+        size_t base = 0;
+    };
+    // By object size, with the mutex held
+    std::map<SceSize, Heap> heaps;
+
+    void heap_add_locked(SceSize size) {
+        if (size == 0)
+            return;
+        Heap &heap = heaps[size];
+        heap.used += size;
+        heap.peak = std::max(heap.peak, heap.used);
+    }
+
+    void heap_remove_locked(SceSize size) {
+        if (size != 0)
+            heaps[size].used -= size;
     }
 
     // Returns the openable object with this name, or null, with the mutex held.
@@ -370,6 +436,8 @@ private:
             }
             objects.erase(it);
             last = --obj->handles == 0;
+            if (last)
+                heap_remove_locked(obj->heap_size());
         }
         if (last)
             obj->on_delete(ender);

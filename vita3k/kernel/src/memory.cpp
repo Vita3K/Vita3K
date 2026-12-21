@@ -645,11 +645,20 @@ constexpr size_t UID_TABLE_PAGE_ENTRIES = 128;
 constexpr size_t UID_TABLE_START_ENTRIES = 113;
 
 SceSize uid_table_charge(const SysmemState &state) {
-    if (!state.uid_peak)
+    if (!state.objects)
         return 0;
     const auto pages = [](size_t entries) { return (entries + UID_TABLE_PAGE_ENTRIES - 1) / UID_TABLE_PAGE_ENTRIES; };
-    const size_t peak = state.uid_peak->load(std::memory_order_relaxed);
+    const size_t peak = state.objects->peak.load(std::memory_order_relaxed);
     return static_cast<SceSize>((pages(UID_TABLE_START_ENTRIES + peak) - pages(UID_TABLE_START_ENTRIES)) * KiB(4));
+}
+
+// The kernel objects of a process live in a heap that takes 4 KiB pages of the Game part as the most
+// bytes its objects of a size took at once grow, and gives none back. A deleted object's bytes go
+// to the next object of its size instead.
+SceSize object_heap_charge(const SysmemState &state) {
+    if (!state.objects)
+        return 0;
+    return static_cast<SceSize>(state.objects->heap_pages() * KiB(4));
 }
 
 SceSize free_size(const SysmemState &state, PhyMemPart part) {
@@ -672,7 +681,7 @@ SceSize free_size(const SysmemState &state, PhyMemPart part) {
     }
     SceSize used = state.part_used[static_cast<size_t>(part)];
     if (part == PhyMemPart::Game)
-        used += uid_table_charge(state);
+        used += uid_table_charge(state) + object_heap_charge(state);
     return used < size ? size - used : 0;
 }
 

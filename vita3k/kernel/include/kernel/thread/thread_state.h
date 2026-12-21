@@ -103,6 +103,7 @@ struct VfpArea {
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE_THREAD; }
 
 private:
     friend class Ref<ThreadState>;

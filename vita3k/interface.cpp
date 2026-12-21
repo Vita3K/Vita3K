@@ -863,6 +863,10 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
     // Before any guest code runs
     gxm::init_compat_mask(emuenv, (*main_thread)->id);
 
+    // The objects made so far are the ones the process starts with, which its first pages of the
+    // kernel object heap hold
+    emuenv.kernel.objects.start_heap();
+
     // Run `module_start` export (entry point) of loaded libraries. A start can unload its module, so
     // the modules are listed first. A preload module whose start fails ends the launch.
     std::vector<SceKernelModulePtr> libraries;

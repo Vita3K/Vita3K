@@ -173,6 +173,7 @@ protected:
 class SimpleEvent final : public WithClass<SimpleEvent, Event> {
 public:
     static constexpr UidClass uid_class = UidClass::simple_event;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE_EVENT; }
 
 private:
     friend class Ref<SimpleEvent>;
@@ -201,6 +202,7 @@ protected:
 class Timer final : public WithClass<Timer, CpuTimer> {
 public:
     static constexpr UidClass uid_class = UidClass::timer;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<Timer>;
@@ -310,6 +312,7 @@ private:
 class Semaphore final : public WithClass<Semaphore, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::semaphore;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<Semaphore>;
@@ -384,6 +387,7 @@ private:
 class Mutex final : public WithClass<Mutex, CondMutex> {
 public:
     static constexpr UidClass uid_class = UidClass::mutex;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
     // The mutex's place in its owner's list
     IntrusiveLink<Mutex> held_link;
@@ -477,6 +481,7 @@ private:
 class RWLock final : public WithClass<RWLock, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::rw_lock;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<RWLock>;
@@ -526,6 +531,7 @@ using RWLockRef = Ref<RWLock>;
 class EventFlag final : public WithClass<EventFlag, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::event_flag;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<EventFlag>;
@@ -652,6 +658,7 @@ private:
 class HeavyCond final : public WithClass<HeavyCond, Condvar> {
 public:
     static constexpr UidClass uid_class = UidClass::cond;
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<HeavyCond>;

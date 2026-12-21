@@ -343,8 +343,8 @@ struct SysmemState {
     // and no new openable block takes their names.
     std::set<std::string, std::less<>> held_names;
 
-    // The most UIDs the app held at once, from its kernel objects, for uid_table_charge()
-    const std::atomic<size_t> *uid_peak = nullptr;
+    // The app's kernel objects, for uid_table_charge() and object_heap_charge()
+    const KernelObjects *objects = nullptr;
 
     // Returns the block that holds addr, or null.
     MemBlockRef find_containing(Address addr) const {
@@ -407,6 +407,8 @@ SceInt32 charge_part(SysmemState &state, PhyMemPart part, SceSize size);
 void uncharge_part(SysmemState &state, PhyMemPart part, SceSize size);
 // The bytes the UID table of the process took from the Game part since the app started
 SceSize uid_table_charge(const SysmemState &state);
+// The bytes the kernel object heap of the process took from the Game part since the app started
+SceSize object_heap_charge(const SysmemState &state);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held
 SceSize free_size(const SysmemState &state, PhyMemPart part);
 // Finds the block with this UID, or gives INVALID_UID, or INVALID_UID_CLASS for another class or a thread

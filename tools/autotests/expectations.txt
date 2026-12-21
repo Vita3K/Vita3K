@@ -943,7 +943,7 @@ suspend_wake_status_kinds       skip     # whether a woken waiter suspended for 
 suspended_nonobject_waits       pass
 sw_version_size_field           pass
 sync_chstat_pread_dread         pass
-sync_object_memory_cost         fail     # kernel objects take no main memory
+sync_object_memory_cost         pass
 syscall_block_page_end          pass
 syscall_callee_saved            pass
 syscall_exit_after_wake         skip     # the readied thread runs on its own host thread, so whether it runs during the spin, and so the order of the steps, is a race
