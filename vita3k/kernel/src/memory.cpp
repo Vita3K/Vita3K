@@ -356,6 +356,8 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
 SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block) {
     // Under the state's mutex, so a lookup sees the block with its UID or without it
     const std::lock_guard<std::mutex> guard(state.mutex);
+    if (block->openable && state.held_names.contains(block->name))
+        return SCE_KERNEL_ERROR_DUPLICATE_NAME;
     const SceUID uid = kernel.objects.add(block, kernel.get_next_uid());
     return uid < 0 ? uid : 0;
 }
@@ -368,7 +370,7 @@ static bool has_open_capability(const KernelState &kernel, unsigned int bit) {
     return kernel.self_auth_info && has_self_capability(*kernel.self_auth_info, bit);
 }
 
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags) {
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags) {
     // Under the state's mutex, so the original keeps its UID until the opened block has one
     const std::lock_guard<std::mutex> guard(state.mutex);
     const Ref<KernelObject> object = kernel.objects.find_openable(name);
@@ -415,8 +417,42 @@ std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemSta
 
     char client_name[SCE_UID_NAMELEN + 1];
     const auto name_end = fmt::format_to_n(client_name, SCE_UID_NAMELEN, "SceClient:{}", name).out;
-    const MemBlockRef client = MemBlockRef::make(std::string_view(client_name, name_end), info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low, original->extra_high);
-    return kernel.objects.add(client, kernel.get_next_uid());
+    const std::string_view client_view(client_name, name_end);
+    if (!can_share_pages(mem)) {
+        const MemBlockRef client = MemBlockRef::make(client_view, info->type, PhyMemPart::Other, original->vbase, original->size, original->extra_low, original->extra_high);
+        return kernel.objects.add(client, kernel.get_next_uid());
+    }
+    // The opened block takes the host pages that hold the original's range at the same offset into
+    // a host page, at the lowest address of the partition aligned like a new block of its size
+    const Address host_page = mem.host_page_size;
+    const Address span_start = align_down(original->vbase, host_page);
+    const auto span = static_cast<SceSize>(align(static_cast<uint64_t>(original->vbase) + original->size, static_cast<uint64_t>(host_page)) - span_start);
+    const SceSize alignment = std::max({ static_cast<SceSize>(host_page), unit_of(*info), std::min(std::bit_floor(original->size), MEMBLOCK_SIZE_MAX_ALIGNMENT) });
+    const MemPartition &partition = partition_of(*info);
+    const Address pages_base = allocate(mem, partition.base, partition.size, span, alignment, client_view);
+    if (!pages_base)
+        return std::unexpected(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
+    const Address vbase = pages_base + (original->vbase - span_start);
+    if (!share_pages(mem, original->vbase, vbase, original->size)) {
+        deallocate(mem, pages_base);
+        return std::unexpected(SCE_KERNEL_ERROR_NO_FREE_PHYSICAL_PAGE);
+    }
+    const MemBlockRef client = MemBlockRef::make(client_view, info->type, PhyMemPart::Other, vbase, original->size, original->extra_low, original->extra_high);
+    client->pages_base = pages_base;
+    client->origin = original.get();
+    if (const auto slot = std::ranges::find(original->alias_slots, nullptr); slot != original->alias_slots.end()) {
+        client->alias_slot = static_cast<int>(slot - original->alias_slots.begin());
+        *slot = client.get();
+    }
+    original->alias_live++;
+    map_to_guest(mem, client->mapped_base(), client->mapped_size(), guest_perm(info->type));
+    const SceUID uid = kernel.objects.add(client, kernel.get_next_uid());
+    if (uid < 0) {
+        deallocate(mem, pages_base);
+        return uid;
+    }
+    list_block(state, client);
+    return uid;
 }
 
 // Whether the block is the one listed at its base, with the state's mutex held. That is a block with
@@ -426,12 +462,38 @@ static bool is_listed(const SysmemState &state, const MemBlock &block) {
     return it != state.blocks.end() && it->second.get() == &block;
 }
 
+// Takes the original's memory away from the opened blocks in as many slots of its list as it has
+// opened blocks, and ends the list, with the state's mutex held. The opened blocks keep their range.
+static void release_clients(MemState &mem, SysmemState &state, MemBlock &original) {
+    const SceUInt32 walked = std::min<SceUInt32>(original.alias_live, original.alias_slots.size());
+    for (SceUInt32 slot = 0; slot < walked; slot++) {
+        if (const MemBlock *const client = original.alias_slots[slot])
+            unmap_from_guest(mem, client->mapped_base(), client->mapped_size());
+    }
+    for (const auto &[base, client] : state.blocks) {
+        if (client->origin == &original)
+            client->origin = nullptr;
+    }
+    original.alias_slots.fill(nullptr);
+    original.alias_live = 0;
+}
+
 // Frees a listed block's pages and gives back what it took, with the state's mutex held
 static void unlist_block(MemState &mem, SysmemState &state, const MemBlockRef &block) {
     if (!is_listed(state, *block))
         return;
     state.blocks.erase(block->vbase);
-    deallocate(mem, block->vbase);
+    deallocate(mem, block->pages_base);
+    // An opened block leaves its original's list
+    if (MemBlock *const origin = block->origin) {
+        if (block->alias_slot >= 0)
+            origin->alias_slots[block->alias_slot] = nullptr;
+        origin->alias_live--;
+        block->origin = nullptr;
+    }
+    // An original's opened blocks don't show its memory anymore
+    if (block->alias_live)
+        release_clients(mem, state, *block);
     if (block->vbase - GAME_CDRAM_VBASE < GAME_CDRAM_PART_SIZE)
         set_cdram_units(state, block->vbase, block->size, false);
     state.part_used[static_cast<size_t>(block->part)] -= block->charged_size();
@@ -559,10 +621,16 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
         // Another thread freed it first
         if (!kernel.objects.remove<MemBlock>(uid, thread_id))
             return SCE_KERNEL_ERROR_INVALID_UID;
-        // The app's UID goes even when a lock ref keeps the block
+        // The app's UID goes even when a lock ref keeps the block, and so does the memory of the
+        // blocks opened from it
         (*block)->uid = 0;
-        if ((*block)->lock_ref)
+        if ((*block)->alias_live)
+            release_clients(mem, state, **block);
+        if ((*block)->lock_ref) {
+            if ((*block)->openable)
+                state.held_names.emplace((*block)->name);
             return SCE_KERNEL_ERROR_BLOCK_IN_USE;
+        }
         unlist_block(mem, state, *block);
     }
     // A thread that ran code from the block doesn't keep it

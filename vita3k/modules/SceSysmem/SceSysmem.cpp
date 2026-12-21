@@ -273,11 +273,14 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
 
 EXPORT(int, sceKernelGetFreeMemorySize, Ptr<SceKernelFreeMemorySizeInfo> out) {
     TRACY_FUNC(sceKernelGetFreeMemorySize, out);
-    // An info the app can't write all of is refused as an argument
-    if (!is_writable_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
+    // An info the app can't read all of is refused as an argument, and one it may only read can't be
+    // written
+    if (!is_valid_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     if (out.get(emuenv.mem)->size != sizeof(SceKernelFreeMemorySizeInfo))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
+    if (!is_writable_addr_len(emuenv.mem, out.address(), sizeof(SceKernelFreeMemorySizeInfo)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceKernelFreeMemorySizeInfo info{};
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     {
@@ -422,7 +425,7 @@ EXPORT(SceUID, sceKernelOpenMemBlock, Ptr<const char> pName, SceUInt32 flags) {
     if (const SceInt32 error = copy_uid_name(emuenv.mem, pName, 0, name))
         return RET_ERROR(error);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto uid = open_client_block(emuenv.kernel, *state, name.data(), flags);
+    const auto uid = open_client_block(emuenv.kernel, emuenv.mem, *state, name.data(), flags);
     if (!uid)
         return RET_ERROR(uid.error());
     return *uid;

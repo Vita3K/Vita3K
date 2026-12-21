@@ -1445,8 +1445,12 @@ static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iter
         // we don't run into issues later
         // TODO: call a mem function to invalidate the range instead
         uint8_t *addr_start = Ptr<uint8_t>(base).get(emuenv.mem);
-        for (volatile uint8_t *addr = addr_start; addr < addr_start + size; addr += emuenv.mem.host_page_size) {
+        for (uint32_t offset = 0; offset < size; offset += emuenv.mem.host_page_size) {
+            // An opened block whose original was freed has no memory there
+            if (!is_valid_addr(emuenv.mem, base + offset))
+                continue;
             // this should cause a read and a write
+            volatile uint8_t *const addr = addr_start + offset;
             *addr = *addr;
         }
 

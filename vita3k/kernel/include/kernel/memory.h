@@ -31,6 +31,8 @@ struct MemState;
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
 
 struct KernelState;
@@ -229,6 +231,7 @@ public:
         , type(type)
         , part(part)
         , vbase(vbase)
+        , pages_base(vbase)
         , size(size)
         , extra_low(extra_low)
         , extra_high(extra_high) {}
@@ -247,6 +250,9 @@ public:
     const PhyMemPart part;
     // The whole range, with the extra bytes
     const Address vbase;
+    // The allocation of its range, which starts below vbase for an opened block that shares its
+    // original's host pages when the original doesn't start on a host page
+    Address pages_base;
     const SceSize size;
     // The bytes at the start that have no pages, like the guard page below a thread's stack
     const SceSize extra_low;
@@ -261,6 +267,16 @@ public:
     SceUInt16 lock_ref = 0;
     // sceKernelOpenMemBlock finds it by its name
     bool openable = false;
+    // For an opened block with an address of its own, the original whose memory it shows, until the
+    // original's free, and its slot in the original's list of them or -1. Under the state's mutex.
+    MemBlock *origin = nullptr;
+    int alias_slot = -1;
+    // For an original, the blocks opened from it with addresses of their own. The list has 32 slots,
+    // a new one takes the first empty slot, and one that goes empties its slot. The free of the
+    // original takes the memory away from the ones in as many slots from the first as it has opened
+    // blocks.
+    std::array<MemBlock *, 32> alias_slots{};
+    SceUInt32 alias_live = 0;
     // The open flags an open may ask for, and the capability bits an opener must have
     SceUInt32 open_flags = 0;
     std::array<SceUInt32, 8> capabilities{};
@@ -322,6 +338,10 @@ struct SysmemState {
     SceSize vm_space_used = 0;
     bool vm_domain_open = false;
 
+    // The names of the openable blocks the app freed while kernel code held them. The blocks never go,
+    // and no new openable block takes their names.
+    std::set<std::string, std::less<>> held_names;
+
     // Returns the block that holds addr, or null.
     MemBlockRef find_containing(Address addr) const {
         const auto it = blocks.upper_bound(addr);
@@ -352,10 +372,11 @@ MemBlockRef alloc_shared_block(MemState &mem, SysmemState &state, std::string_vi
 // Gives the app a UID for a block. An openable block gets DUPLICATE_NAME and no UID when an openable
 // object has its name.
 SceInt32 open_block(KernelState &kernel, SysmemState &state, const MemBlockRef &block);
-// Opens the openable block with this name, which gives the app the UID of a new block at the address
-// of the original, with flags MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It has no pages of its own, so it
-// takes no memory and its free leaves the original as it is. Gives the error that stopped it.
-std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, SysmemState &state, std::string_view name, SceUInt32 flags);
+// Opens the openable block with this name, which gives the app the UID of a new block with flags
+// MEMBLOCK_OPEN_RO or MEMBLOCK_OPEN_RW. It shows the original's memory at an address of its own in the
+// original's partition, so it takes no memory and its free leaves the original as it is. On a host that
+// can't show memory at two addresses it has the address of the original. Gives the error that stopped it.
+std::expected<SceUID, SceInt32> open_client_block(KernelState &kernel, MemState &mem, SysmemState &state, std::string_view name, SceUInt32 flags);
 // Takes a lock ref on the block the app has this UID for, or gives the find's error
 std::expected<MemBlockLock, SceInt32> lock_block(KernelState &kernel, SceUID uid);
 // Takes a lock ref on the block that holds addr, also one the app has no UID for. Nothing for an

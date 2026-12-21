@@ -72,6 +72,13 @@ struct MemExternalMapping {
     uint32_t size;
 };
 
+// Host memory the guest sees at more than one address, behind the host pages from its start key on
+struct SharedPages {
+    uint32_t size = 0;
+    // The host's handle to it, for mapping it at another address
+    int fd = -1;
+};
+
 struct MemState {
     // Guards everything below but the memory itself. Only the functions of mem take it, and the fault
     // handler takes it too, so nothing that holds it touches guest memory that may fault.
@@ -91,6 +98,11 @@ struct MemState {
     bool use_page_table = false;
     PageTable page_table;
     std::map<uintptr_t, MemExternalMapping, std::greater<>> external_mapping;
+
+    // The host pages share_pages made shared, by their first address
+    std::map<Address, SharedPages> shared_pages;
+    // Whether share_pages ever ran, so a free may leave a shared host page behind
+    bool pages_shared = false;
 
     std::atomic_flag invalid_access_logged;
 };

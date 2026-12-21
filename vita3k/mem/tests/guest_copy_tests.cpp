@@ -516,3 +516,58 @@ TEST_F(SplitBackingTest, an_external_mapping_takes_the_memory_and_gives_it_back)
     EXPECT_EQ(std::memcmp(host(pages), &value, sizeof(value)), 0);
     deallocate(mem, pages);
 }
+
+// A block of whole host pages shown at a second address
+struct SharedPagesTest : testing::Test {
+    MemState mem;
+
+    void SetUp() override {
+        ASSERT_TRUE(init(mem, false));
+        if (!can_share_pages(mem))
+            GTEST_SKIP() << "the host can't show memory at two addresses";
+    }
+
+    void TearDown() override {
+        deinit_mem(mem);
+    }
+};
+
+TEST_F(SharedPagesTest, both_addresses_show_the_same_memory) {
+    const uint32_t size = 2 * mem.host_page_size;
+    const Address original = alloc(mem, size, "original", mem.host_page_size);
+    ASSERT_NE(original, 0u);
+    uint32_t value = 0x12345678;
+    ASSERT_TRUE(write_guest(mem, original + 4, &value, sizeof(value)));
+
+    const Address alias = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, size, mem.host_page_size, "alias");
+    ASSERT_NE(alias, 0u);
+    ASSERT_TRUE(share_pages(mem, original, alias, size));
+    map_to_guest(mem, alias, size, MemPerm::ReadOnly);
+
+    // What the original held before shows at the alias, and so does what is written after, both ways
+    EXPECT_EQ(*Ptr<uint32_t>(alias + 4).get(mem), 0x12345678u);
+    *Ptr<uint32_t>(original + mem.host_page_size).get(mem) = 0x9ABCDEF0;
+    EXPECT_EQ(*Ptr<uint32_t>(alias + mem.host_page_size).get(mem), 0x9ABCDEF0u);
+    *Ptr<uint32_t>(alias + 8).get(mem) = 0x0BADF00D;
+    EXPECT_EQ(*Ptr<uint32_t>(original + 8).get(mem), 0x0BADF00Du);
+    // The guest may only read the alias
+    EXPECT_TRUE(is_valid_addr_len(mem, alias, size));
+    EXPECT_FALSE(is_writable_addr_len(mem, alias, sizeof(value)));
+
+    // A block made where the alias was has memory of its own
+    deallocate(mem, alias);
+    ASSERT_EQ(allocate_at(mem, alias, size, "after"), alias);
+    map_to_guest(mem, alias, size, MemPerm::ReadWrite);
+    EXPECT_EQ(*Ptr<uint32_t>(alias + 4).get(mem), 0u);
+    *Ptr<uint32_t>(alias + 4).get(mem) = 1;
+    EXPECT_EQ(*Ptr<uint32_t>(original + 4).get(mem), 0x12345678u);
+    deallocate(mem, alias);
+
+    // The original keeps its memory, and a second share of it shows the same
+    const Address second = allocate(mem, user_main_memory_start, 0 - user_main_memory_start, size, mem.host_page_size, "second");
+    ASSERT_TRUE(share_pages(mem, original, second, size));
+    map_to_guest(mem, second, size, MemPerm::ReadWrite);
+    EXPECT_EQ(*Ptr<uint32_t>(second + mem.host_page_size).get(mem), 0x9ABCDEF0u);
+    deallocate(mem, second);
+    deallocate(mem, original);
+}

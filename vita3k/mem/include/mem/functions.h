@@ -101,6 +101,12 @@ void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm)
 // their contents, and no protection that starts or ends meanwhile gives the host access to them. A
 // protection of them stays.
 void unmap_from_guest(MemState &state, Address address, uint32_t size);
+// Whether the host can show the guest the same memory at a second address, which share_pages does
+bool can_share_pages(const MemState &state);
+// Maps the host pages that hold the size bytes at original again at alias, which is at the same offset
+// into a host page, so the guest sees the same memory at both. An allocation holds the host pages at
+// alias whole, and they aren't mapped to the guest until map_to_guest. False when the host can't.
+bool share_pages(MemState &state, Address original, Address alias, uint32_t size);
 // The bytes no allocation holds
 uint32_t mem_available(MemState &state);
 // Gives the first allocation at or above from, false when there is none

@@ -348,9 +348,9 @@ gxm_fragment_program_cache      pass
 gxm_initialize_blocks           pass
 gxm_initialize_main_memory      pass
 gxm_initialize_twice            pass
-gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
-gxm_map_alias_pages             fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
-gxm_map_alias_va_reuse          fail     # an opened block shares its original's address, so a new block takes its range, and an original whose opened block is GXM mapped can't be freed
+gxm_map_alias_close             pass
+gxm_map_alias_pages             pass
+gxm_map_alias_va_reuse          pass
 gxm_map_app_memory              pass
 gxm_map_attrib_bits             pass
 gxm_map_attrib_more_bits        pass
@@ -361,8 +361,8 @@ gxm_map_many                    pass
 gxm_map_memory                  pass
 gxm_map_no_block                pass
 gxm_map_old_app_overlap         pass
-gxm_map_opened                  fail     # an opened block has the address of its original, so the two don't map at once
-gxm_map_original_free           fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
+gxm_map_opened                  pass
+gxm_map_original_free           pass
 gxm_map_pin_count               pass
 gxm_map_size_zero               pass
 gxm_map_size_zero_order         pass
@@ -405,7 +405,7 @@ info_check_order_mapped         pass
 info_check_order_more           pass
 info_fields                     pass
 info_null_and_class             pass
-info_readonly_no_object         fail     # an opened block shares its original's address, so the app can still write an info opened read only
+info_readonly_no_object         pass
 info_size_before_uid            pass
 info_sizes                      pass
 info_syscall_opened_attr        pass
@@ -469,14 +469,14 @@ lw_zero_sum_recursive_owner     pass
 lwmutex_lockcb_arm              pass
 main_thread_start               pass
 memblock                        pass
-memblock_access_by_type         fail     # an opened block has the address of its original, so a read only one is writable
-memblock_alias_33               fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_alias_close_orders     fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_alias_edges            fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_alias_gaps             fail     # an opened block has the address of its original, not one of its own
-memblock_alias_holes_more       fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_alias_info_attrs       fail     # an opened block shares its original's address, and one opened with 0x10 keeps the write access in its type and access
-memblock_alias_unmapped_va      fail     # an opened block shares its original's address, so once the original is freed a new block takes the range of the still open block
+memblock_access_by_type         pass
+memblock_alias_33               pass
+memblock_alias_close_orders     pass
+memblock_alias_edges            pass
+memblock_alias_gaps             pass
+memblock_alias_holes_more       pass
+memblock_alias_info_attrs       pass
+memblock_alias_unmapped_va      pass
 memblock_alias_write_through    pass
 memblock_alignment              pass
 memblock_alignment_free_size    pass
@@ -497,13 +497,13 @@ memblock_dup_name_free          pass
 memblock_failed_alloc_free      pass
 memblock_find_gaps              pass
 memblock_find_node_sizes        pass
-memblock_find_ranges            fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_find_ranges            pass
 memblock_for_vm                 pass
 memblock_for_vm_domain          pass
 memblock_for_vm_failed_alloc    pass
 memblock_for_vm_free_minus_one  pass
 memblock_for_vm_free_minus_one_twice pass
-memblock_for_vm_names           fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_for_vm_names           pass
 memblock_for_vm_refree          pass
 memblock_for_vm_slots_full      pass
 memblock_for_vm_space           pass
@@ -514,38 +514,38 @@ memblock_for_vm_uid_kinds       pass
 memblock_free_size_exhausted    pass
 memblock_free_sizes             pass
 memblock_free_steps             fail     # 256 live 4 KiB blocks take 1 MiB, the pages that hold their UIDs aren't charged
-memblock_freed_range_access     fail     # an opened block has the address of its original, so a find by it after its close gives the original
-memblock_freed_range_probe      fail     # an opened block has the address of its original, so a closed or freed one is still found there
+memblock_freed_range_access     pass
+memblock_freed_range_probe      pass
 memblock_info_check_order       pass
 memblock_info_sizes             pass
 memblock_kernel_half            pass
 memblock_kind_sizes             pass
-memblock_many                   fail     # blocks take only their own size and all of it comes back, an opened block has the address of its original
+memblock_many                   fail     # blocks take only their own size and all of it comes back
 memblock_native_layout          fail     # Vita3K's own allocations take the IO partition right after the timer block, so the first USER_MAIN_DEVICE_RW block isn't at 0x80020000
 memblock_neighbors              pass
 memblock_object_limit           fail     # no object limit on semaphores, the Vita gives 0x8002450D at its limit
-memblock_open                   fail     # an opened block has the address of its original, so a find and the info by it give the original
-memblock_open_after_gxm_map     fail     # an opened block shares its original's address, so mapping it while the original is GXM mapped is refused
-memblock_open_count             fail     # an opened block has the address of its original, not one of its own
+memblock_open                   pass
+memblock_open_after_gxm_map     pass
+memblock_open_count             pass
 memblock_open_failed_free       pass
-memblock_open_lifetime          fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_open_name_case         fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_open_name_reuse        fail     # an opened block has the address of its original, so a find by it gives the original
-memblock_open_names             fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_open_lifetime          pass
+memblock_open_name_case         pass
+memblock_open_name_reuse        pass
+memblock_open_names             pass
 memblock_open_other_class       pass
 memblock_open_restrictions      pass
-memblock_open_types             fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
+memblock_open_types             pass
 memblock_opt3c_page_end         pass
 memblock_opt3c_roundup          pass
 memblock_opt_attrs              pass
-memblock_opt_effects            fail     # an opened block has the address of its original
+memblock_opt_effects            pass
 memblock_opt_ext_word15_bits    pass
-memblock_opt_unused_fields      fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_opt_unused_fields      pass
 memblock_phycont_charge         pass
-memblock_phycont_open           fail     # an opened block has the address of its original, so the info by it gives the type and the access of the original
+memblock_phycont_open           pass
 memblock_placement              pass
 memblock_probe_edges            pass
-memblock_readonly_out           fail     # an opened block has the address of its original, so the read only view is writable, no write check on output parameters
+memblock_readonly_out           pass
 memblock_region_live_reuse      pass
 memblock_rx_contents            fail     # code and read only blocks are zeroed when allocated
 memblock_size_alignment         pass
@@ -553,9 +553,9 @@ memblock_size_granule           pass
 memblock_size_wrap              pass
 memblock_sync_kinds             pass
 memblock_thread_stack           pass
-memblock_threads                fail     # an opened block has the address of its original, so a find by it gives the original
+memblock_threads                pass
 memblock_types_all              pass
-memblock_uid_kinds              fail     # an opened block has the address of its original, so a find by it after its close gives the original
+memblock_uid_kinds              pass
 memblock_uid_no_reuse           pass
 memblock_unaligned_access       pass
 memblock_uncache_budget         pass
@@ -727,7 +727,7 @@ open_close_kinds                pass
 open_flag_checks                pass
 open_link_cap_per_object        fail     # there is no limit on the opens of one object
 open_missing_name_flag_order    pass
-open_name_rules                 fail     # an opened block has the address of its original, so a find by it gives the original
+open_name_rules                 pass
 open_uid_limits                 fail     # no limit on opened UIDs
 openable_cap_held_by_opened_uid fail     # there is no limit on openable objects
 openable_cap_mixed_kinds        fail     # there is no limit on openable objects
@@ -796,10 +796,10 @@ read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
 readonly_block_out              pass
 readonly_in                     fail     # setting a timer's time from read only memory isn't refused
-readonly_out_info               fail     # an opened block shares its original's address, so the app can still write an info opened read only
-readonly_out_values             fail     # an opened block shares its original's address, so the app can still write an output opened read only
+readonly_out_info               pass
+readonly_out_values             pass
 readonly_timeouts               fail     # no write check on timeouts
-readonly_waits                  fail     # an opened block has the address of its original, so the read only view is writable
+readonly_waits                  pass
 ready_changes                   fail     # threads ignore their core and priority
 ready_cpu_field                 fail     # the CPU fields of thread info, threads ignore their core
 ready_order_cores_1_2           skip     # threads ignore their core and priority, so started threads run at once in host order while the gate spins
@@ -978,7 +978,7 @@ sysmodule_lock_during_start     fail     # libfiber doesn't load without firmwar
 sysmodule_partial               fail     # the location modules don't load without firmware, and there is no thread limit per process
 sysmodule_with_arg_flags_before_id fail     # the WithArg load and unload ignore the flags word and check the module ID with other errors
 sysmodule_with_arg_refused_result fail     # a refused WithArg load or unload gives other errors and leaves the result word alone
-system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed, and an opened block has the address of its original
+system_font_blocks              fail     # the system fonts are only memory blocks when the font package is installed
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
@@ -1110,7 +1110,7 @@ thread_vm_fault_resume          fail     # a data abort in a thread isn't given 
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      pass
-timeout_copy_order              fail     # an opened block shares its original's address, so a timeout in a block opened read only can be written
+timeout_copy_order              pass
 timeout_copy_unmapped           pass
 timeout_left_kinds              pass
 timeout_left_kinds_more         pass

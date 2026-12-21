@@ -2575,8 +2575,10 @@ SceInt32 MsgPipe::receive(ThreadState &thread, SceUInt32 wait_mode, Ptr<const Ms
 
     const WaitRequest request{ .receiver = &receiver };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
-    const Deadline deadline = deadline_from(time_left);
+    // A timeout the app can only read keeps its value, the time left isn't written to it
+    SceUInt32 *const timeout_value = timeout ? timeout.get(thread.mem) : nullptr;
+    const Deadline deadline = deadline_from(timeout_value);
+    SceUInt32 *const time_left = timeout && is_writable_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)) ? timeout_value : nullptr;
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, receiver, false);
@@ -2627,8 +2629,10 @@ SceInt32 MsgPipe::send(ThreadState &thread, SceUInt32 wait_mode, Ptr<const MsgPi
 
     const WaitRequest request{ .sender = &sender };
     const SceUInt32 type = wait_type(SCE_KERNEL_WAITTYPE_MSG_PIPE, callbacks);
-    SceUInt32 *const time_left = timeout ? timeout.get(thread.mem) : nullptr;
-    const Deadline deadline = deadline_from(time_left);
+    // A timeout the app can only read keeps its value, the time left isn't written to it
+    SceUInt32 *const timeout_value = timeout ? timeout.get(thread.mem) : nullptr;
+    const Deadline deadline = deadline_from(timeout_value);
+    SceUInt32 *const time_left = timeout && is_writable_addr_len(thread.mem, timeout.address(), sizeof(SceUInt32)) ? timeout_value : nullptr;
     while (true) {
         if (const SceInt32 r = run_wait_callbacks(guard, thread, callbacks))
             return transfer_result(guard, r, sender, true);

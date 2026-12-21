@@ -27,6 +27,7 @@
 #include <cassert>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -40,8 +41,12 @@ const char *guest_memory_pool_name = "Guest Memory";
 #include <Windows.h>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 
 constexpr size_t TOTAL_MEM_SIZE = GiB(4);
@@ -61,6 +66,9 @@ static void close_host_pages(MemState &state, Address address, uint32_t size);
 static void protect_inner(MemState &state, Address addr, uint32_t size, MemPerm perm);
 static void unprotect_inner(MemState &state, Address addr, uint32_t size);
 static void delete_memory(uint8_t *memory);
+#ifndef _WIN32
+static void drop_shared_pages(MemState &state, Address address, uint64_t size);
+#endif
 
 #ifdef _WIN32
 static std::string get_error_msg() {
@@ -738,6 +746,13 @@ static void decommit(MemState &state, Address address, uint32_t size) {
     const BOOL ret = VirtualFree(memory, size, MEM_DECOMMIT);
     LOG_CRITICAL_IF(!ret, "VirtualFree failed: {}", get_error_msg());
 #else
+    if (state.pages_shared) {
+        // The pages may be shared ones another address still shows, so they get new memory of their
+        // own instead of the shared memory dropped, and a shared object no address shows goes
+        const void *const ret = mmap(memory, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        LOG_CRITICAL_IF(ret == MAP_FAILED, "mmap failed: {}", get_error_msg());
+        return;
+    }
     int ret = mprotect(memory, size, PROT_NONE);
     LOG_CRITICAL_IF(ret == -1, "mprotect failed: {}", get_error_msg());
     ret = madvise(memory, size, MADV_DONTNEED);
@@ -768,15 +783,11 @@ static std::pair<uint32_t, uint32_t> pages_of(Address address, uint32_t size) {
     return { first, end - first };
 }
 
-void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm) {
-    const std::lock_guard<std::mutex> lock(state.mutex);
-    const auto [first, count] = pages_of(address, size);
-    assert(state.allocator.free_slot_count(first, first + count) == 0);
-    // The host keeps a page the guest may only read writable, for the HLE code that fills it
-    set_guest_perm(state, first, count, perm);
-    // Give the host pages that hold them their access back. The ones a protection covers get the
-    // protection's access and the rest open, which keeps the ones with only unmapped pages closed.
-    // The tree runs from the highest address down, and its segments don't overlap.
+// Gives the host pages that hold the size bytes at address their access back. The ones a protection
+// covers get the protection's access and the rest open, which keeps the ones with only unmapped pages
+// closed. With the state's mutex held.
+static void open_host_pages(MemState &state, Address address, uint32_t size) {
+    // The tree runs from the highest address down, and its segments don't overlap
     const uint64_t host_page = state.host_page_size;
     const uint64_t begin = align_down(static_cast<uint64_t>(address), host_page);
     uint64_t open_end = align(static_cast<uint64_t>(address) + size, host_page);
@@ -793,6 +804,15 @@ void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm)
     }
     if (begin < open_end)
         unprotect_inner(state, static_cast<Address>(begin), static_cast<uint32_t>(open_end - begin));
+}
+
+void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    const auto [first, count] = pages_of(address, size);
+    assert(state.allocator.free_slot_count(first, first + count) == 0);
+    // The host keeps a page the guest may only read writable, for the HLE code that fills it
+    set_guest_perm(state, first, count, perm);
+    open_host_pages(state, address, size);
 }
 
 void unmap_from_guest(MemState &state, Address address, uint32_t size) {
@@ -833,6 +853,10 @@ void deallocate(MemState &state, Address address) {
     assert(!state.use_page_table || state.page_table[address / GUEST_PAGE_SIZE] == state.memory.get());
     const Address region_start = page_num * GUEST_PAGE_SIZE;
     const Address region_end = region_start + page.size * GUEST_PAGE_SIZE;
+#ifndef _WIN32
+    // Opened again later, the pages get new shared memory
+    drop_shared_pages(state, region_start, region_end - region_start);
+#endif
     // A host page left with no mapped page takes no access from now on
     close_host_pages(state, region_start, region_end - region_start);
 
@@ -858,6 +882,115 @@ void deallocate(MemState &state, Address address) {
 
     if (batch_size > 0)
         decommit(state, batch_start, batch_size);
+}
+
+bool can_share_pages([[maybe_unused]] const MemState &state) {
+#ifdef _WIN32
+    // A view of a section can't go in the reservation of the memory, and it is 64 KiB aligned
+    return false;
+#else
+    return true;
+#endif
+}
+
+#ifndef _WIN32
+// Makes a shared memory object of size bytes, or gives -1
+static int create_shared_memory(uint32_t size) {
+#ifdef __linux__
+    // memfd_create, as a syscall since an old libc may not have it. MFD_CLOEXEC is 1.
+    const int fd = static_cast<int>(syscall(SYS_memfd_create, "vita3k-shared-pages", 1U));
+#else
+    static std::atomic<uint32_t> counter = 0;
+    const std::string name = fmt::format("/vita3k-{}-{}", getpid(), counter++);
+    const int fd = shm_open(name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    // The object lives on as long as it is open or mapped
+    if (fd != -1)
+        shm_unlink(name.c_str());
+#endif
+    if (fd == -1) {
+        LOG_ERROR("Failed to create shared memory: {}", get_error_msg());
+        return -1;
+    }
+    if (ftruncate(fd, size) == -1) {
+        LOG_ERROR("Failed to size shared memory: {}", get_error_msg());
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Drops the handles to the shared memory any of whose host pages are in the size bytes at address,
+// with the state's mutex held. The addresses that show it keep it.
+static void drop_shared_pages(MemState &state, Address address, uint64_t size) {
+    auto it = state.shared_pages.upper_bound(address);
+    if (it != state.shared_pages.begin() && std::prev(it)->first + static_cast<uint64_t>(std::prev(it)->second.size) > address)
+        --it;
+    while (it != state.shared_pages.end() && it->first < address + size) {
+        close(it->second.fd);
+        it = state.shared_pages.erase(it);
+    }
+}
+#endif
+
+bool share_pages(MemState &state, Address original, Address alias, uint32_t size) {
+#ifdef _WIN32
+    static_cast<void>(state);
+    static_cast<void>(original);
+    static_cast<void>(alias);
+    static_cast<void>(size);
+    return false;
+#else
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    const uint64_t host_page = state.host_page_size;
+    assert(original % host_page == alias % host_page);
+    const auto start = static_cast<Address>(align_down(static_cast<uint64_t>(original), host_page));
+    const auto span = static_cast<uint32_t>(align(static_cast<uint64_t>(original) + size, host_page) - start);
+    const Address alias_start = alias - (original - start);
+
+    // The shared memory the pages are in already, from an earlier call
+    auto it = state.shared_pages.upper_bound(start);
+    off_t offset = 0;
+    int fd = -1;
+    if (it != state.shared_pages.begin() && std::prev(it)->first + static_cast<uint64_t>(std::prev(it)->second.size) >= static_cast<uint64_t>(start) + span) {
+        --it;
+        fd = it->second.fd;
+        offset = start - it->first;
+    } else {
+        fd = create_shared_memory(span);
+        if (fd == -1)
+            return false;
+        // The pages keep what they hold, which they give the shared memory with only read access
+        // meanwhile. A guest write meanwhile faults, and the fault handler waits for the mutex.
+        uint8_t *const host = &state.memory[start];
+        bool ok = mprotect(host, span, PROT_READ) != -1;
+        // Through a mapping of its own, since a shared memory object may not take a write
+        void *const copy = ok ? mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+        ok = copy != MAP_FAILED;
+        if (ok) {
+            std::memcpy(copy, host, span);
+            munmap(copy, span);
+        }
+        ok = ok && mmap(host, span, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED;
+        if (!ok) {
+            LOG_ERROR("Failed to share pages at 0x{:X}: {}", start, get_error_msg());
+            close(fd);
+            // The pages are as they were, with their access back
+            set_host_access(host, span, MemPerm::None);
+            open_host_pages(state, start, span);
+            return false;
+        }
+        // Each page has its access again
+        open_host_pages(state, start, span);
+        drop_shared_pages(state, start, span);
+        state.shared_pages.emplace(start, SharedPages{ span, fd });
+        state.pages_shared = true;
+    }
+    if (mmap(&state.memory[alias_start], span, PROT_NONE, MAP_SHARED | MAP_FIXED, fd, offset) == MAP_FAILED) {
+        LOG_ERROR("Failed to map shared pages at 0x{:X}: {}", alias_start, get_error_msg());
+        return false;
+    }
+    return true;
+#endif
 }
 
 uint32_t mem_available(MemState &state) {
@@ -897,6 +1030,12 @@ void deinit_mem(MemState &state) {
     state.page_name_map.clear();
     state.page_table.reset();
     state.external_mapping.clear();
+#ifndef _WIN32
+    for (const auto &[address, shared] : state.shared_pages)
+        close(shared.fd);
+#endif
+    state.shared_pages.clear();
+    state.pages_shared = false;
     state.use_page_table = false;
     state.host_page_size = 0;
 }
