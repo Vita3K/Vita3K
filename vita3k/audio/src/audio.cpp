@@ -86,10 +86,12 @@ void AudioState::set_backend(const std::string &adapter_name) {
 }
 
 AudioOutPortPtr AudioState::open_port(int nb_channels, int freq, int nb_sample) {
-    // Without an audio device the app runs without sound
-    if (!adapter)
+    // Without an audio device the app runs without sound. A rate of 0 used to reach the backend and divide by zero.
+    if (!adapter || freq <= 0 || nb_sample <= 0)
         return nullptr;
     AudioOutPortPtr port = adapter->open_port(nb_channels, freq, nb_sample);
+    if (!port)
+        return nullptr;
     set_volume(*port, port->volume);
     return port;
 }
