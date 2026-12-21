@@ -38,7 +38,6 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
-#include <list>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -126,7 +125,9 @@ struct VertexProgramOutputProperties {
     std::uint32_t component_count{};
     std::uint32_t location{};
 };
-using VertexProgramOutputPropertiesMap = std::map<SceGxmVertexProgramOutputs, VertexProgramOutputProperties>;
+
+// Not ordered by enum value: FOG must come after COLOR
+using VertexProgramOutputPropertiesMap = std::vector<std::pair<SceGxmVertexProgramOutputs, VertexProgramOutputProperties>>;
 
 // ******************************
 // * Functions (implementation) *
@@ -1834,50 +1835,42 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
         return length;
     };
 
-    VertexProgramOutputPropertiesMap vertex_properties_map;
-    // list is used here to gurantee the vertex outputs are written in right order
-    std::list<SceGxmVertexProgramOutputs> vertex_outputs_list;
-    const auto add_vertex_output_info = [&](SceGxmVertexProgramOutputs vo, const char *name, std::uint32_t component_count, std::uint32_t location) {
-        vertex_properties_map.emplace(vo, VertexProgramOutputProperties{ name, component_count, location });
-        vertex_outputs_list.push_back(vo);
+    const VertexProgramOutputPropertiesMap vertex_properties_map{
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION, { "v_Position", 4, 0 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0, { "v_Color0", 4, 1 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1, { "v_Color1", 4, 2 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_FOG, { "v_Fog", 2, 3 } },
+
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD0, { "v_TexCoord0", calculate_copy_comp_count(coord_infos[0]), 4 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD1, { "v_TexCoord1", calculate_copy_comp_count(coord_infos[1]), 5 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD2, { "v_TexCoord2", calculate_copy_comp_count(coord_infos[2]), 6 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD3, { "v_TexCoord3", calculate_copy_comp_count(coord_infos[3]), 7 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD4, { "v_TexCoord4", calculate_copy_comp_count(coord_infos[4]), 8 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD5, { "v_TexCoord5", calculate_copy_comp_count(coord_infos[5]), 9 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD6, { "v_TexCoord6", calculate_copy_comp_count(coord_infos[6]), 10 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD7, { "v_TexCoord7", calculate_copy_comp_count(coord_infos[7]), 11 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD8, { "v_TexCoord8", calculate_copy_comp_count(coord_infos[8]), 12 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD9, { "v_TexCoord9", calculate_copy_comp_count(coord_infos[9]), 13 } },
+
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE, { "v_Psize", 1, 14 } },
+        // TODO: these should be translated to gl_ClipDistance
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP0, { "v_Clip0", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP1, { "v_Clip1", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP2, { "v_Clip2", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP3, { "v_Clip3", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP4, { "v_Clip4", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP5, { "v_Clip5", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP6, { "v_Clip6", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP7, { "v_Clip7", 1 } },
     };
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION, "v_Position", 4, 0);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0, "v_Color0", 4, 1);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1, "v_Color1", 4, 2);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_FOG, "v_Fog", 2, 3);
-
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD0, "v_TexCoord0", calculate_copy_comp_count(coord_infos[0]), 4);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD1, "v_TexCoord1", calculate_copy_comp_count(coord_infos[1]), 5);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD2, "v_TexCoord2", calculate_copy_comp_count(coord_infos[2]), 6);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD3, "v_TexCoord3", calculate_copy_comp_count(coord_infos[3]), 7);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD4, "v_TexCoord4", calculate_copy_comp_count(coord_infos[4]), 8);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD5, "v_TexCoord5", calculate_copy_comp_count(coord_infos[5]), 9);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD6, "v_TexCoord6", calculate_copy_comp_count(coord_infos[6]), 10);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD7, "v_TexCoord7", calculate_copy_comp_count(coord_infos[7]), 11);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD8, "v_TexCoord8", calculate_copy_comp_count(coord_infos[8]), 12);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD9, "v_TexCoord9", calculate_copy_comp_count(coord_infos[9]), 13);
-
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE, "v_Psize", 1, 14);
-    // TODO: these should be translated to gl_ClipDistance
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP0, "v_Clip0", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP1, "v_Clip1", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP2, "v_Clip2", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP3, "v_Clip3", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP4, "v_Clip4", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP5, "v_Clip5", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP6, "v_Clip6", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP7, "v_Clip7", 1);
 
     Operand o_op;
     o_op.bank = RegisterBank::OUTPUT;
     o_op.num = 0;
     o_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
 
-    for (const auto vo : vertex_outputs_list) {
+    for (const auto &[vo, properties] : vertex_properties_map) {
         if (vertex_outputs & vo) {
-            const auto vo_typed = static_cast<SceGxmVertexProgramOutputs>(vo);
-            const VertexProgramOutputProperties &properties = vertex_properties_map.at(vo_typed);
-
             // TODO: use real component_count, for now only force PSIZE to have a component count of 1 and other to 4
             const int32_t used_component_count = (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) ? 1 : 4;
             const spv::Id out_type = utils::make_vector_or_scalar_type(b, b.makeFloatType(32), used_component_count);
