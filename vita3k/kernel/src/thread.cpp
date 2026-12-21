@@ -460,9 +460,19 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         // A host fault on protected guest memory, in guest code or in the import's host code
         if (const std::optional<Address> fault = cpu->take_abort())
             dispatch_abort(*fault);
+        const bool vm_breakpoint = exit.debugger_stop && !step && (thread_attr & SCE_KERNEL_THREAD_ATTR_VM)
+            && !kernel.debugger.has_breakpoint(cpu->get_pc());
         lock.lock();
-        if (exit.debugger_stop)
+        if (vm_breakpoint) {
+            ++vm_suspend_count;
+            parked = true;
+            lock.unlock();
+            publish_vm_breakpoint();
+            lock.lock();
+            parked = false;
+        } else if (exit.debugger_stop) {
             debugger_hold = true;
+        }
         if (exit.kind == GuestExit::Kind::returned)
             return exit.value;
         // A thread that doesn't run here anymore parks again at the top
@@ -588,6 +598,50 @@ SceInt32 ThreadState::delay_until(Deadline deadline, bool callbacks) {
         r = run_callbacks();
     }
     return r;
+}
+
+void ThreadState::publish_vm_breakpoint() {
+    const std::lock_guard guard(kernel.mutex);
+    auto *waiter = kernel.vm_exception_waiter;
+    if (waiter && (waiter->vm_exception_mask & 0x200)) {
+        const std::lock_guard lock(waiter->thread_mutex);
+        if (waiter->status == ThreadStatus::waiting) {
+            waiter->vm_exception_worker = id;
+            Waitable::end_wait(*waiter, SCE_KERNEL_OK);
+            return;
+        }
+    }
+    vm_breakpoint_pending = true;
+}
+
+SceInt32 ThreadState::wait_for_vm_exception(SceUInt32 mask, SceUID &worker, SceUInt32 *timeout) {
+    const Deadline deadline = deadline_from(timeout);
+    std::unique_lock guard(kernel.mutex);
+    if (kernel.vm_exception_waiter)
+        return SCE_KERNEL_ERROR_EXCEPTION_ALREADY_WAITING;
+    if (mask & 0x200) {
+        for (const auto &[uid, thread] : kernel.threads) {
+            if (std::exchange(thread->vm_breakpoint_pending, false)) {
+                worker = uid;
+                return SCE_KERNEL_OK;
+            }
+        }
+    }
+
+    std::unique_lock lock(thread_mutex);
+    if (exiting())
+        return SCE_KERNEL_ERROR_THREAD_STOPPED;
+    kernel.vm_exception_waiter = this;
+    vm_exception_mask = mask;
+    begin_wait({}, nullptr, deadline, timeout);
+    guard.unlock();
+    const auto result = sleep(lock);
+    lock.unlock();
+    guard.lock();
+    kernel.vm_exception_waiter = nullptr;
+    if (result == SCE_KERNEL_OK)
+        worker = vm_exception_worker;
+    return result;
 }
 
 SceInt32 ThreadState::wait_for_signal(SceUInt32 *timeout, bool callbacks) {

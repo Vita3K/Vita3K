@@ -2092,27 +2092,32 @@ EXPORT(SceInt32, sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, S
     return CALL_EXPORT(_sceKernelWaitEventFlagCB, evfId, bitPattern, waitMode, Ptr<const SceKernelWaitEventFlagOpt>(block.address()));
 }
 
-EXPORT(int, sceKernelWaitException, SceUInt32 type, Ptr<const SceSize> info, Ptr<SceUInt32> timeout) {
+struct VmExceptionInfo {
+    SceSize size;
+    SceUID thread;
+    SceUInt32 type;
+    SceUInt32 reserved;
+    Address address;
+    SceUInt32 reserved2;
+};
+
+EXPORT(int, sceKernelWaitException, SceUInt32 type, Ptr<VmExceptionInfo> info, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(sceKernelWaitException, type, info, timeout);
     if (type & ~0x301u)
         return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
-    if (info && *info.get(emuenv.mem) != 0x18)
+    if (info && info.get(emuenv.mem)->size != sizeof(VmExceptionInfo))
         return SCE_KERNEL_ERROR_NO_MEMORY;
 
-    std::unique_lock waiter(emuenv.kernel.vm_exception_wait_mutex, std::try_to_lock);
-    if (!waiter.owns_lock())
-        return SCE_KERNEL_ERROR_EXCEPTION_ALREADY_WAITING;
-
-    // VM exception delivery is not implemented yet. A finite wait with no
-    // record must still block until its deadline or thread shutdown.
-    if (!timeout)
-        return UNIMPLEMENTED();
-    auto *remaining = timeout.get(emuenv.mem);
-    const Deadline deadline = deadline_from(remaining);
     const auto thread = emuenv.kernel.get_thread(thread_id);
-    const SceInt32 result = thread->delay_until(deadline, false);
-    writeback_timeout(remaining, deadline);
-    return result == SCE_KERNEL_OK ? SCE_KERNEL_ERROR_WAIT_TIMEOUT : result;
+    SceUID worker = -1;
+    const auto result = thread->wait_for_vm_exception(type, worker, timeout.get(emuenv.mem));
+    if (result == SCE_KERNEL_OK && info) {
+        // A breakpoint leaves the address and reserved words untouched.
+        auto *record = info.get(emuenv.mem);
+        record->thread = worker;
+        record->type = 0x200;
+    }
+    return result;
 }
 
 EXPORT(int, sceKernelWaitExceptionCB) {

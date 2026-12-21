@@ -196,6 +196,7 @@ public:
     // Sends a signal to this thread, which ends its signal wait or else stays pending. Fails if the
     // previous one is still pending.
     SceInt32 send_signal();
+    [[nodiscard]] SceInt32 wait_for_vm_exception(SceUInt32 mask, SceUID &worker, SceUInt32 *timeout);
     // Blocks waiter until this thread becomes dormant or deleted, then writes its exit status to
     // exit_status. The end of each wait writes the time left to timeout.
     [[nodiscard]] SceInt32 wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks);
@@ -430,6 +431,12 @@ private:
     Deadline timeout_deadline;
     // A sceKernelSendSignal is pending for this thread.
     bool signal_pending = false;
+
+    // Protected by kernel.mutex. A masked-out breakpoint stays pending on its worker.
+    bool vm_breakpoint_pending = false;
+    SceUInt32 vm_exception_mask = 0;
+    SceUID vm_exception_worker = -1;
+    void publish_vm_breakpoint();
 
     // Callbacks
     // A callback of this thread was notified since the start of the last callback pass

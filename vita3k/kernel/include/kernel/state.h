@@ -252,8 +252,8 @@ struct KernelState {
     std::atomic<Address> exception_handlers[EXCEPTION_HANDLER_MAX]{};
     std::condition_variable thread_deleted_cond;
 
-    // Only one guest thread may wait for VM exceptions at a time.
-    std::mutex vm_exception_wait_mutex;
+    // Protected by mutex. The waiting call keeps its thread alive until it unregisters.
+    ThreadState *vm_exception_waiter = nullptr;
 
     // The next UID of any kind, memory blocks too, in the Vita's form: positive, odd and with bit 30
     // set

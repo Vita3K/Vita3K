@@ -54,6 +54,7 @@ struct Debugger {
     void remove_watch_memory_addr(KernelState &state, Address addr);
     void add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode);
     void remove_breakpoint(MemState &mem, uint32_t addr);
+    bool has_breakpoint(Address addr);
     Address get_watch_memory_addr(Address addr);
     void update_watches();
     void deinit();

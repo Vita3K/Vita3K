@@ -1104,7 +1104,7 @@ thread_switch_counters          fail     # sleeps and interrupt preempts don't g
 thread_tls_addr_libkernel       pass
 thread_uid_lookups              pass
 thread_vfp_exception            pass
-thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
+thread_vm_bkpt                  pass
 thread_vm_exception_wait        fail     # VM exception records are not delivered
 thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
 thread_vm_undefined             pass
