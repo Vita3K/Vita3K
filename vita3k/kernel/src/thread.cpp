@@ -427,7 +427,12 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         const bool step = step_requested;
 
         lock.unlock();
-        const GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
+        GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
+        // A BKPT that isn't one of the debugger's breakpoints ends the app like on the Vita
+        if (!step && exit.kind == GuestExit::Kind::stopped && exit.debugger_stop && !kernel.debugger.has_breakpoint(cpu->get_pc())) {
+            LOG_CRITICAL("BKPT at 0x{:x} in thread {}, ending the app", cpu->get_pc() & ~arm::THUMB_BIT, id);
+            exit = { GuestExit::Kind::fault };
+        }
         if (step) {
             lock.lock();
             // A stop request made before the step ends it before its instruction, so the step goes

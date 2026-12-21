@@ -197,8 +197,8 @@ cond_timeout_claim_races        fail     # a woken thread runs at once, so it ha
 cond_waits                      pass
 core_affinity                   fail     # threads ignore their core affinity and the priorities on a core
 core_choice                     fail     # the CPU fields of thread info, threads ignore their core
-cpu_bkpt_arm                    timeout  # a BKPT in guest code parks the thread forever instead of killing the app
-cpu_bkpt_thumb                  timeout  # a BKPT in guest code parks the thread forever instead of killing the app
+cpu_bkpt_arm                    pass
+cpu_bkpt_thumb                  pass
 cpu_data_abort_exclusive_unaligned pass
 cpu_data_abort_ldrex_unaligned  fail     # an exclusive load isn't checked for alignment, so a misaligned LDREX goes through
 cpu_data_abort_load             pass
@@ -1104,7 +1104,7 @@ thread_switch_counters          fail     # sleeps and interrupt preempts don't g
 thread_tls_addr_libkernel       pass
 thread_uid_lookups              pass
 thread_vfp_exception            pass
-thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
+thread_vm_bkpt                  fail     # a BKPT in a VM thread ends the app instead of stopping the thread with an exception, so its wait gets no record
 thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
 thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
 thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
