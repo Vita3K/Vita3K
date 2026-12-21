@@ -27,8 +27,8 @@
 #endif
 
 #include <cerrno>
-#include <limits>
 #include <io/state.h>
+#include <limits>
 #include <mem/functions.h>
 
 static const uint32_t page_size = []() -> uint32_t {
