@@ -297,8 +297,8 @@ EXPORT(int, sceSysmoduleLoadModuleInternal, SceSysmoduleInternalModuleId module_
 }
 
 // WithArg clears the optional result even when flags or the module ID are refused.
-static SceInt32 check_sysmodule_option(EmuEnvState &emuenv, const SceSysmoduleOpt *option, int allowed_flags, SceSysmoduleOpt &snapshot) {
-    if (!option || !copy_from_guest(emuenv.mem, &snapshot, Ptr<const SceSysmoduleOpt>(option, emuenv.mem).address(), sizeof(snapshot)))
+static SceInt32 check_sysmodule_option(EmuEnvState &emuenv, Ptr<const SceSysmoduleOpt> option, int allowed_flags, SceSysmoduleOpt &snapshot) {
+    if (!option || !copy_from_guest(emuenv.mem, &snapshot, option.address(), sizeof(snapshot)))
         return SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS;
     const int flags = snapshot.flags;
     const int result = 0;
@@ -309,7 +309,7 @@ static SceInt32 check_sysmodule_option(EmuEnvState &emuenv, const SceSysmoduleOp
     return SCE_KERNEL_OK;
 }
 
-EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, const SceSysmoduleOpt *option) {
+EXPORT(int, sceSysmoduleLoadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, Ptr<void> argp, Ptr<const SceSysmoduleOpt> option) {
     TRACY_FUNC(sceSysmoduleLoadModuleInternalWithArg, module_id, args, argp, option);
     LOG_TRACE("sceSysmoduleLoadModuleInternalWithArg(module_id:{}, args:{}, argp:{},option:{})", to_debug_str(emuenv.mem, module_id),
         to_debug_str(emuenv.mem, args), to_debug_str(emuenv.mem, argp), to_debug_str(emuenv.mem, option));
@@ -351,7 +351,7 @@ EXPORT(int, sceSysmoduleUnloadModuleInternal, SceSysmoduleInternalModuleId modul
     return SCE_SYSMODULE_LOADED;
 }
 
-EXPORT(int, sceSysmoduleUnloadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, void *argp, const SceSysmoduleOpt *option) {
+EXPORT(int, sceSysmoduleUnloadModuleInternalWithArg, SceSysmoduleInternalModuleId module_id, SceSize args, void *argp, Ptr<const SceSysmoduleOpt> option) {
     TRACY_FUNC(sceSysmoduleUnloadModuleInternalWithArg, module_id, args, argp, option);
     SceSysmoduleOpt snapshot;
     if (const SceInt32 error = check_sysmodule_option(emuenv, option, 0, snapshot); error < 0)
