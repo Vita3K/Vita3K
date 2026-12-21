@@ -10,7 +10,7 @@ on:
 
 env:
   BUILD_CONFIG: Release
-  QT_VERSION: '6.11.0'
+  QT_VERSION: '6.11.2'
   SCCACHE_GHA_ENABLED: "true"
   # The VitaAutotests commit to test with. Bump it to pick up new tests.
   AUTOTESTS_REF: cdb07ed7e7f698dfa88328a06f2277a0a7c93b42
@@ -136,7 +136,7 @@ jobs:
         run: ccache -z
         if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'macos-')
 
-      - name: Install Qt 6.11.0 (Windows MSVC)
+      - name: Install Qt 6.11.2 (Windows MSVC)
         uses: jurplel/install-qt-action@v4
         if: matrix.platform == 'windows-x64'
         with:
@@ -149,7 +149,7 @@ jobs:
           install-deps: ${{ matrix.qt_install_deps }}
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@f383b3c7d9658e881bd8ce8810057393bd934ee1
 
-      - name: Install Qt 6.11.0
+      - name: Install Qt 6.11.2
         uses: jurplel/install-qt-action@v4
         if: matrix.platform != 'windows-arm64' && matrix.platform != 'windows-x64'
         with:
@@ -253,7 +253,7 @@ jobs:
       - name: Install the autotests' dependencies
         run: sudo apt-get -y install mesa-vulkan-drivers python3-pytest python3-pytest-xdist
 
-      - name: Install Qt 6.11.0
+      - name: Install Qt 6.11.2
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
