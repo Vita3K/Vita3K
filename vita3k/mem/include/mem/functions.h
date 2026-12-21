@@ -21,6 +21,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 struct MemState;
 
@@ -33,7 +34,7 @@ struct MemAllocation {
 
 constexpr Address user_main_memory_start = 0x80000000U;
 // The size of a guest page
-constexpr uint32_t STANDARD_PAGE_SIZE = KiB(4);
+constexpr uint32_t GUEST_PAGE_SIZE = KiB(4);
 
 // Permission when protecting a memory range
 // Note: WriteOnly is actually not supported (ReadWrite used instead)
@@ -67,8 +68,9 @@ uint32_t host_run_len(const MemState &state, Address addr, uint32_t size);
 bool copy_from_guest(const MemState &state, void *dst, Address src, uint32_t size);
 // Copies size bytes to the guest up to the first page it may not write, false when it stops there
 bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t size);
-// Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser.
-// Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
+// Copies a guest string up to its terminator or max bytes like sceKernelStrncpyFromUser. dst holds max
+// bytes, and the bytes after the terminator are copied too up to the end of its page. Gives the length
+// of the copy, max when no terminator is in it, -1 at an unmapped page.
 int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
 // Copies like copy_from_guest for a thread that isn't the guest's, like a debugger. Nothing frees or
 // unmaps the pages meanwhile, and the copy takes no fault.
@@ -85,6 +87,11 @@ void notify_write_access(uint8_t *address) noexcept;
 Address allocate(MemState &state, Address base, uint32_t range_size, uint32_t size, uint32_t alignment, std::string_view name);
 // Allocates size bytes at address, or returns 0 when any of their pages is taken
 Address allocate_at(MemState &state, Address address, uint32_t size, std::string_view name);
+// allocate_at with the state's mutex held
+Address allocate_at_locked(MemState &state, Address address, uint32_t size, std::string_view name);
+// The lowest run of free pages in [base, end), as its address and size, with a size of 0 when there is
+// none, with the state's mutex held. base is a multiple of a page, and the page of end's last byte is in.
+std::pair<Address, uint32_t> free_range_locked(const MemState &state, Address base, Address end);
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
 // Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it

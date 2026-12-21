@@ -623,7 +623,8 @@ void AppsListContextMenu::add_misc_actions(const app::AppEntry &app) {
 
     auto *reset_time = other_menu->addAction(tr("Reset Last Time Played"));
     connect(reset_time, &QAction::triggered, this, [this, &app] {
-        app::reset_last_time_app_used(m_emuenv, app.path);
+        if (!app::reset_last_time_app_used(m_emuenv, app.path))
+            QMessageBox::warning(parentWidget(), tr("Reset Last Time Played"), tr("The reset could not be saved, see the log for details."));
         emit refresh_requested();
     });
 

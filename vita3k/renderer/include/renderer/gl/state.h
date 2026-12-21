@@ -30,6 +30,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string_view>
@@ -52,6 +54,8 @@ struct PendingReadback {
     Address end;
     SceGxmNotification vertex_notification;
     SceGxmNotification fragment_notification;
+    std::vector<GLContext::VisibilityQuery> visibility;
+    bool watch_reads = false;
 };
 
 struct ReadbackBuffer {
@@ -65,6 +69,21 @@ struct DownscaleTarget {
     GLenum internal_format;
     GLuint texture;
     GLuint framebuffer;
+};
+
+struct CpuReadWatch {
+    std::mutex mutex;
+    struct Range {
+        Address end;
+        Address surface_end;
+        uint32_t scenes = 0;
+    };
+    // pages watched for each surface
+    std::map<Address, Range> watched;
+    // readbacks of each surface since the CPU last read it
+    std::map<Address, uint32_t> read;
+    // surfaces whose watch an access outside them dropped
+    std::set<Address> unwatched;
 };
 
 struct GLState : public renderer::State {
@@ -94,16 +113,15 @@ struct GLState : public renderer::State {
 #endif
 
     uint32_t get_features_mask() override {
-        return surface_cache.support_unclamped_depth ? 1u : 0u;
+        return (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u) | (features.use_f16_conversion ? 4u : 0u) | (features.emulate_vita_precision ? 8u : 0u);
     }
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?
     bool support_mask_sampler = false;
-    // AMD reads every sampler of a SPIR-V program from the 2D texture of its unit, the programs with
-    // cube samplers are then built from GLSL
-    bool spirv_samplers_read_2d = false;
-    // the SPIR-V shaders loaded by the precompilation that sample cube maps
-    std::set<Sha256Hash> spirv_cube_shaders;
+    // AMD runs some SPIR-V programs wrong (see needs_fallback_glsl_on_amd), which are then built from GLSL
+    bool spirv_amd_glsl_fallback = false;
+    // the SPIR-V shaders loaded by the precompilation that need GLSL on AMD
+    std::set<Sha256Hash> spirv_glsl_fallback_shaders;
     bool support_vertex_attrib_binding = false;
     bool shaders_cache_hashs_dirty = false;
 
@@ -111,6 +129,9 @@ struct GLState : public renderer::State {
     std::vector<ReadbackBuffer> free_readback_buffers;
     std::vector<uint8_t> readback_scratch;
     std::vector<DownscaleTarget> downscale_targets;
+    GLuint raw_readback_framebuffer = 0;
+    std::shared_ptr<CpuReadWatch> cpu_read_watch = std::make_shared<CpuReadWatch>();
+    std::vector<GLuint> free_visibility_queries;
 
     // Does the driver expose GL_ARB_parallel_shader_compile (or its KHR variant)?
     bool support_parallel_shader_compile = false;
@@ -200,6 +221,9 @@ struct GLState : public renderer::State {
     }
     void complete_readbacks(MemState &mem, bool wait) override;
     void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) override;
+    bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) override;
+    // the results are written to guest memory once the GPU is done with the scene
+    void queue_visibility_results(GLContext &context);
     GLuint get_downscale_framebuffer(uint32_t width, uint32_t height, GLenum internal_format);
 };
 

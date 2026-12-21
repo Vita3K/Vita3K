@@ -30,6 +30,7 @@
 #include <overlay/pause_overlay.h>
 #include <overlay/perf_overlay.h>
 #include <overlay/shader_compile_notice.h>
+#include <overlay/touch_cursor.h>
 #include <renderer/gl/state.h>
 #include <renderer/gl/types.h>
 #include <renderer/vulkan/functions.h>
@@ -92,6 +93,18 @@ void State::update_overlays() {
                 overlay_manager->remove<overlay::shader_compile_notice>();
                 m_shaders_compiled_count = 0;
             }
+        }
+    }
+
+    // Right stick touch pointer
+    {
+        auto cursor = overlay_manager->get<overlay::touch_cursor>();
+        if (stick_cursor_visible) {
+            if (!cursor)
+                cursor = overlay_manager->create<overlay::touch_cursor>();
+            cursor->update(stick_cursor_x, stick_cursor_y, stick_cursor_pressed, stick_cursor_rear);
+        } else if (cursor) {
+            overlay_manager->remove<overlay::touch_cursor>();
         }
     }
 
@@ -384,8 +397,8 @@ void destroy_render_target_during_shutdown(State &state, std::unique_ptr<RenderT
     rt.reset();
 }
 
-void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_number, const std::uint16_t block_size, const Ptr<const void> buffer) {
-    renderer::add_state_set_command(ctx, renderer::GXMState::UniformBuffer, buffer, is_vertex_uniform, block_number, static_cast<std::uint32_t>(block_size));
+void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_number, const std::uint32_t block_size, const Ptr<const void> buffer) {
+    renderer::add_state_set_command(ctx, renderer::GXMState::UniformBuffer, buffer, is_vertex_uniform, block_number, block_size);
 }
 
 void set_visibility_buffer(State &state, Context *ctx, Ptr<uint32_t> visibility_address, uint32_t visibility_stride) {
