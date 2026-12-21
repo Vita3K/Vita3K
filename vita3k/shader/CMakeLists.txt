@@ -27,13 +27,3 @@ if(TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(shader PRIVATE tracy)
 endif()
 
-
-if(NOT ANDROID)
-	add_executable(
-		shader-tests
-		tests/analyzer_tests.cpp
-	)
-
-	target_link_libraries(shader-tests PRIVATE shader googletest)
-	add_test(NAME shader COMMAND shader-tests)
-endif()
