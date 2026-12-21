@@ -219,10 +219,10 @@ cpu_fetch_null_thumb            pass
 cpu_fetch_vm_block              pass
 cpu_ple_mcrr                    pass
 cpu_strex_overlap               fail     # a strex whose status register is also its value or base register does nothing and leaves the monitor open
-cpu_undefined_arm               fail     # an undefined instruction is skipped and the app goes on
-cpu_undefined_thumb             fail     # an undefined instruction is skipped and the app goes on
-cpu_undefined_thumb32           fail     # an undefined instruction is skipped and the app goes on
-cpu_wfi_user                    fail     # a WFI ends the thread as if its function returned
+cpu_undefined_arm               pass
+cpu_undefined_thumb             pass
+cpu_undefined_thumb32           pass
+cpu_wfi_user                    pass
 cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
 create_attributes               pass
 create_attrs                    pass

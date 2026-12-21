@@ -253,9 +253,6 @@ public:
             LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", pc, cpu.thread_id, cpu.get_context().description());
             cpu.jit->HaltExecution(HALT_FAULT);
             break;
-        case Dynarmic::A32::Exception::WaitForInterrupt:
-            cpu.jit->HaltExecution(HALT_RETURN);
-            break;
         case Dynarmic::A32::Exception::PreloadDataWithIntentToWrite:
         case Dynarmic::A32::Exception::PreloadData:
         case Dynarmic::A32::Exception::PreloadInstruction:
@@ -264,9 +261,16 @@ public:
         case Dynarmic::A32::Exception::WaitForEvent:
         case Dynarmic::A32::Exception::Yield:
             break;
+        case Dynarmic::A32::Exception::WaitForInterrupt:
+            // The return address holds a NOP and the WFI that ends a call. Anywhere else a WFI in
+            // user mode goes on to the next instruction, like on the Vita.
+            if (pc == (cpu.return_pc & ~arm::THUMB_BIT) + sizeof(arm::THUMB_NOP))
+                cpu.jit->HaltExecution(HALT_RETURN);
+            break;
         case Dynarmic::A32::Exception::UndefinedInstruction:
-            LOG_WARN("Undefined instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr));
-            InterpreterFallback(pc, 1);
+            // An undefined instruction ends the app, like on the Vita
+            LOG_CRITICAL("Undefined instruction at address 0x{:X}, instruction 0x{:X} ({}) in thread {}, ending the app", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr), cpu.thread_id);
+            cpu.jit->HaltExecution(HALT_FAULT);
             break;
         case Dynarmic::A32::Exception::UnpredictableInstruction:
             LOG_WARN("Unpredictable instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryRead32(pc), cpu.disassemble(pc, nullptr));
