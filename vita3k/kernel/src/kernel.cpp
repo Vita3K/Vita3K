@@ -202,7 +202,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
         objects.add(thread, thread->id);
         // A new thread starts with the debugger's hold every thread has, and sees the pause too
         thread->set_suspended(threads_suspended);
-        if (process_exiting)
+        if (exit_status)
             thread->remove();
     }
 
@@ -222,7 +222,7 @@ Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id,
 
 void KernelState::remove_threads() {
     // In UID order, finding the next thread with mutex held. A thread created meanwhile sees
-    // process_exiting and deletes itself.
+    // exit_status and deletes itself.
     SceUID last = std::numeric_limits<SceUID>::min();
     while (true) {
         ThreadStateRef thread;
@@ -241,8 +241,9 @@ void KernelState::remove_threads() {
 void KernelState::request_process_exit(int res, std::optional<AppLaunchRequest> relaunch) {
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        if (std::exchange(process_exiting, true))
+        if (exit_status)
             return;
+        exit_status = res;
     }
     remove_threads();
     if (process_exit_callback)
@@ -252,7 +253,8 @@ void KernelState::request_process_exit(int res, std::optional<AppLaunchRequest> 
 void KernelState::process_exit() {
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        process_exiting = true;
+        if (!exit_status)
+            exit_status = 0;
     }
     remove_threads();
 
@@ -347,7 +349,7 @@ void KernelState::deinit(MemState &mem) {
     next_uid = 1;
 
     threads_paused = false;
-    process_exiting = false;
+    exit_status.reset();
 }
 
 void KernelModule::set_state(ModuleState new_state) {

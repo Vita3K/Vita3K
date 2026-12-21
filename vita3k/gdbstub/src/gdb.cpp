@@ -565,11 +565,13 @@ static std::string cmd_continue(EmuEnvState &state, PacketCommand &command) {
             // Resume the world. A thread something else holds stays stopped.
             state.kernel.set_threads_suspended(false);
 
-            // Wait until some thread hits a breakpoint
+            // Wait for a breakpoint or process termination
             ThreadStateRef stopped;
             while (!stopped) {
                 auto lock = std::unique_lock(state.kernel.mutex);
 
+                if (const auto status = state.kernel.process_exit_status())
+                    return fmt::format("W{:02x}", *status & 0xff);
                 if (state.gdb.server_die)
                     return "";
                 for (const auto &[_, thread] : state.kernel.threads) {

@@ -300,6 +300,9 @@ struct KernelState {
     // Ends the app from any thread without waiting, with no thread mutex or object lock held
     void request_process_exit(int res, std::optional<AppLaunchRequest> relaunch = std::nullopt);
 
+    // Read with the kernel mutex held, including while the guest threads are exiting.
+    std::optional<int> process_exit_status() const { return exit_status; }
+
     void set_memory_watch(bool enabled);
     void invalidate_jit_cache(Address start, size_t length);
     // A copy of the info of the module that holds the address, made under the kernel lock
@@ -316,7 +319,7 @@ private:
     std::atomic<bool> threads_paused{ false };
     bool threads_suspended = false;
     // The process is exiting, so a thread still being created ends as well
-    bool process_exiting = false;
+    std::optional<int> exit_status;
 
 public:
     // Declared last so the service stops before the tables are destroyed.
