@@ -769,8 +769,10 @@ EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf,
     }
     case 8:
     case 10: {
-        // Undocumented string IDs, which need a buffer of at least 3 and 17 bytes. A retail Vita
-        // gives "gb" for 8 and "np" for 10, and writes only the string and its NUL
+        // Undocumented string IDs, which need a buffer of at least 3 and 17 bytes. They hold the
+        // registry's /CONFIG/NP country and env: the PSN account's two letter country code and the
+        // PSN environment, "np" on a retail Vita. Only the string and its NUL are written. A UK
+        // account gives "gb", which stands in for the country until it can be configured.
         const SceSize min_size = paramId == 8 ? 3 : 17;
         if (!buf || bufSize < min_size)
             return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
