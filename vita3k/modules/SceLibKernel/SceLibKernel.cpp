@@ -2099,6 +2099,10 @@ EXPORT(int, sceKernelWaitException, SceUInt32 type, Ptr<const SceSize> info, Ptr
     if (info && *info.get(emuenv.mem) != 0x18)
         return SCE_KERNEL_ERROR_NO_MEMORY;
 
+    std::unique_lock waiter(emuenv.kernel.vm_exception_wait_mutex, std::try_to_lock);
+    if (!waiter.owns_lock())
+        return SCE_KERNEL_ERROR_EXCEPTION_ALREADY_WAITING;
+
     // VM exception delivery is not implemented yet. A finite wait with no
     // record must still block until its deadline or thread shutdown.
     if (!timeout)
