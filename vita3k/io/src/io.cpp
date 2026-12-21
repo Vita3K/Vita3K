@@ -1102,6 +1102,21 @@ SceOff tell_file(IOState &io, const SceUID fd, const char *export_name) {
     return std_file->tell();
 }
 
+// A pread or pwrite of 0 bytes on any open descriptor, a directory too, gives 0 without the checks
+// of the offset and the access, only a descriptor that isn't open gives EBADF
+static SceSSize zero_size_positioned(IOState &io, SceUID fd, const char *export_name) {
+    {
+        const std::lock_guard<std::mutex> lock(io.fd_mutex);
+        if (io.dir_entries.contains(fd))
+            return 0;
+    }
+    const auto file = find_file(io, fd);
+    if (!file)
+        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+    std::lock_guard lock(file->mutex);
+    return file->closed ? IO_ERROR(SCE_ERROR_ERRNO_EBADF) : 0;
+}
+
 // The file of a pread or pwrite, or the error for a directory or a descriptor without that access
 static std::shared_ptr<FileStats> positioned_file(IOState &io, SceUID fd, int access, SceSSize &error, const char *export_name) {
     {
@@ -1124,6 +1139,8 @@ static std::shared_ptr<FileStats> positioned_file(IOState &io, SceUID fd, int ac
 // Reads at an offset under the file's lock, and the file position stays where it was. A NULL data
 // stands for a buffer that isn't mapped.
 SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff offset, const char *export_name) {
+    if (size == 0)
+        return zero_size_positioned(io, fd, export_name);
     SceSSize error = 0;
     const auto file = positioned_file(io, fd, SCE_O_RDONLY, error, export_name);
     if (!file)
@@ -1147,6 +1164,8 @@ SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff off
 // Writes at an offset under the file's lock, also on an APPEND descriptor, and the file position
 // stays where it was. A NULL data stands for a buffer that isn't mapped.
 SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, SceOff offset, const char *export_name) {
+    if (size == 0)
+        return zero_size_positioned(io, fd, export_name);
     SceSSize error = 0;
     const auto file = positioned_file(io, fd, SCE_O_WRONLY, error, export_name);
     if (!file)

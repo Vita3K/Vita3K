@@ -768,7 +768,7 @@ plain_mutex_option_ceiling_ignored pass
 poll_calls                      pass
 poll_reserved_bit_simple_event  pass
 positioned_bad_buffers          pass
-pread_pwrite_zero_size_hides_errors fail     # a read or write of 0 bytes still checks the offset and the descriptor's mode
+pread_pwrite_zero_size_hides_errors pass
 preempt_keeps_context           fail     # the FPSCR a preempted thread set is lost when the preempting thread runs
 preempt_latency                 fail     # threads ignore their core and priority
 preempt_migrate                 fail     # threads ignore their core
