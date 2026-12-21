@@ -1824,9 +1824,14 @@ static bool operator<(const VertexProgramCacheKey &a, const VertexProgramCacheKe
 
 static int init_texture_base(const char *export_name, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat tex_format, uint32_t width, uint32_t height, uint32_t mipCount,
     const SceGxmTextureType &texture_type) {
-    if (width > 4096 || height > 4096 || mipCount > 13) {
+    if (!width || !height || width > 4096 || height > 4096 || mipCount > 13)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
+    if (texture_type == SCE_GXM_TEXTURE_TILED && width == 1 && height == 1)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    // The descriptor stores the data address in units of four bytes.
+    if (data.address() & 3)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+
     memset(texture, 0, sizeof(SceGxmTexture));
 
     texture->mip_count = std::min<std::uint32_t>(15, mipCount - 1);
@@ -2352,12 +2357,19 @@ EXPORT(int, sceGxmColorSurfaceSetData, SceGxmColorSurface *surface, Ptr<void> da
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    // A disabled surface keeps having no data
+    if (surface->disabled) {
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
+
     if (data.address() & 3) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
     surface->data = data;
-    return CALL_EXPORT(sceGxmTextureSetData, &surface->backgroundTex, data);
+    // Keep both addresses in sync using the surface's four-byte alignment.
+    surface->backgroundTex.data_addr = data.address() >> 2;
+    return 0;
 }
 
 EXPORT(int, sceGxmColorSurfaceSetDitherMode, SceGxmColorSurface *surface, SceGxmColorSurfaceDitherMode ditherMode) {
@@ -3223,12 +3235,18 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    if (emuenv.gxm.deferred_contexts.contains(context))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
     const Address context_addr = Ptr<SceGxmContext>(context, emuenv.mem).address();
     const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
     if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE
         || immediate_context == emuenv.gxm.immediate_contexts.end()
         || immediate_context->second != context_addr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
 
     renderer::Context *renderer_context = context->renderer.get();
     if (!renderer_context)
@@ -3661,9 +3679,16 @@ EXPORT(int, _sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flag
 
 EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     TRACY_FUNC(sceGxmNotificationWait, notification);
-    if (!notification) {
+    // Unlike Finish, the display queue thread check precedes argument validation.
+    if (thread_id == emuenv.gxm.display_queue.thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!notification)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+
+    const auto region = emuenv.gxm.notification_region;
+    const Address offset = notification->address.address() - region.address();
+    if (!region || offset > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     std::uint32_t volatile *value = notification->address.get(emuenv.mem);
     const std::uint32_t target_value = notification->value;
@@ -5197,12 +5222,36 @@ EXPORT(int, sceGxmShaderPatcherAddRefVertexProgram, SceGxmShaderPatcher *shaderP
 
 EXPORT(int, sceGxmShaderPatcherCreate, const SceGxmShaderPatcherParams *params, Ptr<SceGxmShaderPatcher> *shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherCreate, params, shaderPatcher);
-    if (!params || !shaderPatcher)
+    if (!params || !shaderPatcher || !params->hostAllocCallback || !params->hostFreeCallback)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    // Each pool uses either a pair of callbacks or a fixed region.
+    const auto valid_pool = [](auto alloc, auto free, Ptr<void> base, uint32_t size) {
+        if (alloc || free)
+            return alloc && free && !base && !size;
+        return base && size;
+    };
+    if (!valid_pool(params->bufferAllocCallback, params->bufferFreeCallback, params->bufferMem, params->bufferMemSize)
+        || !valid_pool(params->vertexUsseAllocCallback, params->vertexUsseFreeCallback, params->vertexUsseMem, params->vertexUsseMemSize)
+        || !valid_pool(params->fragmentUsseAllocCallback, params->fragmentUsseFreeCallback, params->fragmentUsseMem, params->fragmentUsseMemSize))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    // Only the two USSE pools may share memory, and only the entire region.
+    const auto overlaps = [](uint64_t a, uint32_t a_size, uint64_t b, uint32_t b_size) {
+        return a < b + b_size && b < a + a_size;
+    };
+    const auto buffer = params->bufferMem.address();
+    const auto vertex = params->vertexUsseMem.address();
+    const auto fragment = params->fragmentUsseMem.address();
+    const bool shared_usse = vertex == fragment && params->vertexUsseMemSize == params->fragmentUsseMemSize;
+    if (overlaps(buffer, params->bufferMemSize, vertex, params->vertexUsseMemSize)
+        || overlaps(buffer, params->bufferMemSize, fragment, params->fragmentUsseMemSize)
+        || (!shared_usse && overlaps(vertex, params->vertexUsseMemSize, fragment, params->fragmentUsseMemSize)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     *shaderPatcher = alloc_callbacked<SceGxmShaderPatcher>(emuenv, thread_id, *params);
     if (!*shaderPatcher) {
-        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        return RET_ERROR(SCE_GXM_ERROR_HOST_ALLOC_FAILED);
     }
     shaderPatcher->get(emuenv.mem)->params = *params;
     return 0;
@@ -5821,11 +5870,10 @@ EXPORT(int, sceGxmTextureInitLinearStrided, SceGxmTexture *texture, Ptr<const vo
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if ((width > 4096) || (height > 4096)) {
+    if (!width || !height || width > 4096 || height > 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
 
-    if (byteStride & 3) {
+    if ((data.address() | byteStride) & 3) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
@@ -5890,13 +5938,85 @@ EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data
     return result;
 }
 
+// A format without a data alignment accepts only a null address.
+static uint32_t texture_data_alignment(const SceGxmTexture &texture) {
+    switch (gxm::get_base_format(gxm::get_format(texture))) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC3:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
+        return 16;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16U16U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC4:
+        return 8;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
 EXPORT(int, sceGxmTextureSetData, SceGxmTexture *texture, Ptr<const void> data) {
     TRACY_FUNC(sceGxmTextureSetData, texture, data);
     if (!texture) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    texture->data_addr = data.address() >> 2;
+    const Address address = data.address();
+    if (address & 3) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+    if (address) {
+        const uint32_t alignment = texture_data_alignment(*texture);
+        if (alignment == 0 || (address & (alignment - 1)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+
+    texture->data_addr = address >> 2;
     return 0;
 }
 
@@ -6061,7 +6181,7 @@ EXPORT(int, sceGxmTextureSetNormalizeMode, SceGxmTexture *texture, SceGxmTexture
 
 EXPORT(int, sceGxmTextureSetPalette, SceGxmTexture *texture, Ptr<const void> paletteData) {
     TRACY_FUNC(sceGxmTextureSetPalette, texture, paletteData);
-    if (!texture)
+    if (!texture || !paletteData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (paletteData.address() & 0x3F)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
@@ -6190,7 +6310,9 @@ EXPORT(int, sceGxmTextureValidate, const SceGxmTexture *texture) {
     if (!texture) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
-    return UNIMPLEMENTED();
+    if (!texture->data_addr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_TEXTURE_DATA_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmTransferCopy, uint32_t width, uint32_t height, uint32_t colorKeyValue, uint32_t colorKeyMask, SceGxmTransferColorKeyMode colorKeyMode,

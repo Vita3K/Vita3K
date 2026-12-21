@@ -501,6 +501,20 @@ static spv::Function *make_f16_pack_func(spv::Builder &b, const SpirvUtilFunctio
     // infinity, though a value that rounds up to 65536 still gives infinity, and packs a NaN to
     // 0x7FFF with its sign. Other values round to the nearest half. The checks use the bits of the
     // value, so that no fast math can drop them.
+    // This is done with high accuracy only: on a Vega iGPU it doubled the GPU time of a frame (the clamp alone took a
+    // third more), for values that differ from the host's conversion only past 65504 or in the bits of a NaN.
+    if (!features.emulate_vita_precision) {
+        if (features.use_f16_conversion) {
+            b.addCapability(spv::CapabilityFloat16);
+            extracted = b.createUnaryOp(spv::OpBitcast, type_f32, b.createUnaryOp(spv::OpFConvert, b.makeVectorType(b.makeFloatType(16), 2), extracted));
+        } else {
+            extracted = b.createUnaryOp(spv::OpBitcast, type_f32, b.createBuiltinCall(type_ui32, utils.std_builtins, GLSLstd450PackHalf2x16, { extracted }));
+        }
+        b.makeReturn(false, extracted);
+        b.setBuildPoint(last_build_point);
+        return f16_pack_func;
+    }
+
     const spv::Id type_ui32_v2 = b.makeVectorType(type_ui32, 2);
     const spv::Id type_bool_v2 = b.makeVectorType(b.makeBoolType(), 2);
     const auto uvec2_constant = [&](std::uint32_t value) {
@@ -1443,6 +1457,14 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
     // But for unit size smaller than float, we have to start from the beginning in float unit.
     const int num_comp_in_float = get_packed_component_count(dest.type);
     nearest_swizz_on = nearest_swizz_on / num_comp_in_float * num_comp_in_float;
+    // and stop after the last word written: the words after it keep their bits
+    int last_swizz_on = nearest_swizz_on;
+    for (int i = 3; i >= 0; i--) {
+        if (dest_mask & (1 << i)) {
+            last_swizz_on = i;
+            break;
+        }
+    }
 
     if (dest.type != DataType::F32) {
         std::vector<spv::Id> composites;
@@ -1450,7 +1472,7 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
         int source_value_taken_count = 0;
 
         // We need to pack source
-        for (auto i = 0; i < 4 - nearest_swizz_on; i += num_comp_in_float) {
+        for (auto i = 0; i < last_swizz_on + 1 - nearest_swizz_on; i += num_comp_in_float) {
             // Shuffle to get the type out
             std::vector<spv::Id> ops;
             for (auto j = 0; j < num_comp_in_float; j++) {

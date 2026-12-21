@@ -972,7 +972,8 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     // Create register banks
     spv_params.ins = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, pa_arr_type, "pa");
     spv_params.uniforms = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, sa_arr_type, "sa");
-    spv_params.internals = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, i_arr_type, "internals");
+    // programs may read them before writing them, which some GPUs (RDNA4) give garbage for
+    spv_params.internals = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, i_arr_type, "internals", b.makeNullConstant(i_arr_type));
     spv_params.temps = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, temp_arr_type, "r");
     spv_params.predicates = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, pred_arr_type, "p");
     spv_params.indexes = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, index_arr_type, "idx");
@@ -2176,6 +2177,17 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
         // core in spv 1.3
         b.addExtension("SPV_KHR_storage_buffer_storage_class");
 
+    if (translation_state.is_vulkan && features.emulate_vita_precision && features.use_f16_conversion && features.f16_float_controls) {
+        // with high accuracy the conversions to halves round to the nearest even and keep the subnormals, as a Vita
+        // does, where packHalf2x16 may truncate. Not otherwise: on a Vega iGPU they made a frame 10% slower.
+        b.addExtension("SPV_KHR_float_controls");
+        b.addCapability(spv::CapabilityFloat16);
+        b.addCapability(spv::CapabilityRoundingModeRTE);
+        b.addCapability(spv::CapabilityDenormPreserve);
+        b.addExecutionMode(spv_func_main, spv::ExecutionModeRoundingModeRTE, 16);
+        b.addExecutionMode(spv_func_main, spv::ExecutionModeDenormPreserve, 16);
+    }
+
     // Lock/unlock and read texel for shader interlock. Texture barrier will have glTextureBarrier() called so we don't
     // have to worry too much. Texture barrier will not be accurate and may be broken though.
     if (program_type == SceGxmProgramType::Fragment) {
@@ -2294,7 +2306,8 @@ static std::string convert_spirv_to_glsl(const std::string &shader_name, SpirvCo
     options.version = 320;
     options.es = true;
 #else
-    options.version = 430;
+    // the functions of GL_AMD_gpu_shader_half_float, such as packFloat2x16, need GLSL 4.50
+    options.version = features.use_f16_conversion ? 450 : 430;
     options.es = false;
     options.enable_420pack_extension = true;
 #endif
@@ -2381,8 +2394,18 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
         translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format));
     }
 
+    // OpenGL SPIR-V has no Float16 capability: pack halves with packHalf2x16 there, also when the renderer turned the
+    // AMD half conversion on for GLSL and the shaders were switched to SPIR-V afterwards
+    FeatureState features_without_f16;
+    const FeatureState *used_features = &features;
+    if (target == Target::SpirVOpenGL && features.use_f16_conversion) {
+        features_without_f16 = features;
+        features_without_f16.use_f16_conversion = false;
+        used_features = &features_without_f16;
+    }
+
     GeneratedShader shader{};
-    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, features, translation_state, force_shader_debug, dumper);
+    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, *used_features, translation_state, force_shader_debug, dumper);
 
     if (translation_state.is_target_glsl) {
         // also generate the glsl file
