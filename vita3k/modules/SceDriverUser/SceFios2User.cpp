@@ -17,8 +17,8 @@
 
 #include <module/module.h>
 
-#include "io/functions.h"
 #include "../SceFios2Kernel/SceFios2Kernel.h"
+#include "io/functions.h"
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceFios2User);
