@@ -249,7 +249,7 @@ devctl_ioctl                    fail     # Vita3K answers the 0x3001 free space 
 directories                     pass
 display                         pass
 display_framebuf_blocks         pass
-display_framebuf_free           skip     # whether the renderer crashes on a freed framebuffer depends on timing
+display_framebuf_free           pass
 display_framebuf_set_freed      pass
 display_setframebuf_cb_notify   pass
 display_setframebuf_cb_passed_target pass

@@ -28,6 +28,7 @@
 #include <config/state.h>
 #include <config/version.h>
 #include <display/state.h>
+#include <mem/functions.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
 #include <util/android_driver.h>
@@ -1296,7 +1297,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
             // copy surface to staging buffer
             const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
+            // The app may free the framebuffer's block while the display shows it, which the Vita
+            // allows, so a frame whose memory is gone keeps what the staging buffer held
+            read_guest(mem, screen_renderer.vita_surface_staging_info.pMappedData, frame.base.address(), texture_data_size);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;
