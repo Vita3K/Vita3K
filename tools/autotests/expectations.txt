@@ -462,7 +462,7 @@ lw_wait_count_words             pass
 lw_wait_count_words_more        pass
 lw_work                         pass
 lw_work_area_freed              pass
-lw_work_area_memory             fail     # a read only work area is accepted where the Vita refuses the create with 0x80022005, and a delete through a read only view returns 0 instead of 0x80020006
+lw_work_area_memory             pass
 lw_work_area_unmapped           pass
 lw_work_layout                  pass
 lw_zero_sum_recursive_owner     pass
@@ -795,10 +795,10 @@ read_only_create_write          pass
 read_only_spelling              pass
 read_only_entries               fail     # chstat keeps the creation and access times
 readonly_block_out              pass
-readonly_in                     fail     # setting a timer's time from read only memory isn't refused
+readonly_in                     pass
 readonly_out_info               pass
 readonly_out_values             pass
-readonly_timeouts               fail     # no write check on timeouts
+readonly_timeouts               pass
 readonly_waits                  pass
 ready_changes                   fail     # threads ignore their core and priority
 ready_cpu_field                 fail     # the CPU fields of thread info, threads ignore their core
@@ -956,12 +956,12 @@ syscall_module_block_page_end   pass
 syscall_module_blocks           pass
 syscall_module_checks           pass
 syscall_module_flags            pass
-syscall_msgpipe_blocks          fail     # a read only result word isn't refused, and a freed block lookup gives 0x80024700
+syscall_msgpipe_blocks          pass
 syscall_msgpipe_create_block    pass
 syscall_process_startup         fail     # no libkernel registers its addresses before the test, there is no SceLibKernel module, and the timer registers address is 0
 syscall_registers               fail     # r1 to r3 and r12 after a syscall
 syscall_result_modes            fail     # a kernel call leaves r1 to r3 and r12 as they were, the Vita sets them by the kind of result
-syscall_timer_args              fail     # a freed spacer isn't found as 0x80022007 and outputs in read only memory are written
+syscall_timer_args              pass
 syscall_timer_info_block        fail     # a freed spacer isn't found as 0x80022007 and an info in read only memory is written
 syscall_vfp_clobber             pass
 syscall_vfp_helpers             fail     # kernel calls change FPSCR and keep d0, d1 and d16, the Vita keeps FPSCR and clobbers those in some calls
