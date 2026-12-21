@@ -982,7 +982,7 @@ system_font_blocks              fail     # the system fonts are only memory bloc
 system_font_free_budget         fail     # the system font blocks exist only when the font package is installed
 system_info                     fail     # the per-core counters stay 0, Vita3K counts neither thread switches nor idle time
 system_info_counters            fail     # core 0 never goes idle, so its idle and wake counters stay flat
-system_param_checks             fail     # initialization checks and additional integer and string IDs
+system_param_checks             pass
 system_time_direct              pass
 thread                          pass
 thread_call_states              fail     # a thread ready behind a gate reports RUNNING where the Vita reports READY
