@@ -196,16 +196,19 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
         return std::unexpected(error);
     }
 
+    // A Vita takes the stack before it looks for room for the thread in the process
+    if (!process_counts.take(ProcessCount::threads)) {
+        thread->free_memory();
+        if (new_core_num >= 0)
+            corenum_allocator.free_corenum(new_core_num);
+        return std::unexpected(SCE_KERNEL_ERROR_UID_RL_OVERFLOW);
+    }
+    thread->charge.add(process_counts, ProcessCount::threads);
+
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        // A Vita takes the stack before it looks for room for the thread in the process
-        if (const SceUID added = objects.add(thread, thread->id, &process_limits.threads); added < 0) {
-            thread->free_memory();
-            if (new_core_num >= 0)
-                corenum_allocator.free_corenum(new_core_num);
-            return std::unexpected(added);
-        }
         threads.emplace(thread->id, thread);
+        objects.add(thread, thread->id);
         // A new thread starts with the debugger's hold every thread has, and sees the pause too
         thread->set_suspended(threads_suspended);
         if (process_exiting)
@@ -215,6 +218,17 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     std::thread(thread_function, std::ref(*this), thread).detach();
 
     return thread;
+}
+
+SceUID KernelState::add_object(const Ref<KernelObject> &obj, SceUInt32 attr) {
+    const ProcessCount kind = attr & SCE_KERNEL_ATTR_OPENABLE ? ProcessCount::openable_objects : ProcessCount::objects;
+    if (!process_counts.take(kind))
+        return SCE_KERNEL_ERROR_UID_RL_OVERFLOW;
+    obj->charge.add(process_counts, kind);
+    const SceUID uid = objects.add(obj, get_next_uid());
+    if (uid < 0)
+        obj->charge.give_back(kind);
+    return uid;
 }
 
 Ptr<Ptr<void>> KernelState::get_thread_tls_addr(MemState &mem, SceUID thread_id, int key) {
@@ -310,6 +324,7 @@ void KernelState::deinit(MemState &mem) {
             thread_event_handlers.remove(thread_event_handlers.front());
     }
     objects.clear();
+    process_counts.reset();
 
     loaded_modules.clear();
     sysmodules.records = {};

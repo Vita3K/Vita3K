@@ -30,6 +30,7 @@
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
 enum class UidClass : SceUInt32 {
@@ -56,35 +57,100 @@ struct KernelClass {
     UidClass uid_class;
 };
 
-// The process UID table lock guards these counters, including their high-water marks.
-struct ProcessLimits {
-    struct Counter {
+// The counts of what a process makes that the Vita limits. The creates take from them, and what a
+// create made gives back once its last UID goes. They start over with the process.
+enum class ProcessCount {
+    threads,
+    // Thread manager objects made without SCE_KERNEL_ATTR_OPENABLE, callbacks included
+    objects,
+    openable_objects,
+    // The pages of every message pipe buffer
+    msgpipe_pages,
+};
+constexpr std::size_t PROCESS_COUNT_KINDS = 4;
+
+class ProcessCounts {
+public:
+    // The most there can be, how many there are and the most there were at once
+    struct Count {
         SceUInt32 limit;
-        SceUInt32 used = 0;
-        SceUInt32 peak = used;
-
-        bool take(SceUInt32 count = 1) {
-            if (count > limit - used)
-                return false;
-            used += count;
-            peak = std::max(peak, used);
-            return true;
-        }
-
-        void release(SceUInt32 count = 1) {
-            assert(count <= used);
-            used -= count;
-        }
+        SceUInt32 used;
+        SceUInt32 peak;
     };
 
-    // System modules account for 16 plain and 20 openable objects. The SDK runtime
-    // creates four more lightweight mutexes through the normal guest path.
-    Counter plain{ 0x800, 16 };
-    Counter openable{ 0x100, 20 };
-    Counter threads{ 128 };
-    // 32 MiB in guest pages, including 28 pages reserved by system modules.
-    static constexpr SceUInt32 PIPE_PAGE_LIMIT = 0x2000;
-    Counter pipe_pages{ PIPE_PAGE_LIMIT, 28 };
+    ProcessCounts() { reset(); }
+
+    // Takes amount from the count, or returns false and takes nothing if less than that is left
+    bool take(ProcessCount kind, SceUInt32 amount = 1) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        Count &count = counts[static_cast<std::size_t>(kind)];
+        if (amount > count.limit - count.used)
+            return false;
+        count.used += amount;
+        count.peak = std::max(count.peak, count.used);
+        return true;
+    }
+
+    // Gives back amount that a take took
+    void give_back(ProcessCount kind, SceUInt32 amount = 1) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        Count &count = counts[static_cast<std::size_t>(kind)];
+        assert(amount <= count.used);
+        count.used -= amount;
+    }
+
+    [[nodiscard]] Count get(ProcessCount kind) const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return counts[static_cast<std::size_t>(kind)];
+    }
+
+    // Starts every count over, with what a new process already holds
+    void reset() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        // System modules hold 16 objects and 20 openable ones before the app runs. The vitasdk C
+        // runtime makes four more lightweight mutexes before main through the guest calls, so an app
+        // finds 0x7EC objects left. The pipes of system modules hold 28 pages of the 32 MiB.
+        counts = { {
+            { .limit = 128, .used = 0, .peak = 0 },
+            { .limit = 0x800, .used = 16, .peak = 16 },
+            { .limit = 0x100, .used = 20, .peak = 20 },
+            { .limit = MSGPIPE_PAGE_LIMIT, .used = 28, .peak = 28 },
+        } };
+    }
+
+    static constexpr SceUInt32 MSGPIPE_PAGE_LIMIT = 0x2000;
+
+private:
+    mutable std::mutex mutex;
+    std::array<Count, PROCESS_COUNT_KINDS> counts;
+};
+
+// What a create took from the process counts for one object, which the object gives back once
+class ProcessCharge {
+public:
+    // Records amount that a take from counts took for the object
+    void add(ProcessCounts &counts, ProcessCount kind, SceUInt32 amount = 1) {
+        assert(!this->counts || this->counts == &counts);
+        this->counts = &counts;
+        taken[static_cast<std::size_t>(kind)] += amount;
+    }
+
+    // Gives back the amount recorded of kind
+    void give_back(ProcessCount kind) {
+        const SceUInt32 amount = std::exchange(taken[static_cast<std::size_t>(kind)], 0);
+        if (amount)
+            counts->give_back(kind, amount);
+    }
+
+    // Gives back everything recorded
+    void give_back() {
+        for (std::size_t kind = 0; kind < PROCESS_COUNT_KINDS; ++kind)
+            give_back(static_cast<ProcessCount>(kind));
+    }
+
+private:
+    ProcessCounts *counts = nullptr;
+    std::array<SceUInt32, PROCESS_COUNT_KINDS> taken{};
 };
 
 class KernelObject;
@@ -130,9 +196,9 @@ public:
     char name[SCE_UID_NAMELEN + 1] = {};
     // The UIDs on the object, guarded by the lock of the table they are in
     SceUInt32 handles = 0;
-    // Charged once per object, until the last UID is removed.
-    ProcessLimits::Counter *slot = nullptr;
-    SceUInt32 pipe_pages = 0;
+    // What its create took from the process counts, given back when its last UID goes. A table
+    // that is cleared gives nothing back, since the counts start over with the process.
+    ProcessCharge charge;
 
 protected:
     explicit KernelObject(std::string_view name) {
@@ -200,30 +266,13 @@ class KernelObjects {
 public:
     static constexpr SceUInt32 DEFAULT_OPEN_LIMIT = 238;
 
-    explicit KernelObjects(ProcessLimits *limits = nullptr)
-        : limits(limits) {}
-
-    SceUID add_sync(Ref<KernelObject> obj, SceUID uid, SceUInt32 pages = 0) {
-        assert(limits);
-        auto &counter = obj->is_openable() ? limits->openable : limits->plain;
-        return add(std::move(obj), uid, &counter, pages);
-    }
-
     // Adds obj under uid and returns uid. An openable object with the name of an openable one that is
     // here isn't added, and gets DUPLICATE_NAME.
-    SceUID add(Ref<KernelObject> obj, SceUID uid, ProcessLimits::Counter *slot = nullptr, SceUInt32 pages = 0) {
+    SceUID add(Ref<KernelObject> obj, SceUID uid) {
         assert(uid > 0);
         const std::lock_guard<std::mutex> lock(mutex);
         if (obj->is_openable() && find_openable_locked(obj->name))
             return SCE_KERNEL_ERROR_DUPLICATE_NAME;
-        // On hardware the pipe buffer is charged first. A UID overflow keeps
-        // that charge until process exit (msgpipe_total_after_object_limit).
-        if (pages && !limits->pipe_pages.take(pages))
-            return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
-        if (slot && !slot->take())
-            return SCE_KERNEL_ERROR_UID_RL_OVERFLOW;
-        obj->slot = slot;
-        obj->pipe_pages = pages;
         obj->uid = uid;
         ++obj->handles;
         objects.emplace(uid, Entry{ std::move(obj) });
@@ -329,23 +378,18 @@ public:
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex);
         objects.clear();
-        if (limits)
-            *limits = {};
     }
 
     // Set for an app built for system software below 3.10, whose delete and close take any UID
     bool any_uid_kind = false;
 
 private:
-    ProcessLimits *limits;
-
-    bool drop_handle(KernelObject &obj) {
+    // Takes a UID off obj, and returns whether it was the last, which gives back its charge. The
+    // mutex is held.
+    static bool drop_handle(KernelObject &obj) {
         if (--obj.handles)
             return false;
-        if (obj.slot)
-            obj.slot->release();
-        if (obj.pipe_pages)
-            limits->pipe_pages.release(obj.pipe_pages);
+        obj.charge.give_back();
         return true;
     }
 

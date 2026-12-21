@@ -189,8 +189,10 @@ struct KernelState {
     unsigned int tls_psize = 0;
     unsigned int tls_msize = 0;
 
-    ProcessLimits process_limits;
-    KernelObjects objects{ &process_limits };
+    // What the process made of what the Vita limits, taken by the creates
+    ProcessCounts process_counts;
+    // Thread manager objects other than threads, by UID
+    KernelObjects objects;
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
 
@@ -270,6 +272,11 @@ struct KernelState {
     // Creates a dormant thread and its memory with these creation arguments, attr without
     // SCE_KERNEL_THREAD_ATTR_USER, or gives the error that stopped it
     std::expected<ThreadStateRef, SceInt32> create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
+    // Adds an object a create made with attr under a new UID and returns it. It takes one of the
+    // process's openable objects with SCE_KERNEL_ATTR_OPENABLE in attr, else one of its other
+    // objects, which the object gives back with its last UID, or gives UID_RL_OVERFLOW with none
+    // left. An object the table refuses gives back that object and keeps the rest of its charge.
+    SceUID add_object(const Ref<KernelObject> &obj, SceUInt32 attr);
 
     ThreadStateRef get_thread(SceUID thread_id);
 

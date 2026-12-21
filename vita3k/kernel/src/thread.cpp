@@ -796,7 +796,7 @@ Callback::Notification ThreadState::callback_notifications(const Callback &cb) {
 SceUID ThreadState::add_callback(CallbackRef cb) {
     const std::lock_guard<std::mutex> lock(thread_mutex);
     // Listed only once it is added, since one the object limit refuses goes with its reference
-    const SceUID uid = kernel.objects.add_sync(cb, kernel.get_next_uid());
+    const SceUID uid = kernel.add_object(cb, 0);
     if (uid >= 0)
         callbacks.push_back(*cb);
     return uid;

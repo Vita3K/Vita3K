@@ -126,7 +126,7 @@ EXPORT(int, __sceKernelCreateLwMutex, Ptr<SceKernelLwMutexWork> workarea, Ptr<co
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     const auto mutex = Ref<LwMutex>::make(attr, name_copy.data(), init_count, workarea);
-    const SceUID uid = emuenv.kernel.objects.add_sync(mutex, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.add_object(mutex, attr);
     if (uid < 0)
         return RET_ERROR(uid);
     // The whole work area is written, with the creator as the owner of a count above 0
@@ -289,7 +289,7 @@ EXPORT(SceUID, _sceKernelCreateCond, Ptr<const char> pName, SceUInt32 attr, SceU
     const auto condvar = Ref<HeavyCond>::make(attr, name.data(), mutex);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_MUTEX_ID);
-    const SceUID uid = emuenv.kernel.objects.add_sync(condvar, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.add_object(condvar, attr);
     if (uid < 0)
         mutex->remove_condition(*condvar);
     return uid;
@@ -306,7 +306,7 @@ EXPORT(SceUID, _sceKernelCreateEventFlag, Ptr<const char> pName, SceUInt32 attr,
         return RET_ERROR(error);
 
     const auto event = Ref<EventFlag>::make(attr, name.data(), initPattern);
-    return emuenv.kernel.objects.add_sync(event, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(event, attr);
 }
 
 EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const char> name, SceUInt attr, Ptr<SceKernelCreateLwCond_opt> opt) {
@@ -339,7 +339,7 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     const auto condvar = Ref<LwCond>::make(attr, name_copy.data(), mutex, workarea);
     if (!mutex->add_condition(*condvar))
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_LW_MUTEX_ID);
-    const SceUID uid = emuenv.kernel.objects.add_sync(condvar, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.add_object(condvar, attr);
     if (uid < 0) {
         mutex->remove_condition(*condvar);
         return RET_ERROR(uid);
@@ -376,12 +376,14 @@ EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 ty
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_OPEN_LIMIT);
         limit = opt.openLimit;
     }
-    // Avoid allocating an oversized host buffer before the process limit check.
+    // The buffer's pages are taken from the process before the pipe, and kept until the process ends
+    // if the pipe gets no UID (msgpipe_total_after_object_limit)
     const SceUInt32 pages = (block.size - 1) / GUEST_PAGE_SIZE + 1;
-    if (pages > ProcessLimits::PIPE_PAGE_LIMIT)
+    if (!emuenv.kernel.process_counts.take(ProcessCount::msgpipe_pages, pages))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     const auto msgpipe = Ref<MsgPipe>::make(attr, name_copy.data(), block.size, thread_id, limit);
-    return emuenv.kernel.objects.add_sync(msgpipe, emuenv.kernel.get_next_uid(), pages);
+    msgpipe->charge.add(emuenv.kernel.process_counts, ProcessCount::msgpipe_pages, pages);
+    return emuenv.kernel.add_object(msgpipe, attr);
 }
 
 // The priority a thread priority argument stands for, the caller's for 0, or ILLEGAL_PRIORITY
@@ -415,7 +417,7 @@ EXPORT(int, _sceKernelCreateMutex, Ptr<const char> name, SceUInt attr, int init_
     }
 
     const auto mutex = Ref<Mutex>::make(attr, name_copy.data(), init_count, thread, ceiling);
-    const SceUID uid = emuenv.kernel.objects.add_sync(mutex, emuenv.kernel.get_next_uid());
+    const SceUID uid = emuenv.kernel.add_object(mutex, attr);
     // A mutex that isn't added is given back by its creator
     if (uid < 0)
         mutex->release_if_owned_by(*thread);
@@ -435,7 +437,7 @@ EXPORT(SceUID, _sceKernelCreateRWLock, Ptr<const char> name, SceUInt32 attr, Ptr
         return RET_ERROR(error);
 
     const auto rwlock = Ref<RWLock>::make(attr, name_copy.data());
-    return emuenv.kernel.objects.add_sync(rwlock, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(rwlock, attr);
 }
 
 EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
@@ -455,7 +457,7 @@ EXPORT(int, _sceKernelCreateSema, Ptr<const char> name, SceUInt attr, int initVa
         return RET_ERROR(error);
 
     const auto semaphore = Ref<Semaphore>::make(attr, name_copy.data(), initVal, max_val);
-    return emuenv.kernel.objects.add_sync(semaphore, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(semaphore, attr);
 }
 
 EXPORT(int, _sceKernelCreateSema_16XX, Ptr<const char> name, SceUInt attr, int initVal, Ptr<SceKernelCreateSema_opt> opt) {
@@ -482,7 +484,7 @@ EXPORT(int, _sceKernelCreateSema_16XX, Ptr<const char> name, SceUInt attr, int i
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_COUNT);
 
     const auto semaphore = Ref<Semaphore>::make(attr, name_copy.data(), initVal, max_val);
-    return emuenv.kernel.objects.add_sync(semaphore, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(semaphore, attr);
 }
 
 EXPORT(SceUID, _sceKernelCreateSimpleEvent, Ptr<const char> name, SceUInt32 attr, SceUInt32 init_pattern, Ptr<const SceKernelSimpleEventOptParam> pOptParam) {
@@ -496,7 +498,7 @@ EXPORT(SceUID, _sceKernelCreateSimpleEvent, Ptr<const char> name, SceUInt32 attr
         return RET_ERROR(error);
 
     const auto event = Ref<SimpleEvent>::make(attr, name_copy.data(), init_pattern, thread_id);
-    return emuenv.kernel.objects.add_sync(event, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(event, attr);
 }
 
 EXPORT(int, _sceKernelCreateTimer, Ptr<const char> name, SceUInt32 attr, Ptr<const uint32_t> opt_params) {
@@ -511,7 +513,7 @@ EXPORT(int, _sceKernelCreateTimer, Ptr<const char> name, SceUInt32 attr, Ptr<con
         return RET_ERROR(error);
 
     const auto timer = Ref<Timer>::make(emuenv.kernel.timers, attr, name_copy.data(), thread_id);
-    return emuenv.kernel.objects.add_sync(timer, emuenv.kernel.get_next_uid());
+    return emuenv.kernel.add_object(timer, attr);
 }
 
 EXPORT(int, _sceKernelDeleteLwCond, Ptr<SceKernelLwCondWork> workarea) {

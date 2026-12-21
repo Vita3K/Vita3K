@@ -3424,10 +3424,10 @@ static int display_queue_init(EmuEnvState &emuenv, SceUID thread_id, uint32_t ma
     queue.callback_data_size = callback_data_size;
     queue.exit = false;
     auto &objects = emuenv.kernel.objects;
-    const SceUID ready = objects.add_sync(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), emuenv.kernel.get_next_uid());
+    const SceUID ready = emuenv.kernel.add_object(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), 0);
     if (ready < 0)
         return ready;
-    const SceUID complete = objects.add_sync(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), emuenv.kernel.get_next_uid());
+    const SceUID complete = emuenv.kernel.add_object(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), 0);
     if (complete < 0) {
         objects.remove<EventFlag>(ready, thread_id);
         return complete;
