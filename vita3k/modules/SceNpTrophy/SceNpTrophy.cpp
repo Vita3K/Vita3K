@@ -586,12 +586,7 @@ EXPORT(int, sceNpTrophyUnlockTrophy, np::trophy::ContextHandle context_handle, S
         }
     }
 
-    if ((context->platinum_trophy_id != np::SCE_NP_TROPHY_INVALID_TROPHY_ID) && (context->total_trophy_unlocked() == (context->trophy_count - 1))) {
-        // Force unlock platinum trophy
-        context->unlock_trophy(context->platinum_trophy_id, &error, true);
-        *platinum_id = context->platinum_trophy_id;
-    } else
-        *platinum_id = np::SCE_NP_TROPHY_INVALID_TROPHY_ID;
+    *platinum_id = context->try_unlock_platinum();
 
     const int err = do_trophy_callback(emuenv, context, trophy_id);
 

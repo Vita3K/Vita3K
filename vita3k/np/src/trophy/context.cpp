@@ -97,7 +97,8 @@ int Context::copy_file_data_from_trophy_file(const char *filename, void *buffer,
     return 0;
 }
 
-bool Context::init_info_from_trp() {
+bool Context::init_info_from_trp(bool progress_loaded) {
+    std::ranges::fill(platinum_requirements, 0);
     // Read the trophy config
     std::string tropcfg;
     if (!read_trophy_entry_to_buffer(trophy_file, "TROPCONF.SFM", tropcfg))
@@ -106,14 +107,16 @@ bool Context::init_info_from_trp() {
     pugi::xml_document conf_file_doc;
     pugi::xml_parse_result parse_result = conf_file_doc.load_string(tropcfg.c_str());
 
-    if (!parse_result) {
+    if (!parse_result || !conf_file_doc.child("trophyconf")) {
         return false;
     }
 
-    std::fill_n(trophy_progress, (MAX_TROPHIES >> 5), 0);
+    if (!progress_loaded) {
+        std::ranges::fill(trophy_progress, 0);
+        std::ranges::fill(unlock_timestamps, 0);
+    }
     std::fill_n(trophy_availability, (MAX_TROPHIES >> 5), 0);
     std::ranges::fill(trophy_count_by_group, 0);
-    std::ranges::fill(unlock_timestamps, 0);
     std::ranges::fill(trophy_kinds, SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_UNKNOWN);
     platinum_trophy_id = SCE_NP_TROPHY_INVALID_TROPHY_ID;
 
@@ -129,6 +132,8 @@ bool Context::init_info_from_trp() {
             // Get ID
             const std::uint32_t id = trop.attribute("id").as_uint();
             const std::uint32_t gid = trop.attribute("gid").as_uint();
+            if (id >= MAX_TROPHIES || gid >= MAX_GROUPS)
+                continue;
             const std::string hidden = trop.attribute("hidden").as_string();
             const std::string type = trop.attribute("ttype").as_string();
 
@@ -155,8 +160,39 @@ bool Context::init_info_from_trp() {
         }
     }
 
-    save_trophy_progress_file();
+    // TROPUSR.DAT stores progress but not the links in TROPCONF.SFM.
+    // A trophy can precede its platinum in the XML.
+    if (platinum_trophy_id != SCE_NP_TROPHY_INVALID_TROPHY_ID) {
+        for (auto trophy : conf_file_doc.child("trophyconf").children("trophy")) {
+            const auto id = trophy.attribute("id").as_uint(MAX_TROPHIES);
+            if (id < MAX_TROPHIES && id != static_cast<uint32_t>(platinum_trophy_id)
+                && trophy.attribute("pid").as_int(-1) == platinum_trophy_id)
+                SET_TROPHY_BIT(platinum_requirements, id);
+        }
+    }
+
+    if (!progress_loaded)
+        save_trophy_progress_file();
     return true;
+}
+
+int32_t Context::try_unlock_platinum() {
+    if (static_cast<uint32_t>(platinum_trophy_id) >= MAX_TROPHIES || is_trophy_unlocked(platinum_trophy_id))
+        return SCE_NP_TROPHY_INVALID_TROPHY_ID;
+
+    bool linked = false;
+    for (size_t i = 0; i < std::size(platinum_requirements); ++i) {
+        const auto required = platinum_requirements[i];
+        if ((trophy_progress[i] & required) != required)
+            return SCE_NP_TROPHY_INVALID_TROPHY_ID;
+        linked |= required != 0;
+    }
+
+    // Older sets without links use the original all-other-trophies rule.
+    if (!linked && static_cast<uint32_t>(total_trophy_unlocked()) + 1 != trophy_count)
+        return SCE_NP_TROPHY_INVALID_TROPHY_ID;
+
+    return unlock_trophy(platinum_trophy_id, nullptr, true) ? platinum_trophy_id : SCE_NP_TROPHY_INVALID_TROPHY_ID;
 }
 
 static constexpr std::uint32_t TROPHY_USR_MAGIC = 0x12D5819A;
@@ -464,11 +500,15 @@ np::trophy::ContextHandle create_trophy_context(NpState &np, IOState *io, const 
 
     new_context->install_trophy_conf(io, vita_fs_path, unique_trophy_folder);
 
-    if (trophy_progress_file_inp > 0) {
-        new_context->load_trophy_progress_file(trophy_progress_file_inp);
+    if (trophy_progress_file_inp >= 0) {
+        const bool loaded = new_context->load_trophy_progress_file(trophy_progress_file_inp);
         close_file(*io, trophy_progress_file_inp, "create_trophy_context");
+        if (loaded)
+            new_context->init_info_from_trp(true);
+        else
+            std::ranges::fill(new_context->platinum_requirements, 0);
     } else {
-        new_context->init_info_from_trp();
+        new_context->init_info_from_trp(false);
     }
 
 #undef TROPHY_RET_ERROR

@@ -64,6 +64,7 @@ struct Context {
     std::array<uint64_t, MAX_TROPHIES> unlock_timestamps;
     std::array<SceNpTrophyGrade, MAX_TROPHIES> trophy_kinds;
 
+    TrophyFlagArray platinum_requirements{};
     int32_t platinum_trophy_id{ SCE_NP_TROPHY_INVALID_TROPHY_ID };
 
     std::string trophy_progress_output_file_path;
@@ -79,7 +80,8 @@ struct Context {
 
     int copy_file_data_from_trophy_file(const char *filename, void *buffer, SceSize *size);
     int install_trophy_conf(IOState *io, const fs::path &vita_fs_path, const std::string &np_com_id);
-    bool init_info_from_trp();
+    bool init_info_from_trp(bool progress_loaded);
+    int32_t try_unlock_platinum();
     bool unlock_trophy(int32_t id, np::NpTrophyError *err, const bool force_unlock = false);
 
     bool is_trophy_hidden(const uint32_t &trophy_index);
