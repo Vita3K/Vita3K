@@ -966,7 +966,7 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
         }
     }
     if (tty_found) {
-        if (tty_type == TTY_IN) {
+        if (tty_type & TTY_IN) {
             if (size && !data)
                 return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
             std::cin.read(static_cast<char *>(data), size);
