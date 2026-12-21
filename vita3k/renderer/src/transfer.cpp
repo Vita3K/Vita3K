@@ -21,6 +21,7 @@
 #include <renderer/driver_functions.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
+#include <renderer/surface_layout.h>
 #include <renderer/types.h>
 #include <util/log.h>
 #include <util/tracy.h>
@@ -57,7 +58,7 @@ static void perform_transfer_copy_impl(MemState &mem, const SceGxmTransferImage 
 
             return (tile_address * 1024 + texel_offset_in_tile) * pixel_bytes;
         } else {
-            return texture::encode_morton(dx, dy, img.width, img.height) * pixel_bytes;
+            return layout::swizzled_index(dx, dy, img.width, img.height) * pixel_bytes;
         }
     };
 

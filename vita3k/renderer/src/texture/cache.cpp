@@ -18,6 +18,7 @@
 #include <renderer/functions.h>
 
 #include <renderer/profile.h>
+#include <renderer/surface_layout.h>
 #include <renderer/texture_cache.h>
 
 #include <gxm/functions.h>
@@ -633,12 +634,12 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             if (is_swizzled && (gxm::is_bcn_format(base_format) || gxm::is_etc_format(base_format)))
                 // just unswizzle the blocks
                 resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
-            else if (is_swizzled)
-                swizzled_texture_to_linear_texture(texture_pixels_lineared.data(), static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height,
-                    static_cast<std::uint8_t>(bpp));
-            else
-                tiled_texture_to_linear_texture(texture_pixels_lineared.data(), static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height,
-                    static_cast<std::uint8_t>(bpp));
+            else if (bpp % 8 == 0) {
+                const layout::Image image{ is_swizzled ? layout::Type::Swizzled : layout::Type::Tiled, pixels_per_stride, memory_height,
+                    pixels_per_stride, bpp / 8 };
+                layout::to_linear(image, static_cast<const uint8_t *>(pixels), texture_pixels_lineared.data(), pixels_per_stride * (bpp / 8),
+                    { 0, 0, pixels_per_stride, memory_height });
+            }
 
             pixels = texture_pixels_lineared.data();
         }
