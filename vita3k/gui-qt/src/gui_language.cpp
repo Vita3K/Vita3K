@@ -106,6 +106,21 @@ static void install_qt_catalog(QApplication &app, const QLocale &locale, const f
     }
 }
 
+// Loads the catalog of the first language in `ui_languages` that has one. English is the source text and has no
+// catalog of its own (en_GB aside), so an English language without a catalog ends the search instead of letting a
+// less preferred language take over.
+static bool load_first_catalog(QTranslator &translator, const QStringList &ui_languages, const QString &path, QLocale &locale) {
+    for (const QString &language : ui_languages) {
+        locale = QLocale(language);
+        if (translator.load(locale, QStringLiteral("vita3k"), QStringLiteral("_"), path))
+            return true;
+        if (locale.language() == QLocale::English)
+            return false;
+    }
+
+    return false;
+}
+
 } // namespace
 
 std::span<const UiLanguageOption> ui_language_options(const fs::path &static_assets_path) {
@@ -142,12 +157,13 @@ bool apply_ui_language(QApplication &app, std::string_view configured_tag, const
 
     s_translator = std::make_unique<QTranslator>();
 
-    const auto locale = configured_tag.empty()
-        ? QLocale::system()
-        : QLocale(QString::fromUtf8(configured_tag.data(), static_cast<int>(configured_tag.size())));
+    const QStringList ui_languages = configured_tag.empty()
+        ? QLocale::system().uiLanguages()
+        : QStringList{ QString::fromUtf8(configured_tag.data(), static_cast<int>(configured_tag.size())) };
 
+    QLocale locale;
     for (const QString &path : translation_search_paths(static_assets_path)) {
-        if (s_translator->load(locale, QStringLiteral("vita3k"), QStringLiteral("_"), path)) {
+        if (load_first_catalog(*s_translator, ui_languages, path, locale)) {
             app.installTranslator(s_translator.get());
             install_qt_catalog(app, locale, static_assets_path);
             return true;
