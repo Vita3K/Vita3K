@@ -594,7 +594,7 @@ msgpipe_async_pending_limit_rounds pass
 msgpipe_async_piece_error       pass
 msgpipe_async_priority_snapshot pass
 msgpipe_async_queued_timeout    pass
-msgpipe_async_send_order        pass
+msgpipe_async_send_order        skip     # the workers race for the pipe once a full pipe has room, so whether a message comes out of order is a race, on a PS Vita too, where one run in four came out in order
 msgpipe_async_unmapped_args     pass
 msgpipe_async_vector_check_order pass
 msgpipe_async_wakes_receiver    pass
