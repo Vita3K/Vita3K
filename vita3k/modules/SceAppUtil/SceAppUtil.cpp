@@ -743,7 +743,8 @@ void copy_system_user_name(const EmuEnvState &emuenv, SceChar8 *buf) {
         name = gethostname(hostname, sizeof(hostname)) == 0 && hostname[0] ? hostname : "Vita3K";
     const size_t length = strnlen(name, copySize - 1);
     std::memcpy(buf, name, length);
-    buf[length] = 0;
+    // The Vita zero-pads the full 17-byte username field, even in a larger buffer.
+    std::memset(buf + length, 0, copySize - length);
 }
 
 EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize) {
