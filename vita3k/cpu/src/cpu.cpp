@@ -31,8 +31,8 @@ CPUState::CPUState(MemState &mem, SceUID thread_id, std::size_t processor_id)
     , mem(mem)
     , processor_id(processor_id) {}
 
-CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem) {
-    CPUStatePtr cpu = std::make_unique<DynarmicCPU>(mem, thread_id, processor_id, cpu_opt);
+CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem, bool precise_faults) {
+    CPUStatePtr cpu = std::make_unique<DynarmicCPU>(mem, thread_id, processor_id, cpu_opt, precise_faults);
     if (!init(cpu->disasm))
         return nullptr;
     return cpu;

@@ -2109,13 +2109,14 @@ EXPORT(int, sceKernelWaitException, SceUInt32 type, Ptr<VmExceptionInfo> info, P
         return SCE_KERNEL_ERROR_NO_MEMORY;
 
     const auto thread = emuenv.kernel.get_thread(thread_id);
-    SceUID worker = -1;
-    const auto result = thread->wait_for_vm_exception(type, worker, timeout.get(emuenv.mem));
+    VmException exception;
+    const auto result = thread->wait_for_vm_exception(type, exception, timeout.get(emuenv.mem));
     if (result == SCE_KERNEL_OK && info) {
-        // A breakpoint leaves the address and reserved words untouched.
         auto *record = info.get(emuenv.mem);
-        record->thread = worker;
-        record->type = 0x200;
+        record->thread = exception.worker;
+        record->type = exception.type;
+        if (exception.type == VmException::data_abort)
+            record->address = exception.address;
     }
     return result;
 }

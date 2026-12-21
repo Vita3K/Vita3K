@@ -101,6 +101,7 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+static constexpr Dynarmic::HaltReason HALT_PREFETCH_ABORT = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
@@ -137,6 +138,11 @@ public:
     // Logs the access to addr and stops the guest code with a fault
     void fault(const char *access, Dynarmic::A32::VAddr addr) {
         MemState &mem = cpu.mem;
+        if (cpu.precise_faults) {
+            cpu.data_abort_address = addr;
+            cpu.jit->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+            return;
+        }
         const uint32_t pc = cpu.get_pc();
         if (LOG_INVALID_ACCESS) {
             LOG_ERROR("Invalid {} at 0x{:x}\n{}", access, addr, cpu.get_context().description());
@@ -250,6 +256,10 @@ public:
             cpu.set_pc(cpu.is_thumb_mode() ? pc | arm::THUMB_BIT : pc);
             break;
         case Dynarmic::A32::Exception::NoExecuteFault:
+            if (cpu.precise_faults) {
+                cpu.jit->HaltExecution(HALT_PREFETCH_ABORT);
+                break;
+            }
             LOG_CRITICAL("PC is 0x{:x} in thread {}, ending the app\n{}", pc, cpu.thread_id, cpu.get_context().description());
             cpu.jit->HaltExecution(HALT_FAULT);
             break;
@@ -309,6 +319,8 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     } else if (!log_mem && cpu_opt) {
         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());
     }
+    // VM workers must retry the faulting instruction when resumed.
+    config.check_halt_on_memory_access = precise_faults;
     config.hook_hint_instructions = true;
     config.global_monitor = &shared_monitor;
     config.coprocessors[arm::CP15] = cp15;
@@ -319,11 +331,12 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     return std::make_unique<Dynarmic::A32::Jit>(config);
 }
 
-DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt)
+DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt, bool precise_faults)
     : CPUState(mem, thread_id, processor_id)
     , cb(std::make_unique<ArmDynarmicCallback>(*this))
     , cp15(std::make_shared<ArmDynarmicCP15>())
-    , cpu_opt(cpu_opt) {
+    , cpu_opt(cpu_opt)
+    , precise_faults(precise_faults) {
     jit = make_jit();
 }
 
@@ -342,6 +355,10 @@ GuestExit DynarmicCPU::run(RunMode mode) {
     }
     // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
     // A fault comes first, since the code up to an import ran on with the access left out
+    if (Dynarmic::Has(reason, Dynarmic::HaltReason::MemoryAbort))
+        return { GuestExit::Kind::data_abort, data_abort_address };
+    if (Dynarmic::Has(reason, HALT_PREFETCH_ABORT))
+        return { GuestExit::Kind::prefetch_abort };
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
     if (Dynarmic::Has(reason, HALT_IMPORT))

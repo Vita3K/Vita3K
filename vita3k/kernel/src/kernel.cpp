@@ -179,7 +179,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     if (new_core_num < 0)
         LOG_ERROR("Out of core number to allocate, use 0");
     const int core_num = std::max(new_core_num, 0);
-    CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem);
+    CPUStatePtr cpu = init_cpu(cpu_opt, id, static_cast<std::size_t>(core_num), mem, (attr & SCE_KERNEL_THREAD_ATTR_VM) != 0);
     if (!cpu) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);

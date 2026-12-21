@@ -48,7 +48,10 @@ struct GuestExit {
         import,
         // A request_stop(), a breakpoint or a finished step
         stopped,
-        // Guest code fetched from memory it may not run
+        // Faults that a VM thread can resume. A data abort carries the address in value.
+        data_abort,
+        prefetch_abort,
+        // An unrecoverable guest fault
         fault,
     };
     Kind kind;

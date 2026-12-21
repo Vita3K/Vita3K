@@ -36,11 +36,13 @@ class DynarmicCPU : public CPUState {
     bool log_mem = false;
     bool log_code = false;
     bool cpu_opt;
+    const bool precise_faults;
+    uint32_t data_abort_address = 0;
 
     std::unique_ptr<Dynarmic::A32::Jit> make_jit();
 
 public:
-    DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt);
+    DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt, bool precise_faults);
     ~DynarmicCPU() override;
     GuestExit run(RunMode mode) override;
     void request_stop() override;

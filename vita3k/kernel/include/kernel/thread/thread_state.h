@@ -100,6 +100,16 @@ struct VfpArea {
 // in the wait queue of what it waits on. Lock order: the object's lock, which guards the end
 // waiters, then thread_mutex, then the thread_mutex of an end waiter it wakes, and the timer
 // service's lock last.
+struct VmException {
+    static constexpr SceUInt32 data_abort = 1;
+    static constexpr SceUInt32 prefetch_abort = 0x100;
+    static constexpr SceUInt32 breakpoint = 0x200;
+
+    SceUID worker = -1;
+    SceUInt32 type = 0;
+    Address address = 0;
+};
+
 struct ThreadState final : public WithClass<ThreadState, Waitable> {
 public:
     static constexpr UidClass uid_class = UidClass::thread;
@@ -196,7 +206,7 @@ public:
     // Sends a signal to this thread, which ends its signal wait or else stays pending. Fails if the
     // previous one is still pending.
     SceInt32 send_signal();
-    [[nodiscard]] SceInt32 wait_for_vm_exception(SceUInt32 mask, SceUID &worker, SceUInt32 *timeout);
+    [[nodiscard]] SceInt32 wait_for_vm_exception(SceUInt32 mask, VmException &record, SceUInt32 *timeout);
     // Blocks waiter until this thread becomes dormant or deleted, then writes its exit status to
     // exit_status. The end of each wait writes the time left to timeout.
     [[nodiscard]] SceInt32 wait_for_thread_end(ThreadState &waiter, SceInt32 *exit_status, SceUInt32 *timeout, bool callbacks);
@@ -432,11 +442,11 @@ private:
     // A sceKernelSendSignal is pending for this thread.
     bool signal_pending = false;
 
-    // Protected by kernel.mutex. A masked-out breakpoint stays pending on its worker.
-    bool vm_breakpoint_pending = false;
+    // Protected by kernel.mutex. An unmatched exception stays pending on its worker.
+    VmException pending_exception;
     SceUInt32 vm_exception_mask = 0;
-    SceUID vm_exception_worker = -1;
-    void publish_vm_breakpoint();
+    VmException received_exception;
+    void publish_vm_exception(const VmException &record);
 
     // Callbacks
     // A callback of this thread was notified since the start of the last callback pass

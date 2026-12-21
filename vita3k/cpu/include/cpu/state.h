@@ -144,7 +144,7 @@ private:
     const Address addr;
 };
 
-CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem);
+CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem, bool precise_faults);
 
 // The CPU state running on this host thread, for signal handlers
 void set_current_cpu_state(CPUState *state);

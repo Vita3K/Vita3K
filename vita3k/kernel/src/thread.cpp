@@ -441,7 +441,14 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
 
         // In this order, also when the import ended the thread: the import, the exclusive monitor,
         // the abort handler, then the debugger's hold
+        VmException exception;
         switch (exit.kind) {
+        case GuestExit::Kind::data_abort:
+            exception = { id, VmException::data_abort, exit.value };
+            break;
+        case GuestExit::Kind::prefetch_abort:
+            exception = { id, VmException::prefetch_abort };
+            break;
         case GuestExit::Kind::import:
             cpu->write_call_result(kernel.call_import(*cpu, exit.value, id));
             cpu->clear_exclusive();
@@ -460,14 +467,16 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         // A host fault on protected guest memory, in guest code or in the import's host code
         if (const std::optional<Address> fault = cpu->take_abort())
             dispatch_abort(*fault);
-        const bool vm_breakpoint = exit.debugger_stop && !step && (thread_attr & SCE_KERNEL_THREAD_ATTR_VM)
-            && !kernel.debugger.has_breakpoint(cpu->get_pc());
+        if (exit.debugger_stop && !step && (thread_attr & SCE_KERNEL_THREAD_ATTR_VM)
+            && !kernel.debugger.has_breakpoint(cpu->get_pc()))
+            exception = { id, VmException::breakpoint };
         lock.lock();
-        if (vm_breakpoint) {
+        if (exception.type) {
+            after_kernel_call = false;
             ++vm_suspend_count;
             parked = true;
             lock.unlock();
-            publish_vm_breakpoint();
+            publish_vm_exception(exception);
             lock.lock();
             parked = false;
         } else if (exit.debugger_stop) {
@@ -600,31 +609,29 @@ SceInt32 ThreadState::delay_until(Deadline deadline, bool callbacks) {
     return r;
 }
 
-void ThreadState::publish_vm_breakpoint() {
+void ThreadState::publish_vm_exception(const VmException &record) {
     const std::lock_guard guard(kernel.mutex);
     auto *waiter = kernel.vm_exception_waiter;
-    if (waiter && (waiter->vm_exception_mask & 0x200)) {
+    if (waiter && (waiter->vm_exception_mask & record.type)) {
         const std::lock_guard lock(waiter->thread_mutex);
         if (waiter->status == ThreadStatus::waiting) {
-            waiter->vm_exception_worker = id;
+            waiter->received_exception = record;
             Waitable::end_wait(*waiter, SCE_KERNEL_OK);
             return;
         }
     }
-    vm_breakpoint_pending = true;
+    pending_exception = record;
 }
 
-SceInt32 ThreadState::wait_for_vm_exception(SceUInt32 mask, SceUID &worker, SceUInt32 *timeout) {
+SceInt32 ThreadState::wait_for_vm_exception(SceUInt32 mask, VmException &record, SceUInt32 *timeout) {
     const Deadline deadline = deadline_from(timeout);
     std::unique_lock guard(kernel.mutex);
     if (kernel.vm_exception_waiter)
         return SCE_KERNEL_ERROR_EXCEPTION_ALREADY_WAITING;
-    if (mask & 0x200) {
-        for (const auto &[uid, thread] : kernel.threads) {
-            if (std::exchange(thread->vm_breakpoint_pending, false)) {
-                worker = uid;
-                return SCE_KERNEL_OK;
-            }
+    for (const auto &[uid, thread] : kernel.threads) {
+        if (thread->pending_exception.type & mask) {
+            record = std::exchange(thread->pending_exception, VmException{});
+            return SCE_KERNEL_OK;
         }
     }
 
@@ -640,7 +647,7 @@ SceInt32 ThreadState::wait_for_vm_exception(SceUInt32 mask, SceUID &worker, SceU
     guard.lock();
     kernel.vm_exception_waiter = nullptr;
     if (result == SCE_KERNEL_OK)
-        worker = vm_exception_worker;
+        record = received_exception;
     return result;
 }
 
