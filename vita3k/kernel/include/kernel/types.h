@@ -74,7 +74,8 @@
 // The bits that order the threads waiting on a sync object, separately for each object type
 #define SCE_KERNEL_ATTR_TH_FIFO 0x00000000U
 #define SCE_KERNEL_ATTR_TH_PRIO 0x00002000U
-// Lets a suspend request end a kernel mode wait on the object, only a kernel caller sets it
+// Lets a suspend request end a kernel mode wait on the object. Only a kernel caller and
+// _sceKernelCreateSema_16XX take it.
 #define SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS 0x00008000U
 
 // Lets sceKernelOpen* find the object by name
@@ -296,6 +297,7 @@ enum SceKernelErrorCode : uint32_t {
     SCE_KERNEL_ERROR_MEMBLOCK_RANGE_ERROR = 0x80024B09,
     SCE_KERNEL_ERROR_MEMBLOCK_TYPE_FOR_UPDATER_OR_SAFEMODE = 0x80024B0A,
     SCE_KERNEL_ERROR_MEMBLOCK_OVERFLOW = 0x80024B0B,
+    SCE_KERNEL_ERROR_ILLEGAL_MEMBLOCK_PERMISSION = 0x80024B0C,
     SCE_KERNEL_ERROR_SYSMEM_PHYMEMLOW_ERROR = 0x80024C00,
     SCE_KERNEL_ERROR_CANNOT_ALLOC_PHYMEMLOW = 0x80024C01,
     SCE_KERNEL_ERROR_UNKNOWN_PHYMEMLOW_TYPE = 0x80024C02,
@@ -522,6 +524,7 @@ enum SceKernelMemBlockType : SceUInt32 {
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW = 0x09404060,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R = 0x09408040,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW = 0x09408060,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_IO_DEVICE_R = 0x0B100840,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_DEVICE_RW = 0x0C200860,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_R = 0x0C20D040,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_RX = 0x0C20D050,
@@ -784,6 +787,14 @@ struct SceKernelModuleInfo {
     SceUInt state; //!< see:SceKernelModuleState
 };
 static_assert(sizeof(SceKernelModuleInfo) == 0x1B8);
+
+struct SceKernelSystemSwVersion {
+    SceSize size;
+    char versionString[0x1C];
+    SceUInt version;
+    SceUInt unk_24;
+};
+static_assert(sizeof(SceKernelSystemSwVersion) == 0x28);
 
 #define SCE_KERNEL_MODULE_STATE_READY 2
 #define SCE_KERNEL_MODULE_STATE_STARTED 6
@@ -1145,6 +1156,17 @@ struct SceKernelThreadRunStatus {
         SceInt32 priority;
     } cpuInfo[4];
 };
+
+struct SceKernelSystemInfo {
+    SceSize size;
+    SceUInt32 activeCpuMask;
+    struct {
+        SceKernelSysClock idleClock;
+        SceUInt32 comesOutOfIdleCount;
+        SceUInt32 threadSwitchCount;
+    } cpuInfo[4];
+};
+static_assert(sizeof(SceKernelSystemInfo) == 0x48);
 
 struct SceKernelThreadCpuRegisterInfo {
     SceSize size;
