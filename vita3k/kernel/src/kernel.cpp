@@ -99,6 +99,11 @@ KernelState::KernelState()
 }
 
 bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cpu_opt) {
+    // A debugger may still be polling for the previous exit during teardown.
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        exit_status.reset();
+    }
     self_auth_info.reset();
     // A new process registers its own libkernel addresses
     libkernel_addresses = {};
@@ -349,7 +354,6 @@ void KernelState::deinit(MemState &mem) {
     next_uid = 1;
 
     threads_paused = false;
-    exit_status.reset();
 }
 
 void KernelModule::set_state(ModuleState new_state) {
