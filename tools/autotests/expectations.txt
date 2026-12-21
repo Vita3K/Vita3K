@@ -1107,7 +1107,7 @@ thread_vfp_exception            pass
 thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
 thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
 thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
-thread_vm_undefined             fail     # an undefined instruction in a VM thread doesn't end the process, the worker just stops and the wait returns
+thread_vm_undefined             pass
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY
 thread_zero_mask_lifecycle      pass
 timeout_copy_order              fail     # an opened block shares its original's address, so a timeout in a block opened read only can be written
