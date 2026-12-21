@@ -1189,22 +1189,19 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             need_uv = false;
             glBindTexture(GL_TEXTURE_2D, screen_renderer.get_resident_texture());
 
-            // Maybe a victim of surface locking (early from client GXM) when no frame yet renders!
-            // The app may free the framebuffer's block while the display shows it, which the Vita
-            // allows, so a frame whose memory is gone keeps the texture's last upload
-            std::vector<uint8_t> pixels(static_cast<size_t>(display_frame.pitch) * display_frame.image_size.y * 4);
+            // Only reuse an earlier upload when its geometry matches the display.
+            std::vector<uint8_t> pixels(texture_data_size);
+            texture_size = { static_cast<float>(display_frame.image_size.x), static_cast<float>(display_frame.image_size.y) };
             if (read_guest(mem, pixels.data(), display_frame.base.address(), static_cast<uint32_t>(pixels.size()))) {
                 glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.pitch);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_frame.image_size.x, display_frame.image_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                screen_renderer.resident_size = texture_size;
             }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-
-            texture_size.x = static_cast<float>(display_frame.image_size.x);
-            texture_size.y = static_cast<float>(display_frame.image_size.y);
-
-            surface_handle = screen_renderer.get_resident_texture();
+            if (screen_renderer.resident_size.x == texture_size.x && screen_renderer.resident_size.y == texture_size.y)
+                surface_handle = screen_renderer.get_resident_texture();
         } else {
             // read the surface back in the A8B8G8R8 order of the display, as when it is sampled as a texture
             const GLint *surface_swizzle = color::translate_swizzle(surface_format);
@@ -1229,7 +1226,8 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
         glBindTexture(GL_TEXTURE_2D, last_texture);
 
-        screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        if (surface_handle)
+            screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
     }
 
     update_overlays();

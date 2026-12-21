@@ -678,6 +678,7 @@ void ScreenRenderer::destroy() {
 
     glDeleteTextures(1, &m_screen_texture);
     m_screen_texture = 0;
+    resident_size = {};
 
     glDeleteFramebuffers(1, &m_smaa_edges_fbo);
     glDeleteFramebuffers(1, &m_smaa_blend_fbo);

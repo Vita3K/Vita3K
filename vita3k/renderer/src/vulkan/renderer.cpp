@@ -1288,35 +1288,34 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
         if (!surface_handle && fits_in_staging) {
             vkutil::Image &vita_surface = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
-            if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
-                // re-create the image
-                vita_surface.destroy();
-                vita_surface = vkutil::Image(frame.image_size.x, frame.image_size.y, vk::Format::eR8G8B8A8Unorm);
-                vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
+            // Never interpret old staging bytes using a new pitch or extent.
+            const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
+            if (read_guest(mem, screen_renderer.vita_surface_staging_info.pMappedData, frame.base.address(), texture_data_size)) {
+                if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
+                    // re-create the image
+                    vita_surface.destroy();
+                    vita_surface = vkutil::Image(frame.image_size.x, frame.image_size.y, vk::Format::eR8G8B8A8Unorm);
+                    vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
+                }
+
+                // copy staging buffer to image
+                auto &cmd_buffer = screen_renderer.current_cmd_buffer;
+                vita_surface.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
+                vk::BufferImageCopy region{
+                    .bufferOffset = 0,
+                    .bufferRowLength = frame.pitch,
+                    .bufferImageHeight = static_cast<uint32_t>(frame.image_size.y),
+                    .imageSubresource = vkutil::color_subresource_layer,
+                    .imageOffset = { 0, 0, 0 },
+                    .imageExtent = { static_cast<uint32_t>(frame.image_size.x), static_cast<uint32_t>(frame.image_size.y), 1 }
+                };
+                cmd_buffer.copyBufferToImage(screen_renderer.vita_surface_staging, vita_surface.image, vk::ImageLayout::eTransferDstOptimal, region);
+
+                vita_surface.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
             }
 
-            // copy surface to staging buffer
-            const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
-            // The app may free the framebuffer's block while the display shows it, which the Vita
-            // allows, so a frame whose memory is gone keeps what the staging buffer held
-            read_guest(mem, screen_renderer.vita_surface_staging_info.pMappedData, frame.base.address(), texture_data_size);
-
-            // copy staging buffer to image
-            auto &cmd_buffer = screen_renderer.current_cmd_buffer;
-            vita_surface.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
-            vk::BufferImageCopy region{
-                .bufferOffset = 0,
-                .bufferRowLength = frame.pitch,
-                .bufferImageHeight = static_cast<uint32_t>(frame.image_size.y),
-                .imageSubresource = vkutil::color_subresource_layer,
-                .imageOffset = { 0, 0, 0 },
-                .imageExtent = { static_cast<uint32_t>(frame.image_size.x), static_cast<uint32_t>(frame.image_size.y), 1 }
-            };
-            cmd_buffer.copyBufferToImage(screen_renderer.vita_surface_staging, vita_surface.image, vk::ImageLayout::eTransferDstOptimal, region);
-
-            vita_surface.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
-
-            surface_handle = vita_surface.view;
+            if (frame.image_size.x == vita_surface.width && frame.image_size.y == vita_surface.height)
+                surface_handle = vita_surface.view;
             viewport = {
                 .offset_x = 0,
                 .offset_y = 0,

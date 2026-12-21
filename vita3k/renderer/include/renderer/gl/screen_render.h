@@ -44,6 +44,7 @@ public:
 
     // Fallback in case surface cache does not contain what we want
     // For homebrew that does not use GXM
+    SceFVector2 resident_size{};
     GLuint get_resident_texture() const {
         return m_screen_texture;
     }
