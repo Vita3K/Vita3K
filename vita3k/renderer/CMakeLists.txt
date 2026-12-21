@@ -44,6 +44,7 @@ add_library(
 	src/scene.cpp
 	src/shaders.cpp
 	src/state_set.cpp
+	src/surface_layout.cpp
 	src/sync.cpp
 	src/transfer.cpp
 )
@@ -84,4 +85,14 @@ endif()
 # Marshmallow Tracy linking
 if(TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(renderer PRIVATE tracy)
+endif()
+
+if(NOT ANDROID)
+	add_executable(
+		renderer-tests
+		tests/surface_layout_tests.cpp
+	)
+
+	target_link_libraries(renderer-tests PRIVATE renderer googletest)
+	add_test(NAME renderer COMMAND renderer-tests)
 endif()
