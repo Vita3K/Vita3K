@@ -236,6 +236,11 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
             }
         } else {
             std::tie(data.x, data.y, data.z) = std::make_tuple(data.x, -data.z, data.y);
+            if (emuenv.cfg.invert_motion != emuenv.motion.gamepad_motion_inverted) {
+                // keep the learned gyro bias in the same frame as the samples, or a still controller drifts
+                emuenv.motion.gamepad_motion_inverted = emuenv.cfg.invert_motion;
+                emuenv.motion.motion_data.FlipGyroBiasXY();
+            }
             if (emuenv.cfg.invert_motion) { // gamepad held upside down
                 data.x *= -1.f;
                 data.y *= -1.f;

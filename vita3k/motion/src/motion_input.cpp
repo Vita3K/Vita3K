@@ -96,6 +96,11 @@ void MotionInput::ResetRotations() {
     rotations = {};
 }
 
+void MotionInput::FlipGyroBiasXY() {
+    gyro_bias.x *= -1.f;
+    gyro_bias.y *= -1.f;
+}
+
 SceFloat MotionInput::GetAngleThreshold() const {
     return angle_threshold;
 }

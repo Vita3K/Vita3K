@@ -35,6 +35,7 @@ public:
     void EnableReset(bool reset);
     void ResetRotations();
     void ResetQuaternion();
+    void FlipGyroBiasXY();
 
     void UpdateRotation(SceULong64 elapsed_time);
     void UpdateOrientation(SceULong64 elapsed_time);
