@@ -1291,7 +1291,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             // Never interpret old staging bytes using a new pitch or extent.
             const uint32_t texture_data_size = frame.pitch * frame.image_size.y * 4;
             if (read_guest(mem, screen_renderer.vita_surface_staging_info.pMappedData, frame.base.address(), texture_data_size)) {
-                if (frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
+                if (!vita_surface.image || frame.image_size.x != vita_surface.width || frame.image_size.y != vita_surface.height) {
                     // re-create the image
                     vita_surface.destroy();
                     vita_surface = vkutil::Image(frame.image_size.x, frame.image_size.y, vk::Format::eR8G8B8A8Unorm);
@@ -1314,7 +1314,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 vita_surface.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
             }
 
-            if (frame.image_size.x == vita_surface.width && frame.image_size.y == vita_surface.height)
+            if (vita_surface.view && frame.image_size.x == vita_surface.width && frame.image_size.y == vita_surface.height)
                 surface_handle = vita_surface.view;
             viewport = {
                 .offset_x = 0,
