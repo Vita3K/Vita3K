@@ -429,7 +429,7 @@ EXPORT(int, _sceAppMgrLaunchVideoStreamingApp) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
+EXPORT(SceInt32, _sceAppMgrLoadExec, Ptr<const char> appPath, Ptr<char> const argv[], const SceAppMgrLoadExecOptParam *optParam) {
     TRACY_FUNC(_sceAppMgrLoadExec, appPath, argv, optParam);
     if (!appPath)
         return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
@@ -439,7 +439,7 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
     // The path is copied with at most 0x124 bytes, so a longer one has no end
     constexpr size_t APP_PATH_COPY_MAX = 0x124;
     char buffer[APP_PATH_COPY_MAX];
-    const int length = strncpy_from_guest(emuenv.mem, buffer, Ptr<const char>(appPath, emuenv.mem).address(), APP_PATH_COPY_MAX);
+    const int length = strncpy_from_guest(emuenv.mem, buffer, appPath.address(), APP_PATH_COPY_MAX);
     if (length < 0)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     if (length == APP_PATH_COPY_MAX)
