@@ -1105,7 +1105,7 @@ thread_tls_addr_libkernel       pass
 thread_uid_lookups              pass
 thread_vfp_exception            pass
 thread_vm_bkpt                  fail     # a BKPT in a VM thread parks it instead of stopping it with an exception, so its wait gets no record
-thread_vm_exception_wait        fail     # the VM exception wait calls are not implemented and always return 0
+thread_vm_exception_wait        fail     # VM exception records are not delivered and concurrent waits are not rejected
 thread_vm_fault_resume          fail     # a data abort in a thread isn't given as a fault record and doesn't suspend the thread
 thread_vm_undefined             pass
 thread_wait_id_idle             fail     # a thread that can run but hasn't reports RUNNING instead of READY

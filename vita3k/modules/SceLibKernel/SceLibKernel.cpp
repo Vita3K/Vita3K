@@ -2092,9 +2092,23 @@ EXPORT(SceInt32, sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, S
     return CALL_EXPORT(_sceKernelWaitEventFlagCB, evfId, bitPattern, waitMode, Ptr<const SceKernelWaitEventFlagOpt>(block.address()));
 }
 
-EXPORT(int, sceKernelWaitException) {
-    TRACY_FUNC(sceKernelWaitException);
-    return UNIMPLEMENTED();
+EXPORT(int, sceKernelWaitException, SceUInt32 type, Ptr<const SceSize> info, Ptr<SceUInt32> timeout) {
+    TRACY_FUNC(sceKernelWaitException, type, info, timeout);
+    if (type & ~0x301u)
+        return SCE_KERNEL_ERROR_ILLEGAL_TYPE;
+    if (info && *info.get(emuenv.mem) != 0x18)
+        return SCE_KERNEL_ERROR_NO_MEMORY;
+
+    // VM exception delivery is not implemented yet. A finite wait with no
+    // record must still block until its deadline or thread shutdown.
+    if (!timeout)
+        return UNIMPLEMENTED();
+    auto *remaining = timeout.get(emuenv.mem);
+    const Deadline deadline = deadline_from(remaining);
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    const SceInt32 result = thread->delay_until(deadline, false);
+    writeback_timeout(remaining, deadline);
+    return result == SCE_KERNEL_OK ? SCE_KERNEL_ERROR_WAIT_TIMEOUT : result;
 }
 
 EXPORT(int, sceKernelWaitExceptionCB) {
