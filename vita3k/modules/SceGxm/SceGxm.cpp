@@ -3557,7 +3557,8 @@ EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     }
 
     // Set before the display queue thread starts, so a second initialize meanwhile is refused
-    emuenv.gxm.initialized = true;
+    if (emuenv.gxm.initialized.exchange(true))
+        return RET_ERROR(SCE_GXM_ERROR_ALREADY_INITIALIZED);
     emuenv.gxm.params = *params;
     if (const int error = take_memory(emuenv, thread_id, params->parameterBufferSize)) {
         emuenv.gxm.initialized = false;
@@ -5587,15 +5588,13 @@ constexpr size_t MAX_SYNC_OBJECTS = 48;
 
 EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     TRACY_FUNC(sceGxmSyncObjectCreate, syncObject);
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
     if (!emuenv.gxm.initialized)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!syncObject)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    {
-        std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-        if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
-            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    }
+    if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
 
     *syncObject = alloc<SceGxmSyncObject>(emuenv.mem, __FUNCTION__);
     if (!*syncObject) {
@@ -5603,10 +5602,7 @@ EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     }
 
     renderer::create(syncObject->get(emuenv.mem), *emuenv.renderer);
-    {
-        std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-        emuenv.gxm.sync_objects.emplace(syncObject->get(emuenv.mem));
-    }
+    emuenv.gxm.sync_objects.emplace(syncObject->get(emuenv.mem));
 
     return 0;
 }

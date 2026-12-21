@@ -123,7 +123,7 @@ struct GxmState {
     std::vector<MemoryMapInfo> memory_mapped_regions;
     Ptr<uint32_t> notification_region;
     // Set by sceGxmInitialize and cleared by sceGxmTerminate
-    bool initialized = false;
+    std::atomic<bool> initialized{ false };
 
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
