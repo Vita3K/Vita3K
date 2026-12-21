@@ -971,7 +971,7 @@ int read_file(void *data, IOState &io, const SceUID fd, const SceSize size, cons
                 return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
             std::cin.read(static_cast<char *>(data), size);
             LOG_TRACE_IF(log_file_op && log_file_read, "{}: Reading terminal fd: {}, size: {}", export_name, log_hex(fd), size);
-            return size;
+            return static_cast<SceSSize>(std::cin.gcount());
         }
         return IO_ERROR_UNK();
     }
