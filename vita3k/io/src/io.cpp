@@ -1072,7 +1072,24 @@ SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whenc
     std::lock_guard lock(file->mutex);
     if (file->closed)
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    if (!file->seek(offset, whence))
+    // The new position must fit in 63 bits below the maximum, a sum that wraps is refused and the
+    // position stays where it was
+    SceOff base = 0;
+    if (whence == SCE_SEEK_CUR)
+        base = file->tell();
+    else if (whence == SCE_SEEK_END) {
+        const SceOff pos = file->tell();
+        if (!file->seek(0, SCE_SEEK_END))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+        base = file->tell();
+        file->seek(pos, SCE_SEEK_SET);
+    }
+    // base is never negative, so only a positive offset can wrap
+    constexpr SceOff max_pos = std::numeric_limits<SceOff>::max();
+    if (base < 0 || (offset > 0 && base >= max_pos - offset) || base + offset < 0)
+        return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+    const SceOff target = base + offset;
+    if (!file->seek(target, SCE_SEEK_SET))
         return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
 
     const auto log_mode = [](const SceIoSeekMode whence) -> const char * {

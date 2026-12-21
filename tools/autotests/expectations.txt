@@ -422,7 +422,7 @@ lock_failed_at_once_state       pass
 long_name_calls                 pass
 lowered_to_shared               fail     # threads ignore their core
 lseek32_position_past_int_max   pass
-lseek_offset_limits             fail     # a seek to the largest offset works, with no check that the position fits in 63 bits
+lseek_offset_limits             pass
 lw_cond                         pass
 lw_cond_after_mutex_delete      pass
 lw_cond_delete_relock_group     pass
