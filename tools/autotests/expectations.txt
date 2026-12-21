@@ -916,9 +916,9 @@ standby_merge                   fail     # threads ignore their core and priorit
 standby_merge_irq               fail     # threads ignore their core and priority
 start_argument_copy_time        pass
 start_core_cursor               fail     # the current CPU of thread info is always 0, so no start gets the previous core minus 1
-start_delay_cores               fail     # threads ignore their core
+start_delay_cores               pass
 start_equal_priority_same_core  skip     # threads ignore their core and priority, so whether a started thread runs before the starter's next line is a race
-start_restarted_last_cpu        fail     # a restarted thread's core fields are 0 where the Vita reports the cores it ran on
+start_restarted_last_cpu        pass
 start_size_check_order          pass
 stat_mode                       pass
 stat_path_checks                pass
@@ -1227,11 +1227,11 @@ wake_core_ties                  fail     # threads are never STANDBY and ignore 
 wake_equal_cores_stay_standby   fail     # threads ignore their core and priority
 wake_handoff                    skip     # threads ignore their core and priority, so whether a woken waiter runs before the releaser's try is a race
 wake_handoff_kinds              skip     # threads ignore their core and priority, so whether the woken waiters run before the unlocker looks is a race
-wake_idle_beats_equal_core      fail     # threads ignore their core
+wake_idle_beats_equal_core      pass
 wake_kinds_order                fail     # threads ignore their core and priority
 wake_ready_areas                fail     # threads ignore their core and priority
 wake_spread                     fail     # threads ignore their core
-wake_target_core                fail     # threads ignore their core
+wake_target_core                pass
 wake_waker_core                 fail     # threads ignore their core
 waker_vfp_fill                  fail     # a call that wakes a higher priority thread keeps every d register
 waker_vfp_fill_more             fail     # a thread woken by a signal gets all its d registers back instead of the marker and the fill pattern
