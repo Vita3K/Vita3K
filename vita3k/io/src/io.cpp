@@ -784,10 +784,25 @@ static SceMode entry_permissions(const IOState &io, const char *path, const bool
     return IO_MODE_WRITABLE;
 }
 
+// A process holds at most 64 descriptors. The standard streams the process starts with aren't among
+// them, the descriptors its libc opens for stdin, stdout and stderr are. On firmware 3.65 an open
+// past them gives EMFILE before the path is looked at, a directory open too.
+constexpr size_t MAX_PROCESS_FDS = 64;
+
+static bool fd_table_full(IOState &io) {
+    const std::lock_guard<std::mutex> lock(io.fd_mutex);
+    size_t open = io.std_files.size() + io.dir_entries.size() + io.tty_files.size();
+    for (const SceUID fd : io.stdio_fds)
+        open -= io.tty_files.contains(fd) ? 1 : 0;
+    return open >= MAX_PROCESS_FDS;
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const SceMode mode, const fs::path &vita_fs_path, const char *export_name) {
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
+    if (fd_table_full(io))
+        return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
     const char *trimmed = lookup_path_start(path);
     path = skip_dot_names(trimmed);
     const bool prefixed = path != trimmed;
@@ -1856,6 +1871,8 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     // A null path is refused by the lookup
     if (!path)
         return IO_ERROR(SCE_ERROR_ERRNO_EFAULT);
+    if (fd_table_full(io))
+        return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
     path = skip_dot_names(skip_spaces(path));
     std::string clean_path;
     if (const int error = check_path_names(path, clean_path); error != 0)

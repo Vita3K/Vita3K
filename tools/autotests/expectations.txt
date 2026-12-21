@@ -316,7 +316,7 @@ exit_kinds_pending_callback     pass
 exit_process                    pass
 exit_process_thread             pass
 exit_status_null_order          pass
-fd_limit_open_count             fail     # a process may open more than 60 descriptors
+fd_limit_open_count             pass
 fiber_entry_returns             skip     # the fiber module doesn't load without firmware, and the return from the entry runs on from an unmapped pc, logging an invalid read for every instruction fetch, gigabytes before the timeout
 fiber_vfp                       fail     # libfiber doesn't load without firmware
 fibers                          crash    # the fiber module doesn't load without firmware, fiber argument checks
