@@ -737,21 +737,13 @@ EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32
 
 void copy_system_user_name(const EmuEnvState &emuenv, SceChar8 *buf) {
     constexpr auto copySize = SCE_SYSTEM_PARAM_USERNAME_MAXSIZE;
-    std::strncpy(reinterpret_cast<char *>(buf), emuenv.io.user_name.c_str(), copySize - 1);
-    buf[copySize - 1] = '\0';
-    // fallback to hostname
-    if (buf[0] == '\0') {
-        char devname[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE];
-        if (gethostname(devname, SCE_SYSTEM_PARAM_USERNAME_MAXSIZE) == 0) {
-            std::strncpy(reinterpret_cast<char *>(buf), devname, copySize - 1);
-            buf[copySize - 1] = '\0';
-        }
-        // double fallback to "Vita3K"
-        if (buf[0] == '\0') {
-            std::strncpy(reinterpret_cast<char *>(buf), "Vita3K", copySize - 1);
-            buf[copySize - 1] = '\0';
-        }
-    }
+    const char *name = emuenv.io.user_name.c_str();
+    char hostname[SCE_SYSTEM_PARAM_USERNAME_MAXSIZE] = {};
+    if (!*name)
+        name = gethostname(hostname, sizeof(hostname)) == 0 && hostname[0] ? hostname : "Vita3K";
+    const size_t length = strnlen(name, copySize - 1);
+    std::memcpy(buf, name, length);
+    buf[length] = 0;
 }
 
 EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize) {
