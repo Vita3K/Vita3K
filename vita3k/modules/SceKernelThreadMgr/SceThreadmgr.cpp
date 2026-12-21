@@ -1370,7 +1370,7 @@ struct MsgPipeAsyncState {
     std::deque<MsgPipeAsyncCall> queue;
     SceUInt32 in_use = 0;
     SceUInt32 lost = 0;
-    bool started = false;
+    int started_workers = 0;
     // Counts the queued calls, for the workers to wait on
     SemaphoreRef work = Ref<Semaphore>::make(0, "SceKernelMsgPipeAsync", 0, static_cast<SceInt32>(MSG_PIPE_ASYNC_SLOTS));
 };
@@ -1414,18 +1414,21 @@ static SceInt32 queue_msg_pipe_call(EmuEnvState &emuenv, ThreadState &thread, co
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
         if (state.in_use >= MSG_PIPE_ASYNC_SLOTS - state.lost) {
-            ++state.lost;
+            if (state.lost < MSG_PIPE_ASYNC_SLOTS)
+                ++state.lost;
             return SCE_KERNEL_ERROR_MSG_PIPE_ASYNC_LIMIT;
         }
         // The workers start with the first call
-        if (!state.started) {
-            for (int i = 0; i < MSG_PIPE_ASYNC_WORKERS; i++) {
-                const HostEntry entry = [&emuenv](ThreadState &worker) { return msg_pipe_async_worker(emuenv, worker); };
-                const auto worker = emuenv.kernel.create_thread(emuenv.mem, "SceKernelMsgPipeAsync", entry, SCE_KERNEL_DEFAULT_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
-                if (!worker || (*worker)->start(0, Ptr<void>()) < 0)
-                    return SCE_KERNEL_ERROR_NO_MEMORY;
+        while (state.started_workers < MSG_PIPE_ASYNC_WORKERS) {
+            const HostEntry entry = [&emuenv](ThreadState &worker) { return msg_pipe_async_worker(emuenv, worker); };
+            const auto worker = emuenv.kernel.create_thread(emuenv.mem, "SceKernelMsgPipeAsync", entry, SCE_KERNEL_DEFAULT_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
+            if (!worker)
+                return SCE_KERNEL_ERROR_NO_MEMORY;
+            if ((*worker)->start(0, Ptr<void>()) < 0) {
+                (*worker)->remove();
+                return SCE_KERNEL_ERROR_NO_MEMORY;
             }
-            state.started = true;
+            ++state.started_workers;
         }
         // The call returns before the worker reads the list, which libkernel keeps on the caller's
         // stack, so the kernel takes its own copy
