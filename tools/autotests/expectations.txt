@@ -814,7 +814,7 @@ remote_process_time_arg_order   pass
 remote_process_time_own_pid     pass
 remote_raise_to_running_tie     fail     # threads ignore their core and priority
 remote_same_priority_ready      fail     # threads are never STANDBY and ignore their core and priority, so T and U end before the gate lifts
-rename_bare_new_name            fail     # a rename to a name with no device part is refused
+rename_bare_new_name            pass
 render_blend                    pass
 render_blend_precision          pass
 render_clear                    pass
