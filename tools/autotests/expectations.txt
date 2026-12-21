@@ -223,7 +223,7 @@ cpu_undefined_arm               fail     # an undefined instruction is skipped a
 cpu_undefined_thumb             fail     # an undefined instruction is skipped and the app goes on
 cpu_undefined_thumb32           fail     # an undefined instruction is skipped and the app goes on
 cpu_wfi_user                    fail     # a WFI ends the thread as if its function returned
-cpu_writeback_same_register     fail     # a load or store with writeback whose base is its data register does nothing, except a Thumb pre-indexed str
+cpu_writeback_same_register     pass
 create_attributes               pass
 create_attrs                    pass
 create_check_orders             pass
