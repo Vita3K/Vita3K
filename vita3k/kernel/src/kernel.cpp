@@ -173,7 +173,7 @@ ThreadStateRef KernelState::get_thread(SceUID thread_id) {
     return objects.find<ThreadState>(thread_id);
 }
 
-std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr) {
+std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, bool kernel_memory) {
     const SceUID id = get_next_uid();
     const int new_core_num = corenum_allocator.new_corenum();
     if (new_core_num < 0)
@@ -190,7 +190,7 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     cpu->set_log_code(debugger.watch_code);
     cpu->set_log_mem(debugger.watch_memory);
     const ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr);
-    if (const SceInt32 error = thread->make_memory()) {
+    if (const SceInt32 error = thread->make_memory(kernel_memory)) {
         if (new_core_num >= 0)
             corenum_allocator.free_corenum(new_core_num);
         return std::unexpected(error);

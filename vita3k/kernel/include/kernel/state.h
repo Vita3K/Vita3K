@@ -268,8 +268,9 @@ struct KernelState {
     void deinit(MemState &mem);
     void load_process_param(MemState &mem, Ptr<uint32_t> ptr);
     // Creates a dormant thread and its memory with these creation arguments, attr without
-    // SCE_KERNEL_THREAD_ATTR_USER, or gives the error that stopped it
-    std::expected<ThreadStateRef, SceInt32> create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr);
+    // SCE_KERNEL_THREAD_ATTR_USER, or gives the error that stopped it. With kernel_memory, a thread of
+    // the kernel's own gets its stack and TLS outside the app's partitions and charges.
+    std::expected<ThreadStateRef, SceInt32> create_thread(MemState &mem, std::string_view name, ThreadEntry entry, int init_priority, SceInt32 affinity_mask, int stack_size, SceUInt32 attr, bool kernel_memory = false);
 
     ThreadStateRef get_thread(SceUID thread_id);
 

@@ -125,6 +125,9 @@ public:
     // writes them only with the thread_mutex held, and only while they are there.
     MemBlockRef stack;
     MemBlockRef tls;
+    // Set for a thread of the kernel's own, whose stack and TLS are kernel memory outside the app's
+    // partitions, which the app's memory doesn't pay for
+    bool kernel_memory = false;
     // The pointer is fixed. The registers are only touched by the thread itself, or while
     // something holds it.
     const CPUStatePtr cpu;
@@ -170,7 +173,7 @@ public:
     // The room left on the stack, all of it for a dormant thread
     int stack_free_size() const;
     // Takes the thread's kernel stack, stack and TLS from main memory and fills them, or takes nothing
-    SceInt32 make_memory();
+    SceInt32 make_memory(bool for_kernel);
     // A word of the thread's TLS, by its TLS_* index
     int &tls_slot(int index) const { return Ptr<int>(tls->vbase).get(mem)[index]; }
     // The address of a TLS key's word, or null once the thread is deleted

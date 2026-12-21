@@ -1421,7 +1421,8 @@ static SceInt32 queue_msg_pipe_call(EmuEnvState &emuenv, ThreadState &thread, co
         // The workers start with the first call
         while (state.started_workers < MSG_PIPE_ASYNC_WORKERS) {
             const HostEntry entry = [&emuenv](ThreadState &worker) { return msg_pipe_async_worker(emuenv, worker); };
-            const auto worker = emuenv.kernel.create_thread(emuenv.mem, "SceKernelMsgPipeAsync", entry, SCE_KERNEL_DEFAULT_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
+            // Kernel threads, which take none of the app's addresses or memory
+            const auto worker = emuenv.kernel.create_thread(emuenv.mem, "SceKernelMsgPipeAsync", entry, SCE_KERNEL_DEFAULT_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0, true);
             if (!worker)
                 return SCE_KERNEL_ERROR_NO_MEMORY;
             if ((*worker)->start(0, Ptr<void>()) < 0) {
