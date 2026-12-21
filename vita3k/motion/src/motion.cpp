@@ -216,9 +216,9 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
     if (!emuenv.ctrl.has_motion_support && !emuenv.motion.has_device_motion_support)
         return;
 
+    const auto from_gamepad = sensor.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
     const auto get_processed_sensor_data = [&]() {
         Util::Vec3f data = { sensor.data[0], sensor.data[1], sensor.data[2] };
-        const auto from_gamepad = sensor.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
         if (!from_gamepad) {
             switch (emuenv.motion.device_native_rotation) {
             case ROTATION_90: // portrait -> landscape left
@@ -239,7 +239,7 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
             if (emuenv.cfg.invert_motion != emuenv.motion.gamepad_motion_inverted) {
                 // keep the learned gyro bias in the same frame as the samples, or a still controller drifts
                 emuenv.motion.gamepad_motion_inverted = emuenv.cfg.invert_motion;
-                emuenv.motion.motion_data.FlipGyroBiasXY();
+                emuenv.motion.motion_data.FlipGamepadGyroBiasXY();
             }
             if (emuenv.cfg.invert_motion) { // gamepad held upside down
                 data.x *= -1.f;
@@ -262,7 +262,7 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
         emuenv.motion.last_updated_accel_timestamp = sensor_timestamp;
     } else if (sensor_type == SDL_SENSOR_GYRO) {
         sensor_data /= 2.f * std::numbers::pi_v<float>;
-        emuenv.motion.motion_data.SetGyroscope(sensor_data);
+        emuenv.motion.motion_data.SetGyroscope(sensor_data, from_gamepad);
         emuenv.motion.last_updated_gyro_timestamp = sensor_timestamp;
     }
 }
