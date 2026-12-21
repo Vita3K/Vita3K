@@ -47,6 +47,25 @@ struct GuestCopyTest : testing::Test {
     }
 };
 
+TEST_F(GuestCopyTest, jit_tracks_guest_pages_independently) {
+    if (mem.host_page_size == GUEST_PAGE_SIZE)
+        GTEST_SKIP();
+
+    ASSERT_TRUE(mem.jit_page_table);
+    const auto page = block / GUEST_PAGE_SIZE;
+    EXPECT_EQ(mem.jit_page_table[page], mem.memory.get());
+    EXPECT_EQ(mem.jit_page_table[page + 1], mem.memory.get());
+    EXPECT_EQ(mem.jit_page_table[page + 2], nullptr);
+    unmap_from_guest(mem, block, GUEST_PAGE_SIZE);
+    EXPECT_EQ(mem.jit_page_table[page], nullptr);
+    EXPECT_EQ(mem.jit_page_table[page + 1], mem.memory.get());
+    map_to_guest(mem, block, GUEST_PAGE_SIZE, MemPerm::ReadWrite);
+    EXPECT_EQ(mem.jit_page_table[page], mem.memory.get());
+    deallocate(mem, block);
+    EXPECT_EQ(mem.jit_page_table[page], nullptr);
+    EXPECT_EQ(mem.jit_page_table[page + 1], nullptr);
+}
+
 TEST_F(GuestCopyTest, string_ends_on_the_last_mapped_byte) {
     std::strcpy(host(end - 4), "abc");
     char copy[0x20];
@@ -465,6 +484,20 @@ struct SplitBackingTest : testing::Test {
         return Ptr<uint8_t>(addr).get(mem);
     }
 };
+
+TEST_F(SplitBackingTest, jit_follows_external_mapping_and_removal) {
+    if (mem.host_page_size == GUEST_PAGE_SIZE)
+        GTEST_SKIP();
+
+    ASSERT_TRUE(mem.jit_page_table);
+    const auto page = block / GUEST_PAGE_SIZE;
+    std::array<uint8_t, GUEST_PAGE_SIZE> backing{};
+    add_external_mapping(mem, block, GUEST_PAGE_SIZE, backing.data());
+    EXPECT_EQ(mem.jit_page_table[page], mem.page_table[page]);
+    EXPECT_NE(mem.jit_page_table[page], mem.memory.get());
+    remove_external_mapping(mem, backing.data(), GUEST_PAGE_SIZE);
+    EXPECT_EQ(mem.jit_page_table[page], mem.memory.get());
+}
 
 TEST_F(SplitBackingTest, run_ends_at_the_other_memory) {
     EXPECT_EQ(host_run_len(mem, block, 2 * GUEST_PAGE_SIZE), GUEST_PAGE_SIZE);

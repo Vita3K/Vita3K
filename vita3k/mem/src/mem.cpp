@@ -131,6 +131,9 @@ bool init(MemState &state, const bool use_page_table) {
     const Address null_address = alloc_inner(state, 0, state.host_page_size / GUEST_PAGE_SIZE, "null");
     assert(null_address == 0);
 
+    if (state.host_page_size > GUEST_PAGE_SIZE)
+        state.jit_page_table = std::make_unique<PagePtr[]>(TOTAL_MEM_SIZE / GUEST_PAGE_SIZE);
+
     state.use_page_table = use_page_table;
     if (use_page_table) {
         state.page_table = PageTable(new PagePtr[TOTAL_MEM_SIZE / GUEST_PAGE_SIZE]);
@@ -162,11 +165,25 @@ static bool guest_may(const MemState &state, uint32_t start_page, uint32_t end_p
     return true;
 }
 
+// Publish a guest range to the JIT with the memory lock held. A null entry sends the
+// access to the checked callback even if a neighboring guest page keeps the host page open.
+static void refresh_jit_pages(MemState &state, uint32_t first, uint32_t count) {
+    if (!state.jit_page_table)
+        return;
+    for (uint32_t page = first; page < first + count; ++page) {
+        PagePtr base = nullptr;
+        if (guest_may(state, page, page + 1, MemPerm::ReadOnly))
+            base = state.use_page_table ? state.page_table[page] : state.memory.get();
+        std::atomic_ref<PagePtr>(state.jit_page_table[page]).store(base, std::memory_order_release);
+    }
+}
+
 // Sets what the guest may do with page_count pages from start_page on
 static void set_guest_perm(MemState &state, uint32_t start_page, uint32_t page_count, MemPerm perm) {
     for (uint32_t page = start_page; page < start_page + page_count; page++) {
         state.pages[page].store((state.pages[page].load() & ~PAGE_PERM_MASK) | static_cast<uint8_t>(perm));
     }
+    refresh_jit_pages(state, start_page, page_count);
 }
 
 bool is_valid_addr(const MemState &state, Address addr) {
@@ -634,6 +651,7 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
     }
 
     const std::lock_guard<std::mutex> lock(mem.mutex);
+    refresh_jit_pages(mem, addr / GUEST_PAGE_SIZE, size / GUEST_PAGE_SIZE);
     // Close the original memory, only its host pages that are all in the mapping, so the memory next
     // to it stays open on a host with pages over 4 KiB
     const uint64_t closed_start = align(static_cast<uint64_t>(addr), static_cast<uint64_t>(mem.host_page_size));
@@ -675,6 +693,7 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
             memcpy(&mem.memory[mapping.address] + block * GUEST_PAGE_SIZE, addr_ptr + block * GUEST_PAGE_SIZE, GUEST_PAGE_SIZE);
             mem.page_table[mapping.address / GUEST_PAGE_SIZE + block] = mem.memory.get();
         }
+        refresh_jit_pages(mem, mapping.address / GUEST_PAGE_SIZE, mapping.size / GUEST_PAGE_SIZE);
     }
 }
 
@@ -817,6 +836,7 @@ void deallocate(MemState &state, Address address) {
     state.allocator.free(page_num, page.size);
     for (uint32_t freed = page_num; freed < page_num + page.size; freed++)
         state.pages[freed].store(0);
+    refresh_jit_pages(state, page_num, page.size);
     if (PAGE_NAME_TRACKING) {
         state.page_name_map.erase(page_num);
     }
@@ -895,6 +915,7 @@ void deinit_mem(MemState &state) {
     state.allocator.reset();
     state.pages.reset();
     state.page_name_map.clear();
+    state.jit_page_table.reset();
     state.page_table.reset();
     state.external_mapping.clear();
     state.use_page_table = false;

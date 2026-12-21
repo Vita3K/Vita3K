@@ -299,8 +299,14 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     Dynarmic::A32::UserConfig config{};
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
     config.callbacks = cb.get();
-    if (mem.use_page_table) {
-        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
+    if (mem.jit_page_table || mem.use_page_table) {
+        const auto table = mem.jit_page_table ? mem.jit_page_table.get() : mem.page_table.get();
+        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(table);
+        if (mem.jit_page_table) {
+            // A single access can start in a mapped page and end in an unmapped one.
+            config.detect_misaligned_access_via_page_table = 16 | 32 | 64;
+            config.only_detect_misalignment_via_page_table_on_page_boundary = true;
+        }
         config.absolute_offset_page_table = true;
     } else if (!log_mem && cpu_opt) {
         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());

@@ -90,6 +90,9 @@ struct MemState {
 
     bool use_page_table = false;
     PageTable page_table;
+    // Larger host pages can contain both mapped and unmapped guest pages.
+    // Only the JIT uses null entries to fall back to the CPU memory callbacks.
+    PageTable jit_page_table;
     std::map<uintptr_t, MemExternalMapping, std::greater<>> external_mapping;
 
     std::atomic_flag invalid_access_logged;
