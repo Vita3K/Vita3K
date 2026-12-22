@@ -17,14 +17,20 @@
 
 #include "SceAppMgrUser.h"
 
+#include "../SceFios2Kernel/SceFios2Kernel.h"
+
 #include <emuenv/app_util.h>
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/io.h>
+#include <kernel/sync_primitives.h>
 #include <packages/functions.h>
 
 #include <modules/module_parent.h>
 #include <util/find.h>
+
+#include <algorithm>
+#include <array>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceAppMgrUser);
@@ -361,11 +367,26 @@ EXPORT(int, sceAppMgrGetPidListForShell) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceAppMgrGetRawPath, char *path, char *resolved_path, int resolved_path_size) {
-    TRACY_FUNC(sceAppMgrGetRawPath, resolved_path, path, resolved_path_size);
-    STUBBED("Using strncpy");
-    strncpy(resolved_path, path, resolved_path_size);
-    return 0;
+// The longest path sceAppMgrGetRawPath reads or writes, its NUL included
+constexpr SceSize SCE_APPMGR_RAW_PATH_MAX = 0x124;
+
+EXPORT(int, sceAppMgrGetRawPath, Ptr<const char> path, Ptr<char> resolved_path, int resolved_path_size) {
+    TRACY_FUNC(sceAppMgrGetRawPath, path, resolved_path, resolved_path_size);
+    // The path is copied with at most 0x124 bytes, so a longer one has no NUL
+    std::array<char, SCE_APPMGR_RAW_PATH_MAX> input{};
+    const int length = strncpy_from_guest(emuenv.mem, input.data(), path.address(), SCE_APPMGR_RAW_PATH_MAX);
+    if (length < 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (length >= static_cast<int>(SCE_APPMGR_RAW_PATH_MAX))
+        return RET_ERROR(SCE_IO_ERROR_NO_MEMORY);
+
+    // The caller's own FIOS overlays resolve it, with the caller's capacity capped at 0x124
+    const SceSize capacity = std::min<SceSize>(std::max(resolved_path_size, 0), SCE_APPMGR_RAW_PATH_MAX);
+    const FiosResolveOptions opt{ resolved_path, capacity, static_cast<SceSize>(length) + 1, capacity, {} };
+    const int result = CALL_EXPORT(_sceFiosKernelOverlayResolveSync, PROCESS_ID, 0, input.data(), &opt);
+    if (result < 0)
+        return RET_ERROR(result);
+    return result;
 }
 
 EXPORT(int, sceAppMgrGetRawPathOfApp0ByAppIdForShell) {
