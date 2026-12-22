@@ -38,6 +38,13 @@
 #include <gxm/functions.h>
 #include <util/log.h>
 
+#ifdef __ANDROID__
+#include <util/android_driver.h>
+#ifdef USE_ADRENO_TOOLS
+#include <adrenotools/driver.h>
+#endif
+#endif
+
 namespace renderer {
 
 // The higher on this list the higher the priority of input
@@ -213,6 +220,16 @@ void State::init_overlay_font_dirs() {
     for (const auto &d : overlay::fontmgr::get_system_font_dirs())
         LOG_DEBUG("  system font dir: {}", d);
 }
+
+#ifdef __ANDROID__
+void State::set_turbo_mode(bool set) {
+#ifdef USE_ADRENO_TOOLS
+    if (android_driver::can_adrenotools_use_kgsl()) {
+        adrenotools_set_turbo(set);
+    }
+#endif
+}
+#endif
 
 void set_depth_bias(State &state, Context *ctx, bool is_front, int factor, int units) {
     renderer::add_state_set_command(ctx, renderer::GXMState::DepthBias, is_front, factor, units);

@@ -241,10 +241,7 @@ struct State {
     }
     virtual void unmap_memory(MemState &mem, Ptr<void> address) {}
 #ifdef __ANDROID__
-    virtual bool support_custom_drivers() {
-        return false;
-    }
-    virtual void set_turbo_mode(bool set) {}
+    void set_turbo_mode(bool set);
 #endif
 
     // Surface readbacks may complete after later commands; anything observing guest memory must complete them first

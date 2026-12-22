@@ -213,7 +213,7 @@ internal fun SettingsCategoryBody(
     isPerApp: Boolean,
     showCustomDriverManagement: Boolean = true,
     showCustomDriverSection: Boolean = showCustomDriverManagement,
-    showTurboModeOption: Boolean = showCustomDriverManagement,
+    showTurboModeOption: Boolean = false,
     allowClearAllCustomConfigs: Boolean = true,
     allowStorageFolderManagement: Boolean = true,
     allowCameraImagePicker: Boolean = true,
@@ -761,7 +761,7 @@ private fun GpuSettingsSection(
                     onShowHelp = onShowHelp
                 )
             }
-            if (!isPerApp && isVulkan && showTurboModeOption) {
+            if (!isPerApp && showTurboModeOption) {
                 SettingsSubsectionTitle(title = stringResource(R.string.settings_gpu_hacks))
                 SettingsToggleRow(
                     title = stringResource(R.string.settings_gpu_turbo_mode),

@@ -491,6 +491,22 @@ PFN_vkGetInstanceProcAddr resolve_vk_get_instance_proc_addr(const std::string &d
     return load_system_vk_get_instance_proc_addr();
 }
 
+bool support_custom_drivers() {
+#ifdef USE_ADRENO_TOOLS
+    return android_get_device_api_level() >= 28;
+#else
+    return false;
+#endif
+}
+
+bool can_adrenotools_use_kgsl() {
+#ifdef USE_ADRENO_TOOLS
+    return access("/dev/kgsl-3d0", F_OK) == 0;
+#else
+    return false;
+#endif
+}
+
 } // namespace android_driver
 
 #endif

@@ -633,8 +633,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
 #ifdef __ANDROID__
-    if (r.support_custom_drivers())
-        r.set_turbo_mode(emuenv.cfg.turbo_mode);
+    r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
 
@@ -726,8 +725,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
 #ifdef __ANDROID__
-    if (r.support_custom_drivers())
-        r.set_turbo_mode(emuenv.cfg.turbo_mode);
+    r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
     r.sys_date_format = cc.sys_date_format;
