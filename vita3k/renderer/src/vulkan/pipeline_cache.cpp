@@ -24,6 +24,7 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <renderer/functions.h>
 #include <renderer/shaders.h>
 #include <shader/spirv_recompiler.h>
 
@@ -885,6 +886,9 @@ vk::PipelineVertexInputStateCreateInfo PipelineCache::get_vertex_input_state(con
 }
 
 void PipelineCache::compiler_thread(MemState &mem) {
+    // The render thread can wait for this one
+    mark_renderer_thread();
+
     moodycamel::ConsumerToken consumer_token(pipeline_compile_queue);
 
     // just a single loop, waiting for a pipeline compile request and compiling it

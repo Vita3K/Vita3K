@@ -38,6 +38,10 @@ struct ColorSurfaceDesc {
 
     // The first address after the surface
     Address end() const;
+    // Whether its pixels take all the memory of the pixels of other
+    bool covers(const ColorSurfaceDesc &other) const;
+
+    bool operator==(const ColorSurfaceDesc &) const = default;
 };
 
 ColorSurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
@@ -58,6 +62,12 @@ uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels);
 
 // Whether store_color_surface() can write surfaces of this format from these pixels
 bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels);
+
+// Whether the pixels are the same on the host and in guest memory, with the components in the same order
+bool holds_guest_bits(SceGxmColorFormat format, HostPixels pixels);
+
+// Whether a linear copy of the pixels, with the stride of the surface, is what the guest expects
+bool is_stored_as_is(const ColorSurfaceDesc &surface, HostPixels pixels);
 
 // Writes the pixels of rect to guest, the memory of the surface. Pixel (x, y) is at y * row_bytes + x * the bytes of a
 // host pixel in linear. Only the memory of the pixels of rect is written.

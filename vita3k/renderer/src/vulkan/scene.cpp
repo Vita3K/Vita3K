@@ -97,9 +97,8 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification) 
         vk::DependencyFlags(), barrier, {}, {});
 
     if (restart_render_pass) {
-        SceGxmNotification empty_notification = { Ptr<uint32_t>(0), 0 };
-        const bool submit = notification.address.address() != 0;
-        context.stop_recording(notification, empty_notification, submit);
+        // a notification waits for this part of the scene
+        context.stop_recording(notification.address.address() != 0);
         context.start_recording();
         context.scene_timestamp++;
     }
@@ -370,9 +369,14 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         }
 
         for (int i = 0; i < max_stream_idx; i++) {
-            if (state.vertex_streams[i].data)
-                // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
-                context.state.buffer_trapping.access_buffer(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), mem, context.state.has_shader_store);
+            if (!state.vertex_streams[i].data)
+                continue;
+            const Address data = state.vertex_streams[i].data.address();
+            const uint32_t size = static_cast<uint32_t>(state.vertex_streams[i].size);
+            // handle_draw() only looked at the first vertex
+            finish_writes_to(context.state, mem, data, data + size);
+            // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
+            context.state.buffer_trapping.access_buffer(data, size, mem, context.state.has_shader_store);
         }
     }
 

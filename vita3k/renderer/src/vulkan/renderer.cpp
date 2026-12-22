@@ -1099,7 +1099,8 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     LOG_INFO("Using the following memory mapping method: {}", mapping_string[static_cast<int>(mapping_method)]);
 
 #if defined(__linux__) && !defined(__ANDROID__) // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
-    surface_cache.can_mprotect_mapped_memory = mapping_method == MappingMethod::DoubleBuffer
+    can_protect_memory = mapping_method == MappingMethod::Disabled
+        || mapping_method == MappingMethod::DoubleBuffer
         || std::string_view(physical_device_properties.deviceName).contains("NVIDIA");
 #endif
 
@@ -1107,10 +1108,9 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     texture_cache.init(true, texture_folder(), game_id);
 
-    // The gpu wait thread runs before any command, so a request queued without a context, like a
-    // transfer's sync signal, and a finish both find it
-    if (features.enable_memory_mapping && !gpu_request_wait_thread.joinable())
-        gpu_request_wait_thread = std::thread(&VKState::wait_thread_function, this, std::cref(mem));
+    // The thread runs before any command, so work queued without a context, like a transfer's sync signal,
+    // and a finish both find it
+    completions.start_thread(*this, mem);
 }
 
 void VKState::cleanup() {
@@ -1121,15 +1121,9 @@ void VKState::cleanup() {
 
     device.waitIdle();
 
-    request_queue.abort();
-    if (gpu_request_wait_thread.joinable())
-        gpu_request_wait_thread.join();
-
-    // callbacks that were never run still own their std::function
-    for (auto pending = request_queue.take_all(); !pending.empty(); pending.pop()) {
-        if (auto *callback = std::get_if<CallbackRequest>(&pending.front()))
-            delete callback->callback;
-    }
+    completions.stop(*this);
+    readback_buffers.clear();
+    cpu_read_watch.clear();
 
     context = nullptr;
 
@@ -1213,10 +1207,8 @@ void VKState::cleanup() {
 
     gxp_ptr_map.clear();
     shaders_cache_hashs.clear();
-    request_queue.reset();
     frame_timestamp = 1;
     current_frame_idx = 1;
-    last_frame_waited = 0;
     last_scene_id = 0;
     shaders_count_compiled = 0;
     programs_count_pre_compiled = 0;
@@ -1713,6 +1705,16 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
+const uint8_t *VKState::get_mapped_pointer(Address address, uint32_t size) {
+    const auto mapped_memory = mapped_memories.lower_bound(address);
+    if (mapped_memory == mapped_memories.end() || mapped_memory->first + mapped_memory->second.size < address + size) {
+        LOG_ERROR("The memory from {} to {} is not fully mapped", log_hex(address), log_hex(address + size));
+        return nullptr;
+    }
+
+    return static_cast<const uint8_t *>(std::get<vkutil::Buffer>(mapped_memory->second.buffer_impl).mapped_data) + (address - mapped_memory->first);
+}
+
 uintptr_t VKState::get_matching_device_address(const Address address) {
     auto mapped_memory = mapped_memories.lower_bound(address);
     if (mapped_memory == mapped_memories.end()
@@ -1954,9 +1956,6 @@ void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const C
 }
 
 void VKState::preclose_action() {
-    // Stop the GPU request wait thread before destruction begins.
-    request_queue.abort();
-
     // make sure we are in a game
     if (shaders_path.empty())
         return;

@@ -80,8 +80,8 @@ static renderer::SyncWaitResult wait_cmd(MemState &mem, CommandList &command_lis
     return renderer::wishlist(sync, timestamp, 500);
 }
 
-// commands that neither signal the guest nor read guest memory written by a surface readback
-static bool can_run_before_readbacks(CommandOpcode opcode) {
+// Commands that neither signal the guest nor use guest memory queued work writes
+static bool can_run_before_completions(CommandOpcode opcode) {
     switch (opcode) {
     case CommandOpcode::Draw:
     case CommandOpcode::SetState:
@@ -112,7 +112,6 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
     const static std::map<CommandOpcode, CommandHandlerFunc *> handlers = {
         { CommandOpcode::SetContext, cmd_handle_set_context },
         { CommandOpcode::SyncSurfaceData, cmd_handle_sync_surface_data },
-        { CommandOpcode::SyncSurfaceForCpuRead, cmd_handle_sync_surface_for_cpu_read },
         { CommandOpcode::MidSceneFlush, cmd_handle_mid_scene_flush },
         { CommandOpcode::CreateContext, cmd_handle_create_context },
         { CommandOpcode::CreateRenderTarget, cmd_handle_create_render_target },
@@ -147,8 +146,8 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
             break;
         }
 
-        if (state.has_pending_readbacks() && !can_run_before_readbacks(cmd->opcode))
-            state.complete_readbacks(mem, true);
+        if (!can_run_before_completions(cmd->opcode))
+            state.completions.run(state, mem, true);
 
         // draws and state changes neither write guest memory nor let the guest write it in between
         if (cmd->opcode != CommandOpcode::Draw && cmd->opcode != CommandOpcode::SetState)
@@ -189,12 +188,14 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
         if (state.render_tasks_pending.load(std::memory_order_relaxed))
             return batches_processed;
 
-        if (state.has_pending_readbacks()) {
-            state.complete_readbacks(mem, false);
+        // before the next command, which may wait for the thread that reads
+        run_cpu_reads(state);
+        state.completions.run(state, mem, false);
+        if (!state.completions.has_thread() && !state.completions.empty()) {
             // nothing else to do, so waiting for the GPU costs nothing
             auto next = state.command_buffer_queue.top(1);
             if (!next || !is_cmd_ready(mem, *next))
-                state.complete_readbacks(mem, true);
+                state.completions.run(state, mem, true);
         }
 
         // Wait 3 microseconds for a batch
@@ -249,7 +250,7 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
 size_t process_batches(renderer::State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms) {
     const auto batches = process_batches_until_display(state, features, mem, config, max_wait_ms);
     // the game may wait on these notifications while we present
-    state.complete_readbacks(mem, true);
+    state.completions.run(state, mem, true);
     return batches;
 }
 
@@ -475,6 +476,9 @@ void stop_render_thread(State &state) {
         state.render_thread->join();
     state.render_thread.reset();
     state.render_thread_id = std::thread::id();
+    // Its work writes to guest memory, which goes away before the renderer
+    if (state.completions.has_thread())
+        state.completions.stop(state);
 
     // lists that were never processed still own the payloads of their commands
     auto pending = state.command_buffer_queue.take_all();

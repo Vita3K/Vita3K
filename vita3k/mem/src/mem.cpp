@@ -619,6 +619,26 @@ bool is_protecting(MemState &state, Address addr) {
     return it != state.protect_tree.end() && addr < it->first + it->second.size;
 }
 
+bool is_protecting_reads(MemState &state, Address addr) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    const auto it = state.protect_tree.lower_bound(addr);
+    return it != state.protect_tree.end() && addr < it->first + it->second.size && it->second.perm == MemPerm::None;
+}
+
+std::pair<Address, Address> get_protected_range(MemState &state, Address begin, Address end) {
+    begin = align_down(begin, state.host_page_size);
+    end = align(end, state.host_page_size);
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    // The tree goes from the highest protection down
+    Address first = begin;
+    Address last = end;
+    for (auto it = state.protect_tree.lower_bound(end - 1); it != state.protect_tree.end() && it->first + it->second.size > begin; ++it) {
+        first = std::min(first, it->first);
+        last = std::max(last, it->first + it->second.size);
+    }
+    return { first, last };
+}
+
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr) {
     assert(size % GUEST_PAGE_SIZE == 0);
     if (!mem.use_page_table)

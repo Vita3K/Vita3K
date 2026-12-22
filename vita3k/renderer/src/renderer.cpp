@@ -323,26 +323,17 @@ NoCpuReadSync::~NoCpuReadSync() {
     --cpu_read_sync_suppressed;
 }
 
+bool can_wait_for_renderer(const State &state) {
+    return !is_renderer_thread() && cpu_read_sync_suppressed == 0 && !state.render_abort.load(std::memory_order_relaxed);
+}
+
 void sync_surface_for_cpu_read(State &state, Address address) {
-    if (is_renderer_thread() || cpu_read_sync_suppressed > 0 || state.current_backend != Backend::Vulkan
-        || !state.features.enable_memory_mapping || state.disable_surface_sync || state.render_abort.load(std::memory_order_relaxed))
+    if (!can_wait_for_renderer(state))
         return;
 
-    // The command and the callback it pushes share the promise, so it outlives this call when it stops
-    // waiting because of an abort. The command owns the holder, which only exists to pass the pointer, once
-    // it is submitted: its handler frees it, or destroy_command_payload if it is never handled.
-    auto promise = std::make_shared<std::promise<void>>();
-    std::future<void> done = promise->get_future();
-    auto *holder = new std::shared_ptr<std::promise<void>>(promise);
-    const int result = renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder);
-    if (result < 0) {
-        // Only a command that wasn't submitted still belongs to this call
-        if (result == CommandErrorArgumentsTooLarge)
-            delete holder;
-        return;
-    }
-
-    // The command only starts the sync, which ends when the wait thread gets to the callback it pushed
+    // Not a command, since the next one in the queue may wait for this thread
+    const std::future<void> done = state.cpu_read_watch.request_store(address);
+    state.command_buffer_queue.wake();
     while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
         if (state.render_abort.load(std::memory_order_relaxed))
             return;

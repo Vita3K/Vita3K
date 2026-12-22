@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/functions.h>
 #include <renderer/profile.h>
 #include <renderer/shaders.h>
 #include <renderer/types.h>
@@ -302,6 +303,8 @@ void GLState::poll_pending_programs() {
 }
 
 void GLState::shader_translate_thread() {
+    // The render thread can wait for this one
+    mark_renderer_thread();
     while (true) {
         ShaderTranslateRequest *request = nullptr;
 

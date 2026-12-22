@@ -19,6 +19,7 @@
 
 #include <renderer/profile.h>
 #include <renderer/surface_layout.h>
+#include <renderer/surface_tracking.h>
 #include <renderer/texture_cache.h>
 
 #include <gxm/functions.h>
@@ -354,6 +355,16 @@ uint32_t texture_source_size(const SceGxmTexture &texture) {
     }
 
     return size;
+}
+
+void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture) {
+    const Address data = texture.data_addr << 2;
+    finish_writes_to(state, mem, data, data + texture_source_size(texture));
+    const SceGxmTextureBaseFormat format = gxm::get_base_format(gxm::get_format(texture));
+    if (gxm::is_paletted_format(format)) {
+        const Address palette = texture.palette_addr << 6;
+        finish_writes_to(state, mem, palette, palette + (format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? 16 : 256) * sizeof(uint32_t));
+    }
 }
 } // namespace texture
 

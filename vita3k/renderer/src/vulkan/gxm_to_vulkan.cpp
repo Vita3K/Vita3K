@@ -411,6 +411,7 @@ vk::ComponentMapping translate_swizzle(SceGxmColorFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
     // TODO: the swizzle for the following format is not fully supported
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
@@ -475,6 +476,9 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
         // 24 bit packed RGB is not supported (on many GPUs), use rgba8 instead
         return vk::Format::eR8G8B8A8Unorm;
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
+        // no format has these component sizes
+        return vk::Format::eR8G8B8A8Unorm;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
         // TODO: we must use either eR5G5B5A1UnormPack16 or eA1R5G5B5UnormPack16 depending on the swizzle
@@ -491,7 +495,7 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
 
     default:
         LOG_ERROR("Unknown format {}", log_hex(format));
-        return {};
+        return vk::Format::eR8G8B8A8Unorm;
     }
 }
 

@@ -19,7 +19,9 @@
 
 #include <features/state.h>
 #include <renderer/commands.h>
+#include <renderer/completion.h>
 #include <renderer/frame_host.h>
+#include <renderer/surface_tracking.h>
 #include <renderer/types.h>
 #include <threads/queue.h>
 
@@ -117,6 +119,13 @@ struct State {
 
     std::condition_variable notification_ready;
     std::mutex notification_mutex;
+
+    // What the guest sees once the GPU is done
+    CompletionQueue completions;
+    ReadbackBufferPool readback_buffers;
+    CpuReadWatch cpu_read_watch;
+    // Whether the CPU accesses to the surfaces can be seen, by protecting their memory
+    bool can_protect_memory = true;
 
     std::vector<ShadersHash> shaders_cache_hashs;
     // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
@@ -247,16 +256,14 @@ struct State {
     virtual void set_turbo_mode(bool set) {}
 #endif
 
-    // Surface readbacks may complete after later commands; anything observing guest memory must complete them first
-    virtual bool has_pending_readbacks() const {
-        return false;
-    }
-    virtual void complete_readbacks(MemState &mem, bool wait) {}
-    virtual void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) {}
-    // signals the notifications once the pending readbacks complete, returns false if none is pending
-    virtual bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
-        return false;
-    }
+    // Ends the scene of context on the GPU and queues what the guest sees of it, but for its notifications: the results
+    // of its visibility tests, and the pixels of surface if store is true. With watch_reads, the CPU reads of the surface
+    // are watched once its pages hold them.
+    virtual void end_scene(Context &context, MemState &mem, const ColorSurfaceDesc &surface, bool store, bool watch_reads) = 0;
+    // Queues the store of the last pixels drawn to surface, outside of its scene
+    virtual void store_surface(const ColorSurfaceDesc &surface) = 0;
+    // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
+    virtual bool wait_fence(uint64_t fence, bool wait) = 0;
 
     virtual uint32_t get_gpu_version() {
         return 0;

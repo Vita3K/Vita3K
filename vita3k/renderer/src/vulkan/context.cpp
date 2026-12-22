@@ -26,104 +26,63 @@
 #include <shader/spirv_recompiler.h>
 
 #include <util/log.h>
-#include <util/overloaded.h>
 
 namespace renderer::vulkan {
 
-void VKState::wait_thread_function(const MemState &mem) {
-    mark_renderer_thread();
-    // try to wait for multiple fences at the same time if possible
-    std::vector<vk::Fence> fences;
+void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const ColorSurfaceDesc &surface, bool store, bool watch_reads) {
+    VKContext &context = static_cast<VKContext &>(scene_context);
+    if (!context.is_recording)
+        return;
 
-    auto wait_for_fences = [&]() {
-        while (!fences.empty()) {
-            // timeout so we can check for shutdown
-            auto result = device.waitForFences(fences, VK_TRUE, 100'000'000ULL);
-            if (result == vk::Result::eSuccess) {
-                // don't reset them
-                fences.clear();
-                return;
-            }
-            if (result == vk::Result::eTimeout) {
-                if (request_queue.is_aborted()) {
-                    fences.clear();
-                    return;
-                }
-                continue;
-            }
-            LOG_ERROR("Could not wait for fences.");
-            assert(false);
-            fences.clear();
-            return;
-        }
-    };
-
-    while (true) {
-        auto wait_request = request_queue.pop();
-
-        if (!wait_request)
-            break;
-
-        std::visit(overloaded{
-                       [&](FenceWaitRequest &request) {
-                           fences.push_back(request.fence);
-                       },
-                       [&](NotificationRequest &request) {
-                           if (request.notifications[0].address || request.notifications[1].address) {
-                               wait_for_fences();
-
-                               // same as in handle_sync_surface_data
-                               std::unique_lock<std::mutex> lock(notification_mutex);
-
-                               if (request.notifications[0].address)
-                                   *request.notifications[0].address.get(mem) = request.notifications[0].value;
-                               if (request.notifications[1].address)
-                                   *request.notifications[1].address.get(mem) = request.notifications[1].value;
-
-                               // unlocking before a notify should be faster
-                               lock.unlock();
-                               notification_ready.notify_all();
-                           }
-                       },
-                       [&](FrameDoneRequest &request) {
-                           wait_for_fences();
-
-                           // don't reset them, the reset will be done in the new_frame function
-                           // and these fences can still be waited for during texture uploading
-                           std::unique_lock<std::mutex> lock(new_frame_mutex);
-                           last_frame_waited = request.frame_timestamp;
-                           lock.unlock();
-                           new_frame_condv.notify_one();
-                       },
-                       [&](BufferSyncRequest &request) {
-                           wait_for_fences();
-                           auto mem_it = mapped_memories.lower_bound(request.location);
-                           if (mem_it == mapped_memories.end() || mem_it->first + mem_it->second.size < request.location + request.size) {
-                               LOG_ERROR("Buffer Sync request for {}-{} is not fully mapped", log_hex(request.location), log_hex(request.location + request.size));
-                               return;
-                           }
-                           uint8_t *src = reinterpret_cast<uint8_t *>(std::get<vkutil::Buffer>(mem_it->second.buffer_impl).mapped_data);
-                           src += request.location - mem_it->first;
-                           memcpy(Ptr<void>(request.location).get(mem), src, request.size);
-                       },
-                       [&](PostSurfaceSyncRequest &request) {
-                           wait_for_fences();
-
-                           surface_cache.perform_post_surface_sync(mem, request.cache_info);
-                       },
-                       [&](SyncSignalRequest &request) {
-                           wait_for_fences();
-
-                           renderer::subject_done(request.sync, request.timestamp);
-                       },
-                       [&](CallbackRequest &request) {
-                           if (request.callback) {
-                               (*request.callback)();
-                               delete request.callback;
-                           }
-                       } },
-            *wait_request);
+    std::optional<ColorStore> color_store;
+    if (store)
+        color_store = surface_cache.prepare_color_store(surface);
+    context.stop_recording(true, color_store ? &*color_store : nullptr);
+    if (color_store) {
+        color_store->watch_reads = watch_reads;
+        completions.push(std::move(*color_store));
     }
+}
+
+void VKState::store_surface(const ColorSurfaceDesc &surface) {
+    std::optional<ColorStore> store = surface_cache.prepare_color_store(surface);
+    if (!store)
+        return;
+
+    // the scenes that drew to it are submitted, so a command buffer of its own comes after them
+    FrameObject &current = frame();
+    const vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(device, current.render_pool);
+    surface_cache.start_color_store(cmd_buffer, *store);
+    cmd_buffer.end();
+
+    vk::Fence fence = device.createFence({});
+    vk::SubmitInfo submit_info{};
+    submit_info.setCommandBuffers(cmd_buffer);
+    {
+        const std::lock_guard<std::mutex> lock(queue_mutex);
+        general_queue.submit(submit_info, fence);
+    }
+    completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
+    completions.push(std::move(*store));
+
+    // new_frame() waits for the fence before it destroys both
+    current.rendered_fences.push_back(fence);
+    current.destroy_queue.add(fence);
+    current.destroy_queue.add_cmd_buffer(cmd_buffer, current.render_pool);
+}
+
+bool VKState::wait_fence(uint64_t fence, bool wait) {
+    // the fence is not reset here, it can still be waited for until new_frame() resets it
+    const vk::Fence vk_fence(reinterpret_cast<VkFence>(fence));
+    // the wait ends from time to time so that the thread sees a shutdown
+    const auto result = device.waitForFences(vk_fence, VK_TRUE, wait ? 100'000'000ULL : 0);
+    if (result == vk::Result::eTimeout)
+        return false;
+    if (result != vk::Result::eSuccess) {
+        LOG_ERROR("Could not wait for fences.");
+        assert(false);
+    }
+    return true;
 }
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
@@ -640,7 +599,7 @@ void VKContext::resolve_visibility_queries() {
     visibility_queries.clear();
 }
 
-void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit) {
+void VKContext::stop_recording(bool submit, ColorStore *store) {
     if (!is_recording) {
         LOG_ERROR("Stopping recording while not recording");
         return;
@@ -664,9 +623,8 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     resolve_visibility_queries();
     state.surface_cache.flush_scene_writes();
 
-    ColorSurfaceCacheInfo *surface_info = nullptr;
-    if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
-        surface_info = state.surface_cache.perform_surface_sync();
+    if (store)
+        state.surface_cache.start_color_store(render_cmd, *store);
 
     prerender_cmd.end();
     render_cmd.end();
@@ -705,30 +663,19 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         pending_submissions.push_back({ fence, ring_heads() });
     info_blocks_stale = true;
 
-    if (state.features.enable_memory_mapping) {
-        // send it to the wait queue
-        state.request_queue.push(FenceWaitRequest{ fence });
+    // the GPU writes to guest memory itself when it is mapped
+    if (state.features.enable_memory_mapping || store)
+        state.completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
 
-        if (state.mapping_method == MappingMethod::DoubleBuffer) {
-            // sync all the visibility buffers
-            for (const auto &range : visibility_sync_ranges)
-                state.request_queue.push(range);
-
-            // we must sync the two buffers
-            if (surface_info && surface_info->need_buffer_sync)
-                state.request_queue.push(BufferSyncRequest{ surface_info->data.address(), static_cast<uint32_t>(surface_info->total_bytes) });
-        }
-
-        if (surface_info && surface_info->need_post_surface_sync) {
-            state.request_queue.push(PostSurfaceSyncRequest{ surface_info });
-        }
-
-        if (notif1.address || notif2.address) {
-            // notifications last
-            NotificationRequest request = {
-                .notifications = { notif1, notif2 },
-            };
-            state.request_queue.push(request);
+    if (state.mapping_method == MappingMethod::DoubleBuffer) {
+        for (const auto &range : visibility_sync_ranges) {
+            const uint8_t *results = state.get_mapped_pointer(range.address, range.size);
+            if (!results)
+                continue;
+            state.completions.push(HostWork{ [&mem = mem, range, results]() {
+                                                std::copy_n(results, range.size, Ptr<uint8_t>(range.address).get(mem));
+                                            },
+                range.address, range.address + range.size });
         }
     }
     visibility_sync_ranges.clear();
@@ -761,8 +708,7 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
                 // no need to copy the texture after this renderpass
                 stop_render_pass();
             } else {
-                SceGxmNotification empty_notification{};
-                stop_recording(empty_notification, empty_notification, false);
+                stop_recording(false);
                 start_recording();
                 scene_timestamp++;
             }
@@ -794,12 +740,7 @@ bool VKContext::wait_oldest_submission() {
 
 void new_frame(VKContext &context) {
     VKState &state = context.state;
-    if (state.features.enable_memory_mapping) {
-        FrameDoneRequest request = { state.frame_timestamp };
-        state.request_queue.push(request);
-
-        state.surface_cache.clear_surfaces_changed();
-    }
+    state.frame().completion_position = state.completions.position();
 
     state.frame_timestamp++;
     state.current_frame_idx = state.frame_timestamp % MAX_FRAMES_RENDERING;
@@ -810,24 +751,15 @@ void new_frame(VKContext &context) {
     // wait on all fences still present to make sure
     if (!frame.rendered_fences.empty()) {
         // wait for the fences, then reset them
+        // the completion thread may still use them
+        state.completions.finish(frame.completion_position);
 
-        if (state.features.enable_memory_mapping) {
-            // this will underflow for the first MAX_FRAMES_RENDERING frames
-            // but that's not an issue as frame.rendered_fences will be empty
-            uint64_t previous_frame_timestamp = state.frame_timestamp - MAX_FRAMES_RENDERING;
-
-            // the wait is done by the wait thread
-            std::unique_lock<std::mutex> lock(state.new_frame_mutex);
-            state.new_frame_condv.wait(lock, [&]() {
-                return state.last_frame_waited >= previous_frame_timestamp;
-            });
-        } else {
-            auto result = device.waitForFences(frame.rendered_fences, VK_TRUE, std::numeric_limits<uint64_t>::max());
-            if (result != vk::Result::eSuccess) {
-                LOG_ERROR("Could not wait for fences.");
-                assert(false);
-                return;
-            }
+        // it only waits for the fences of the scenes it has work for
+        auto result = device.waitForFences(frame.rendered_fences, VK_TRUE, std::numeric_limits<uint64_t>::max());
+        if (result != vk::Result::eSuccess) {
+            LOG_ERROR("Could not wait for fences.");
+            assert(false);
+            return;
         }
 
         // these submissions are done: release their ring data before their fences get reset and reused
@@ -835,7 +767,7 @@ void new_frame(VKContext &context) {
         for (VKContext *other : state.contexts)
             other->release_completed_submissions(frame.rendered_fences);
 
-        // reset the fences in both case (the wait thread does not do that as they can still be used)
+        // reset the fences in both case (the completion thread does not do that as they can still be used)
         device.resetFences(frame.rendered_fences);
         frame.rendered_fences.clear();
     }
@@ -857,16 +789,6 @@ void new_frame(VKContext &context) {
     context.last_frag_texture_count = ~0;
 
     frame.frame_timestamp = state.frame_timestamp;
-}
-
-void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t timestamp) {
-    assert(state.features.enable_memory_mapping);
-
-    SyncSignalRequest request{
-        .sync = sync_object,
-        .timestamp = timestamp
-    };
-    state.request_queue.push(request);
 }
 
 } // namespace renderer::vulkan
