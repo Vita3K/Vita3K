@@ -49,6 +49,9 @@ struct _sceIoRenameOpt {
     SceUInt32 reserved[4];
 };
 
+// Queues an async open of file and returns the UID of its event, or the error a check found first
+SceUID open_file_async(EmuEnvState &emuenv, const char *export_name, Ptr<const char> file, int flags, SceMode mode, Address block);
+
 // The syscalls the libkernel user exports call
 DECL_EXPORT(int, _sceIoChstat, Ptr<const char> path, Ptr<const SceIoStat> stat, const int bits, Ptr<const _sceIoPathOpt> opt);
 DECL_EXPORT(int, _sceIoChstatByFd, const SceUID fd, Ptr<const SceIoStat> stat, const int bits);

@@ -17,6 +17,7 @@
 
 LIBRARY(SceAudiodec)
 LIBRARY(SceFiber)
+LIBRARY(SceIofilemgr)
 LIBRARY(taihen)
 LIBRARY(SceSharedFb)
 LIBRARY(SceSysmem)

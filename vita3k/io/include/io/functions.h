@@ -91,6 +91,10 @@ int sync_file(IOState &io, SceUID fd, const char *export_name);
 // Flushes the files open on the entry a path names, or every file open on the device for its root
 int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const char *export_name);
 int close_file(IOState &io, SceUID fd, const char *export_name);
+// Whether fd is an open file or terminal descriptor
+bool is_open_file(const IOState &io, SceUID fd);
+// Whether fd is an open directory descriptor
+bool is_open_dir(const IOState &io, SceUID fd);
 int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, const char *export_name);
 int rename(IOState &io, const char *old_name, const char *new_name, const fs::path &vita_fs_path, const char *export_name);
 

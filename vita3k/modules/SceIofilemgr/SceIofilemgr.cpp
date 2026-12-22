@@ -21,9 +21,16 @@
 #include <io/functions.h>
 #include <io/io.h>
 #include <kernel/state.h>
+#include <kernel/sync_primitives.h>
 #include <kernel/types.h>
+#include <mem/functions.h>
 
+#include <algorithm>
 #include <array>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <thread>
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceIofilemgr);
@@ -60,6 +67,112 @@ static int read_guest_path(const MemState &mem, Ptr<const char> path, std::strin
     if (!path)
         return 0;
     return check_path(mem, path, host);
+}
+
+// An async io request: its event, its parameter block and what it does
+struct AsyncIoRequest {
+    SceUID uid;
+    AsyncIoEventRef event;
+    // The 0x18 byte parameter block the app passed, or 0
+    Address block;
+    // Runs the request on the worker and returns its result
+    std::function<SceInt64()> run;
+};
+
+// The async io requests of the process, which one host thread runs in the order they came
+struct AsyncIoState {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<AsyncIoRequest> queue;
+    // The UID of the request the worker runs, or 0
+    SceUID running = 0;
+    bool stopping = false;
+    std::thread worker;
+
+    ~AsyncIoState() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        wake.notify_all();
+        if (worker.joinable())
+            worker.join();
+    }
+};
+
+LIBRARY_INIT(SceIofilemgr) {
+    emuenv.kernel.obj_store.create<AsyncIoState>();
+}
+
+// Gives a request its result. On a PS Vita TV on firmware 3.65 the parameter block gets the result
+// in its first two words, keeps its third, gets two words that are neither 0 nor what the app put
+// there in the fourth and fifth, an odd kernel UID like value and one like a time, and 0 in the last.
+// The event then gets bit 0 with the block's address, or the result without a block. The state's
+// lock must be held.
+static void finish_async_request(EmuEnvState &emuenv, const AsyncIoRequest &request, SceInt64 result) {
+    if (request.block && is_writable_addr_len(emuenv.mem, request.block, 0x18)) {
+        auto *const words = Ptr<SceUInt32>(request.block).get(emuenv.mem);
+        words[0] = static_cast<SceUInt32>(result);
+        words[1] = static_cast<SceUInt32>(static_cast<SceUInt64>(result) >> 32);
+        words[3] = static_cast<SceUInt32>(request.uid) & ~0x40000000U;
+        words[4] = static_cast<SceUInt32>(emuenv.kernel.process_time()) | 1;
+        words[5] = 0;
+    }
+    request.event->set_system_event(1, request.block ? request.block : static_cast<SceUInt64>(result));
+}
+
+static void run_async_requests(EmuEnvState &emuenv, AsyncIoState &state) {
+    std::unique_lock<std::mutex> lock(state.mutex);
+    while (true) {
+        state.wake.wait(lock, [&state] { return state.stopping || !state.queue.empty(); });
+        if (state.stopping)
+            return;
+        AsyncIoRequest request = std::move(state.queue.front());
+        state.queue.pop_front();
+        state.running = request.uid;
+        lock.unlock();
+        const SceInt64 result = request.run();
+        lock.lock();
+        // Under the lock, so a complete sees either the request running or its result set
+        finish_async_request(emuenv, request, result);
+        state.running = 0;
+    }
+}
+
+// Queues a request and returns the UID of its event
+static SceUID submit_async_request(EmuEnvState &emuenv, Address block, std::function<SceInt64()> run) {
+    AsyncIoState &state = *emuenv.kernel.obj_store.get<AsyncIoState>();
+    const AsyncIoEventRef event = AsyncIoEventRef::make();
+    const SceUID uid = emuenv.kernel.objects.add(event, emuenv.kernel.get_next_uid());
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        if (!state.worker.joinable())
+            state.worker = std::thread(run_async_requests, std::ref(emuenv), std::ref(state));
+        state.queue.push_back({ uid, event, block, std::move(run) });
+    }
+    state.wake.notify_one();
+    return uid;
+}
+
+// The checks an async call on a path makes before it queues: a NULL path gives EFAULT and one with
+// no device EINVAL
+static int check_async_path(EmuEnvState &emuenv, Ptr<const char> path, std::string &host_path) {
+    if (!path)
+        return SCE_ERROR_ERRNO_EFAULT;
+    if (const int error = check_path(emuenv.mem, path, host_path); error < 0)
+        return error;
+    if (device::get_device(host_path) == VitaIoDevice::_INVALID)
+        return SCE_ERROR_ERRNO_EINVAL;
+    return 0;
+}
+
+SceUID open_file_async(EmuEnvState &emuenv, const char *export_name, Ptr<const char> file, int flags, SceMode mode, Address block) {
+    std::string host_file;
+    if (const int error = check_async_path(emuenv, file, host_file); error < 0)
+        return RET_ERROR(error);
+    return submit_async_request(emuenv, block, [&emuenv, export_name, host_file, flags, mode] {
+        return static_cast<SceInt64>(open_file(emuenv.io, host_file.c_str(), flags, mode, emuenv.vita_fs_path, export_name));
+    });
 }
 
 // The path is copied first, then the stat is copied before the lookup
@@ -343,9 +456,29 @@ EXPORT(int, _sceIoSyncAsync) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceIoCancel) {
-    TRACY_FUNC(sceIoCancel);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceIoCancel, SceUID uid) {
+    TRACY_FUNC(sceIoCancel, uid);
+    const Ref<KernelObject> object = emuenv.kernel.objects.find(uid);
+    if (!object) {
+        // A descriptor is a UID of another class on a PS Vita
+        if (is_open_file(emuenv.io, uid) || is_open_dir(emuenv.io, uid))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID_CLASS);
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
+    }
+    if (!object->is<AsyncIoEvent>())
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID_CLASS);
+    AsyncIoState &state = *emuenv.kernel.obj_store.get<AsyncIoState>();
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        const auto it = std::find_if(state.queue.begin(), state.queue.end(), [uid](const AsyncIoRequest &request) { return request.uid == uid; });
+        // A request that runs or ended can't be cancelled
+        if (it == state.queue.end())
+            return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        state.queue.erase(it);
+    }
+    // A cancelled request is gone with its UID
+    emuenv.kernel.objects.remove<AsyncIoEvent>(uid, thread_id);
+    return 0;
 }
 
 EXPORT(int, sceIoChstatByFdAsync) {
@@ -358,14 +491,31 @@ EXPORT(int, sceIoClose, const SceUID fd) {
     return close_file(emuenv.io, fd, export_name);
 }
 
-EXPORT(int, sceIoCloseAsync) {
-    TRACY_FUNC(sceIoCloseAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoCloseAsync, SceUID fd, Ptr<void> param) {
+    TRACY_FUNC(sceIoCloseAsync, fd, param);
+    if (!is_open_file(emuenv.io, fd))
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADF);
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, fd] {
+        return static_cast<SceInt64>(close_file(emuenv.io, fd, export_name));
+    });
 }
 
-EXPORT(int, sceIoComplete) {
-    TRACY_FUNC(sceIoComplete);
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, sceIoComplete, SceUID uid) {
+    TRACY_FUNC(sceIoComplete, uid);
+    const AsyncIoEventRef event = emuenv.kernel.objects.find<AsyncIoEvent>(uid);
+    if (!event)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_EVENT_ID);
+    AsyncIoState &state = *emuenv.kernel.obj_store.get<AsyncIoState>();
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        const bool queued = std::any_of(state.queue.begin(), state.queue.end(), [uid](const AsyncIoRequest &request) { return request.uid == uid; });
+        SceUInt32 pattern = 0;
+        // A request still in progress, or whose result wasn't taken, stays
+        if (queued || state.running == uid || (event->get_pattern(pattern) == SCE_KERNEL_OK && (pattern & 1)))
+            return RET_ERROR(SCE_ERROR_ERRNO_EBUSY);
+    }
+    emuenv.kernel.objects.remove<AsyncIoEvent>(uid, thread_id);
+    return 0;
 }
 
 EXPORT(int, sceIoDclose, const SceUID fd) {
@@ -373,19 +523,37 @@ EXPORT(int, sceIoDclose, const SceUID fd) {
     return close_dir(emuenv.io, fd, export_name);
 }
 
-EXPORT(int, sceIoDcloseAsync) {
-    TRACY_FUNC(sceIoDcloseAsync);
-    return UNIMPLEMENTED();
+// A closed descriptor is found when the request runs, unlike the file calls
+EXPORT(SceUID, sceIoDcloseAsync, SceUID fd, Ptr<void> param) {
+    TRACY_FUNC(sceIoDcloseAsync, fd, param);
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, fd] {
+        return static_cast<SceInt64>(close_dir(emuenv.io, fd, export_name));
+    });
 }
 
-EXPORT(int, sceIoDopenAsync) {
-    TRACY_FUNC(sceIoDopenAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoDopenAsync, Ptr<const char> dir, Ptr<void> param) {
+    TRACY_FUNC(sceIoDopenAsync, dir, param);
+    std::string host_dir;
+    if (const int error = check_async_path(emuenv, dir, host_dir); error < 0)
+        return RET_ERROR(error);
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, host_dir] {
+        return static_cast<SceInt64>(open_dir(emuenv.io, host_dir.c_str(), emuenv.vita_fs_path, export_name));
+    });
 }
 
-EXPORT(int, sceIoDreadAsync) {
-    TRACY_FUNC(sceIoDreadAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoDreadAsync, SceUID fd, Ptr<SceIoDirent> dir, Ptr<void> param) {
+    TRACY_FUNC(sceIoDreadAsync, fd, dir, param);
+    // The entry is filled in a zeroed copy of the kernel's and copied out whatever the result, so a
+    // read of a closed descriptor changes the app's entry too
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, fd, dir] {
+        if (!dir)
+            return static_cast<SceInt64>(read_dir(emuenv.io, fd, nullptr, emuenv.vita_fs_path, export_name));
+        SceIoDirent entry{};
+        const int result = read_dir(emuenv.io, fd, &entry, emuenv.vita_fs_path, export_name);
+        if (!copy_result(emuenv, dir.address(), &entry, sizeof(entry)))
+            return static_cast<SceInt64>(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        return static_cast<SceInt64>(result);
+    });
 }
 
 EXPORT(int, sceIoFlockForSystem) {
@@ -433,9 +601,13 @@ EXPORT(int, sceIoRead, const SceUID fd, Ptr<void> data, const SceSize size) {
     return read_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name);
 }
 
-EXPORT(int, sceIoReadAsync) {
-    TRACY_FUNC(sceIoReadAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoReadAsync, SceUID fd, Ptr<void> data, SceSize size, Ptr<void> param) {
+    TRACY_FUNC(sceIoReadAsync, fd, data, size, param);
+    if (!is_open_file(emuenv.io, fd))
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADF);
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, fd, data, size] {
+        return static_cast<SceInt64>(read_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name));
+    });
 }
 
 EXPORT(int, sceIoSetPriority) {
@@ -479,7 +651,11 @@ EXPORT(int, sceIoWrite, const SceUID fd, Ptr<const void> data, const SceSize siz
     return write_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name);
 }
 
-EXPORT(int, sceIoWriteAsync) {
-    TRACY_FUNC(sceIoWriteAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoWriteAsync, SceUID fd, Ptr<const void> data, SceSize size, Ptr<void> param) {
+    TRACY_FUNC(sceIoWriteAsync, fd, data, size, param);
+    if (!is_open_file(emuenv.io, fd))
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADF);
+    return submit_async_request(emuenv, param.address(), [&emuenv, export_name, fd, data, size] {
+        return static_cast<SceInt64>(write_guest_buffer(emuenv.io, emuenv.mem, fd, data.address(), size, export_name));
+    });
 }

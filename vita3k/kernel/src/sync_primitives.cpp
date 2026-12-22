@@ -193,6 +193,12 @@ RegisterCallback::~RegisterCallback() {
 SimpleEvent::SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator)
     : WithClass(attr, name, init_pattern, system_event_user_data(creator)) {}
 
+AsyncIoEvent::AsyncIoEvent()
+    : WithClass(SCE_KERNEL_EVENT_ATTR_AUTO_RESET, "SceIoAsyncEvent", 0, 0) {
+    // No create bit either
+    pattern = 0;
+}
+
 SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt) {
     // The notify attribute is accepted and reported, nothing reads it
     if (attr & ~(SCE_KERNEL_EVENT_ATTR_AUTO_RESET | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_NOTIFY_CB_WAKEUP_ONLY))

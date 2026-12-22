@@ -709,9 +709,9 @@ EXPORT(SceUID, sceIoOpen, Ptr<const char> file, const int flags, const SceMode m
     return CALL_EXPORT(_sceIoOpen, file, flags, mode, Ptr<const _sceIoPathOpt>(block.address()));
 }
 
-EXPORT(int, sceIoOpenAsync) {
-    TRACY_FUNC(sceIoOpenAsync);
-    return UNIMPLEMENTED();
+EXPORT(SceUID, sceIoOpenAsync, Ptr<const char> file, int flags, SceMode mode, Ptr<void> param) {
+    TRACY_FUNC(sceIoOpenAsync, file, flags, mode, param);
+    return open_file_async(emuenv, export_name, file, flags, mode, param.address());
 }
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, Ptr<void> buf, SceSize nbyte, SceOff offset) {

@@ -190,6 +190,18 @@ public:
 
 using SimpleEventRef = Ref<SimpleEvent>;
 
+// The event of an async io request. A PS Vita TV on firmware 3.65 gives it the auto reset
+// attribute, no thread manager class and no bits until the request ends, when bit 0 is set with
+// the result, or the address of the request's parameter block, in the user data. A wait takes them.
+class AsyncIoEvent final : public WithClass<AsyncIoEvent, Event> {
+private:
+    friend class Ref<AsyncIoEvent>;
+
+    AsyncIoEvent();
+};
+
+using AsyncIoEventRef = Ref<AsyncIoEvent>;
+
 using EventRef = Ref<Event>;
 
 // The CPU timer class, the parent of the timer class

@@ -1218,6 +1218,16 @@ SceSSize pwrite_guest_buffer(IOState &io, const MemState &mem, SceUID fd, Addres
     return pwrite_file(io, fd, data, size, offset, export_name);
 }
 
+bool is_open_file(const IOState &io, SceUID fd) {
+    const std::lock_guard<std::mutex> lock(io.fd_mutex);
+    return io.std_files.contains(fd) || io.tty_files.contains(fd);
+}
+
+bool is_open_dir(const IOState &io, SceUID fd) {
+    const std::lock_guard<std::mutex> lock(io.fd_mutex);
+    return io.dir_entries.contains(fd);
+}
+
 int ioctl_check(IOState &io, SceUID fd, int cmd, const char *export_name) {
     {
         const std::lock_guard<std::mutex> lock(io.fd_mutex);
