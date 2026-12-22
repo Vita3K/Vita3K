@@ -141,7 +141,7 @@ target_link_libraries(gui-language-tests PRIVATE vita3k::qt6 util googletest)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Qt takes the system's languages from $LANGUAGE, one list per process
-    foreach(languages IN ITEMS en_CA:fr_CA en_GB:fr_FR sw_KE:fr_CA)
+    foreach(languages IN ITEMS en_CA:fr_CA en_GB:fr_FR sw_KE:fr_CA de_DE:fr_FR)
         add_test(NAME gui-language-${languages} COMMAND gui-language-tests)
         set_tests_properties(gui-language-${languages} PROPERTIES ENVIRONMENT "LC_ALL=en_US.UTF-8;LANGUAGE=${languages}")
     endforeach()

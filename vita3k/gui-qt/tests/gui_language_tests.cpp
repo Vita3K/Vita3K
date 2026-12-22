@@ -29,11 +29,20 @@
 
 #include <map>
 #include <string>
+#include <utility>
 
 namespace {
 
-// The assets hold a French and a British English catalog, the way the shipped translations do (English itself has none).
-// A .qm file that holds just the magic number is a valid, empty catalog.
+// A compiled catalog (.qm) with one message, "none" -> the two letters in `name`, so that a test can tell which one is loaded
+QByteArray make_catalog(const char *name) {
+    return QByteArray::fromHex("3cb86418caef9c95cd211cbf60a1bddd42000000080007564500000000690000002c030000000400")
+        + name[0] + '\0' + name[1]
+        + QByteArray::fromHex("08000000000600000004") + "none"
+        + QByteArray::fromHex("070000000f") + "GuiLanguageTest" + '\1';
+}
+
+// French and British English are in the first catalog directory and German is in the second one. English itself has no
+// catalog, the way it is in the shipped translations.
 class GuiLanguageTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
@@ -46,11 +55,14 @@ protected:
 
         s_assets = new QTemporaryDir;
         ASSERT_TRUE(s_assets->isValid());
-        ASSERT_TRUE(QDir(s_assets->path()).mkpath(QStringLiteral("translations")));
-        for (const char *file : { "vita3k_fr.qm", "vita3k_en_GB.qm" }) {
-            QFile catalog(QDir(s_assets->path()).filePath(QStringLiteral("translations/") + QLatin1String(file)));
+        ASSERT_TRUE(QDir(s_assets->path()).mkpath(QStringLiteral("assets/translations")));
+        ASSERT_TRUE(QDir(s_assets->path()).mkpath(QStringLiteral("Resources/translations")));
+        for (const auto &[file, name] : { std::pair{ "assets/translations/vita3k_fr.qm", "fr" },
+                 std::pair{ "assets/translations/vita3k_en_GB.qm", "GB" },
+                 std::pair{ "Resources/translations/vita3k_de.qm", "de" } }) {
+            QFile catalog(s_assets->filePath(QLatin1String(file)));
             ASSERT_TRUE(catalog.open(QIODevice::WriteOnly));
-            catalog.write(QByteArray::fromHex("3cb86418caef9c95cd211cbf60a1bddd"));
+            catalog.write(make_catalog(name));
         }
     }
 
@@ -61,8 +73,13 @@ protected:
         s_app = nullptr;
     }
 
-    static bool apply(std::string_view tag) {
-        return gui::i18n::apply_ui_language(*s_app, tag, fs_utils::utf8_to_path(s_assets->path().toStdString()));
+    // Returns the name of the catalog that got loaded, or "none"
+    static std::string apply(std::string_view tag) {
+        const fs::path assets = fs_utils::utf8_to_path(s_assets->filePath(QStringLiteral("assets")).toStdString());
+        const bool loaded = gui::i18n::apply_ui_language(*s_app, tag, assets);
+        const std::string catalog = QCoreApplication::translate("GuiLanguageTest", "none").toStdString();
+        EXPECT_EQ(loaded, catalog != "none");
+        return catalog;
     }
 
     static inline QApplication *s_app = nullptr;
@@ -72,12 +89,13 @@ protected:
 } // namespace
 
 TEST_F(GuiLanguageTest, ConfiguredTag) {
-    EXPECT_TRUE(apply("fr"));
-    EXPECT_TRUE(apply("en-GB"));
-    // English has no catalog, and neither has German
-    EXPECT_FALSE(apply("en"));
-    EXPECT_FALSE(apply("en-CA"));
-    EXPECT_FALSE(apply("de"));
+    EXPECT_EQ(apply("fr"), "fr");
+    EXPECT_EQ(apply("en-GB"), "GB");
+    EXPECT_EQ(apply("de"), "de");
+    // English has no catalog, and neither has Swahili
+    EXPECT_EQ(apply("en"), "none");
+    EXPECT_EQ(apply("en-CA"), "none");
+    EXPECT_EQ(apply("sw"), "none");
 }
 
 // Qt builds the system's language list from $LANGUAGE on Linux (see add_test in CMakeLists.txt), once per process.
@@ -85,11 +103,12 @@ TEST_F(GuiLanguageTest, SystemLanguages) {
 #ifndef Q_OS_LINUX
     GTEST_SKIP() << "the system languages can only be set through $LANGUAGE on Linux";
 #else
-    // $LANGUAGE -> whether a catalog gets loaded
-    const std::map<std::string, bool> expected = {
-        { "en_CA:fr_CA", false }, // English is preferred and has no catalog: keep the built-in English
-        { "en_GB:fr_FR", true }, // en_GB has its own catalog
-        { "sw_KE:fr_CA", true }, // Swahili has none and is not English: the next language is used
+    // $LANGUAGE -> the catalog that gets loaded
+    const std::map<std::string, std::string> expected = {
+        { "en_CA:fr_CA", "none" }, // English is preferred and has no catalog: keep the built-in English
+        { "en_GB:fr_FR", "GB" }, // en_GB has its own catalog
+        { "sw_KE:fr_CA", "fr" }, // Swahili has none and is not English: the next language is used
+        { "de_DE:fr_FR", "de" }, // German is preferred, even though the first directory has only French
     };
 
     const auto it = expected.find(qgetenv("LANGUAGE").toStdString());
