@@ -209,10 +209,18 @@ public:
         MemoryWrite<uint64_t>(addr, value);
     }
 
+    // An exclusive access faults at an address that isn't a multiple of its size, a load too, and a
+    // store before the monitor fails it for a reservation at another address
+    bool IsExclusiveAccessAllowed(Dynarmic::A32::VAddr addr, std::size_t size) override {
+        if (addr % size == 0)
+            return true;
+        fault("exclusive access", addr);
+        return false;
+    }
+
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
-        // An exclusive access also faults at an address that isn't a multiple of its size
-        if (addr % sizeof(T) != 0 || !is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
             fault("exclusive write", addr);
             return false;
         }
