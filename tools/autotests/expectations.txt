@@ -1191,7 +1191,7 @@ tty_write_lseek                 fail     # a seek on a tty descriptor gives 0x80
 uid                             pass
 uid_class                       pass
 uid_class_kinds                 pass
-uid_entry_pages                 fail     # UIDs take no memory from the main partition
+uid_entry_pages                 pass
 uid_kinds_old_app               pass
 uid_raw_bits                    pass
 uid_semantics                   pass
