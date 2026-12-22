@@ -166,10 +166,6 @@ struct VKState : public renderer::State {
     const uint8_t *get_mapped_pointer(Address address, uint32_t size);
     // return the GPU buffer device address matching this one
     uintptr_t get_matching_device_address(const Address address);
-#ifdef __ANDROID__
-    bool support_custom_drivers() override;
-    void set_turbo_mode(bool set) override;
-#endif
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 

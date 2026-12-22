@@ -629,7 +629,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     }
 
 #ifdef __ANDROID__
-    if (support_custom_drivers()) {
+    if (physical_device_properties.vendorID == 0x5143) /* vendor ID 0x5143 is Qualcomm, being stock or turnip */ {
         // First I was looking for "Turnip" in the device name, however some turnip driver do not have it in their name for whatever reason....
         // so as a ugly workaround, say it is a turnip driver if the major driver version is less than 100
         uint32_t major_driver_version = physical_device_properties.driverVersion >> 22;
@@ -1962,22 +1962,6 @@ void VKState::preclose_action() {
 
     pipeline_cache.save_pipeline_cache();
 }
-
-#ifdef __ANDROID__
-bool VKState::support_custom_drivers() {
-    // vendor ID 0x5143 is Qualcomm, being stock or turnip
-    return physical_device_properties.vendorID == 0x5143;
-}
-
-void VKState::set_turbo_mode(bool set) {
-#ifdef USE_ADRENO_TOOLS
-    if (!support_custom_drivers())
-        return;
-
-    adrenotools_set_turbo(set);
-#endif
-}
-#endif
 
 BufferTrapping::BufferTrapping(VKState &state)
     : state(state) {}
