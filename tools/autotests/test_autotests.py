@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 
 import pytest
@@ -24,6 +25,8 @@ OUTPUT_RE = re.compile(rb"\[export_sceClibPrintf\]: (.*)")
 OUTPUT_DIR = Path("ux0/data/vita-autotests/output")
 # What the emulated Vita of a worker links from the default one, so every worker has the same firmware
 FIRMWARE_PARTITIONS = ("os0", "vs0", "sa0", "pd0")
+# The settings the emulated Vita of a worker starts with
+CONFIG = Path(__file__).resolve().parent / "config.yml"
 
 VITA3K = os.environ.get("VITA3K", "Vita3K")
 VITA3K_ARGS = shlex.split(os.environ.get("VITA3K_ARGS", ""))
@@ -69,7 +72,7 @@ def default_data_home() -> Path:
 
 
 def new_emulated_vita(root: Path) -> dict[str, str]:
-    """Returns the XDG dirs of a new emulated Vita under root, with the default one's firmware linked in."""
+    """Returns the XDG dirs of a new emulated Vita under root, with the settings of CONFIG and the default one's firmware linked in."""
     dirs = {"XDG_CONFIG_HOME": root / "config", "XDG_DATA_HOME": root / "data", "XDG_CACHE_HOME": root / "cache"}
     vita = dirs["XDG_DATA_HOME"] / "Vita3K" / "Vita3K"
     vita.mkdir(parents=True)
@@ -77,12 +80,16 @@ def new_emulated_vita(root: Path) -> dict[str, str]:
         source = default_data_home() / "Vita3K" / "Vita3K" / partition
         if source.exists():
             (vita / partition).symlink_to(source.resolve())
+    # A copy without the permissions, since Vita3K saves all its settings there
+    config = dirs["XDG_CONFIG_HOME"] / "Vita3K"
+    config.mkdir(parents=True)
+    shutil.copyfile(CONFIG, config / CONFIG.name)
     return {name: str(path) for name, path in dirs.items()}
 
 
 def run_vita3k(args: list[str], log: Path, vita: dict[str, str]) -> int | None:
-    """Runs Vita3K without a window on the emulated Vita of the XDG dirs vita, the default one if it is
-    empty, and returns its exit code, or None if it timed out."""
+    """Runs Vita3K without a window on the emulated Vita of the XDG dirs vita, and returns its
+    exit code, or None if it timed out."""
     env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy", **vita)
     env.pop("DISPLAY", None)
     env.pop("WAYLAND_DISPLAY", None)
@@ -95,8 +102,7 @@ def run_vita3k(args: list[str], log: Path, vita: dict[str, str]) -> int | None:
 
 def output_file(name: str, vita: dict[str, str]) -> Path:
     """Returns the file the test writes its output to in the emulated Vita of vita."""
-    data = Path(vita["XDG_DATA_HOME"]) if vita else default_data_home()
-    return data / "Vita3K" / "Vita3K" / OUTPUT_DIR / f"{name}.txt"
+    return Path(vita["XDG_DATA_HOME"]) / "Vita3K" / "Vita3K" / OUTPUT_DIR / f"{name}.txt"
 
 
 def guest_output(name: str, vita: dict[str, str], log: Path) -> bytes:
@@ -132,10 +138,9 @@ def logs(checkout: Path) -> Path:
 
 @pytest.fixture(scope="session")
 def vita(checkout: Path, logs: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
-    """The emulated Vita this process runs its tests on, with the vpk installed: the default one, or one
-    of its own for a pytest-xdist worker."""
+    """The emulated Vita this process runs its tests on, one of its own with the vpk installed."""
     worker = os.environ.get("PYTEST_XDIST_WORKER")
-    vita = new_emulated_vita(tmp_path_factory.mktemp("vita")) if worker else {}
+    vita = new_emulated_vita(tmp_path_factory.mktemp("vita"))
     vpk = checkout / "build" / "tests" / "vita-autotests.vpk"
     install_log = logs / (f"install-{worker}.log" if worker else "install.log")
     # Installing runs the vpk once, with "list" so it only prints the test names
