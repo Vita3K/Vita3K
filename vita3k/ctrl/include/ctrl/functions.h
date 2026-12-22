@@ -24,6 +24,9 @@
 #include <array>
 #include <functional>
 
+// An analog trigger counts as pressed above this value
+constexpr int16_t TRIGGER_THRESHOLD = 0x3FFF;
+
 std::array<ControllerBinding, 15> get_controller_bindings_ext(EmuEnvState &emuenv);
 // SDL has no button for the analog triggers: a trigger bound to a button is stored in controller-binds as its negated axis.
 // Returns that axis, or SDL_GAMEPAD_AXIS_INVALID if the value is a button.

@@ -266,7 +266,7 @@ SDL_GamepadAxis get_bound_trigger(SDL_GamepadButton bind) {
 bool is_binding_pressed(SDL_Gamepad *gamepad, const ControllerBinding &binding) {
     const SDL_GamepadAxis trigger = get_bound_trigger(binding.controller);
     if (trigger != SDL_GAMEPAD_AXIS_INVALID)
-        return SDL_GetGamepadAxis(gamepad, trigger) > 0x3FFF;
+        return SDL_GetGamepadAxis(gamepad, trigger) > TRIGGER_THRESHOLD;
     return SDL_GetGamepadButton(gamepad, binding.controller);
 }
 

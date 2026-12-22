@@ -1208,6 +1208,13 @@ void ControlsDialog::start_controller_capture(int tab_index, int binding_index) 
     m_ctrl_capturing_tab = tab_index;
     m_ctrl_capturing_index = binding_index;
     m_ctrl_capturing_axis = false;
+    {
+        const std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+        const auto it = m_emuenv.ctrl.controllers.find(m_ctrl_tabs[tab_index].guid);
+        SDL_Gamepad *gamepad = it != m_emuenv.ctrl.controllers.end() ? it->second.controller.get() : nullptr;
+        for (const auto trigger : { SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER })
+            m_ctrl_held_triggers[trigger] = SDL_GetGamepadAxis(gamepad, trigger) > TRIGGER_THRESHOLD;
+    }
 
     auto *btn = m_ctrl_tabs[tab_index].bindings[binding_index].button;
     begin_capture_countdown();
@@ -1283,8 +1290,11 @@ bool ControlsDialog::handle_sdl_event(const SDL_Event &event) {
     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.which == active_gamepad_id) {
         bind = static_cast<short>(event.gbutton.button);
     } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && event.gaxis.which == active_gamepad_id
-        && (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
-        && event.gaxis.value >= AXIS_DEADZONE) {
+        && (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+        bool &held = m_ctrl_held_triggers[event.gaxis.axis];
+        held = held && event.gaxis.value > TRIGGER_THRESHOLD;
+        if (held || event.gaxis.value <= TRIGGER_THRESHOLD)
+            return false;
         bind = -static_cast<short>(event.gaxis.axis); // see get_bound_trigger
     } else {
         return false;
