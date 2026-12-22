@@ -406,6 +406,26 @@ EXPORT(int, sceClibPrintf, const char *fmt, module::vargs args) {
     return SCE_KERNEL_OK;
 }
 
+// Formats like sceClibSnprintf: as many bytes of the result as fit in dst_max_size, with a NUL
+// after them only when the whole result and the NUL fit. A PS Vita leaves a result it truncated
+// unterminated, so "abcdef" into 4 bytes leaves abcd. Returns the length of the whole result.
+static int clib_format(EmuEnvState &emuenv, CPUState &cpu, char *dst, SceSize dst_max_size, const char *fmt, module::vargs args) {
+    module::vargs counted = args;
+    const int length = utils::snprintf(nullptr, 0, fmt, cpu, emuenv.mem, counted);
+    // An empty result is no error, the Vita returns its length of 0
+    if (length < 0)
+        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
+    std::vector<char> text(static_cast<size_t>(length) + 1);
+    utils::snprintf(text.data(), text.size(), fmt, cpu, emuenv.mem, args);
+    if (dst && dst_max_size) {
+        const SceSize kept = std::min(static_cast<SceSize>(length), dst_max_size);
+        memcpy(dst, text.data(), kept);
+        if (kept < dst_max_size)
+            dst[kept] = '\0';
+    }
+    return length;
+}
+
 EXPORT(int, sceClibSnprintf, char *dst, SceSize dst_max_size, const char *fmt, module::vargs args) {
     TRACY_FUNC(sceClibSnprintf, dst, dst_max_size, fmt);
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
@@ -414,14 +434,7 @@ EXPORT(int, sceClibSnprintf, char *dst, SceSize dst_max_size, const char *fmt, m
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
-
-    // An empty result is no error, the Vita returns its length of 0
-    if (result < 0) {
-        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
-    }
-
-    return result;
+    return clib_format(emuenv, *thread->cpu, dst, dst_max_size, fmt, args);
 }
 
 EXPORT(int, sceClibSnprintfChk) {
@@ -588,14 +601,7 @@ EXPORT(int, sceClibVsnprintf, char *dst, SceSize dst_max_size, const char *fmt, 
         return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
     }
 
-    const int result = utils::snprintf(dst, dst_max_size, fmt, *(thread->cpu), emuenv.mem, args);
-
-    // Same as sceClibSnprintf: an empty result is no error, return the length
-    if (result < 0) {
-        return SCE_KERNEL_ERROR_INVALID_ARGUMENT;
-    }
-
-    return result;
+    return clib_format(emuenv, *thread->cpu, dst, dst_max_size, fmt, args);
 }
 
 EXPORT(int, sceClibVsnprintfChk) {

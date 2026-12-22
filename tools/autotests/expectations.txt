@@ -325,7 +325,7 @@ fios_overlay02                  fail     # FIOS overlays
 fios_overlay_resolve            fail     # FIOS overlays
 fios_overlay_table              fail     # FIOS overlays
 fios_path_normalize             fail     # fios overlay paths are not normalized before the match, so dot, dot dot and doubled separators miss the overlay
-format                          fail     # sceClibSnprintf with %#x and long arguments
+format                          fail     # %e and %g aren't supported and a NULL %s counts the (null) it prints, and until Vita3K/printf#5 is in, %#x of 0 and long arguments differ too
 forvm_attr_refusal              pass
 forvm_dormant_no_vm_attr        pass
 forvm_suspend_core_handover     fail     # the ForVM suspend hands the core over in the wrong order between T and U
