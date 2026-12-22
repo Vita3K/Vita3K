@@ -41,10 +41,18 @@ constexpr SceSize OBJECT_HEAP_SIZE = 128;
 constexpr SceSize OBJECT_HEAP_SIZE_EVENT = 144;
 constexpr SceSize OBJECT_HEAP_SIZE_THREAD = 512;
 // The bytes of the last page of the heap of an object size the objects the process started with
-// take. The page of the threads has room for 7 more: a thread made at the start takes no page, 64
-// take 8 pages and 127 take 16.
+// take. The page of the 128 byte objects is half full: the first semaphore an app makes past 16
+// takes a page, then every 32nd. The page of the threads has room for 7 more: a thread made at the
+// start takes no page, 64 take 8 pages and 127 take 16.
 constexpr SceSize object_heap_start(SceSize size) {
-    return size == OBJECT_HEAP_SIZE_THREAD ? 512 : 0;
+    switch (size) {
+    case OBJECT_HEAP_SIZE:
+        return 1920;
+    case OBJECT_HEAP_SIZE_THREAD:
+        return 512;
+    default:
+        return 0;
+    }
 }
 
 // Thread manager object classes, with the values sceKernelGetThreadmgrUIDClass reports
@@ -297,7 +305,16 @@ public:
         const std::lock_guard<std::mutex> lock(mutex);
         objects.clear();
         peak = 0;
+        other_uids = 0;
         heaps.clear();
+    }
+
+    // Sets how many UIDs of the process name something outside the table, like its open file
+    // descriptors, for peak
+    void set_other_uids(size_t count) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        other_uids = count;
+        note_peak_locked();
     }
 
     // Starts counting the kernel object heap of the app from the objects there now, which the
@@ -325,8 +342,8 @@ public:
     // Set for an app built for system software below 3.10, whose delete and close take any UID
     bool any_uid_kind = false;
 
-    // The most UIDs the table held at once. The UID table of the process grows with it and never
-    // shrinks, see uid_table_charge().
+    // The most UIDs the process held at once, its open file descriptors included. The UID table of
+    // the process grows with it and never shrinks, see uid_table_charge().
     std::atomic<size_t> peak = 0;
 
 private:
@@ -342,8 +359,9 @@ private:
 
     // Keeps peak and heap_peak up to date after a UID was added, with the mutex held
     void note_peak_locked() {
-        if (objects.size() > peak.load(std::memory_order_relaxed))
-            peak.store(objects.size(), std::memory_order_relaxed);
+        const size_t uids = objects.size() + other_uids;
+        if (uids > peak.load(std::memory_order_relaxed))
+            peak.store(uids, std::memory_order_relaxed);
     }
 
     // The objects of one size in the kernel object heap: the bytes the live ones take, the most they
@@ -355,6 +373,8 @@ private:
     };
     // By object size, with the mutex held
     std::map<SceSize, Heap> heaps;
+    // The UIDs of the process outside the table, with the mutex held
+    size_t other_uids = 0;
 
     void heap_add_locked(SceSize size) {
         if (size == 0)

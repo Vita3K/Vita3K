@@ -642,7 +642,7 @@ SceInt32 free_block_by_uid(KernelState &kernel, MemState &mem, SysmemState &stat
 // the most UIDs it held at once need, and gives none back. It holds the UIDs the app starts with
 // before the app makes any: with those, its second page comes with the 129th.
 constexpr size_t UID_TABLE_PAGE_ENTRIES = 128;
-constexpr size_t UID_TABLE_START_ENTRIES = 113;
+constexpr size_t UID_TABLE_START_ENTRIES = 107;
 
 SceSize uid_table_charge(const SysmemState &state) {
     if (!state.objects)

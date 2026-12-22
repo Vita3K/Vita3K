@@ -19,6 +19,7 @@
 #include "SceSysmemForDriver.h"
 
 #include <emuenv/state.h>
+#include <io/state.h>
 #include <kernel/memory.h>
 #include <kernel/state.h>
 #include <kernel/types.h>
@@ -76,6 +77,8 @@ struct SceKernelFreeMemorySizeInfo {
 LIBRARY_INIT(SceSysmem) {
     emuenv.kernel.obj_store.create<SysmemState>();
     emuenv.kernel.obj_store.get<SysmemState>()->objects = &emuenv.kernel.objects;
+    // A file descriptor is a UID of the process too
+    emuenv.io.on_descriptor_count = [&objects = emuenv.kernel.objects](size_t count) { objects.set_other_uids(count); };
 }
 
 // Whether [addr, addr + size) runs past the end of the address space

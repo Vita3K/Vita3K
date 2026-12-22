@@ -22,6 +22,7 @@
 #include <io/util.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -143,6 +144,15 @@ struct IOState {
     // The stdin, stdout and stderr the process opens at its start
     std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
+    // Called with fd_mutex held and the number of open descriptors, each time it changes. A
+    // descriptor is a UID of the process, so its UID table counts it.
+    std::function<void(size_t)> on_descriptor_count;
+
+    // Tells on_descriptor_count the number of open descriptors, with fd_mutex held
+    void note_descriptors_locked() const {
+        if (on_descriptor_count)
+            on_descriptor_count(tty_files.size() + std_files.size() + dir_entries.size());
+    }
 
     std::unordered_map<std::string, std::string> cachemap;
     bool case_isens_find_enabled = false;

@@ -822,6 +822,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
             std::lock_guard lock(io.fd_mutex);
             fd = io.next_fd++;
             io.tty_files.emplace(fd, tty_type);
+            io.note_descriptors_locked();
         }
 
         LOG_TRACE_IF(log_file_op, "{}: Opening terminal {}:", export_name, device);
@@ -918,6 +919,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         // Read here, so a chstat that makes the entry read only either sees this file or comes first
         file->read_only = is_read_only(system_path);
         io.std_files.emplace(fd, std::move(file));
+        io.note_descriptors_locked();
     }
 
     LOG_TRACE_IF(log_file_op, "{}: Opening file {} ({}), fd: {}", export_name, path, normalized_path, log_hex(fd));
@@ -1708,6 +1710,7 @@ int close_file(IOState &io, const SceUID fd, const char *export_name) {
         std::lock_guard lock(io.fd_mutex);
         tty = io.tty_files.erase(fd) != 0;
         file = io.std_files.extract(fd);
+        io.note_descriptors_locked();
     }
     if (file.empty() && !tty)
         return IO_ERROR(not_a_file(io, fd));
@@ -1911,6 +1914,7 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
         std::lock_guard lock(io.fd_mutex);
         fd = io.next_fd++;
         io.dir_entries.emplace(fd, std::move(dir));
+        io.note_descriptors_locked();
     }
 
     LOG_TRACE_IF(log_file_op, "{}: Opening dir {} ({}), fd: {}", export_name, path, normalized, log_hex(fd));
@@ -2036,6 +2040,7 @@ int close_dir(IOState &io, const SceUID fd, const char *export_name) {
     {
         std::lock_guard lock(io.fd_mutex);
         dir = io.dir_entries.extract(fd);
+        io.note_descriptors_locked();
     }
 
     LOG_TRACE_IF(log_file_op, "{}: Closing dir fd: {}", export_name, log_hex(fd));
