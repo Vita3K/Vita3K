@@ -147,7 +147,7 @@ struct GxmRecordState {
     Ptr<SceGxmFragmentProgram> fragment_program;
     Ptr<SceGxmVertexProgram> vertex_program;
 
-    SceGxmColorSurface color_surface;
+    SceGxmColorSurface color_surface{};
     SceGxmDepthStencilSurface depth_stencil_surface;
 
     bool viewport_flat = false;

@@ -1,0 +1,150 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include <renderer/color_store.h>
+
+#include <gtest/gtest.h>
+
+#include <gxm/functions.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+using namespace renderer;
+
+namespace {
+
+constexpr uint8_t SENTINEL = 0xA5;
+
+// Stores the one pixel host holds and returns its guest bytes as a little endian word
+template <typename Host>
+uint64_t store_pixel(SceGxmColorFormat format, HostPixels pixels, const Host &host) {
+    const ColorSurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
+    std::array<uint8_t, 16> guest;
+    guest.fill(SENTINEL);
+    EXPECT_TRUE(can_store_color_surface(format, pixels));
+    store_color_surface(surface, guest.data(), pixels, reinterpret_cast<const uint8_t *>(&host), sizeof(host), { 0, 0, 1, 1 });
+
+    const size_t bytes = gxm::bits_per_pixel(gxm::get_base_format(format)) / 8;
+    EXPECT_TRUE(std::all_of(guest.begin() + bytes, guest.end(), [](uint8_t byte) { return byte == SENTINEL; }));
+    uint64_t value = 0;
+    std::memcpy(&value, guest.data(), bytes);
+    return value;
+}
+
+// Red 0x01, green 0x40, blue 0x81 and alpha 0xFE
+constexpr std::array<uint8_t, 4> RGBA8{ 0x01, 0x40, 0x81, 0xFE };
+// The same color divided by 255, as half floats
+constexpr std::array<uint16_t, 4> RGBA16F{ 0x1C04, 0x3404, 0x380C, 0x3BF8 };
+
+} // namespace
+
+// The expected words are the output of the render_store_encodings and render_surface_formats hardware tests
+TEST(color_store, component_formats) {
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, HostPixels::Guest, RGBA8), 0xFE814001);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB, HostPixels::Guest, RGBA8), 0xFE014081);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8U8_RGBA, HostPixels::Guest, RGBA8), 0x014081FE);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8U8_BGRA, HostPixels::Guest, RGBA8), 0x814001FE);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8_BGR, HostPixels::Rgba8, RGBA8), 0x814001);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8_RGB, HostPixels::Rgba8, RGBA8), 0x014081);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_GR, HostPixels::Guest, std::array<uint8_t, 2>{ 0x01, 0x40 }), 0x4001);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_RG, HostPixels::Guest, std::array<uint8_t, 2>{ 0x01, 0x40 }), 0x0140);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F16F16_GR, HostPixels::Guest, std::array<uint16_t, 2>{ 0x1C04, 0x3404 }), 0x34041C04);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F16F16_RG, HostPixels::Guest, std::array<uint16_t, 2>{ 0x1C04, 0x3404 }), 0x1C043404);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F16F16F16F16_ABGR, HostPixels::Guest, RGBA16F), 0x3BF8380C34041C04);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F32F32_GR, HostPixels::Guest, std::array<uint32_t, 2>{ 0x3B808000, 0x3E808000 }), 0x3E8080003B808000);
+}
+
+TEST(color_store, packed_formats) {
+    // Red 0x20, green 0x40, blue 0xC0 and alpha 0x80
+    const std::array<uint8_t, 4> rgba8{ 0x20, 0x40, 0xC0, 0x80 };
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, HostPixels::Rgba8, rgba8), 0x8C42);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_ARGB, HostPixels::Rgba8, rgba8), 0x824C);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_RGBA, HostPixels::Rgba8, RGBA8), 0x048F);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, HostPixels::Guest, uint16_t{ 0x24C8 }), 0x8C42);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_RGBA, HostPixels::Guest, uint16_t{ 0x048F }), 0x048F);
+    // 4 bits keep the top of 8 bits, without rounding
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x1F, 0x3F, 0x7F, 0xFF }), 0xF731);
+
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U5U6U5_RGB, HostPixels::Guest, uint16_t{ 0x2218 }), 0x2218);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U5U6U5_BGR, HostPixels::Guest, uint16_t{ 0x2218 }), 0xC204);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U5U6U5_BGR, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x1F, 0x3F, 0x7F, 0xFF }), 0x79E3);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U5U6U5_RGB, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x1F, 0x3F, 0x7F, 0xFF }), 0x19EF);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U1U5U5U5_ABGR, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x1F, 0x3F, 0x7F, 0xFF }), 0xBCE3);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U1U5U5U5_ABGR, HostPixels::Guest, uint16_t{ 0x9118 }), 0xE104);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U5U5U5U1_RGBA, HostPixels::Guest, uint16_t{ 0x8010 }), 0x0021);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U3U3U2_ARGB, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x40, 0x81, 0xFE, 0x01 }), 0x0153);
+
+    // Red 0, green 0x1C, blue 0x202 and alpha 3
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0x0001C80B);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0xC0007202);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0xE0207000);
+}
+
+TEST(color_store, packed_float_formats) {
+    // Red 0x1C0, green 0x340 and blue 0x1C0, with red in the low bits
+    const uint32_t b10g11r11 = (0x1C0u << 22) | (0x340u << 11) | 0x1C0u;
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F11F11F10_RGB, HostPixels::Guest, b10g11r11), 0x380D01C0);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F10F11F11_BGR, HostPixels::Guest, b10g11r11), b10g11r11);
+
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, HostPixels::Rgba16f, RGBA16F), 0xDC0680E0);
+    // Negative numbers are stored as 0, a NaN keeps its top bits with the lowest one set
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0xBC00, 0x7C01, 0x7C40, 0x7C01 }), (0x3E3u << 20) | (0x3E1u << 10));
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0, 0x3400 }), 0x40000000);
+
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x0000, 0x2707, 0x3804, 0x3A06 }), 0x7C041C00);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, RGBA16F), 0x7C0D0002);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x1C04, 0x380C, 0x3C00, 0 }), 0x84010201);
+    // The same number on both sides of exponent 0
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x01FE, 0 }), 0x1FEu << 18);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x03FC, 0 }), (1u << 27) | (0x1FEu << 18));
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Guest, uint32_t{ 0x7C0D0002 }), 0x7C0D0002);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, HostPixels::Guest, uint32_t{ 0x7C0D0002 }), 0x78090103);
+}
+
+// A rectangle of a surface with a stride bigger than its width only writes its own pixels, in every layout
+TEST(color_store, writes_only_the_rectangle) {
+    for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled, layout::Type::Swizzled }) {
+        for (const SceGxmColorFormat format : { SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB }) {
+            const bool swizzled = type == layout::Type::Swizzled;
+            const uint32_t width = swizzled ? 64 : 40;
+            const ColorSurfaceDesc surface{ 0, width, 32, swizzled ? width : 64, type, format };
+            std::vector<uint32_t> host(static_cast<size_t>(width) * surface.height);
+            for (uint32_t i = 0; i < host.size(); i++)
+                host[i] = 0xFF000000 | i;
+
+            std::vector<uint8_t> guest(surface.end() + 64, SENTINEL);
+            const layout::Rect rect{ 3, 5, 34, 20 };
+            store_color_surface(surface, guest.data(), HostPixels::Guest, reinterpret_cast<const uint8_t *>(host.data()), width * 4, rect);
+
+            std::vector<uint8_t> expected(guest.size(), SENTINEL);
+            const layout::Image image{ type, width, surface.height, surface.stride, 4 };
+            for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
+                for (uint32_t x = rect.x; x < rect.x + rect.width; x++) {
+                    uint32_t pixel = host[y * width + x];
+                    if (format == SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB)
+                        pixel = (pixel & 0xFF00FF00) | ((pixel & 0xFF) << 16) | ((pixel >> 16) & 0xFF);
+                    std::memcpy(expected.data() + layout::pixel_index(image, x, y) * 4, &pixel, 4);
+                }
+            }
+            EXPECT_EQ(guest, expected);
+        }
+    }
+}
