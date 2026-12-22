@@ -26,7 +26,7 @@
 class Callback final : public WithClass<Callback, KernelObject> {
 public:
     static constexpr UidClass uid_class = UidClass::callback;
-    SceSize heap_size() const override { return OBJECT_HEAP_SIZE_EVENT; }
+    SceSize heap_size() const override { return OBJECT_HEAP_SIZE; }
 
 private:
     friend class Ref<Callback>;

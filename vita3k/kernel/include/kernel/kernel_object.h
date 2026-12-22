@@ -33,12 +33,11 @@
 #include <type_traits>
 
 // The bytes an object takes in the kernel object heap of its process, by kind. On a PS Vita TV on
-// firmware 3.65, 0x100 semaphores, mutexes, event flags, condition variables, reader writer locks
-// or timers take 32 KiB, 0x100 simple events take 36 KiB and 234 callbacks take 36 KiB. A thread
-// leaves 512 bytes taken once it was deleted, which threads made after deleted semaphores take
-// again, not the semaphores' bytes.
+// firmware 3.65, 0x100 semaphores, mutexes, event flags, condition variables, reader writer locks,
+// timers, simple events or callbacks take 32 KiB, and each kind reuses the bytes the others left.
+// A thread leaves 512 bytes taken once it was deleted, which threads made after deleted semaphores
+// take again, not the semaphores' bytes.
 constexpr SceSize OBJECT_HEAP_SIZE = 128;
-constexpr SceSize OBJECT_HEAP_SIZE_EVENT = 144;
 constexpr SceSize OBJECT_HEAP_SIZE_THREAD = 512;
 // The bytes of the last page of the heap of an object size the objects the process started with
 // take. The page of the 128 byte objects is half full: the first semaphore an app makes past 16
