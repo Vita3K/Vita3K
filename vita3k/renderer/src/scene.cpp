@@ -149,9 +149,7 @@ COMMAND(handle_sync_surface_data) {
     const SceGxmNotification fragment_notification = helper.pop<SceGxmNotification>();
     const ColorSurfaceDesc surface = describe_color_surface(render_context->record.color_surface);
 
-    // Vulkan only stores the surfaces with surface sync
-    const bool can_store = renderer.current_backend != Backend::Vulkan || !renderer.disable_surface_sync;
-    const bool store = surface.address && can_store && renderer.cpu_read_watch.should_store(renderer, mem, surface);
+    const bool store = surface.address && renderer.cpu_read_watch.should_store(renderer, mem, surface);
     // The store writes to the pages it shares with other surfaces
     if (store)
         store_skipped_surfaces(renderer, mem, surface.address, surface.end());
