@@ -560,7 +560,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
                 std::uint32_t swizz_raw = 0;
 
                 texture_as_surface = state.surface_cache.retrieve_color_surface_texture_handle(
-                    state, width, height, stride_in_pixels, format_target_of_texture, Ptr<void>(data_addr),
+                    state, mem, width, height, stride_in_pixels, format_target_of_texture, Ptr<void>(data_addr),
                     SurfaceTextureRetrievePurpose::SAMPLING, swizz_raw, nullptr, nullptr, texture.gamma_mode != 0);
 
                 swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(format_target_of_texture | swizz_raw));
@@ -678,7 +678,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             }
         }
     } else {
-        state.complete_readbacks_overlapping(mem, data_addr, data_addr + renderer::texture::texture_source_size(texture));
+        renderer::texture::finish_writes_to_texture(state, mem, texture);
         if (config.texture_cache) {
             state.texture_cache.cache_and_bind_texture(texture, mem);
         } else {

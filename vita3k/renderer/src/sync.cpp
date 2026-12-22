@@ -16,7 +16,6 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <chrono>
-#include <future>
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
@@ -44,9 +43,11 @@ COMMAND(handle_signal_sync_object) {
     SceGxmSyncObject *sync = helper.pop<Ptr<SceGxmSyncObject>>().get(mem);
     const uint32_t timestamp = helper.pop<uint32_t>();
 
-    if (features.enable_memory_mapping && config.current_config.high_accuracy) {
-        assert(renderer.current_backend == renderer::Backend::Vulkan);
-        vulkan::signal_sync_object(dynamic_cast<vulkan::VKState &>(renderer), sync, timestamp);
+    // The work that waits for the sync object may read what the queued work writes. The guest can destroy the object after
+    // its last signal, so that one must not overtake the others.
+    if ((features.enable_memory_mapping && config.current_config.high_accuracy) || renderer.completions.overlaps(0, UINT32_MAX)
+        || renderer.completions.has_signal(sync)) {
+        renderer.completions.push(SyncObjectSignal{ sync, timestamp });
     } else {
         renderer::subject_done(sync, timestamp);
     }
@@ -57,20 +58,20 @@ COMMAND(handle_wait_sync_object) {
     SceGxmSyncObject *sync = helper.pop<Ptr<SceGxmSyncObject>>().get(mem);
     const uint32_t timestamp = helper.pop<uint32_t>();
 
-    renderer::wishlist(sync, timestamp);
+    // The thread that signals it may wait for a CPU read first
+    while (renderer::wishlist(sync, timestamp, 500) == SyncWaitResult::TimedOut) {
+        run_cpu_reads(renderer);
+        renderer.completions.run(renderer, mem, true);
+    }
 }
 
 COMMAND(handle_notification) {
     TRACY_FUNC_COMMANDS(handle_notification);
     SceGxmNotification notif = helper.pop<SceGxmNotification>();
 
-    {
-        std::unique_lock<std::mutex> lock(renderer.notification_mutex);
-        uint32_t *val = notif.address.get(mem);
-        if (val) // Ratchet and clank Trilogy request this
-            *val = notif.value;
-    }
-    renderer.notification_ready.notify_all();
+    // Earlier work, such as a transfer that waits for a surface, must not be overtaken
+    renderer.completions.push(NotificationSignal{ {}, notif });
+    renderer.completions.run(renderer, mem, false);
 }
 
 COMMAND(handle_set_screen_filter) {
@@ -107,17 +108,7 @@ void finish(State &state, Context *context) {
     if (state.render_abort.load(std::memory_order_relaxed))
         return;
 
-    // Wait for the VK wait thread to finish processing all pending requests.
-    // Push a callback request on the queue and wait for it to be treated
-    if (state.current_backend == Backend::Vulkan && state.features.enable_memory_mapping) {
-        auto &vk_state = static_cast<vulkan::VKState &>(state);
-        std::promise<void> promise;
-        auto callback = [&]() {
-            promise.set_value();
-        };
-        vk_state.request_queue.push(vulkan::CallbackRequest{ new vulkan::CallbackRequestFunction(callback) });
-        promise.get_future().wait();
-    }
+    state.completions.finish();
 }
 
 int wait_for_status(State &state, int *status, int signal, bool wake_on_equal) {

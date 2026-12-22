@@ -104,6 +104,8 @@ void signal_notifications(State &state, MemState &mem, const SceGxmNotification 
 // Marks the calling thread as one the renderer runs on, which must never wait for the renderer
 void mark_renderer_thread();
 bool is_renderer_thread();
+// Whether the calling thread can wait for the render thread to store a surface
+bool can_wait_for_renderer(const State &state);
 
 // While one exists on a thread, a CPU read of the memory of a color surface doesn't wait for the surface to
 // be synced, it only has it synced after the next scene. For a thread that reads guest memory while it holds
@@ -291,6 +293,8 @@ uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uin
 bool has_uploaded_mipmaps(const SceGxmTexture &texture);
 // get the size of the guest memory read when uploading every mip of every face
 uint32_t texture_source_size(const SceGxmTexture &texture);
+// Waits until guest memory holds what the scenes and transfers before wrote to the texture and its palette
+void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture);
 
 bool can_texture_be_unswizzled_without_decode(SceGxmTextureBaseFormat fmt, bool is_vulkan);
 uint32_t get_compressed_size(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height);

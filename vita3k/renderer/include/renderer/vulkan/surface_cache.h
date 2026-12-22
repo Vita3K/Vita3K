@@ -19,21 +19,20 @@
 
 #include <gxm/types.h>
 #include <mem/ptr.h>
+#include <renderer/completion.h>
 #include <renderer/gxm_types.h>
+#include <renderer/surface_tracking.h>
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
 #include <optional>
 #include <set>
 
-struct SwsContext;
-
 namespace renderer::vulkan {
 
 struct VKRenderTarget;
 struct VKState;
 struct Viewport;
-using CallbackRequestFunction = std::function<void()>;
 
 // used for in-shader texture viewport
 struct TextureViewport {
@@ -94,6 +93,8 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
 
     SceGxmColorBaseFormat format;
     vk::ComponentMapping swizzle;
+    // The format with the component order of the last scene
+    SceGxmColorFormat guest_format;
 
     Ptr<void> data;
     std::vector<CastedTexture> casted_textures;
@@ -120,25 +121,10 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // only used when upscaling is enabled, to downscale the image first
     std::unique_ptr<vkutil::Image> blit_image;
 
-    // staging for surfaces whose GPU format differs from the guest memory layout
-    std::unique_ptr<vkutil::Buffer> copy_buffer;
-
-    // pointer shared with the memory trap indicating if this surface sync is needed
-    std::shared_ptr<bool> need_surface_sync;
-
-    // pointer to decoder used for surface sync (if necessary)
-    SwsContext *sws_context = nullptr;
-
-    // do we need some CPU convert/unswizzling part for surface sync
-    bool need_post_surface_sync = false;
-
-    // only for double buffer, do we need to sync the two views?
-    bool need_buffer_sync = false;
-
-    std::shared_ptr<bool> dirty = std::make_shared<bool>(false);
-
-    ColorSurfaceCacheInfo() = default;
-    ~ColorSurfaceCacheInfo();
+    // the CPU accesses to the memory of the surface, null if they can't be tracked
+    std::shared_ptr<SurfaceTracking> tracking;
+    // A transfer wrote to the surface after its last scene
+    bool written_by_transfer = false;
 };
 
 struct DepthSurfaceView {
@@ -201,12 +187,6 @@ private:
 
     std::map<std::pair<vk::ImageView, vk::ImageView>, Framebuffer> framebuffer_array;
 
-    // used with check_for_surface
-    // contains the addresses of the surfaces that are the target
-    // of a transfer operation from a surface in the GPU in the current frame
-    // use a vector instead of a set because expect it to be always quite small
-    std::vector<Address> cpu_surfaces_changed;
-
     VKRenderTarget *target = nullptr;
     ColorSurfaceCacheInfo *last_written_surface = nullptr;
     // color surface the current scene renders to
@@ -254,11 +234,6 @@ public:
     // the possible format used for an image view to improve performance ?
     bool support_image_format_specifier = false;
 
-    // can we protect mapped memory ?
-    // On Windows this causes no issue, but according to my test
-    // It only works with Nvidia drivers on Linux...
-    bool can_mprotect_mapped_memory = true;
-
     explicit VKSurfaceCache(VKState &state);
     void cleanup();
 
@@ -271,18 +246,12 @@ public:
     Framebuffer &retrieve_framebuffer_handle(MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         vk::RenderPass standard_render_pass, vk::RenderPass interlock_render_pass, vk::ImageView &color_view, vk::ImageView &ds_view);
 
-    // Check if the address is one of a used surface
-    // If it is the case, this function returns true, moves the callback
-    // synchronize the surface back to the RAM then only call the callback
-    // if this call is used for a copy or similar operation set the changed address to the destination
-    // so that subsequent calls to check_for_surface with the target destination also get delayed
-    bool check_for_surface(MemState &mem, Address source_address, CallbackRequestFunction &callback, Address target_address);
-
-    // If non-null, the return value must be sent as a PostSurfaceSyncRequest
-    ColorSurfaceCacheInfo *perform_surface_sync();
-
-    // Called after the render has been done
-    void perform_post_surface_sync(const MemState &mem, ColorSurfaceCacheInfo *surface);
+    // The store of the last pixels drawn to the surface, nothing if it isn't cached or its format can't be stored
+    std::optional<ColorStore> prepare_color_store(const ColorSurfaceDesc &surface);
+    // Records the copy of the image for the store, after the draws
+    void start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store);
+    // Makes textures use the memory of the surfaces between begin and end, which a transfer writes to
+    void mark_written(Address begin, Address end);
 
     // destroy all framebuffers associated with render_target
     // (meaning their color or depth-stencil surface is not backed by memory)
@@ -298,10 +267,6 @@ public:
 
     void set_render_target(VKRenderTarget *new_target) {
         target = new_target;
-    }
-
-    void clear_surfaces_changed() {
-        cpu_surfaces_changed.clear();
     }
 
     bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);

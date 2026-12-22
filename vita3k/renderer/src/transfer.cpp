@@ -23,11 +23,15 @@
 #include <renderer/state.h>
 #include <renderer/surface_layout.h>
 #include <renderer/types.h>
+#include <util/align.h>
 #include <util/log.h>
 #include <util/tracy.h>
 
 #include <renderer/gl/state.h>
 #include <renderer/vulkan/state.h>
+
+#include <algorithm>
+#include <bit>
 
 // keywords.h must be after tracy.h for msvc compiler
 #include <util/keywords.h>
@@ -197,6 +201,43 @@ static void perform_transfer_copy_mode(MemState &mem, const SceGxmTransferImage 
     }
 }
 
+// The memory a transfer image can use. The rows go backwards when the stride is negative.
+static std::pair<Address, Address> image_range(const SceGxmTransferImage &image, SceGxmTransferType type) {
+    const Address address = image.address.address();
+    const uint32_t bytes_per_pixel = (gxm::get_bits_per_pixel(image.format) + 7) / 8;
+    const uint32_t right = image.x + image.width;
+    const uint32_t bottom = image.y + image.height;
+    if (type == SCE_GXM_TRANSFER_SWIZZLED)
+        return { address, address + std::min(image.width, image.height) * std::bit_ceil(std::max(right, bottom)) * bytes_per_pixel };
+
+    // A tile is used whole
+    const uint32_t row_height = type == SCE_GXM_TRANSFER_TILED ? layout::TILE_SIZE : 1;
+    const uint32_t row_bytes = align(right, row_height) * row_height * bytes_per_pixel;
+    // The last row only takes its own pixels
+    const uint32_t rows = std::max(align(bottom, row_height) / row_height, 1u);
+    const uint32_t bytes = (rows - 1) * std::abs(image.stride) * row_height + row_bytes;
+    if (image.stride < 0)
+        return { address - std::min(address, bytes), address + row_bytes };
+    return { address + image.y / row_height * row_height * image.stride, address + bytes };
+}
+
+// Runs a transfer now, or after the queued work that writes to its images and the queued transfers
+static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferImage &src, SceGxmTransferType src_type,
+    const SceGxmTransferImage &dst, SceGxmTransferType dst_type, std::function<void()> &&transfer) {
+    const auto [src_begin, src_end] = image_range(src, src_type);
+    const auto [dst_begin, dst_end] = image_range(dst, dst_type);
+    const auto [src_stored_begin, src_stored_end] = store_skipped_surfaces(renderer, mem, src_begin, src_end);
+    const auto [dst_stored_begin, dst_stored_end] = store_skipped_surfaces(renderer, mem, dst_begin, dst_end);
+    // Without surface sync, a surface that can't be protected keeps what the GPU drew, its memory may never have had it
+    if (renderer.current_backend == Backend::Vulkan && (renderer.can_protect_memory || !renderer.disable_surface_sync))
+        dynamic_cast<vulkan::VKState &>(renderer).surface_cache.mark_written(dst_begin, dst_end);
+    if (renderer.completions.has_transfer() || renderer.completions.overlaps(src_stored_begin, src_stored_end)
+        || renderer.completions.overlaps(dst_stored_begin, dst_stored_end))
+        renderer.completions.push(HostWork{ std::move(transfer), dst_begin, dst_end, true });
+    else
+        transfer();
+}
+
 COMMAND(handle_transfer_copy) {
     TRACY_FUNC_COMMANDS(handle_transfer_copy);
     const uint32_t colorKeyValue = helper.pop<uint32_t>();
@@ -217,7 +258,7 @@ COMMAND(handle_transfer_copy) {
         LOG_ERROR_ONCE("Transfer copy with non-zero key mask not handled for format 0x{:0X}", fmt::underlying(src_fmt));
     }
 
-    vulkan::CallbackRequestFunction copy_operation = [=, &mem]() {
+    std::function<void()> copy_operation = [=, &mem]() {
         const SceGxmTransferImage &src = images[0];
         const SceGxmTransferImage &dst = images[1];
 
@@ -247,13 +288,7 @@ COMMAND(handle_transfer_copy) {
         }
     };
 
-    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
-        if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, images[0].address.address(), copy_operation, images[1].address.address()))
-            // let the vulkan surface cache handle it
-            return;
-    }
-
-    copy_operation();
+    run_transfer(renderer, mem, images[0], src_type, images[1], dst_type, std::move(copy_operation));
 }
 
 COMMAND(handle_transfer_downscale) {
@@ -270,9 +305,10 @@ COMMAND(handle_transfer_downscale) {
     const uint32_t pixel_bytes = gxm::get_bits_per_pixel(src->format) / 8;
     src->address = (src->address.cast<uint8_t>() + src->y * src->stride + src->x * pixel_bytes).cast<void>();
     dst->address = (dst->address.cast<uint8_t>() + dst->y * dst->stride + dst->x * pixel_bytes).cast<void>();
+    src->x = src->y = dst->x = dst->y = 0;
 
     // only rgb formats are supported by the PS Vita for downscaling
-    vulkan::CallbackRequestFunction downscale_operation = [&mem, src, dst]() {
+    std::function<void()> downscale_operation = [&mem, src, dst]() {
         AVPixelFormat pixel_fmt = AV_PIX_FMT_NONE;
         switch (src->format) {
         case SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR:
@@ -336,45 +372,37 @@ COMMAND(handle_transfer_downscale) {
         }
     };
 
-    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
-        if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, src->address.address(), downscale_operation, dst->address.address()))
-            // let the vulkan surface cache handle it
-            return;
-    }
-
-    downscale_operation();
+    run_transfer(renderer, mem, *src, SCE_GXM_TRANSFER_LINEAR, *dst, SCE_GXM_TRANSFER_LINEAR, std::move(downscale_operation));
 }
 
 COMMAND(handle_transfer_fill) {
     TRACY_FUNC_COMMANDS(handle_transfer_fill);
     const uint32_t fill_color = helper.pop<uint32_t>();
-    const SceGxmTransferImage *dest = helper.pop<SceGxmTransferImage *>();
+    const std::shared_ptr<const SceGxmTransferImage> dest(helper.pop<SceGxmTransferImage *>());
 
-    const auto bpp = gxm::get_bits_per_pixel(dest->format);
-
-    const uint32_t bytes_per_pixel = (bpp + 7) >> 3;
-    if (fill_color == 0) {
-        const size_t row_bytes = static_cast<size_t>(dest->width) * bytes_per_pixel;
-        for (uint32_t y = 0; y < dest->height; y++) {
-            const auto dest_offset = (dest->x * bytes_per_pixel) + ((y + dest->y) * dest->stride);
-            memset(reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset, 0, row_bytes);
-        }
-    } else {
-        for (uint32_t y = 0; y < dest->height; y++) {
-            for (uint32_t x = 0; x < dest->width; x++) {
-                const auto dest_offset = ((x + dest->x) * bytes_per_pixel) + ((y + dest->y) * dest->stride);
-                auto dest_ptr = reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset;
-                memcpy(dest_ptr, &fill_color, bytes_per_pixel);
+    run_transfer(renderer, mem, *dest, SCE_GXM_TRANSFER_LINEAR, *dest, SCE_GXM_TRANSFER_LINEAR, [&mem, dest, fill_color]() {
+        const uint32_t bytes_per_pixel = (gxm::get_bits_per_pixel(dest->format) + 7) >> 3;
+        if (fill_color == 0) {
+            const size_t row_bytes = static_cast<size_t>(dest->width) * bytes_per_pixel;
+            for (uint32_t y = 0; y < dest->height; y++) {
+                const auto dest_offset = (dest->x * bytes_per_pixel) + ((y + dest->y) * dest->stride);
+                memset(reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset, 0, row_bytes);
+            }
+        } else {
+            for (uint32_t y = 0; y < dest->height; y++) {
+                for (uint32_t x = 0; x < dest->width; x++) {
+                    const auto dest_offset = ((x + dest->x) * bytes_per_pixel) + ((y + dest->y) * dest->stride);
+                    auto dest_ptr = reinterpret_cast<uint8_t *>(dest->address.get(mem)) + dest_offset;
+                    memcpy(dest_ptr, &fill_color, bytes_per_pixel);
+                }
             }
         }
-    }
+    });
 
     if (renderer.current_backend == Backend::OpenGL) {
         auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
         gl_state.surface_cache.transfer_fill(gl_state, *dest, fill_color);
     }
-
-    delete dest;
 }
 
 } // namespace renderer

@@ -148,3 +148,47 @@ TEST(color_store, writes_only_the_rectangle) {
         }
     }
 }
+
+TEST(color_store, covers_all_the_pixels) {
+    const ColorSurfaceDesc wide{ 0x1000, 64, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_TRUE(wide.covers(wide));
+
+    // The same rows, but not all of their pixels
+    ColorSurfaceDesc narrow = wide;
+    narrow.width = 32;
+    EXPECT_FALSE(narrow.covers(wide));
+    EXPECT_TRUE(wide.covers(narrow));
+    EXPECT_TRUE(narrow.covers(narrow));
+
+    // The rows end at the same address, half of each row belongs to no pixel
+    const ColorSurfaceDesc half_rows{ 0x1000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_R5G6B5 };
+    EXPECT_FALSE(half_rows.covers(wide));
+
+    // Every byte belongs to a pixel, whatever the other layout is
+    ColorSurfaceDesc tiled = wide;
+    tiled.layout = layout::Type::Tiled;
+    EXPECT_TRUE(wide.covers(tiled));
+    EXPECT_TRUE(tiled.covers(wide));
+
+    // The last row of tiles is not full, though both end at the same address
+    ColorSurfaceDesc short_tiled = tiled;
+    short_tiled.height = 40;
+    EXPECT_EQ(short_tiled.end(), tiled.end());
+    EXPECT_FALSE(short_tiled.covers(tiled));
+
+    // Neither are the last tiles of each row
+    ColorSurfaceDesc tile_row = tiled;
+    tile_row.height = 32;
+    ColorSurfaceDesc narrow_tiled = tile_row;
+    narrow_tiled.width = narrow_tiled.stride = 40;
+    EXPECT_EQ(narrow_tiled.end(), tile_row.end());
+    EXPECT_FALSE(narrow_tiled.covers(tile_row));
+
+    // Each row of tiles starts a whole number of tiles after the last one, here one, and has two
+    narrow_tiled.height = 64;
+    EXPECT_EQ(narrow_tiled.end(), 0x1000 + 3 * 32 * 32 * 4);
+
+    ColorSurfaceDesc moved = wide;
+    moved.address += 4;
+    EXPECT_FALSE(moved.covers(wide));
+}

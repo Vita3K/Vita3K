@@ -42,6 +42,21 @@ Address ColorSurfaceDesc::end() const {
     return address + pixels * bytes_per_pixel;
 }
 
+bool ColorSurfaceDesc::covers(const ColorSurfaceDesc &other) const {
+    if (other.address < address || other.end() > end())
+        return false;
+    // Every byte of its memory belongs to a pixel
+    if (layout == layout::Type::Linear && width == stride)
+        return true;
+    if (layout == layout::Type::Tiled && width == stride && width % layout::TILE_SIZE == 0 && height % layout::TILE_SIZE == 0)
+        return true;
+    if (layout == layout::Type::Swizzled && std::has_single_bit(width) && std::has_single_bit(height))
+        return true;
+    // The rows of both are at the same addresses
+    return address == other.address && layout == other.layout && stride == other.stride && width >= other.width && height >= other.height
+        && gxm::bits_per_pixel(gxm::get_base_format(format)) == gxm::bits_per_pixel(gxm::get_base_format(other.format));
+}
+
 ColorSurfaceDesc describe_color_surface(const SceGxmColorSurface &surface) {
     ColorSurfaceDesc desc{
         .address = surface.data.address(),
@@ -363,8 +378,7 @@ bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels) {
     }
 }
 
-// Whether the host pixels are the guest ones
-static bool is_plain_copy(SceGxmColorFormat format, HostPixels pixels) {
+bool holds_guest_bits(SceGxmColorFormat format, HostPixels pixels) {
     if (pixels != HostPixels::Guest)
         return false;
 
@@ -386,13 +400,17 @@ static bool is_plain_copy(SceGxmColorFormat format, HostPixels pixels) {
     }
 }
 
+bool is_stored_as_is(const ColorSurfaceDesc &surface, HostPixels pixels) {
+    return surface.layout == layout::Type::Linear && holds_guest_bits(surface.format, pixels);
+}
+
 void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPixels pixels, const uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect) {
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
     const uint32_t swizzle = surface.format & SCE_GXM_COLOR_SWIZZLE_MASK;
     const uint32_t guest_bytes = gxm::bits_per_pixel(base_format) / 8;
     const uint32_t host_bytes = host_bytes_per_pixel(base_format, pixels);
     const layout::Image image{ surface.layout, surface.width, surface.height, surface.stride, guest_bytes };
-    const bool plain_copy = is_plain_copy(surface.format, pixels);
+    const bool plain_copy = holds_guest_bits(surface.format, pixels);
 
     if (plain_copy) {
         layout::from_linear(image, guest, linear, row_bytes, rect);

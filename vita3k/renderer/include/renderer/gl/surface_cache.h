@@ -20,6 +20,7 @@
 #include <glutil/object_array.h>
 #include <gxm/types.h>
 #include <mem/ptr.h>
+#include <renderer/color_store.h>
 #include <renderer/gxm_types.h>
 
 #include <array>
@@ -178,7 +179,7 @@ public:
 
     void cleanup();
 
-    GLuint retrieve_color_surface_texture_handle(const State &state, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
+    GLuint retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
         const SceGxmColorBaseFormat color_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
         std::uint16_t *stored_height = nullptr, std::uint16_t *stored_width = nullptr, bool srgb = false);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
@@ -186,6 +187,8 @@ public:
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
     // the sRGB view of a surface texture, or 0
     GLuint srgb_view_of(GLuint texture) const;
+    // The texture that holds the surface, 0 if there is none
+    GLuint find_color_surface(const ColorSurfaceDesc &surface) const;
     void set_color_surface_srgb(Ptr<void> address, bool srgb);
     void flush_srgb_attachment(GLuint texture);
     // the texture unit samples this surface with gamma, or something else when surface is 0
@@ -196,7 +199,7 @@ public:
     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
     GLuint retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
         std::int32_t force_height = -1, const bool is_reading = false);
-    GLuint retrieve_framebuffer_handle(const State &state, const MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
+    GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr,
         std::uint16_t *stored_height = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);

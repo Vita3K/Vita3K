@@ -19,6 +19,7 @@
 #include <array>
 #include <deque>
 
+#include <renderer/completion.h>
 #include <renderer/texture_cache.h>
 #include <renderer/types.h>
 #include <shader/uniform_block.h>
@@ -108,6 +109,8 @@ struct FrameObject {
     std::vector<vk::Fence> rendered_fences;
     // equals to state.frame_timestamp when the frame object is used
     uint64_t frame_timestamp;
+    // where the completion queue was at the end of the frame, it may use the fences until then
+    uint32_t completion_position = 0;
 
     // there are at most 16 different textures for a given stage
     // stage_descriptor[i] is the descriptor when using (i+1) textures
@@ -191,54 +194,19 @@ struct VisibilityQuery {
     uint32_t slot;
 };
 
-struct FenceWaitRequest {
-    vk::Fence fence;
+struct VKReadbackBuffer final : public ReadbackBuffer {
+    vkutil::Buffer buffer;
+
+    const uint8_t *map(size_t size) override {
+        return static_cast<const uint8_t *>(buffer.mapped_data);
+    }
 };
 
-// request to trigger a notification after the previous fences have been waited for
-struct NotificationRequest {
-    SceGxmNotification notifications[2];
-};
-
-struct FrameDoneRequest {
-    uint64_t frame_timestamp;
-};
-
-struct SyncSignalRequest {
-    SceGxmSyncObject *sync;
-    uint32_t timestamp;
-};
-struct ColorSurfaceCacheInfo;
-
-struct PostSurfaceSyncRequest {
-    ColorSurfaceCacheInfo *cache_info;
-};
-
-using CallbackRequestFunction = std::function<void()>;
-struct CallbackRequest {
-    // use a pointer so the size is similar to other elements of WaitThreadRequest
-    // and not to have to mess with move semantics
-    CallbackRequestFunction *callback;
-};
-
-// only used with the DoubleBuffer Method
-// copy the range [location, location+size] from the GPU buffer to the CPU buffer
-struct BufferSyncRequest {
-    Address location;
+// The visibility results of a scene, copied from the GPU buffer to guest memory with the DoubleBuffer method
+struct VisibilitySyncRange {
+    Address address;
     uint32_t size;
 };
-
-// A parallel thread is handling these request and telling other waiting threads
-// when they are done
-// only used if memory mapping is enabled
-using WaitThreadRequest = std::variant<
-    FenceWaitRequest,
-    NotificationRequest,
-    FrameDoneRequest,
-    BufferSyncRequest,
-    PostSurfaceSyncRequest,
-    SyncSignalRequest,
-    CallbackRequest>;
 
 struct VKContext : public renderer::Context {
     // GXM Context Info
@@ -314,7 +282,7 @@ struct VKContext : public renderer::Context {
     VisibilityBuffer *current_visibility_buffer = nullptr;
     std::vector<VisibilityQuery> visibility_queries;
     std::vector<vk::QueryPool> visibility_query_pools;
-    std::vector<BufferSyncRequest> visibility_sync_ranges;
+    std::vector<VisibilitySyncRange> visibility_sync_ranges;
     vk::ShaderModule visibility_shader;
     vk::DescriptorSetLayout visibility_descriptor_layout;
     vk::PipelineLayout visibility_pipeline_layout;
@@ -401,7 +369,8 @@ struct VKContext : public renderer::Context {
     void clear_mask();
     void refresh_scene_framebuffers();
     void write_rendertarget_descriptors();
-    void stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit = true);
+    // Ends the command buffers and submits them. The color surface of the scene is copied for the guest if store is not null.
+    void stop_recording(bool submit = true, ColorStore *store = nullptr);
 
     // check (when the render target has macroblock set) if we are drawing to another block
     void check_for_macroblock_change(bool is_draw);

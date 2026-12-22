@@ -140,6 +140,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         // surfaces have a single level
         context.state.texture_cache.cache_and_bind_sampler(texture, is_depth_surface, false);
     } else {
+        renderer::texture::finish_writes_to_texture(context.state, mem, texture);
         context.state.texture_cache.cache_and_bind_texture(texture, mem);
         auto &image = context.state.texture_cache.current_texture->texture;
         lookup_result = TextureLookupResult{

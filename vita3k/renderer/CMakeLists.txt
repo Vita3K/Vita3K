@@ -40,12 +40,14 @@ add_library(
 
 	src/batch.cpp
 	src/color_store.cpp
+	src/completion.cpp
 	src/creation.cpp
 	src/renderer.cpp
 	src/scene.cpp
 	src/shaders.cpp
 	src/state_set.cpp
 	src/surface_layout.cpp
+	src/surface_tracking.cpp
 	src/sync.cpp
 	src/transfer.cpp
 )
