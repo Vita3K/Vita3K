@@ -42,6 +42,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <span>
 #include <type_traits>
 
@@ -303,11 +304,86 @@ EXPORT(int, sceClibMemsetChk) {
     return UNIMPLEMENTED();
 }
 
+// The memory spaces of a PS Vita are a dlmalloc built for 32 bits: a chunk is a multiple of 16
+// bytes with a 4 byte header, so it holds the request and 4 bytes rounded up to 16, and the space
+// keeps 0x280 bytes of its own state, which a new space reports in use. Vita3K runs the host's
+// dlmalloc in the space, whose chunks have 8 byte headers, so it asks it for the usable size a PS
+// Vita chunk has. The host chunk for that is 16 bytes bigger and holds 8 bytes more than it.
+static constexpr SceSize MSPACE_STATE_SIZE = 0x280;
+static constexpr SceSize MSPACE_CHUNK_HEADER = 4;
+static constexpr SceSize MSPACE_CHUNK_ALIGN = 16;
+// A request this big has no chunk size that fits in 32 bits
+static constexpr SceSize MSPACE_REQUEST_MAX = 0xFFFFFFFF - MSPACE_CHUNK_HEADER - MSPACE_CHUNK_ALIGN;
+// The host chunk holds this many bytes more than the PS Vita chunk's usable size
+static constexpr SceSize MSPACE_HOST_EXTRA = 12;
+
+struct SceClibMspaceStats {
+    SceSize capacity;
+    // The capacity again
+    SceSize capacity_again;
+    SceSize peak_in_use;
+    SceSize current_in_use;
+};
+
+struct MspaceStats {
+    SceSize capacity;
+    SceSize in_use;
+    SceSize peak_in_use;
+};
+
+struct MspaceState {
+    // The spaces by the address the create returned
+    std::map<Address, MspaceStats> spaces;
+};
+
+LIBRARY_INIT(SceClibMspace) {
+    emuenv.kernel.obj_store.create<MspaceState>();
+}
+
+// The usable size of the PS Vita chunk for a request
+static SceSize mspace_usable_for(SceSize request) {
+    return align(request + MSPACE_CHUNK_HEADER, MSPACE_CHUNK_ALIGN) - MSPACE_CHUNK_HEADER;
+}
+
+// The usable size the PS Vita gives the allocation at host address p
+static SceSize mspace_usable(void *p) {
+    return static_cast<SceSize>(mspace_usable_size(p)) - MSPACE_HOST_EXTRA;
+}
+
+// The chunk size the stats count for the allocation at host address p
+static SceSize mspace_chunk(void *p) {
+    return mspace_usable(p) + MSPACE_CHUNK_HEADER;
+}
+
+static void mspace_add(EmuEnvState &emuenv, Address space, void *p) {
+    if (!p)
+        return;
+    auto &spaces = emuenv.kernel.obj_store.get<MspaceState>()->spaces;
+    const auto it = spaces.find(space);
+    if (it == spaces.end())
+        return;
+    it->second.in_use += mspace_chunk(p);
+    it->second.peak_in_use = std::max(it->second.peak_in_use, it->second.in_use);
+}
+
+static void mspace_remove(EmuEnvState &emuenv, Address space, void *p) {
+    if (!p)
+        return;
+    auto &spaces = emuenv.kernel.obj_store.get<MspaceState>()->spaces;
+    const auto it = spaces.find(space);
+    if (it != spaces.end())
+        it->second.in_use -= mspace_chunk(p);
+}
+
 EXPORT(Ptr<void>, sceClibMspaceCalloc, Ptr<void> space, uint32_t elements, uint32_t size) {
     TRACY_FUNC(sceClibMspaceCalloc, space, elements, size);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const uint64_t total = static_cast<uint64_t>(elements) * size;
+    if (total > MSPACE_REQUEST_MAX)
+        return Ptr<void>();
 
-    void *address = mspace_calloc(space.get(emuenv.mem), elements, size);
+    void *address = mspace_calloc(space.get(emuenv.mem), 1, mspace_usable_for(static_cast<SceSize>(total)));
+    mspace_add(emuenv, space.address(), address);
     return Ptr<void>(address, emuenv.mem);
 }
 
@@ -316,13 +392,17 @@ EXPORT(Ptr<void>, sceClibMspaceCreate, Ptr<void> base, uint32_t capacity) {
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
 
     mspace space = create_mspace_with_base(base.get(emuenv.mem), capacity, 0);
-    return Ptr<void>(space, emuenv.mem);
+    const Ptr<void> result(space, emuenv.mem);
+    if (space)
+        emuenv.kernel.obj_store.get<MspaceState>()->spaces[result.address()] = { capacity, MSPACE_STATE_SIZE, MSPACE_STATE_SIZE };
+    return result;
 }
 
 EXPORT(uint32_t, sceClibMspaceDestroy, Ptr<void> space) {
     TRACY_FUNC(sceClibMspaceDestroy, space);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
 
+    emuenv.kernel.obj_store.get<MspaceState>()->spaces.erase(space.address());
     return static_cast<uint32_t>(destroy_mspace(space.get(emuenv.mem)));
 }
 
@@ -330,30 +410,47 @@ EXPORT(void, sceClibMspaceFree, Ptr<void> space, Ptr<void> address) {
     TRACY_FUNC(sceClibMspaceFree, space, address);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
 
+    mspace_remove(emuenv, space.address(), address.get(emuenv.mem));
     mspace_free(space.get(emuenv.mem), address.get(emuenv.mem));
 }
 
-EXPORT(int, sceClibMspaceIsHeapEmpty) {
-    TRACY_FUNC(sceClibMspaceIsHeapEmpty);
-    return UNIMPLEMENTED();
+EXPORT(SceBool, sceClibMspaceIsHeapEmpty, Ptr<void> space) {
+    TRACY_FUNC(sceClibMspaceIsHeapEmpty, space);
+    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const auto &spaces = emuenv.kernel.obj_store.get<MspaceState>()->spaces;
+    const auto it = spaces.find(space.address());
+    return it != spaces.end() && it->second.in_use == MSPACE_STATE_SIZE;
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMalloc, Ptr<void> space, uint32_t size) {
     TRACY_FUNC(sceClibMspaceMalloc, space, size);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    if (size > MSPACE_REQUEST_MAX)
+        return Ptr<void>();
 
-    void *address = mspace_malloc(space.get(emuenv.mem), size);
+    void *address = mspace_malloc(space.get(emuenv.mem), mspace_usable_for(size));
+    mspace_add(emuenv, space.address(), address);
     return Ptr<void>(address, emuenv.mem);
 }
 
-EXPORT(int, sceClibMspaceMallocStats) {
-    TRACY_FUNC(sceClibMspaceMallocStats);
-    return UNIMPLEMENTED();
+// Fills the stats of a space: its capacity twice, the most it had in use and what it has in use
+static void mspace_stats(EmuEnvState &emuenv, Ptr<void> space, Ptr<SceClibMspaceStats> stats) {
+    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    const auto &spaces = emuenv.kernel.obj_store.get<MspaceState>()->spaces;
+    const auto it = spaces.find(space.address());
+    if (it == spaces.end() || !stats)
+        return;
+    *stats.get(emuenv.mem) = { it->second.capacity, it->second.capacity, it->second.peak_in_use, it->second.in_use };
 }
 
-EXPORT(int, sceClibMspaceMallocStatsFast) {
-    TRACY_FUNC(sceClibMspaceMallocStatsFast);
-    return UNIMPLEMENTED();
+EXPORT(void, sceClibMspaceMallocStats, Ptr<void> space, Ptr<SceClibMspaceStats> stats) {
+    TRACY_FUNC(sceClibMspaceMallocStats, space, stats);
+    mspace_stats(emuenv, space, stats);
+}
+
+EXPORT(void, sceClibMspaceMallocStatsFast, Ptr<void> space, Ptr<SceClibMspaceStats> stats) {
+    TRACY_FUNC(sceClibMspaceMallocStatsFast, space, stats);
+    mspace_stats(emuenv, space, stats);
 }
 
 EXPORT(SceSize, sceClibMspaceMallocUsableSize, Ptr<void> pointer) {
@@ -361,28 +458,56 @@ EXPORT(SceSize, sceClibMspaceMallocUsableSize, Ptr<void> pointer) {
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
     if (!pointer)
         return 0;
-    return static_cast<SceSize>(mspace_usable_size(pointer.get(emuenv.mem)));
+    return mspace_usable(pointer.get(emuenv.mem));
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMemalign, Ptr<void> space, uint32_t alignment, uint32_t size) {
     TRACY_FUNC(sceClibMspaceMemalign, space, alignment, size);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    if (size > MSPACE_REQUEST_MAX)
+        return Ptr<void>();
 
-    void *address = mspace_memalign(space.get(emuenv.mem), alignment, size);
+    void *address = mspace_memalign(space.get(emuenv.mem), alignment, mspace_usable_for(size));
+    mspace_add(emuenv, space.address(), address);
     return Ptr<void>(address, emuenv.mem);
 }
 
 EXPORT(Ptr<void>, sceClibMspaceRealloc, Ptr<void> space, Ptr<void> address, uint32_t size) {
     TRACY_FUNC(sceClibMspaceRealloc, space, address, size);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    if (size > MSPACE_REQUEST_MAX)
+        return Ptr<void>();
 
-    void *new_address = mspace_realloc(space.get(emuenv.mem), address.get(emuenv.mem), size);
+    void *old_address = address.get(emuenv.mem);
+    const SceSize old_chunk = old_address ? mspace_chunk(old_address) : 0;
+    void *new_address = mspace_realloc(space.get(emuenv.mem), old_address, mspace_usable_for(size));
+    // A failed realloc keeps the old allocation
+    if (new_address) {
+        auto &spaces = emuenv.kernel.obj_store.get<MspaceState>()->spaces;
+        if (const auto it = spaces.find(space.address()); it != spaces.end())
+            it->second.in_use -= old_chunk;
+        mspace_add(emuenv, space.address(), new_address);
+    }
     return Ptr<void>(new_address, emuenv.mem);
 }
 
-EXPORT(int, sceClibMspaceReallocalign) {
-    TRACY_FUNC(sceClibMspaceReallocalign);
-    return UNIMPLEMENTED();
+EXPORT(Ptr<void>, sceClibMspaceReallocalign, Ptr<void> space, Ptr<void> address, uint32_t size, uint32_t alignment) {
+    TRACY_FUNC(sceClibMspaceReallocalign, space, address, size, alignment);
+    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+    if (size > MSPACE_REQUEST_MAX)
+        return Ptr<void>();
+
+    // A new aligned allocation with the bytes of the old one, which goes
+    void *new_address = mspace_memalign(space.get(emuenv.mem), alignment, mspace_usable_for(size));
+    if (!new_address)
+        return Ptr<void>();
+    mspace_add(emuenv, space.address(), new_address);
+    if (void *old_address = address.get(emuenv.mem)) {
+        memcpy(new_address, old_address, std::min(mspace_usable(old_address), size));
+        mspace_remove(emuenv, space.address(), old_address);
+        mspace_free(space.get(emuenv.mem), old_address);
+    }
+    return Ptr<void>(new_address, emuenv.mem);
 }
 
 EXPORT(int, sceClibPrintf, const char *fmt, module::vargs args) {

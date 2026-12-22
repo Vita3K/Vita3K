@@ -665,7 +665,7 @@ msgpipe_wake_time_left          pass
 msgpipe_zero_bytes              pass
 msgpipe_zero_bytes_callbacks    pass
 msgpipe_zero_pattern_wait       pass
-mspace                          fail     # sceClib memory space info
+mspace                          pass
 multi_events                    pass
 multi_events_and_delete         pass
 multi_events_and_pulse          pass
