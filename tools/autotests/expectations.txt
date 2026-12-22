@@ -17,7 +17,7 @@ app_memory_ranges               pass
 app_start_free                  fail     # the memory an app has taken at its start, besides its code, data, heap, stack and TLS, is under 0x313000
 append_descriptors              pass
 appmgr_app_data_mount           fail     # mount id 101 is refused, a second mount gives 0 and sceAppMgrUmount always gives 0
-appmgr_app_param_int            fail     # pid 1 is this process, so a known param succeeds; on the Vita pid 1 is another process and returns 0x80800009
+appmgr_app_param_int            pass
 appmgr_app_param_string         fail     # sceAppMgrAppParamGetString sizes, the NUL and the errors
 appmgr_convert_vs0              fail     # the vs0 sys/external and data/external paths are copied, not turned into their drive names
 appmgr_get_app_state            pass

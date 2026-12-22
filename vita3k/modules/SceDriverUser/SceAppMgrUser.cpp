@@ -22,6 +22,7 @@
 #include <io/functions.h>
 #include <io/io.h>
 #include <packages/functions.h>
+#include <packages/sfo.h>
 
 #include "../SceAppMgr/SceAppMgr.h"
 #include <kernel/sync_primitives.h>
@@ -149,21 +150,35 @@ EXPORT(int, sceAppMgrAppParamGetInt, int pid, int param, Ptr<int> out) {
             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
         return RET_ERROR(error);
     };
-    if (pid != PROCESS_ID)
+    // 0 names this process too
+    if (pid != 0 && pid != PROCESS_ID)
         return refuse(SCE_APPMGR_ERROR_INVALID_PID);
+    const auto give = [&](int value) {
+        if (!write(value))
+            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+        return 0;
+    };
+    // The values a PS Vita TV on firmware 3.65 gives the test app
     switch (param) {
     case 1:
     case 2:
     case 3:
     case 4:
     case 5:
-    case 0xB:
+        // 0 whatever the int fields of the app's param.sfo hold
+        return give(0);
+    case 0xB: {
+        // The SAVEDATA_MAX_SIZE of the app's param.sfo
+        std::string size;
+        if (!sfo::get_data_by_key(size, emuenv.sfo_handle, "SAVEDATA_MAX_SIZE"))
+            size = "0";
+        return give(static_cast<int>(std::strtoul(size.c_str(), nullptr, 10)));
+    }
     case 0xD:
+        // The same for every app the test ran as
+        return give(4);
     case 0x10:
-        // The value depends on the app. 0 is a write, which is all this check requires.
-        if (!write(0))
-            return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
-        return 0;
+        return give(1);
     case 0xF:
     case 0x11:
         return refuse(SCE_APPMGR_ERROR_INVALID_PID);
