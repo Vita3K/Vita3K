@@ -221,6 +221,32 @@ internal fun ControllerMappingSections(
             ),
             onShowHelp = onShowHelp
         )
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_controls_trigger_tilt),
+            checked = cfg.triggerTilt,
+            onCheckedChange = { checked -> onUpdate { triggerTilt = checked } },
+            help = SettingsHelpEntry(
+                title = stringResource(R.string.settings_controls_trigger_tilt),
+                body = stringResource(R.string.settings_controls_trigger_tilt_desc),
+                scope = SettingsScope.Global
+            ),
+            onShowHelp = onShowHelp
+        )
+        val tiltSensitivity = cfg.triggerTiltSensitivity.coerceIn(10, 100)
+        SettingsSliderRow(
+            title = stringResource(R.string.settings_controls_trigger_tilt_sensitivity),
+            valueLabel = stringResource(R.string.settings_controls_trigger_tilt_percent, tiltSensitivity),
+            value = tiltSensitivity.toFloat(),
+            onValueChange = { value -> onUpdate { triggerTiltSensitivity = value.roundToInt() } },
+            valueRange = 10f..100f,
+            steps = 89,
+            help = SettingsHelpEntry(
+                title = stringResource(R.string.settings_controls_trigger_tilt_sensitivity),
+                body = stringResource(R.string.settings_controls_trigger_tilt_sensitivity_desc),
+                scope = SettingsScope.Global
+            ),
+            onShowHelp = onShowHelp
+        )
     }
 
     pendingButtonBinding?.let { row ->

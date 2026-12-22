@@ -21,8 +21,16 @@
 #include <motion/functions.h>
 #include <motion/motion.h>
 
+#include <cmath>
+#include <numbers>
+
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceMotion);
+
+static bool should_report_motion(const EmuEnvState &emuenv) {
+    return emuenv.motion.trigger_tilt
+        || (!emuenv.cfg.disable_motion && (emuenv.ctrl.has_motion_support || emuenv.motion.has_device_motion_support));
+}
 
 EXPORT(SceFloat, sceMotionGetAngleThreshold) {
     TRACY_FUNC(sceMotionGetAngleThreshold);
@@ -82,12 +90,12 @@ EXPORT(int, sceMotionGetSensorState, SceMotionSensorState *sensorState, int numR
         return RET_ERROR(SCE_MOTION_ERROR_NULL_PARAMETER);
     }
 
-    if ((emuenv.ctrl.has_motion_support || emuenv.motion.has_device_motion_support) && !emuenv.cfg.disable_motion) {
-        std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
+    const std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
+    if (should_report_motion(emuenv)) {
         sensorState->accelerometer = get_acceleration(emuenv.motion);
         sensorState->gyro = get_gyroscope(emuenv.motion);
 
-        sensorState->timestamp = emuenv.motion.last_accel_timestamp;
+        sensorState->timestamp = get_motion_timestamp(emuenv.motion);
         sensorState->counter = emuenv.motion.last_counter;
         sensorState->hostTimestamp = sensorState->timestamp;
         sensorState->dataInfo = 0;
@@ -119,15 +127,14 @@ EXPORT(int, sceMotionGetState, SceMotionState *motionState) {
         return RET_ERROR(SCE_MOTION_ERROR_NULL_PARAMETER);
     }
 
-    if ((emuenv.ctrl.has_motion_support || emuenv.motion.has_device_motion_support) && !emuenv.cfg.disable_motion) {
-        std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
-        motionState->timestamp = emuenv.motion.last_accel_timestamp;
+    const std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
+    if (should_report_motion(emuenv)) {
+        motionState->timestamp = get_motion_timestamp(emuenv.motion);
 
         motionState->acceleration = get_acceleration(emuenv.motion);
         motionState->angularVelocity = get_gyroscope(emuenv.motion);
 
         Util::Quaternion dev_quat = get_orientation(emuenv.motion);
-        motionState->basicOrientation = get_basic_orientation(emuenv.motion);
 
         static_assert(sizeof(motionState->deviceQuat) == sizeof(dev_quat));
         memcpy(&motionState->deviceQuat, &dev_quat, sizeof(motionState->deviceQuat));
@@ -158,7 +165,7 @@ EXPORT(int, sceMotionGetState, SceMotionState *motionState) {
         }
     }
 
-    CALL_EXPORT(sceMotionGetBasicOrientation, &motionState->basicOrientation);
+    motionState->basicOrientation = get_basic_orientation(emuenv.motion);
     return SCE_MOTION_OK;
 }
 
@@ -202,6 +209,7 @@ EXPORT(int, sceMotionReset) {
     std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
     emuenv.motion.motion_data.ResetQuaternion();
     emuenv.motion.motion_data.ResetRotations();
+    emuenv.motion.trigger_tilt_yaw = 0.0f;
     return SCE_MOTION_OK;
 }
 
@@ -212,6 +220,9 @@ EXPORT(int, sceMotionResetExt) {
 
 EXPORT(int, sceMotionRotateYaw, const float radians) {
     TRACY_FUNC(sceMotionRotateYaw, radians);
+    const std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
+    auto &yaw = emuenv.motion.trigger_tilt_yaw;
+    yaw = std::remainder(yaw + radians, 2.0f * std::numbers::pi_v<float>);
     emuenv.motion.motion_data.RotateYaw(radians);
     return SCE_MOTION_OK;
 }

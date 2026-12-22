@@ -21,8 +21,10 @@
 
 #include <SDL3/SDL_sensor.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 enum DeviceRotation : int32_t {
     ROTATION_UNKNOWN = -1,
@@ -38,9 +40,20 @@ struct SDL_SensorDeleter {
 
 using SDL_SensorPtr = std::unique_ptr<SDL_Sensor, SDL_SensorDeleter>;
 
+struct TriggerTiltState {
+    MotionInput motion_data;
+    Util::Quaternion<SceFloat> pose;
+    Util::Vec3f angular_velocity;
+    float angle = 0.0f;
+    float angle_rate = 0.0f;
+    uint64_t timestamp = 0;
+};
+
 struct MotionState {
     std::mutex mutex;
     MotionInput motion_data;
+    std::optional<TriggerTiltState> trigger_tilt;
+    float trigger_tilt_yaw = 0.0f;
     uint32_t last_counter = 0;
     uint64_t last_gyro_timestamp = 0;
     uint64_t last_accel_timestamp = 0;
@@ -53,7 +66,7 @@ struct MotionState {
     uint64_t last_updated_accel_timestamp = 0;
 
     bool has_device_motion_support = false;
-    bool is_sampling = false;
+    std::atomic<bool> is_sampling{ false };
 
     void init();
     void clear_device_motion_support();

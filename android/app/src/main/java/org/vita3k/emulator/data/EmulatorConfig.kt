@@ -37,6 +37,8 @@ class EmulatorConfig {
     @JvmField var audioVolume: Int = 100
     @JvmField var ngsEnable: Boolean = true
     @JvmField var disableMotion: Boolean = false
+    @JvmField var triggerTilt: Boolean = false
+    @JvmField var triggerTiltSensitivity: Int = 100
     @JvmField var controllerAnalogMultiplier: Float = 1.0f
     @JvmField var controllerBinds: IntArray = defaultControllerBinds()
     @JvmField var controllerAxisBinds: IntArray = defaultControllerAxisBinds()
@@ -122,6 +124,8 @@ class EmulatorConfig {
         config.audioVolume = audioVolume
         config.ngsEnable = ngsEnable
         config.disableMotion = disableMotion
+        config.triggerTilt = triggerTilt
+        config.triggerTiltSensitivity = triggerTiltSensitivity
         config.controllerAnalogMultiplier = controllerAnalogMultiplier
         config.controllerBinds = controllerBinds.copyOf()
         config.controllerAxisBinds = controllerAxisBinds.copyOf()
@@ -201,6 +205,8 @@ class EmulatorConfig {
             audioVolume == other.audioVolume &&
             ngsEnable == other.ngsEnable &&
             disableMotion == other.disableMotion &&
+            triggerTilt == other.triggerTilt &&
+            triggerTiltSensitivity == other.triggerTiltSensitivity &&
             controllerAnalogMultiplier == other.controllerAnalogMultiplier &&
             controllerBinds.contentEquals(other.controllerBinds) &&
             controllerAxisBinds.contentEquals(other.controllerAxisBinds) &&
@@ -277,6 +283,8 @@ class EmulatorConfig {
         result = 31 * result + audioVolume
         result = 31 * result + ngsEnable.hashCode()
         result = 31 * result + disableMotion.hashCode()
+        result = 31 * result + triggerTilt.hashCode()
+        result = 31 * result + triggerTiltSensitivity
         result = 31 * result + controllerAnalogMultiplier.hashCode()
         result = 31 * result + controllerBinds.contentHashCode()
         result = 31 * result + controllerAxisBinds.contentHashCode()
