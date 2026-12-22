@@ -572,7 +572,7 @@ module_library_nolink           fail     # a stub that no library is linked to c
 module_library_partial_start    fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_library_partial_stop     fail     # a stub that no library is linked to calls the HLE function of its NID, so it has another form
 module_list_truncation          pass
-module_start_no_thread          fail     # there is no thread limit per process, so the threads for module start and stop are always made
+module_start_no_thread          fail     # libfiber doesn't load without firmware; the start and stop of the test's own module match the Vita
 module_start_thread             pass
 module_start_threads            fail     # libfiber and libjson don't load without firmware
 module_start_vfp                pass
