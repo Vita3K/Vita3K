@@ -104,7 +104,7 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
     for (const auto &[_, controller] : emuenv.ctrl.controllers) {
         SDL_Gamepad *gp = controller.controller.get();
         for (const auto &binding : get_controller_bindings_ext(emuenv)) {
-            if (SDL_GetGamepadButton(gp, binding.controller))
+            if (is_binding_pressed(gp, binding))
                 buttons |= binding.button;
         }
 

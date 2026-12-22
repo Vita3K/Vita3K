@@ -25,6 +25,10 @@
 #include <functional>
 
 std::array<ControllerBinding, 15> get_controller_bindings_ext(EmuEnvState &emuenv);
+// SDL has no button for the analog triggers: a trigger bound to a button is stored in controller-binds as its negated axis.
+// Returns that axis, or SDL_GAMEPAD_AXIS_INVALID if the value is a button.
+SDL_GamepadAxis get_bound_trigger(SDL_GamepadButton bind);
+bool is_binding_pressed(SDL_Gamepad *gamepad, const ControllerBinding &binding);
 SceCtrlExternalInputMode get_type_of_controller(CtrlState &state, int port);
 // Reads the pad the way sceCtrlPeekBufferPositive does, without a guest call.
 SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port);

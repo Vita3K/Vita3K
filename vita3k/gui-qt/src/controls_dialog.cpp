@@ -209,6 +209,10 @@ QString ControlsDialog::key_name(const input::PhysicalKeyCode key) {
 }
 
 QString ControlsDialog::controller_button_name(SDL_GamepadType type, SDL_GamepadButton btn) {
+    const SDL_GamepadAxis trigger = get_bound_trigger(btn);
+    if (trigger != SDL_GAMEPAD_AXIS_INVALID)
+        return controller_axis_name(type, trigger);
+
     switch (btn) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: return QStringLiteral("D-Pad Up");
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return QStringLiteral("D-Pad Down");
@@ -1275,8 +1279,16 @@ bool ControlsDialog::handle_sdl_event(const SDL_Event &event) {
         return true;
     }
 
-    if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.gbutton.which != active_gamepad_id)
+    short bind;
+    if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.which == active_gamepad_id) {
+        bind = static_cast<short>(event.gbutton.button);
+    } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && event.gaxis.which == active_gamepad_id
+        && (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+        && event.gaxis.value >= AXIS_DEADZONE) {
+        bind = -static_cast<short>(event.gaxis.axis); // see get_bound_trigger
+    } else {
         return false;
+    }
 
     auto &binding = m_ctrl_tabs[m_ctrl_capturing_tab].bindings[m_ctrl_capturing_index];
     if (binding.vita_button == SDL_GAMEPAD_BUTTON_INVALID)
@@ -1286,7 +1298,7 @@ bool ControlsDialog::handle_sdl_event(const SDL_Event &event) {
     auto &binds = m_emuenv.cfg.controller_binds;
     if (binds.size() <= static_cast<size_t>(bind_index))
         binds.resize(bind_index + 1, 0);
-    binds[bind_index] = static_cast<short>(event.gbutton.button);
+    binds[bind_index] = bind;
     save_config();
     cancel_controller_capture();
     return true;
