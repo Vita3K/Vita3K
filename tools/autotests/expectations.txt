@@ -437,7 +437,7 @@ lw_copied_work_kernel_paths     pass
 lw_deleted_work_contended       pass
 lw_hand_built_work_areas        pass
 lw_hand_built_work_edits        pass
-lw_info_by_id_uid               fail     # the uid the lightweight condition variable info by UID reports
+lw_info_by_id_uid               pass
 lw_info_size_limits             pass
 lw_mixed_ops_stress             pass
 lw_mutex                        pass

@@ -733,8 +733,10 @@ static SceInt32 lw_cond_info(KernelState &kernel, SceUID uid, Ptr<SceKernelLwCon
     if (!found || found->info(full) != SCE_KERNEL_OK)
         return SCE_KERNEL_ERROR_UNKNOWN_LW_COND_ID;
     fill_info(info, full);
-    // The UID the app used, whatever size it asked for
-    info.uid = uid;
+    // A PS Vita reports the kernel's own UID of the object here, an odd number without bit 30 that
+    // names no object of the process. Vita3K has no kernel UIDs, so it gives the app's UID without
+    // that bit, which names nothing either.
+    info.uid = uid & ~0x40000000;
     return SCE_KERNEL_OK;
 }
 
