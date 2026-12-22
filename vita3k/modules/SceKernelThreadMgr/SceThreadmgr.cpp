@@ -1127,6 +1127,9 @@ EXPORT(SceInt32, _sceKernelGetTimerInfo, SceUID timer_handle, Ptr<SceKernelTimer
     SceKernelTimerInfo info{};
     if (!copy_from_guest(emuenv.mem, &info, pInfo.address(), opt.size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    // The bytes that go back must be writable before the UID is looked up
+    if (!is_writable_addr_len(emuenv.mem, pInfo.address(), opt.size))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     SceKernelTimerInfo full;
     if (!timer || timer->timer_info(full) != SCE_KERNEL_OK)
         return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_TIMER_ID);
