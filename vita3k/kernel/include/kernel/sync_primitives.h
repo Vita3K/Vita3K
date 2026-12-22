@@ -18,6 +18,7 @@
 #pragma once
 
 #include <kernel/kernel_object.h>
+#include <kernel/memory.h>
 #include <kernel/thread/thread_state.h>
 #include <kernel/types.h>
 #include <kernel/waitable.h>
@@ -729,6 +730,8 @@ public:
     static SceInt32 check_create(SceUInt32 type, SceUInt32 attr, SceSize buf_size, SceSize opt_size);
 
     const std::optional<SceUInt32> open_limit;
+    // The main memory the buffer takes
+    PartCharge buffer_charge;
 
     // Both move the bytes of the pieces in order, waiting until a FULL call moved all of them or an
     // ASAP call any. The size moved so far is kept in size, which may be null, and a DONT_WAIT call

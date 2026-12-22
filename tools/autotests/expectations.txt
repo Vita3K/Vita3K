@@ -615,7 +615,7 @@ msgpipe_create_types            pass
 msgpipe_creator_waitable_status pass
 msgpipe_data_exist_while_receive_waits pass
 msgpipe_edges                   pass
-msgpipe_errors                  fail     # a create with a huge size gets ILLEGAL_SIZE from the pipe byte limit, the Vita fails the allocation of its buffer with 0x80024804
+msgpipe_errors                  pass
 msgpipe_event_before_callbacks  pass
 msgpipe_event_waiter_ahead_of_partial pass
 msgpipe_event_waiter_ahead_of_partial_sender pass

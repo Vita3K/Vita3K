@@ -353,6 +353,11 @@ EXPORT(int, _sceKernelCreateLwCond, Ptr<SceKernelLwCondWork> workarea, Ptr<const
     return SCE_KERNEL_OK;
 }
 
+// The address space for a pipe's buffer is taken in these
+static constexpr SceSize MSG_PIPE_SPACE_UNIT = MiB(1);
+// The most of it a PS Vita TV gives a pipe: 80 MiB works and 81 MiB fails
+static constexpr SceSize MSG_PIPE_SPACE_MAX = MiB(80);
+
 EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 type, SceUInt32 attr, Ptr<const SceKernelCreateMsgPipeWithLROpt> pOpt) {
     TRACY_FUNC(_sceKernelCreateMsgPipeWithLR, name, type, attr, pOpt);
     // The block, then the whole option whatever its size word says, then the first 0x20 bytes of the
@@ -376,12 +381,25 @@ EXPORT(SceUID, _sceKernelCreateMsgPipeWithLR, Ptr<const char> name, SceUInt32 ty
             return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_OPEN_LIMIT);
         limit = opt.openLimit;
     }
+    const SceUInt32 pages = (block.size - 1) / GUEST_PAGE_SIZE + 1;
+    const SceSize buffer_size = pages * GUEST_PAGE_SIZE;
+    // The buffer is mapped before it's counted. Its address space is taken in whole MiB, and a PS Vita
+    // TV has between 80 and 81 MiB of it for a pipe, while a size that rounds past 4 GiB in MiB takes
+    // none and goes on to the pages.
+    if (static_cast<SceSize>(buffer_size + MSG_PIPE_SPACE_UNIT - 1) >= buffer_size && buffer_size > MSG_PIPE_SPACE_MAX)
+        return RET_ERROR(SCE_KERNEL_ERROR_PARTITION_NO_VIRTUAL_ADDRESS);
+    // Its pages come from main memory, so a pipe past the main free size fails with
+    // NO_FREE_PHYSICAL_PAGE
+    SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    if (const SceInt32 error = charge_part(sysmem, PhyMemPart::Game, buffer_size))
+        return RET_ERROR(error);
+    PartCharge buffer_charge(sysmem, PhyMemPart::Game, buffer_size);
     // The buffer's pages are taken from the process before the pipe, and kept until the process ends
     // if the pipe gets no UID (msgpipe_total_after_object_limit)
-    const SceUInt32 pages = (block.size - 1) / GUEST_PAGE_SIZE + 1;
     if (!emuenv.kernel.process_counts.take(ProcessCount::msgpipe_pages, pages))
         return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_SIZE);
     const auto msgpipe = Ref<MsgPipe>::make(attr, name_copy.data(), block.size, thread_id, limit);
+    msgpipe->buffer_charge = std::move(buffer_charge);
     msgpipe->charge.add(emuenv.kernel.process_counts, ProcessCount::msgpipe_pages, pages);
     return emuenv.kernel.add_object(msgpipe, attr);
 }

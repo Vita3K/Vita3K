@@ -382,5 +382,41 @@ SceInt32 charge_part(SysmemState &state, PhyMemPart part, SceSize size);
 void uncharge_part(SysmemState &state, PhyMemPart part, SceSize size);
 // Returns the free bytes of a part the free sizes report, with the state's mutex held
 SceSize free_size(const SysmemState &state, PhyMemPart part);
+
+// What charge_part took for kernel memory that an object holds, given back when it goes
+class PartCharge {
+public:
+    PartCharge() = default;
+    PartCharge(SysmemState &state, PhyMemPart part, SceSize size)
+        : state(&state)
+        , part(part)
+        , size(size) {}
+    PartCharge(PartCharge &&other) noexcept
+        : state(std::exchange(other.state, nullptr))
+        , part(other.part)
+        , size(other.size) {}
+    PartCharge &operator=(PartCharge &&other) noexcept {
+        if (this != &other) {
+            reset();
+            state = std::exchange(other.state, nullptr);
+            part = other.part;
+            size = other.size;
+        }
+        return *this;
+    }
+    PartCharge(const PartCharge &) = delete;
+    PartCharge &operator=(const PartCharge &) = delete;
+    ~PartCharge() { reset(); }
+
+    void reset() {
+        if (state)
+            uncharge_part(*std::exchange(state, nullptr), part, size);
+    }
+
+private:
+    SysmemState *state = nullptr;
+    PhyMemPart part{};
+    SceSize size = 0;
+};
 // Finds the block with this UID, or gives INVALID_UID, or INVALID_UID_CLASS for another class or a thread
 std::expected<MemBlockRef, SceInt32> find_block(KernelState &kernel, SceUID uid);
