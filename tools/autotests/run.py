@@ -18,8 +18,11 @@ only "SKIP: <reason>" and DONE. That run is reported as skipped whatever the tes
 then says how the test does when it runs.
 
 The tests run under pytest, from test_autotests.py next to this script, and with --jobs above 1 under
-pytest-xdist, that many at once, each worker on an emulated Vita of its own with the firmware of the
-default one linked in if it has one. pytest can also run them directly, with its own options, like
+pytest-xdist, that many at once. They run on an emulated Vita of their own, one for each worker, with
+the settings of config.yml next to this script and the firmware of the default one linked in if it has
+one. A portable directory next to the Vita3K binary would be used instead, so there must be none.
+expectations.txt has the outcomes with those settings, Vulkan on lavapipe and no firmware, like
+.ci/run-autotests.sh runs them. pytest can also run them directly, with its own options, like
   pytest tools/autotests --checkout ../vita-autotests --expectations tools/autotests/expectations.txt -n 4
 
 VITA3K is the Vita3K binary to run, VITA3K_ARGS adds options to every run, like "-B Vulkan", and

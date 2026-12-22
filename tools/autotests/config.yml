@@ -1,0 +1,5 @@
+# The settings of Vita3K for the VitaAutotests that aren't the default ones
+# The tests compare what the CPU reads from the surfaces the GPU drew to
+disable-surface-sync: false
+# With it, the draws that come before their pipeline is compiled are dropped
+async-pipeline-compilation: false
