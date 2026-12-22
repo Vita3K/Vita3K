@@ -207,9 +207,9 @@ cpu_data_abort_load_page_end    pass
 cpu_data_abort_store            pass
 cpu_data_abort_store_freed      pass
 cpu_data_abort_store_page_end   pass
-cpu_data_abort_store_read_only  fail     # the JIT writes guest memory directly, so a store to a USER_MAIN_R block goes through
+cpu_data_abort_store_read_only  pass
 cpu_data_abort_strex_unaligned  fail     # the JIT fails a STREX at another address than its LDREX before any check, so a misaligned one doesn't fault
-cpu_fetch_data_page             fail     # code in a read and write block runs
+cpu_fetch_data_page             pass
 cpu_fetch_freed_block           pass
 cpu_fetch_freed_code            pass
 cpu_fetch_null_arm              pass

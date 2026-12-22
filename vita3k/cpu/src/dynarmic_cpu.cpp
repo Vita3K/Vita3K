@@ -114,8 +114,8 @@ public:
         if (cpu.log_mem)
             LOG_TRACE("Instruction fetch at address 0x{:X}", addr);
         // Code can't run from a page that isn't mapped, like the null pages or a block that was
-        // freed, and the fetch ends the app
-        if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
+        // freed, or from a block for data, and the fetch ends the app
+        if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)) || !is_executable_addr(cpu.mem, addr) || !is_executable_addr(cpu.mem, addr + sizeof(uint32_t) - 1))
             return std::nullopt;
         return MemoryRead32(addr);
     }
@@ -183,7 +183,8 @@ public:
 
     template <typename T>
     void MemoryWrite(Dynarmic::A32::VAddr addr, T value) {
-        if (!is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+        // A store to a block the app may only read faults like one to an unmapped page
+        if (!is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
             fault("write", addr);
             return;
         }
@@ -212,7 +213,7 @@ public:
     template <typename T>
     bool MemoryWriteExclusive(Dynarmic::A32::VAddr addr, T value, T expected) {
         // An exclusive access also faults at an address that isn't a multiple of its size
-        if (addr % sizeof(T) != 0 || !is_valid_addr_len(cpu.mem, addr, sizeof(T))) {
+        if (addr % sizeof(T) != 0 || !is_storable_addr_len(cpu.mem, addr, sizeof(T))) {
             fault("exclusive write", addr);
             return false;
         }

@@ -438,6 +438,55 @@ TEST_F(GuestCopyTest, an_empty_protection_protects_nothing) {
     deallocate(mem, pages);
 }
 
+TEST_F(GuestCopyTest, map_flags_say_what_the_apps_code_may_do) {
+    const Address pages = allocate(mem, block, 0 - block, 3 * GUEST_PAGE_SIZE, 0, "pages");
+    // Read only data, read only code with the VM domain's writes, and read and write data
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadOnly, PAGE_NO_EXEC | PAGE_NO_STORE);
+    map_to_guest(mem, pages + GUEST_PAGE_SIZE, GUEST_PAGE_SIZE, MemPerm::ReadOnly);
+    map_to_guest(mem, pages + 2 * GUEST_PAGE_SIZE, GUEST_PAGE_SIZE, MemPerm::ReadWrite, PAGE_NO_EXEC);
+    EXPECT_FALSE(is_storable_addr_len(mem, pages, 4));
+    EXPECT_FALSE(is_executable_addr(mem, pages));
+    EXPECT_TRUE(is_storable_addr_len(mem, pages + GUEST_PAGE_SIZE, 4));
+    EXPECT_TRUE(is_executable_addr(mem, pages + GUEST_PAGE_SIZE));
+    EXPECT_TRUE(is_storable_addr_len(mem, pages + 2 * GUEST_PAGE_SIZE, 4));
+    EXPECT_FALSE(is_executable_addr(mem, pages + 2 * GUEST_PAGE_SIZE));
+    // A store across into the read only page is refused as a whole
+    EXPECT_FALSE(is_storable_addr_len(mem, pages + GUEST_PAGE_SIZE - 2, 4));
+    // A remap with other flags drops the old ones
+    unmap_from_guest(mem, pages, GUEST_PAGE_SIZE);
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadWrite);
+    EXPECT_TRUE(is_storable_addr_len(mem, pages, 4));
+    EXPECT_TRUE(is_executable_addr(mem, pages));
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, jit_sends_read_only_data_to_the_callbacks) {
+    if (mem.host_page_size == GUEST_PAGE_SIZE)
+        GTEST_SKIP();
+    const Address pages = allocate(mem, block, 0 - block, 2 * GUEST_PAGE_SIZE, 0, "pages");
+    map_to_guest(mem, pages, GUEST_PAGE_SIZE, MemPerm::ReadOnly, PAGE_NO_STORE);
+    map_to_guest(mem, pages + GUEST_PAGE_SIZE, GUEST_PAGE_SIZE, MemPerm::ReadOnly);
+    EXPECT_EQ(mem.jit_page_table[pages / GUEST_PAGE_SIZE], nullptr);
+    EXPECT_EQ(mem.jit_page_table[pages / GUEST_PAGE_SIZE + 1], mem.memory.get());
+    deallocate(mem, pages);
+}
+
+TEST_F(GuestCopyTest, a_host_page_of_only_read_only_data_is_read_only) {
+    const uint32_t size = mem.host_page_size;
+    const Address pages = allocate(mem, block, 0 - block, size, size, "pages");
+    map_to_guest(mem, pages, size, MemPerm::ReadOnly, PAGE_NO_STORE);
+    EXPECT_EQ(*host(pages), 0);
+    EXPECT_DEATH_IF_SUPPORTED(*host(pages) = 1, "");
+    // A neighbor the app may write opens the host page it shares
+    if (size > GUEST_PAGE_SIZE) {
+        unmap_from_guest(mem, pages + GUEST_PAGE_SIZE, GUEST_PAGE_SIZE);
+        map_to_guest(mem, pages + GUEST_PAGE_SIZE, GUEST_PAGE_SIZE, MemPerm::ReadWrite);
+        *host(pages + GUEST_PAGE_SIZE) = 1;
+        EXPECT_EQ(*host(pages + GUEST_PAGE_SIZE), 1);
+    }
+    deallocate(mem, pages);
+}
+
 TEST_F(GuestCopyTest, the_null_pages_are_no_guest_memory) {
     EXPECT_FALSE(is_valid_addr(mem, 4));
     EXPECT_DEATH_IF_SUPPORTED(*host(4) = 1, "");

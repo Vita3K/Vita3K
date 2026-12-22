@@ -1442,13 +1442,11 @@ static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iter
     // The renderer only knows the mappings of sceGxmMapMemory
     if (mapping->heap == GpuHeap::Memory) {
         // this memory range may contain trapped region, so untrap everything to make sure
-        // we don't run into issues later
-        // TODO: call a mem function to invalidate the range instead
+        // we don't run into issues later. A store would fault in a block the app may only read, so
+        // end each protection the way a store to it does, without one.
         uint8_t *addr_start = Ptr<uint8_t>(base).get(emuenv.mem);
-        for (volatile uint8_t *addr = addr_start; addr < addr_start + size; addr += emuenv.mem.host_page_size) {
-            // this should cause a read and a write
-            *addr = *addr;
-        }
+        for (uint32_t offset = 0; offset < size; offset += emuenv.mem.host_page_size)
+            notify_write_access(addr_start + offset);
 
         if (emuenv.renderer->features.enable_memory_mapping && size > 0)
             renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, base);

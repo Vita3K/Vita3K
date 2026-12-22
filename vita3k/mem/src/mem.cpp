@@ -172,7 +172,9 @@ static void refresh_jit_pages(MemState &state, uint32_t first, uint32_t count) {
         return;
     for (uint32_t page = first; page < first + count; ++page) {
         PagePtr base = nullptr;
-        if (guest_may(state, page, page + 1, MemPerm::ReadOnly))
+        // A page the app may only read goes through the callbacks too, which refuse its stores, since
+        // the host page that holds it may be writable for a neighbor
+        if (guest_may(state, page, page + 1, MemPerm::ReadOnly) && !(state.pages[page].load() & PAGE_NO_STORE))
             base = state.use_page_table ? state.page_table[page] : state.memory.get();
         std::atomic_ref<PagePtr>(state.jit_page_table[page]).store(base, std::memory_order_release);
     }
@@ -213,6 +215,22 @@ bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len) {
 
 bool is_writable_addr_len(const MemState &state, Address addr, uint32_t len) {
     return guest_may_len(state, addr, len, MemPerm::ReadWrite);
+}
+
+bool is_storable_addr_len(const MemState &state, Address addr, uint32_t len) {
+    if (!is_valid_addr_len(state, addr, len))
+        return false;
+    const uint32_t first = addr / GUEST_PAGE_SIZE;
+    const uint32_t last = (static_cast<uint64_t>(addr) + std::max(len, 1u) - 1) / GUEST_PAGE_SIZE;
+    for (uint32_t page = first; page <= last; page++) {
+        if (state.pages[page].load() & PAGE_NO_STORE)
+            return false;
+    }
+    return true;
+}
+
+bool is_executable_addr(const MemState &state, Address addr) {
+    return is_valid_addr(state, addr) && !(state.pages[addr / GUEST_PAGE_SIZE].load() & PAGE_NO_EXEC);
 }
 
 // The bytes from addr to the end of its page, at most left
@@ -374,6 +392,30 @@ static uint8_t *host_base(const MemState &state, Address addr) {
     return state.use_page_table ? state.page_table[addr / GUEST_PAGE_SIZE] : state.memory.get();
 }
 
+// Whether every page mapped to the guest in the host page at the guest address is one the app may
+// only read, so the host page can be read only too. A host page with none mapped isn't.
+static bool is_store_free_host_page(const MemState &state, uint64_t address) {
+    if (address > (UINT64_C(1) << 32) - state.host_page_size)
+        return false;
+    const auto first = static_cast<uint32_t>(address / GUEST_PAGE_SIZE);
+    bool any = false;
+    for (uint32_t page = first; page < first + state.host_page_size / GUEST_PAGE_SIZE; page++) {
+        const uint8_t bits = state.pages[page].load();
+        if (!(bits & PAGE_PERM_MASK))
+            continue;
+        if (!(bits & PAGE_NO_STORE))
+            return false;
+        any = true;
+    }
+    return any;
+}
+
+// The access the host gets to the host page at the guest address for an access of perm: at most
+// read only for one that holds only pages the app may only read
+static MemPerm host_access_of(const MemState &state, uint64_t address, MemPerm perm) {
+    return perm == MemPerm::ReadWrite && is_store_free_host_page(state, address) ? MemPerm::ReadOnly : perm;
+}
+
 // Sets the access the host has to the host pages that hold the size bytes at addr of the memory at
 // base. A host page with no page mapped to the guest is left alone, so it stays with no access all along.
 static bool set_host_access(MemState &state, uint8_t *base, Address addr, uint32_t size, MemPerm perm) {
@@ -382,14 +424,15 @@ static bool set_host_access(MemState &state, uint8_t *base, Address addr, uint32
     const auto end = reinterpret_cast<uint8_t *>(align(reinterpret_cast<uintptr_t>(target + size), state.host_page_size));
     const size_t host_page = state.host_page_size;
     bool ok = true;
-    // One call for each run of host pages between the ones left alone
+    // One call for each run of host pages between the ones left alone that get the same access
     for (uint8_t *page = begin; page < end; page += host_page) {
         if (is_closed_host_page(state, page - base))
             continue;
         uint8_t *const run_start = page;
-        while (page + host_page < end && !is_closed_host_page(state, page + host_page - base))
+        const MemPerm run_perm = host_access_of(state, page - base, perm);
+        while (page + host_page < end && !is_closed_host_page(state, page + host_page - base) && host_access_of(state, page + host_page - base, perm) == run_perm)
             page += host_page;
-        ok &= set_host_access(run_start, page + host_page - run_start, perm);
+        ok &= set_host_access(run_start, page + host_page - run_start, run_perm);
     }
     return ok;
 }
@@ -448,10 +491,10 @@ static bool handle_access_violation(MemState &state, uint8_t *addr, bool write) 
     // The guest has no memory there, so the fault is its own
     if (!is_valid_addr(state, vaddr))
         return false;
-
-    // Another thread's fault gave the page back already
+    // Another thread's fault gave the page back already, unless it's a store to a page the app may
+    // only read, which stays read only and is the app's own fault
     if (!(state.pages[vaddr / GUEST_PAGE_SIZE].load() & PAGE_PROTECTED))
-        return true;
+        return !(write && (state.pages[vaddr / GUEST_PAGE_SIZE].load() & PAGE_NO_STORE));
 
     const auto it = state.protect_tree.lower_bound(vaddr);
     if (it == state.protect_tree.end() || vaddr >= it->first + it->second.size) {
@@ -787,11 +830,15 @@ static std::pair<uint32_t, uint32_t> pages_of(Address address, uint32_t size) {
     return { first, end - first };
 }
 
-void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm) {
+void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm, uint8_t flags) {
     const std::lock_guard<std::mutex> lock(state.mutex);
     const auto [first, count] = pages_of(address, size);
     assert(state.allocator.free_slot_count(first, first + count) == 0);
-    // The host keeps a page the guest may only read writable, for the HLE code that fills it
+    assert(!(flags & ~PAGE_MAP_FLAGS));
+    for (uint32_t page = first; page < first + count; page++)
+        state.pages[page].store((state.pages[page].load() & ~PAGE_MAP_FLAGS) | flags);
+    // The host keeps a page the guest may only read writable, for the HLE code that fills it, unless
+    // it's a PAGE_NO_STORE one
     set_guest_perm(state, first, count, perm);
     // Give the host pages that hold them their access back. The ones a protection covers get the
     // protection's access and the rest open, which keeps the ones with only unmapped pages closed.
@@ -819,6 +866,8 @@ void unmap_from_guest(MemState &state, Address address, uint32_t size) {
     const auto [first, count] = pages_of(address, size);
     assert(state.allocator.free_slot_count(first, first + count) == 0);
     set_guest_perm(state, first, count, MemPerm::None);
+    for (uint32_t page = first; page < first + count; page++)
+        state.pages[page].store(state.pages[page].load() & ~PAGE_MAP_FLAGS);
     close_host_pages(state, address, size);
 }
 

@@ -62,6 +62,11 @@ bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 // Whether the guest may write all of the len bytes at addr
 bool is_writable_addr_len(const MemState &state, Address addr, uint32_t len);
+// Whether the app's own code may store to all of the len bytes at addr: they're mapped and none is in
+// a block the app may only read. A block for code is one the app's code writes with the VM domain open.
+bool is_storable_addr_len(const MemState &state, Address addr, uint32_t len);
+// Whether the app's code may run from the page of addr: it's mapped and not in a block for data
+bool is_executable_addr(const MemState &state, Address addr);
 // The bytes from addr, at most size, that are one run of host memory, so one host pointer covers them
 uint32_t host_run_len(const MemState &state, Address addr, uint32_t size);
 // Copies size guest bytes to dst, false and nothing copied when any of them isn't mapped
@@ -95,8 +100,9 @@ std::pair<Address, uint32_t> free_range_locked(const MemState &state, Address ba
 // Gives back the allocation at address
 void deallocate(MemState &state, Address address);
 // Maps the pages of the size bytes at address, which an allocation holds, to the guest with what it
-// may do with them. The protections of them hold again.
-void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm);
+// may do with them, and the PAGE_NO_EXEC and PAGE_NO_STORE bits of flags. The protections of them
+// hold again.
+void map_to_guest(MemState &state, Address address, uint32_t size, MemPerm perm, uint8_t flags = 0);
 // Takes the pages of the size bytes at address away from the guest. They read as unmapped and keep
 // their contents, and no protection that starts or ends meanwhile gives the host access to them. A
 // protection of them stays.

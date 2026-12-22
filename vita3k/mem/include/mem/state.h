@@ -39,6 +39,13 @@ static_assert(sizeof(AllocMemPage) == 4);
 constexpr uint8_t PAGE_PERM_MASK = 0x3;
 // A protection holds the page back from the host, so an access to it faults
 constexpr uint8_t PAGE_PROTECTED = 0x4;
+// The page is in a memory block whose type doesn't let the app run code from it, so a fetch faults
+constexpr uint8_t PAGE_NO_EXEC = 0x8;
+// The page is in a block the app may only read, so a store of the app's code faults. The host keeps
+// the host pages that hold only such pages read only, so the JIT's direct stores fault too.
+constexpr uint8_t PAGE_NO_STORE = 0x10;
+// The bits map_to_guest sets from its flags
+constexpr uint8_t PAGE_MAP_FLAGS = PAGE_NO_EXEC | PAGE_NO_STORE;
 
 using PageStates = std::unique_ptr<std::atomic<uint8_t>[]>;
 using PagePtr = uint8_t *;

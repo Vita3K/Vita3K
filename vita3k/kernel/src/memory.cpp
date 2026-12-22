@@ -229,6 +229,21 @@ static MemPerm guest_perm(SceUInt32 type) {
     return access & SCE_KERNEL_MEMORY_ACCESS_W ? MemPerm::ReadWrite : MemPerm::ReadOnly;
 }
 
+// What the app's own code may not do with the pages of a block of the type, as on a PS Vita TV on
+// firmware 3.65: run code from a block with no execute access, and store to one with neither write
+// nor execute access. CDRAM keeps its stores, since the renderer writes surfaces there.
+static uint8_t page_flags(SceUInt32 type) {
+    const SceUInt32 access = (type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT;
+    uint8_t flags = 0;
+    if (!(access & SCE_KERNEL_MEMORY_ACCESS_X))
+        flags |= PAGE_NO_EXEC;
+    // The type's top byte is the index of its partition, like that of its code
+    const bool cdram = (type >> MEMBLOCK_CODE_PARTITION_INDEX_SHIFT) == SCE_KERNEL_USER_CDRAM;
+    if (!(access & (SCE_KERNEL_MEMORY_ACCESS_W | SCE_KERNEL_MEMORY_ACCESS_X)) && !cdram)
+        flags |= PAGE_NO_STORE;
+    return flags;
+}
+
 // Takes the range of a block of the row's type at fixed_base, or else at the lowest address of its
 // partition that is a multiple of alignment and of the biggest power of two in its size, up to 1 MiB,
 // when its part has charge bytes free, with the state's mutex held
@@ -310,7 +325,7 @@ std::expected<MemBlockRef, SceInt32> alloc_block(MemState &mem, SysmemState &sta
         return std::unexpected(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
     // The extra bytes stay with no pages for the app
-    map_to_guest(mem, *base + extra_low, mapped_size, guest_perm(info.type));
+    map_to_guest(mem, *base + extra_low, mapped_size, guest_perm(info.type), page_flags(info.type));
     const MemBlockRef block = MemBlockRef::make(name, info.type, part, *base, size, extra_low, extra_high);
     if (phycont)
         block->attr |= MEMBLOCK_ATTR_PHYCONT;
@@ -331,6 +346,7 @@ std::expected<MemBlockRef, SceInt32> reserve_block(MemState &mem, SysmemState &s
     const auto base = place_block(state, mem, name, info, size, 0, fixed_base, 0);
     if (!base)
         return std::unexpected(base.error());
+    // kubridge gives the pages of a reserved block their access itself, code included
     map_to_guest(mem, *base, size, guest_perm(info.type));
     const MemBlockRef block = MemBlockRef::make(name, info.type, part_of(info), *base, size, 0, 0);
     list_block(state, block);
@@ -524,7 +540,7 @@ void map_block(MemState &mem, SysmemState &state, const MemBlockLock &lock) {
     if (!block.uid || (block.attr & MEMBLOCK_ATTR_MAPPED))
         return;
     if (is_listed(state, block))
-        map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type));
+        map_to_guest(mem, block.mapped_base(), block.mapped_size(), guest_perm(block.type), page_flags(block.type));
     block.attr |= MEMBLOCK_ATTR_MAPPED;
 }
 
