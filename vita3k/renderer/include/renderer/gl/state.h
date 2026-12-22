@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <renderer/color_store.h>
 #include <renderer/gl/compile_worker.h>
 #include <renderer/gl/overlay_renderer.h>
 #include <renderer/gl/screen_render.h>
@@ -45,11 +46,9 @@ struct PendingReadback {
     size_t capacity;
     size_t size;
     GLsync fence;
-    SceGxmColorSurface surface;
-    uint32_t width;
-    uint32_t height;
-    int multiplier;
-    bool use_temp;
+    ColorSurfaceDesc surface;
+    HostPixels pixels;
+    uint32_t row_bytes;
     Address begin;
     Address end;
     SceGxmNotification vertex_notification;
@@ -127,7 +126,6 @@ struct GLState : public renderer::State {
 
     std::deque<PendingReadback> pending_readbacks;
     std::vector<ReadbackBuffer> free_readback_buffers;
-    std::vector<uint8_t> readback_scratch;
     std::vector<DownscaleTarget> downscale_targets;
     GLuint raw_readback_framebuffer = 0;
     std::shared_ptr<CpuReadWatch> cpu_read_watch = std::make_shared<CpuReadWatch>();

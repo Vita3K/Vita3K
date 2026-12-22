@@ -1,0 +1,66 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#pragma once
+
+#include <gxm/types.h>
+#include <mem/util.h>
+#include <renderer/gxm_types.h>
+#include <renderer/surface_layout.h>
+
+#include <cstdint>
+
+namespace renderer {
+
+// A color surface in guest memory
+struct ColorSurfaceDesc {
+    Address address;
+    uint32_t width;
+    uint32_t height;
+    // In pixels
+    uint32_t stride;
+    layout::Type layout;
+    SceGxmColorFormat format;
+
+    // The first address after the surface
+    Address end() const;
+};
+
+ColorSurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
+
+// The pixels a backend reads back from its image of a surface, one component after the other in R, G, B, A order
+enum class HostPixels {
+    // The components of the guest format, with the same sizes. The packed ones have these layouts, from the top bit:
+    // R4G4B4A4, R5G6B5, A1R5G5B5, A2R10G10B10, B10G11R11 and E5B9G9R9.
+    Guest,
+    // 8 bits a component, for U8U8U8, U4U4U4U4, U5U6U5, U1U5U5U5 and U8U3U3U2
+    Rgba8,
+    // Half floats, for U2F10F10F10 and SE5M9M9M9
+    Rgba16f,
+};
+
+// The bytes of a pixel the backend reads back
+uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels);
+
+// Whether store_color_surface() can write surfaces of this format from these pixels
+bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels);
+
+// Writes the pixels of rect to guest, the memory of the surface. Pixel (x, y) is at y * row_bytes + x * the bytes of a
+// host pixel in linear. Only the memory of the pixels of rect is written.
+void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPixels pixels, const uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect);
+
+} // namespace renderer

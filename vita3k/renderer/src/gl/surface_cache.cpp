@@ -249,7 +249,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(const State &state,
         const std::size_t read_overrun = (purpose != SurfaceTextureRetrievePurpose::WRITING && stored_bpp > color::bytes_per_pixel(base_format)) ? stored_bpp - 1 : 0;
         bool addr_in_range_of_cache = ((key + region_end) <= (ite->first + info.total_bytes + read_overrun));
         const bool cache_probably_freed = ((ite->first != key) && addr_in_range_of_cache && (purpose == SurfaceTextureRetrievePurpose::WRITING));
-        const bool surface_extent_changed = (info.width < width) || (info.height < height);
+        // below 1x two guest sizes can have the same host size
+        const bool surface_extent_changed = (info.original_width < original_width) || (info.original_height < original_height);
         bool surface_stat_changed = false;
 
         if (ite->first == key) {

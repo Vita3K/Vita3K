@@ -39,6 +39,7 @@ add_library(
 	src/texture/yuv.cpp
 
 	src/batch.cpp
+	src/color_store.cpp
 	src/creation.cpp
 	src/renderer.cpp
 	src/scene.cpp
@@ -90,6 +91,7 @@ endif()
 if(NOT ANDROID)
 	add_executable(
 		renderer-tests
+		tests/color_store_tests.cpp
 		tests/surface_layout_tests.cpp
 	)
 

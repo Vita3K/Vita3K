@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/color_store.h>
 #include <renderer/functions.h>
 #include <renderer/profile.h>
 #include <renderer/shaders.h>
@@ -51,6 +52,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string_view>
 
 namespace renderer::gl {
@@ -574,234 +576,97 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     }
 }
 
-static std::map<SceGxmColorFormat, std::pair<GLenum, GLenum>> GXM_COLOR_FORMAT_TO_GL_FORMAT = {
-    { SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, { GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV } },
-    { SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB, { GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV } },
-    { SCE_GXM_COLOR_FORMAT_U8U8U8U8_RGBA, { GL_RGBA, GL_UNSIGNED_BYTE } },
-    { SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, { GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4_REV } },
-    { SCE_GXM_COLOR_FORMAT_U4U4U4U4_ARGB, { GL_BGRA, GL_UNSIGNED_SHORT_4_4_4_4_REV } },
-    { SCE_GXM_COLOR_FORMAT_U4U4U4U4_RGBA, { GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4 } },
-    { SCE_GXM_COLOR_FORMAT_U4U4U4U4_BGRA, { GL_BGRA, GL_UNSIGNED_SHORT_4_4_4_4 } },
-    { SCE_GXM_COLOR_FORMAT_U8U8U8_BGR, { GL_RGB, GL_UNSIGNED_BYTE } },
-    { SCE_GXM_COLOR_FORMAT_U5U6U5_RGB, { GL_RGB, GL_UNSIGNED_SHORT_5_6_5 } },
-    { SCE_GXM_COLOR_FORMAT_U8U8_AR, { GL_RG, GL_UNSIGNED_BYTE } },
-    { SCE_GXM_COLOR_FORMAT_U8_A, { GL_ALPHA, GL_UNSIGNED_BYTE } },
-    { SCE_GXM_COLOR_FORMAT_U8_R, { GL_RED, GL_UNSIGNED_BYTE } },
-    { SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, { GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV } },
-    { SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR, { GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV } },
-    { SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, { GL_BGRA, GL_UNSIGNED_INT_10_10_10_2 } },
-    { SCE_GXM_COLOR_FORMAT_U10U10U10U2_BGRA, { GL_RGBA, GL_UNSIGNED_INT_10_10_10_2 } },
-    { SCE_GXM_COLOR_FORMAT_F16_R, { GL_RED, GL_HALF_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F16F16_GR, { GL_RG, GL_HALF_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F16F16F16F16_ABGR, { GL_RGBA, GL_HALF_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F16F16F16F16_ARGB, { GL_BGRA, GL_HALF_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F32_R, { GL_RED, GL_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F32F32_GR, { GL_RG, GL_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_F11F11F10_RGB, { GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV } },
-    { SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, { GL_RGB, GL_HALF_FLOAT } },
-    { SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, { GL_BGR, GL_HALF_FLOAT } }
+// How the pixels of a color surface are read back
+struct ReadbackFormat {
+    GLenum format;
+    GLenum type;
+    HostPixels pixels;
 };
 
-static bool format_need_temp_storage(const int multiplier, SceGxmColorSurface &surface, std::vector<std::uint8_t> &storage, const std::uint32_t width, const std::uint32_t height) {
-    size_t needed_pixels;
-    if (multiplier == 1) {
-        needed_pixels = surface.strideInPixels * height;
-    } else {
-        // width and height is already upscaled
-        needed_pixels = width * height;
-    }
-
-    if ((surface.colorFormat == SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR) || (surface.colorFormat == SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB)) {
-        storage.resize(needed_pixels * 3 * 2); // RGB and half float
-        return true;
-    }
-
-    if (multiplier > 1) {
-        storage.resize(needed_pixels * gxm::bits_per_pixel(gxm::get_base_format(surface.colorFormat)) >> 3);
-        return true;
-    }
-
-    return false;
-}
-
-static void post_process_pixels_data(const int multiplier, std::uint32_t *pixels, std::uint8_t *source, std::uint32_t width, std::uint32_t height, const std::uint32_t stride,
-    SceGxmColorSurface &surface) {
-    uint8_t *curr_input = source;
-    uint8_t *curr_output = reinterpret_cast<uint8_t *>(pixels);
-
-    const bool is_U8U8U8_RGBA = surface.colorFormat == SCE_GXM_COLOR_FORMAT_U8U8U8U8_RGBA;
-    const bool is_SE5M9M9M9 = (surface.colorFormat == SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB) || (surface.colorFormat == SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR);
-
-    if (multiplier > 1 || is_U8U8U8_RGBA || is_SE5M9M9M9) {
-        const int bytes_per_output_pixel = (gxm::bits_per_pixel(gxm::get_base_format(surface.colorFormat)) + 7) >> 3;
-        const int bytes_per_input_pixel = is_SE5M9M9M9 ? 6 : bytes_per_output_pixel;
-
-        // A readback at the guest size packs its rows like the guest surface (GL_PACK_ROW_LENGTH is its stride),
-        // an upscaled one packs them tightly and only one pixel of each multiplier x multiplier block is kept
-        const size_t input_row_bytes = static_cast<size_t>(multiplier == 1 ? surface.strideInPixels : width) * bytes_per_input_pixel;
-        const size_t output_row_bytes = static_cast<size_t>(surface.strideInPixels) * bytes_per_output_pixel;
-        for (uint32_t row = 0; row < surface.height; row++) {
-            curr_input = source + row * multiplier * input_row_bytes;
-            curr_output = reinterpret_cast<uint8_t *>(pixels) + row * output_row_bytes;
-            for (uint32_t col = 0; col < surface.width; col++) {
-                if (!is_SE5M9M9M9) {
-                    // without temporary storage the conversion is done in place
-                    if (curr_output != curr_input)
-                        memcpy(curr_output, curr_input, bytes_per_input_pixel);
-
-                    if (is_U8U8U8_RGBA) {
-                        std::swap(curr_output[0], curr_output[3]);
-                        std::swap(curr_output[1], curr_output[2]);
-                    }
-                } else {
-                    const uint16_t *temp_bytes = reinterpret_cast<uint16_t *>(curr_input);
-                    uint32_t pixel = 0;
-                    pixel |= static_cast<uint32_t>(temp_bytes[0] << 17) & (0x3FFF << 18); // Exp + 9 bits
-                    pixel |= static_cast<uint32_t>(temp_bytes[1] << 8) & (0x1FF << 9);
-                    pixel |= static_cast<uint32_t>(temp_bytes[2] >> 1) & (0x1FF << 0);
-                    *reinterpret_cast<uint32_t *>(curr_output) = pixel;
-                }
-
-                curr_output += bytes_per_output_pixel;
-                curr_input += bytes_per_input_pixel * multiplier;
-            }
-        }
-
-        width /= multiplier;
-        height /= multiplier;
-    }
-
-    if (surface.surfaceType == SCE_GXM_COLOR_SURFACE_TILED) {
-        const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.colorFormat);
-        const size_t bpp = gxm::bits_per_pixel(base_format);
-        const size_t bytes_per_pixel = (bpp + 7) >> 3;
-        std::vector<uint8_t> buffer;
-
-        buffer.resize(((width + 31) / 32) * ((height + 31) / 32) * 1024 * bytes_per_pixel);
-        for (uint32_t j = 0; j < height; j++) {
-            for (uint32_t hori_tile = 0; hori_tile < (width >> 5); hori_tile++) {
-                const size_t tile_position = hori_tile + (j >> 5) * ((width + 31) >> 5);
-                const size_t first_pixel_offset_in_tile = (tile_position << 10) + (j & 31) * 32;
-                const size_t first_pixel_offset_in_linear = (j * stride) + hori_tile * 32;
-
-                memcpy(buffer.data() + first_pixel_offset_in_tile * bytes_per_pixel,
-                    reinterpret_cast<const char *>(pixels) + first_pixel_offset_in_linear * bytes_per_pixel, 32 * bytes_per_pixel);
-            }
-        }
-        memcpy(pixels, buffer.data(), buffer.size());
+static std::optional<ReadbackFormat> get_readback_format(SceGxmColorBaseFormat format) {
+    switch (format) {
+    case SCE_GXM_COLOR_BASE_FORMAT_U8:
+        return ReadbackFormat{ GL_RED, GL_UNSIGNED_BYTE, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+        return ReadbackFormat{ GL_RG, GL_UNSIGNED_BYTE, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
+        return ReadbackFormat{ GL_RGBA, GL_UNSIGNED_BYTE, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
+        return ReadbackFormat{ GL_RGBA, GL_BYTE, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
+        return ReadbackFormat{ GL_RGBA, GL_UNSIGNED_BYTE, HostPixels::Rgba8 };
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+        return ReadbackFormat{ GL_BGRA, GL_UNSIGNED_INT_2_10_10_10_REV, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
+        return ReadbackFormat{ GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F16:
+        return ReadbackFormat{ GL_RED, GL_HALF_FLOAT, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
+        return ReadbackFormat{ GL_RG, GL_HALF_FLOAT, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
+        return ReadbackFormat{ GL_RGBA, GL_HALF_FLOAT, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F32:
+        return ReadbackFormat{ GL_RED, GL_FLOAT, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
+        return ReadbackFormat{ GL_RG, GL_FLOAT, HostPixels::Guest };
+    case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
+        return ReadbackFormat{ GL_RGBA, GL_HALF_FLOAT, HostPixels::Rgba16f };
+    default:
+        return std::nullopt;
     }
 }
 
-void lookup_and_get_surface_data(GLState &renderer, MemState &mem, SceGxmColorSurface &surface) {
-    std::uint32_t swizzle = 0;
-
-    GLint tex_handle = static_cast<GLint>(renderer.surface_cache.retrieve_color_surface_texture_handle(renderer, static_cast<std::uint16_t>(surface.width),
-        static_cast<std::uint16_t>(surface.height), surface.strideInPixels,
-        gxm::get_base_format(surface.colorFormat), surface.data, SurfaceTextureRetrievePurpose::READING, swizzle));
-
-    if (tex_handle == 0) {
-        return;
-    }
-
-    SceGxmColorFormat format = surface.colorFormat;
-    uint32_t width = surface.width;
-    uint32_t height = surface.height;
-    size_t buffer_size;
-
-    if (renderer.res_multiplier == 1) {
-        glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.strideInPixels));
-        buffer_size = gxm::get_stride_in_bytes(surface.colorFormat, surface.strideInPixels) * height;
-    } else {
-        width *= renderer.res_multiplier;
-        height *= renderer.res_multiplier;
-        glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(width));
-        buffer_size = gxm::get_stride_in_bytes(surface.colorFormat, width) * height;
-    }
-
-    auto format_gl = GXM_COLOR_FORMAT_TO_GL_FORMAT.find(format);
-    if (format_gl == GXM_COLOR_FORMAT_TO_GL_FORMAT.end()) {
-        LOG_ERROR("Color format not implemented: {}, report this to developer", fmt::underlying(format));
-        return;
-    }
-
-    std::uint32_t *pixels = surface.data.cast<std::uint32_t>().get(mem);
-    std::uint8_t *temp_store = reinterpret_cast<std::uint8_t *>(pixels);
-    if (!pixels) {
-        return;
-    }
-
-    std::vector<std::uint8_t> storage_v;
-    if (format_need_temp_storage(static_cast<int>(renderer.res_multiplier), surface, storage_v, width, height)) {
-        temp_store = storage_v.data();
-        buffer_size = storage_v.size();
-    }
-
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
-
-    GLenum gl_format = format_gl->second.first;
-    GLenum gl_type = format_gl->second.second;
-    if (renderer.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(base_format)) {
-        gl_format = color::get_raw_store_upload_format_type(base_format);
-        gl_type = color::get_raw_store_upload_data_type(base_format);
-    }
-
-    if (renderer.features.support_get_texture_sub_image) {
-        glGetTextureSubImage(tex_handle, 0, 0, 0, 0, width, height, 1, gl_format, gl_type, buffer_size, temp_store);
-    } else {
-        GLint last_texture = 0;
-
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
-        glBindTexture(GL_TEXTURE_2D, tex_handle);
-        glGetTexImage(GL_TEXTURE_2D, 0, gl_format, gl_type, temp_store);
-        glBindTexture(GL_TEXTURE_2D, last_texture);
-    }
-
-    post_process_pixels_data(static_cast<int>(renderer.res_multiplier), pixels, temp_store, width, height, surface.strideInPixels, surface);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-}
-
-void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, SceGxmColorSurface &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification, bool watch_reads) {
+void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, const ColorSurfaceDesc &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification, bool watch_reads) {
     R_PROFILE(__func__);
 
-    SceGxmColorFormat format = surface.colorFormat;
-    uint32_t width = surface.width;
-    uint32_t height = surface.height;
-
-    auto format_gl = GXM_COLOR_FORMAT_TO_GL_FORMAT.find(format);
-    if (!surface.data || format_gl == GXM_COLOR_FORMAT_TO_GL_FORMAT.end()) {
-        if (surface.data)
-            LOG_ERROR("Color format not implemented: {}, report this to developer", fmt::underlying(format));
+    const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
+    const std::optional<ReadbackFormat> readback_format = get_readback_format(base_format);
+    if (!surface.address || !readback_format) {
+        if (surface.address)
+            LOG_ERROR("Color format not implemented: {}, report this to developer", fmt::underlying(surface.format));
         if (!renderer.defer_notifications(vertex_notification, fragment_notification))
             signal_notifications(renderer, mem, vertex_notification, fragment_notification);
         return;
     }
 
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
+    const GLsizei width = static_cast<GLsizei>(surface.width);
+    const GLsizei height = static_cast<GLsizei>(surface.height);
+    // glReadPixels can't read integer storage as floats
     const bool read_raw = renderer.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(base_format);
+    const GLenum format = read_raw ? color::get_raw_store_upload_format_type(base_format) : readback_format->format;
+    const GLenum type = read_raw ? color::get_raw_store_upload_data_type(base_format) : readback_format->type;
+
+    // the draws may have stored the color through an image
+    if (renderer.features.should_use_shader_interlock())
+        glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
 
     // read what is stored, without converting from sRGB in the downscale blit
     const GLboolean srgb_enabled = renderer.surface_cache.support_srgb_decode && glIsEnabled(GL_FRAMEBUFFER_SRGB);
     if (srgb_enabled)
         glDisable(GL_FRAMEBUFFER_SRGB);
 
-    int multiplier = static_cast<int>(renderer.res_multiplier);
     GLint previous_read_framebuffer = 0;
-    bool raw_downscaled = false;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+    if (read_raw) {
+        // the framebuffer of the scene may draw to a float view of the raw storage, read the storage itself
+        if (!renderer.raw_readback_framebuffer)
+            glGenFramebuffers(1, &renderer.raw_readback_framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.raw_readback_framebuffer);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context.current_color_attachment, 0);
+    }
+
+    const int multiplier = static_cast<int>(renderer.res_multiplier);
     if (multiplier > 1) {
         // shrink on the GPU so that only the guest-sized image is read back
         const GLenum internal_format = read_raw ? color::get_raw_store_internal_type(base_format) : color::translate_internal_format(base_format);
-        const GLuint downscaled = renderer.get_downscale_framebuffer(width, height, internal_format);
+        const GLuint downscaled = renderer.get_downscale_framebuffer(surface.width, surface.height, internal_format);
         GLint previous_draw_framebuffer = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
-        if (read_raw) {
-            // the framebuffer of the scene may draw to a float view of the raw storage, blit the storage itself
-            if (!renderer.raw_readback_framebuffer)
-                glGenFramebuffers(1, &renderer.raw_readback_framebuffer);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.raw_readback_framebuffer);
-            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context.current_color_attachment, 0);
-            raw_downscaled = true;
-        }
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, downscaled);
@@ -810,21 +675,11 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
             glEnable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, downscaled);
-        multiplier = 1;
     }
 
-    if (multiplier == 1) {
-        glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.strideInPixels));
-    } else {
-        width *= multiplier;
-        height *= multiplier;
-        glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(width));
-    }
-
-    std::vector<std::uint8_t> &storage_v = renderer.readback_scratch;
-    const bool use_temp = format_need_temp_storage(multiplier, surface, storage_v, width, height);
-    const size_t guest_size = gxm::get_stride_in_bytes(format, surface.strideInPixels) * surface.height;
-    const size_t size = use_temp ? storage_v.size() : guest_size;
+    // the rows are packed with the default alignment of 4 bytes
+    const uint32_t row_bytes = align(surface.width * host_bytes_per_pixel(base_format, readback_format->pixels), 4);
+    const size_t size = static_cast<size_t>(row_bytes) * surface.height;
 
     ReadbackBuffer buffer{};
     // take the smallest buffer that fits
@@ -844,46 +699,20 @@ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, Sc
         glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(size), nullptr, GL_STREAM_READ);
     }
 
-    if (raw_downscaled) {
-        glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), color::get_raw_store_upload_format_type(base_format),
-            color::get_raw_store_upload_data_type(base_format), nullptr);
-    } else if (read_raw) {
-        // we can't get the content of raw textures with glReadPixels
-        const GLenum raw_format = color::get_raw_store_upload_format_type(base_format);
-        const GLenum raw_type = color::get_raw_store_upload_data_type(base_format);
-        if (renderer.features.support_get_texture_sub_image) {
-            // the cached texture can be bigger than the surface
-            glGetTextureSubImage(context.current_color_attachment, 0, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), 1,
-                raw_format, raw_type, static_cast<GLsizei>(size), nullptr);
-        } else {
-            // only the requested rectangle of the integer storage, OpenGL ES has no glGetTexImage
-            if (!renderer.raw_readback_framebuffer)
-                glGenFramebuffers(1, &renderer.raw_readback_framebuffer);
-            GLint last_read_framebuffer = 0;
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &last_read_framebuffer);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, renderer.raw_readback_framebuffer);
-            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, context.current_color_attachment, 0);
-            glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), raw_format, raw_type, nullptr);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, last_read_framebuffer);
-        }
-    } else {
-        glReadPixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), format_gl->second.first, format_gl->second.second, nullptr);
-    }
+    glReadPixels(0, 0, width, height, format, type, nullptr);
     if (srgb_enabled)
         glEnable(GL_FRAMEBUFFER_SRGB);
 
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    if (previous_read_framebuffer)
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
 
-    renderer.pending_readbacks.push_back({ buffer.pbo, buffer.capacity, size, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0), surface, width, height, multiplier, use_temp,
-        surface.data.address(), static_cast<Address>(surface.data.address() + guest_size), vertex_notification, fragment_notification, {}, watch_reads });
+    renderer.pending_readbacks.push_back({ buffer.pbo, buffer.capacity, size, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0), surface, readback_format->pixels, row_bytes,
+        surface.address, surface.end(), vertex_notification, fragment_notification, {}, watch_reads });
 }
 
-static void watch_cpu_reads(GLState &renderer, MemState &mem, const SceGxmColorSurface &surface) {
-    const Address begin = surface.data.address();
-    const Address end = begin + static_cast<Address>(gxm::get_stride_in_bytes(surface.colorFormat, surface.strideInPixels) * surface.height);
+static void watch_cpu_reads(GLState &renderer, MemState &mem, const ColorSurfaceDesc &surface) {
+    const Address begin = surface.address;
+    const Address end = surface.end();
     // the partial pages at both ends are watched too, an access outside the surface only drops the watch
     Address protect_begin = align_down(begin, mem.host_page_size);
     const Address protect_end = align(end, mem.host_page_size);
@@ -927,9 +756,9 @@ static void watch_cpu_reads(GLState &renderer, MemState &mem, const SceGxmColorS
 }
 
 // without surface sync, only the surfaces the CPU recently read are read back
-bool is_surface_read_by_cpu(GLState &renderer, MemState &mem, const SceGxmColorSurface &surface) {
-    const Address begin = surface.data.address();
-    if (!begin || surface.surfaceType != SCE_GXM_COLOR_SURFACE_LINEAR || !GXM_COLOR_FORMAT_TO_GL_FORMAT.contains(surface.colorFormat))
+bool is_surface_read_by_cpu(GLState &renderer, MemState &mem, const ColorSurfaceDesc &surface) {
+    const Address begin = surface.address;
+    if (!begin || surface.layout != layout::Type::Linear || !get_readback_format(gxm::get_base_format(surface.format)))
         return false;
 
     {
@@ -1019,8 +848,8 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
             continue;
         }
 
-        SceGxmColorSurface &surface = readback.surface;
-        uint32_t *pixels = surface.data.cast<uint32_t>().get(mem);
+        const ColorSurfaceDesc &surface = readback.surface;
+        uint8_t *guest = Ptr<uint8_t>(surface.address).get(mem);
 
         glBindBuffer(GL_PIXEL_PACK_BUFFER, readback.pbo);
         const auto *mapped = static_cast<const uint8_t *>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, static_cast<GLsizeiptr>(readback.size), GL_MAP_READ_BIT));
@@ -1040,27 +869,11 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
                     source = fallback.data();
             }
             if (!source)
-                LOG_ERROR("Could not read back a surface, the guest surface at {} is left unchanged", fmt::ptr(pixels));
+                LOG_ERROR("Could not read back a surface, the guest surface at {} is left unchanged", log_hex(surface.address));
         }
-        if (source && pixels) {
+        if (source) {
             texture_cache.invalidate_hashes();
-            if (readback.use_temp) {
-                readback_scratch.resize(readback.size);
-                std::memcpy(readback_scratch.data(), source, readback.size);
-                post_process_pixels_data(readback.multiplier, pixels, readback_scratch.data(), readback.width, readback.height, surface.strideInPixels, surface);
-            } else {
-                // only the visible part of each line is written, like glReadPixels would
-                const size_t stride = gxm::get_stride_in_bytes(surface.colorFormat, surface.strideInPixels);
-                const size_t line = gxm::get_stride_in_bytes(surface.colorFormat, surface.width);
-                auto *dst = reinterpret_cast<uint8_t *>(pixels);
-                if (line == stride) {
-                    std::memcpy(dst, source, stride * surface.height);
-                } else {
-                    for (uint32_t y = 0; y < surface.height; y++)
-                        std::memcpy(dst + y * stride, source + y * stride, line);
-                }
-                post_process_pixels_data(readback.multiplier, pixels, reinterpret_cast<uint8_t *>(pixels), readback.width, readback.height, surface.strideInPixels, surface);
-            }
+            store_color_surface(surface, guest, readback.pixels, source, readback.row_bytes, { 0, 0, surface.width, surface.height });
         }
         if (readback.watch_reads && std::none_of(pending_readbacks.begin() + 1, pending_readbacks.end(), [&](const PendingReadback &next) { return next.watch_reads && next.begin == readback.begin; }))
             watch_cpu_reads(*this, mem, surface);

@@ -20,6 +20,7 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <renderer/color_store.h>
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
@@ -190,9 +191,7 @@ COMMAND(handle_sync_surface_data) {
     if (renderer.current_backend == Backend::OpenGL)
         static_cast<gl::GLState &>(renderer).queue_visibility_results(*reinterpret_cast<gl::GLContext *>(render_context));
 
-    SceGxmColorSurface *surface = &render_context->record.color_surface;
-    if (helper.cmd->status)
-        surface = helper.pop<SceGxmColorSurface *>();
+    const ColorSurfaceDesc surface = describe_color_surface(render_context->record.color_surface);
 
     // additional check to make sure we never try to perform surface sync on OpenGL with a non-integer resolution multiplier
     const bool non_integer_multiplier = renderer.current_backend == Backend::OpenGL && static_cast<int>(renderer.res_multiplier * 4.0f) % 4 != 0;
@@ -200,8 +199,13 @@ COMMAND(handle_sync_surface_data) {
         renderer.disable_surface_sync = true;
 
     bool sync_surface = !renderer.disable_surface_sync;
-    if (!sync_surface && surface && renderer.current_backend == Backend::OpenGL && !non_integer_multiplier)
-        sync_surface = gl::is_surface_read_by_cpu(static_cast<gl::GLState &>(renderer), mem, *surface);
+    if (!sync_surface && renderer.current_backend == Backend::OpenGL && !non_integer_multiplier)
+        sync_surface = gl::is_surface_read_by_cpu(static_cast<gl::GLState &>(renderer), mem, surface);
+#ifdef __ANDROID__
+    // OpenGL ES can't read most of the formats back
+    if (renderer.current_backend == Backend::OpenGL)
+        sync_surface = false;
+#endif
 
     if (!sync_surface)
         // do it as soon as possible
@@ -214,68 +218,26 @@ COMMAND(handle_sync_surface_data) {
     } else if (renderer.current_backend == Backend::OpenGL) {
         // the render target is no longer read as it was at the scene start
         static_cast<gl::GLState &>(renderer).surface_cache.end_scene();
-    }
 
-    if (!surface) {
-        signal_notifications();
-        complete_command(renderer, helper, 1);
-        return;
-    }
-
-    if (!sync_surface || renderer.current_backend == Backend::Vulkan) {
-        if (helper.cmd->status) {
-            complete_command(renderer, helper, 0);
-        }
-        signal_notifications();
-        return;
-    }
-
-#ifndef __ANDROID__
-
-    const size_t width = surface->width;
-    const size_t height = surface->height;
-    const size_t stride_in_pixels = surface->strideInPixels;
-    const Address data = surface->data.address();
-    uint32_t *const pixels = Ptr<uint32_t>(data).get(mem);
-
-    switch (renderer.current_backend) {
-    case Backend::OpenGL:
-        if (helper.cmd->status) {
-            renderer.complete_readbacks(mem, true);
-            gl::lookup_and_get_surface_data(static_cast<gl::GLState &>(renderer), mem, *surface);
-        } else {
+        if (sync_surface) {
             // the notifications are signaled once the readback lands in guest memory
-            const SceGxmNotification none{};
-            gl::queue_surface_data(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), mem, *surface,
-                were_notifications_signaled ? none : vertex_notification, were_notifications_signaled ? none : fragment_notification, renderer.disable_surface_sync);
-            were_notifications_signaled = true;
-        }
-        break;
-
-    case Backend::Vulkan:
-        break;
-
-    default:
-        REPORT_MISSING(renderer.current_backend);
-        break;
-    }
+            gl::queue_surface_data(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), mem, surface,
+                vertex_notification, fragment_notification, renderer.disable_surface_sync);
 
 #if DEBUG_FRAMEBUFFER
-    if (data != 0 && config.color_surface_debug) {
-        const std::string filename = fmt::format("color_surface_0x{:X}.png", data);
+            if (surface.address != 0 && config.color_surface_debug) {
+                const std::string filename = fmt::format("color_surface_0x{:X}.png", surface.address);
 
-        // Assuming output is RGBA
-        const int result = stbi_write_png(filename.c_str(), width, height, 4, pixels, stride_in_pixels * 4);
+                // Assuming output is RGBA
+                const int result = stbi_write_png(filename.c_str(), surface.width, surface.height, 4, Ptr<uint32_t>(surface.address).get(mem), surface.stride * 4);
 
-        if (!result) {
-            LOG_TRACE("Fail to save color surface 0x{:X}", data);
+                if (!result) {
+                    LOG_TRACE("Fail to save color surface 0x{:X}", surface.address);
+                }
+            }
+#endif
+            return;
         }
-    }
-#endif
-#endif
-
-    if (helper.cmd->status) {
-        complete_command(renderer, helper, 0);
     }
 
     signal_notifications();

@@ -106,6 +106,8 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
     // GL_RGBA4 cannot be bound as an image for programmable blending
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+    // There is no format with its component sizes
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
         return GL_RGBA8;
 
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
