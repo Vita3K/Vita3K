@@ -28,6 +28,7 @@
 #include <config/state.h>
 #include <config/version.h>
 #include <display/state.h>
+#include <mem/state.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
 #include <util/android_driver.h>
@@ -1704,7 +1705,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> address) {
     auto mapped_memory = mapped_memories.lower_bound(address.address());
     if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address.address()) {
+        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size <= address.address()) {
         LOG_ERROR("Could not find matching mapped buffer for vertex stream");
         return { nullptr, 0 };
     }
@@ -1713,15 +1714,18 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
 }
 
-uintptr_t VKState::get_matching_device_address(const Address address) {
+std::tuple<uintptr_t, uint32_t, uint32_t> VKState::get_matching_device_address(const Address address) {
     auto mapped_memory = mapped_memories.lower_bound(address);
+    // A uniform base may be one past the mapping. Only negative offsets can
+    // then pass the shader bounds check. A mapping starting here takes priority.
     if (mapped_memory == mapped_memories.end()
-        || mapped_memory->first + mapped_memory->second.size < address) {
-        LOG_ERROR("Could not find matching mapped buffer for vertex stream");
-        return 0;
+        || static_cast<uint64_t>(mapped_memory->first) + mapped_memory->second.size < address) {
+        LOG_ERROR("Could not find matching mapped buffer for uniform buffer at {}", log_hex(address));
+        return { 0, 0, 0 };
     }
 
-    return mapped_memory->second.buffer_address + address - mapped_memory->first;
+    const uint32_t before = address - mapped_memory->first;
+    return { mapped_memory->second.buffer_address + before, before, static_cast<uint32_t>(mapped_memory->second.size - before) };
 }
 
 int VKState::get_max_anisotropic_filtering() {
@@ -1983,6 +1987,63 @@ void VKState::set_turbo_mode(bool set) {
 BufferTrapping::BufferTrapping(VKState &state)
     : state(state) {}
 
+// A CPU write or an explicit remove_protect opens a page. The callback owns its
+// token, so both paths invalidate it without retaining a pointer to an unmapped buffer.
+static void refresh_mapping(MappedMemory &mapping, MemState &mem, Address addr, uint32_t size) {
+    const uint32_t page_size = mem.host_page_size;
+    const uint32_t prefix = mapping.address % page_size;
+    const bool first = mapping.guest_snapshot.empty();
+    if (first) {
+        mapping.guest_snapshot.resize(mapping.size);
+        mapping.page_traps.resize((static_cast<uint64_t>(prefix) + mapping.size + page_size - 1) / page_size);
+    }
+
+    auto *gpu = static_cast<uint8_t *>(std::get<vkutil::Buffer>(mapping.buffer_impl).mapped_data);
+    const auto *guest = Ptr<uint8_t>(mapping.address).get(mem);
+    const uint32_t start = addr - mapping.address;
+    for (uint32_t page = (prefix + start) / page_size; page < mapping.page_traps.size(); ++page) {
+        const uint32_t offset = page ? page * page_size - prefix : 0;
+        if (offset >= start + size)
+            break;
+        auto &trap = mapping.page_traps[page];
+        if (!trap.expired())
+            continue;
+
+        const uint32_t length = std::min(mapping.size - offset, page_size - (page ? 0 : prefix));
+        auto token = std::make_shared<bool>(true);
+        trap = token;
+        add_protect(mem, mapping.address + offset, length, MemPerm::ReadOnly, [token](Address, bool) mutable {
+            token.reset();
+            return true;
+        });
+
+        // Shader stores operate on 32-bit words. Upload a changed guest word as a
+        // unit, including bytes that match its old CPU value. Sample once so a
+        // concurrent write cannot advance the snapshot past the uploaded value.
+        auto *snapshot = mapping.guest_snapshot.data() + offset;
+        if (first) {
+            memcpy(snapshot, guest + offset, length);
+            memcpy(gpu + offset, snapshot, length);
+        } else {
+            for (uint32_t i = 0; i < length; i += sizeof(uint32_t)) {
+                uint32_t word = 0;
+                const uint32_t bytes = std::min<uint32_t>(sizeof(word), length - i);
+                memcpy(&word, guest + offset + i, bytes);
+                if (memcmp(snapshot + i, &word, bytes) != 0) {
+                    memcpy(gpu + offset + i, &word, bytes);
+                    memcpy(snapshot + i, &word, bytes);
+                }
+            }
+        }
+    }
+}
+
+void BufferTrapping::access_mapping(Address base, MemState &mem) {
+    auto it = state.mapped_memories.find(base);
+    if (it != state.mapped_memories.end())
+        refresh_mapping(it->second, mem, base, it->second.size);
+}
+
 TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap, bool cover_everything) {
     // The declared size is an upper bound, not what the game allocated: copy the part that is
     // mapped rather than refusing the whole buffer
@@ -1998,6 +2059,15 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         if (size > available) {
             LOG_WARN_ONCE("Buffer at address {} ({} bytes) runs past its mapped block, copying the {} bytes that are mapped", log_hex(addr), size, available);
             size = available;
+        }
+
+        auto &mapping = mem_it->second;
+        if (!mapping.guest_snapshot.empty()) {
+            refresh_mapping(mapping, mem, addr, size);
+            temp_buffer.size = size;
+            temp_buffer.mapped_location = static_cast<uint8_t *>(std::get<vkutil::Buffer>(mapping.buffer_impl).mapped_data) + (addr - mem_it->first);
+            temp_buffer.extra = ~0;
+            return &temp_buffer;
         }
     }
 

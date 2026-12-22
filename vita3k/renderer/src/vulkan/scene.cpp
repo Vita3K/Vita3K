@@ -40,17 +40,30 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
 
     const uint32_t data_size_upload = std::min<uint32_t>(size, program->uniform_buffer_sizes.at(block_num) * 4);
     if (context.state.features.enable_memory_mapping) {
-        if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
-            // we must always cover everything as some small part of the buffer may get changed only
-            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
+        auto [buffer_address, before, after] = context.state.get_matching_device_address(data.address());
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer && (before || after)) {
+            if (program->addressed_buffers & (1u << block_num)) {
+                // A register-relative load can reach either side of the binding. Track the mapping
+                // by page so an unrelated CPU write does not discard shader output.
+                context.state.buffer_trapping.access_mapping(data.address() - before, mem);
+            } else {
+                // Synthesized register preloads only consume consecutive words from the binding.
+                before = 0;
+                after = std::min(after, data_size_upload);
+                if (after)
+                    context.state.buffer_trapping.access_buffer(data.address(), after, mem, false, true);
+            }
         }
 
-        const uintptr_t buffer_address = context.state.get_matching_device_address(data.address());
-        if (vertex_shader) {
-            context.curr_vert_ublock.set_buffer_address(block_num, buffer_address);
-        } else {
-            context.curr_frag_ublock.set_buffer_address(block_num, buffer_address);
-        }
+        const auto set_buffer = [&](auto &ublock) {
+            ublock.set_buffer_address(block_num, buffer_address);
+            // the shader reaches only the memory mapped with the buffer, as it lies in the GPU buffer
+            ublock.set_buffer_bounds(block_num, before, after);
+        };
+        if (vertex_shader)
+            set_buffer(context.curr_vert_ublock);
+        else
+            set_buffer(context.curr_frag_ublock);
     } else {
         const uint32_t offset_start_upload = offset * 4;
 
@@ -544,6 +557,21 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.shader_hints.masked_framebuffer_fetch = masked_fetch;
         context.refresh_pipeline = true;
     }
+    // Validate the entire index range before either the ordered mask copy or
+    // the regular index bind. A one-past base is only valid for uniforms.
+    if (context.state.features.enable_memory_mapping) {
+        const auto &mappings = context.state.mapped_memories;
+        const auto it = mappings.lower_bound(indices.address());
+        const uint32_t element_size = format == SCE_GXM_INDEX_FORMAT_U16 ? 2 : 4;
+        if (it == mappings.end() || !it->second.buffer || indices.address() - it->first >= it->second.size
+            || count > (it->second.size - (indices.address() - it->first)) / element_size) {
+            LOG_ERROR_ONCE("Skipping draw with unmapped index data at {}", log_hex(indices.address()));
+            context.vertex_uniform_storage_allocated = false;
+            context.fragment_uniform_storage_allocated = false;
+            return;
+        }
+    }
+
     std::optional<OrderedMaskIndices> ordered_indices;
     if (ordered_fetch && (type == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP || type == SCE_GXM_PRIMITIVE_TRIANGLE_FAN)) {
         ordered_indices = prepare_ordered_mask_indices(context, type, format, indices, count, mem);
