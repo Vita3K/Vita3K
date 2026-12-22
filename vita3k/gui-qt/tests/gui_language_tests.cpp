@@ -54,6 +54,13 @@ protected:
         }
     }
 
+    static void TearDownTestSuite() {
+        delete s_assets;
+        s_assets = nullptr;
+        delete s_app;
+        s_app = nullptr;
+    }
+
     static bool apply(std::string_view tag) {
         return gui::i18n::apply_ui_language(*s_app, tag, fs_utils::utf8_to_path(s_assets->path().toStdString()));
     }
