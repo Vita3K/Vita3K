@@ -15,20 +15,27 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include "agent_expression.h"
+
 #include <kernel/debugger.h>
 #include <kernel/state.h>
+
+#include <cpu/state.h>
 
 #include <algorithm>
 #include <cstring>
 #include <optional>
 
-void Debugger::add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode) {
+void Debugger::add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode, std::vector<BreakpointCondition> conditions) {
     const auto lock = std::lock_guard(mutex);
-    // Saving the bytes again would save the breakpoint
-    if (breakpoints.contains(addr))
+    // GDB sends a breakpoint again when its conditions change
+    if (const auto it = breakpoints.find(addr); it != breakpoints.end()) {
+        it->second.conditions = std::move(conditions);
         return;
+    }
     Breakpoint bk;
     bk.thumb_mode = thumb_mode;
+    bk.conditions = std::move(conditions);
     if (thumb_mode) {
         std::memcpy(&bk.data, Ptr<uint8_t>(addr).get(mem), sizeof(arm::THUMB_BKPT));
         std::memcpy(Ptr<uint8_t>(addr).get(mem), &arm::THUMB_BKPT, sizeof(arm::THUMB_BKPT));
@@ -127,6 +134,38 @@ void Debugger::clear_watch_hits() {
 bool Debugger::memory_watched() {
     const auto lock = std::lock_guard(watch_mutex);
     return watch_memory || !watchpoints.empty();
+}
+
+bool Debugger::breakpoint_stops(MemState &mem, CPUState &cpu) {
+    const auto lock = std::lock_guard(mutex);
+    const auto it = breakpoints.find(cpu.get_pc() & ~1);
+    if (it == breakpoints.end() || it->second.conditions.empty())
+        return true;
+    // A condition that can't run stops the thread, as GDB does
+    return std::any_of(it->second.conditions.begin(), it->second.conditions.end(), [&](const BreakpointCondition &condition) {
+        const std::optional<int64_t> value = run_agent_expression(condition, mem, cpu);
+        return !value || *value != 0;
+    });
+}
+
+GuestExit Debugger::step_over_breakpoint(CPUState &cpu) {
+    const Address addr = cpu.get_pc() & ~1;
+    {
+        const auto lock = std::lock_guard(mutex);
+        const auto it = breakpoints.find(addr);
+        if (it == breakpoints.end())
+            return cpu.run(CPUState::RunMode::single_step);
+        const Breakpoint &bk = it->second;
+        cpu.original_code_size = bk.thumb_mode ? sizeof(arm::THUMB_BKPT) : sizeof(arm::ARM_BKPT);
+        std::memcpy(cpu.original_code.data(), bk.data, cpu.original_code_size);
+    }
+    // Only this thread's CPU sees the instruction, which the other threads find the breakpoint over
+    cpu.original_code_addr = addr;
+    cpu.invalidate_jit_cache(addr, arm::ARM_INSTRUCTION_SIZE);
+    const GuestExit exit = cpu.run(CPUState::RunMode::single_step);
+    cpu.original_code_size = 0;
+    cpu.invalidate_jit_cache(addr, arm::ARM_INSTRUCTION_SIZE);
+    return exit;
 }
 
 void Debugger::update_watches() {

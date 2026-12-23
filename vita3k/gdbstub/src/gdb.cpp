@@ -290,7 +290,7 @@ static std::string cmd_supported(EmuEnvState &state, PacketCommand &command) {
     return "PacketSize=4000;"
            "multiprocess-;swbreak+;hwbreak-;qRelocInsn-;fork-events-;vfork-events-;"
            "exec-events-;vContSupported+;QThreadEvents-;no-resumed-;qXfer:features:read+;"
-           "qXfer:libraries:read+;qXfer:libraries-svr4:read+";
+           "qXfer:libraries:read+;qXfer:libraries-svr4:read+;ConditionalBreakpoints+";
 }
 
 // Register numbers in the target description and in remote packets.
@@ -1065,7 +1065,26 @@ static std::string cmd_get_next_thread(EmuEnvState &state, PacketCommand &comman
     return str;
 }
 
-// The arguments of a Z or z packet: <type>,<address>,<kind>
+// The conditions after a Z0 packet's kind, each ";X<length>,<bytecode in hex>", or nothing for a
+// malformed one
+static std::optional<std::vector<BreakpointCondition>> parse_breakpoint_conditions(const std::string &content) {
+    std::vector<BreakpointCondition> conditions;
+    for (size_t pos = content.find(";X"); pos != std::string::npos; pos = content.find(";X", pos + 1)) {
+        const size_t comma = content.find(',', pos);
+        if (comma == std::string::npos)
+            return std::nullopt;
+        const uint32_t length = parse_hex(content.substr(pos + 2, comma - pos - 2));
+        if (length > (content.size() - comma - 1) / 2)
+            return std::nullopt;
+        BreakpointCondition condition(length);
+        for (uint32_t i = 0; i < length; i++)
+            condition[i] = static_cast<uint8_t>(parse_hex(content.substr(comma + 1 + i * 2, 2)));
+        conditions.push_back(std::move(condition));
+    }
+    return conditions;
+}
+
+// The arguments of a Z or z packet: <type>,<address>,<kind>, then conditions
 struct BreakpointPacket {
     uint32_t type;
     Address address;
@@ -1090,7 +1109,8 @@ struct BreakpointPacket {
 };
 
 static std::string cmd_add_breakpoint(EmuEnvState &state, PacketCommand &command) {
-    const BreakpointPacket packet(content_string(command));
+    const std::string content = content_string(command);
+    const BreakpointPacket packet(content);
     Debugger &debugger = state.kernel.debugger;
 
     if (packet.is_breakpoint()) {
@@ -1098,9 +1118,12 @@ static std::string cmd_add_breakpoint(EmuEnvState &state, PacketCommand &command
             LOG_WARN("GDB Server Breakpoint rejected, address {} not mapped.", log_hex(packet.address));
             return "E01";
         }
+        auto conditions = parse_breakpoint_conditions(content);
+        if (!conditions)
+            return "E01";
         LOG_INFO("GDB Server New Breakpoint at {} (kind={}).", log_hex(packet.address), packet.kind);
         // A 16-bit BKPT over the first halfword stops at a 32-bit Thumb instruction too
-        debugger.add_breakpoint(state.mem, packet.instruction(), packet.thumb());
+        debugger.add_breakpoint(state.mem, packet.instruction(), packet.thumb(), std::move(*conditions));
         return "OK";
     }
 

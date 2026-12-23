@@ -17,6 +17,7 @@
 
 #pragma once
 #include <cpu/arm.h>
+#include <cpu/common.h>
 #include <mem/state.h>
 #include <mem/util.h>
 #include <util/types.h>
@@ -30,9 +31,14 @@
 
 struct KernelState;
 
+// A condition from the debugger, as a GDB agent expression
+using BreakpointCondition = std::vector<uint8_t>;
+
 struct Breakpoint {
     bool thumb_mode;
     unsigned char data[sizeof(arm::ARM_BKPT)];
+    // The breakpoint stops a thread when one is true, or always when there are none
+    std::vector<BreakpointCondition> conditions;
 };
 
 enum class WatchType : uint8_t {
@@ -65,7 +71,8 @@ struct Debugger {
     void add_watch_memory_addr(Address addr, size_t size, WatchType type = WatchType::ACCESS);
     void remove_watch_memory_addr(Address addr, size_t size, WatchType type);
     void remove_all_watchpoints();
-    void add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode);
+    // Adding a breakpoint where there is one replaces its conditions
+    void add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode, std::vector<BreakpointCondition> conditions = {});
     void remove_breakpoint(MemState &mem, uint32_t addr);
     void remove_all_breakpoints(MemState &mem);
     // Checks whether a thread's access hits a watchpoint, and keeps the hit for the stop reply
@@ -78,6 +85,12 @@ struct Debugger {
     // Makes the CPUs check memory accesses as memory_watched() says
     void update_watches();
     void deinit();
+
+    // Whether the breakpoint a thread hit stops it, which runs its conditions
+    bool breakpoint_stops(MemState &mem, CPUState &cpu);
+    // Runs the instruction under the breakpoint at the PC, for a thread the breakpoint doesn't stop.
+    // The breakpoint stays for the other threads.
+    GuestExit step_over_breakpoint(CPUState &cpu);
 
     // GDB breakpoint notification: signaled from the thread loop when a
     // thread hits a breakpoint and transitions to suspend.

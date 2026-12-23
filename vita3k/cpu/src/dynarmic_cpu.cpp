@@ -119,7 +119,13 @@ public:
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
         // Not MemoryRead32, an instruction fetch isn't a read for the watchpoints
-        return *Ptr<uint32_t>(addr).get(cpu.mem);
+        uint32_t code = *Ptr<uint32_t>(addr).get(cpu.mem);
+        for (size_t i = 0; i < cpu.original_code_size; i++) {
+            const Address byte_addr = cpu.original_code_addr + i;
+            if (byte_addr - addr < sizeof(code))
+                reinterpret_cast<uint8_t *>(&code)[byte_addr - addr] = cpu.original_code[i];
+        }
+        return code;
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {

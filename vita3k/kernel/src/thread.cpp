@@ -434,7 +434,15 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         const bool step = step_requested;
 
         lock.unlock();
-        const GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
+        GuestExit exit = cpu->run(step ? CPUState::RunMode::single_step : CPUState::RunMode::run);
+        // A breakpoint whose conditions are false runs the instruction under it and goes on, without
+        // the debugger stopping the app for every hit. A step ends after the instruction, and a run
+        // stops only for what the instruction hits.
+        if (exit.breakpoint && !kernel.debugger.breakpoint_stops(mem, *cpu)) {
+            exit = kernel.debugger.step_over_breakpoint(*cpu);
+            if (!step)
+                exit.debugger_stop = exit.breakpoint || exit.watchpoint;
+        }
         if (step) {
             lock.lock();
             // A stop request made before the step ends it before its instruction, so the step goes
