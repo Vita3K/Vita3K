@@ -1208,6 +1208,7 @@ void ControlsDialog::start_controller_capture(int tab_index, int binding_index) 
     m_ctrl_capturing_tab = tab_index;
     m_ctrl_capturing_index = binding_index;
     m_ctrl_capturing_axis = false;
+    SDL_UpdateGamepads(); // the values below are from the last event pump otherwise
     {
         const std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
         const auto it = m_emuenv.ctrl.controllers.find(m_ctrl_tabs[tab_index].guid);
