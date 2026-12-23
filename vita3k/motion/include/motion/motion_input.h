@@ -23,7 +23,7 @@ public:
 
     void SetPID(SceFloat new_kp, SceFloat new_ki, SceFloat new_kd);
     void SetAcceleration(const Util::Vec3f &acceleration);
-    void SetGyroscope(const Util::Vec3f &gyroscope);
+    void SetGyroscope(const Util::Vec3f &gyroscope, bool from_gamepad);
     void SetQuaternion(const Util::Quaternion<SceFloat> &quaternion);
     void SetDeadband(SceFloat threshold);
     void SetAngleThreshold(SceFloat threshold);
@@ -35,6 +35,7 @@ public:
     void EnableReset(bool reset);
     void ResetRotations();
     void ResetQuaternion();
+    void FlipGamepadGyroBiasXY();
 
     void UpdateRotation(SceULong64 elapsed_time);
     void UpdateOrientation(SceULong64 elapsed_time);
@@ -79,8 +80,9 @@ private:
     // Gyroscope vector measurement in radians/s.
     Util::Vec3f gyro{};
 
-    // Vector to be subtracted from gyro measurements
+    // Vectors to be subtracted from device and gamepad gyro measurements, learned in each source's own frame
     Util::Vec3f gyro_bias{};
+    Util::Vec3f gamepad_gyro_bias{};
 
     // Minimum gyro amplitude to detect if the device is moving
     SceFloat gyro_deadband = 0.0f;

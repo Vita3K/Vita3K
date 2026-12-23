@@ -763,9 +763,12 @@ void ControlsDialog::build_controller_page(int index) {
     behavior_layout->addLayout(analog_layout, 0, 1);
     t.chk_disable_motion = new QCheckBox(tr("Disable Motion Controls"), behavior_group);
     behavior_layout->addWidget(t.chk_disable_motion, 1, 0, 1, 2);
+    t.chk_invert_motion = new QCheckBox(tr("Invert Motion Controls"), behavior_group);
+    t.chk_invert_motion->setToolTip(tr("Flips the controller's gyroscope and accelerometer, for controllers held upside down."));
+    behavior_layout->addWidget(t.chk_invert_motion, 2, 0, 1, 2);
     t.chk_stick_touch_pointer = new QCheckBox(tr("Touch With the Right Stick (R2: Front, L2: Rear)"), behavior_group);
     t.chk_stick_touch_pointer->setToolTip(tr("The right stick moves a pointer on the screen, holding R2 touches the front touchscreen and holding L2 the rear touchpad there.\nFor controllers without a touchpad. Not used in PlayStation TV mode."));
-    behavior_layout->addWidget(t.chk_stick_touch_pointer, 2, 0, 1, 2);
+    behavior_layout->addWidget(t.chk_stick_touch_pointer, 3, 0, 1, 2);
     settings_layout->addWidget(behavior_group);
     settings_layout->addStretch();
 
@@ -778,6 +781,11 @@ void ControlsDialog::build_controller_page(int index) {
     });
     connect(t.chk_disable_motion, &QCheckBox::toggled, this, [this](bool checked) {
         set_motion_disabled(checked);
+    });
+    connect(t.chk_invert_motion, &QCheckBox::toggled, this, [this](bool checked) {
+        m_emuenv.cfg.invert_motion = checked;
+        save_config();
+        refresh_shared_controller_settings();
     });
     connect(t.chk_stick_touch_pointer, &QCheckBox::toggled, this, [this](bool checked) {
         m_emuenv.cfg.stick_touch_pointer = checked;
@@ -837,6 +845,10 @@ void ControlsDialog::refresh_shared_controller_settings() {
         if (tab.chk_disable_motion) {
             const QSignalBlocker check_blocker(tab.chk_disable_motion);
             tab.chk_disable_motion->setChecked(m_emuenv.cfg.disable_motion);
+        }
+        if (tab.chk_invert_motion) {
+            const QSignalBlocker check_blocker(tab.chk_invert_motion);
+            tab.chk_invert_motion->setChecked(m_emuenv.cfg.invert_motion);
         }
         if (tab.chk_stick_touch_pointer) {
             const QSignalBlocker check_blocker(tab.chk_stick_touch_pointer);
@@ -1185,6 +1197,7 @@ void ControlsDialog::set_controller_page_enabled(int index, bool enabled) {
         axis_binding.button->setEnabled(enabled);
     tab.slider_analog_multiplier->setEnabled(enabled);
     tab.chk_disable_motion->setEnabled(enabled);
+    tab.chk_invert_motion->setEnabled(enabled);
     tab.chk_stick_touch_pointer->setEnabled(enabled);
     tab.btn_reset->setEnabled(enabled);
 }

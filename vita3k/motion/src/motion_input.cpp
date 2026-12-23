@@ -28,11 +28,12 @@ void MotionInput::SetAcceleration(const Util::Vec3f &acceleration) {
     accel.z = std::clamp(accel.z, -AccelMaxValue, AccelMaxValue);
 }
 
-void MotionInput::SetGyroscope(const Util::Vec3f &gyroscope) {
+void MotionInput::SetGyroscope(const Util::Vec3f &gyroscope, bool from_gamepad) {
+    auto &bias = from_gamepad ? gamepad_gyro_bias : gyro_bias;
     gyro = gyroscope;
 
     if (bias_enabled) {
-        gyro -= gyro_bias;
+        gyro -= bias;
     }
 
     if (deadband_enabled && gyro.Length2() < gyro_deadband2) {
@@ -45,7 +46,7 @@ void MotionInput::SetGyroscope(const Util::Vec3f &gyroscope) {
 
     // Auto adjust drift to minimize drift
     if (!IsMoving(0.1f)) {
-        gyro_bias = (gyro_bias * 0.9999f) + (gyroscope * 0.0001f);
+        bias = (bias * 0.9999f) + (gyroscope * 0.0001f);
     }
 
     // Enable gyro compensation if gyro is active
@@ -94,6 +95,11 @@ void MotionInput::EnableReset(bool reset) {
 
 void MotionInput::ResetRotations() {
     rotations = {};
+}
+
+void MotionInput::FlipGamepadGyroBiasXY() {
+    gamepad_gyro_bias.x *= -1.f;
+    gamepad_gyro_bias.y *= -1.f;
 }
 
 SceFloat MotionInput::GetAngleThreshold() const {
