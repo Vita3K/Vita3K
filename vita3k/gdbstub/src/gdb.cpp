@@ -554,7 +554,7 @@ static std::string cmd_continue(EmuEnvState &state, PacketCommand &command) {
 
             // A thread something else holds can't step, and gdb takes the error as a stop
             // TODO: a step into a call that waits on a thread the debugger holds never returns
-            if (!thread->step())
+            if (thread->step() == ThreadState::StepResult::held)
                 return "E01";
 
             state.gdb.current_thread = thread_id;
@@ -590,8 +590,9 @@ static std::string cmd_continue(EmuEnvState &state, PacketCommand &command) {
 
             // Stop the world. A thread inside a kernel call stops when the call returns.
             state.kernel.set_threads_suspended(true);
+            const auto stop_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
             for (const ThreadStateRef &thread : list_threads(state))
-                thread->wait_until_not_running();
+                thread->wait_until_not_running(stop_deadline);
 
             state.gdb.current_thread = stopped->id;
             return stop_reply(stopped->id);

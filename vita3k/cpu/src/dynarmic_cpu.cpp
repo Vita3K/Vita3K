@@ -101,6 +101,7 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+static constexpr Dynarmic::HaltReason HALT_WATCHPOINT = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
@@ -111,13 +112,14 @@ public:
         : cpu(cpu) {}
 
     std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A32::VAddr addr) override {
-        if (cpu.log_mem)
+        if (cpu.log_code)
             LOG_TRACE("Instruction fetch at address 0x{:X}", addr);
         // Code can't run from a page that isn't mapped, like the null pages or a block that was
         // freed, and the fetch ends the app
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
-        return MemoryRead32(addr);
+        // Not MemoryRead32, an instruction fetch isn't a read for the watchpoints
+        return *Ptr<uint32_t>(addr).get(cpu.mem);
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {
@@ -160,7 +162,11 @@ public:
         }
         const T ret = *Ptr<T>(addr).get(cpu.mem);
         if (cpu.log_mem) {
-            LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
+            if (cpu.log_code)
+                LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
+            if (cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), false)) {
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
+            }
         }
         return ret;
     }
@@ -189,7 +195,11 @@ public:
         }
         *Ptr<T>(addr).get(cpu.mem) = value;
         if (cpu.log_mem) {
-            LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
+            if (cpu.log_code)
+                LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
+            if (cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), true)) {
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
+            }
         }
     }
 
@@ -219,6 +229,9 @@ public:
         const bool result = Ptr<T>(addr).atomic_compare_and_swap(cpu.mem, value, expected);
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}, expected = 0x{:x}", sizeof(T) * 8, addr, value, expected);
+            // A failed exclusive store writes nothing
+            if (result && cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), true))
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
         }
         return result;
     }
@@ -336,18 +349,25 @@ GuestExit DynarmicCPU::run(RunMode mode) {
             reason = jit->Run();
         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
     }
-    // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
+    // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it, and so
+    // does a watchpoint an access in the same block hit.
     // A fault comes first, since the code up to an import ran on with the access left out
+    const bool watchpoint = Dynarmic::Has(reason, HALT_WATCHPOINT);
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
     if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+        return { .kind = GuestExit::Kind::import, .value = *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), .debugger_stop = step || watchpoint, .watchpoint = watchpoint };
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };
-    // A breakpoint, or a step that ran its instruction. A step that a pending stop request ended
-    // before its instruction has neither.
-    return { GuestExit::Kind::stopped, 0, Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT) };
+    // A breakpoint, a watchpoint, or a step that ran its instruction. A step that a pending stop
+    // request ended before its instruction has none.
+    return {
+        .kind = GuestExit::Kind::stopped,
+        .debugger_stop = Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT | HALT_WATCHPOINT),
+        .breakpoint = Dynarmic::Has(reason, HALT_BREAKPOINT),
+        .watchpoint = watchpoint,
+    };
 }
 
 void DynarmicCPU::clear_exclusive() {
@@ -358,16 +378,20 @@ void DynarmicCPU::set_log_code(bool log) {
     if (log_code == log)
         return;
 
+    CPUContext ctx = get_context();
     log_code = log;
     jit = make_jit();
+    set_context(ctx);
 }
 
 void DynarmicCPU::set_log_mem(bool log) {
     if (log_mem == log)
         return;
 
+    CPUContext ctx = get_context();
     log_mem = log;
     jit = make_jit();
+    set_context(ctx);
 }
 
 bool DynarmicCPU::get_log_mem() {
