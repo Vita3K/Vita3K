@@ -180,15 +180,15 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     }
 }
 
-void VKTextureCache::prepare_staging_buffer(bool is_configure) {
-    assert(!is_texture_transfer_ready);
+TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
     TextureStagingBuffer *staging_buffer = &staging_buffers[staging_idx];
     // some textures must be 16-bytes aligned, and staging_buffer->buffer.size is 16-bytes aligned
     staging_buffer->used_so_far = align(staging_buffer->used_so_far, 16);
     // we can keep using the same buffer as before if we are in the same scene and there is enough memory left
-    bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && (staging_buffer->buffer.size - staging_buffer->used_so_far) >= current_texture->memory_needed;
+    // the 16-byte alignment can put used_so_far past the end
+    const bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && staging_buffer->buffer.size >= static_cast<vk::DeviceSize>(staging_buffer->used_so_far) + size;
 
     if (!use_previous_buffer) {
         staging_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
@@ -222,7 +222,6 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
                 assert(false);
-                return;
             }
             state.device.resetFences(current_fence);
 
@@ -243,29 +242,35 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
                 assert(false);
-                return;
             }
             last_waited_scene = staging_buffer->scene_timestamp;
         }
     }
 
     // then we can use the buffer
-    cmd_buffer = context->prerender_cmd;
     if (!use_previous_buffer) {
         staging_buffer->scene_timestamp = current_scene_timestamp;
         staging_buffer->frame_timestamp = state.frame_timestamp;
         staging_buffer->waiting_fence = current_fence;
         staging_buffer->used_so_far = 0;
 
-        if (staging_buffer->buffer.size < current_texture->memory_needed) {
+        if (staging_buffer->buffer.size < size) {
             // we need to create a bigger buffer
             // destroy the previous one if there is, no need to defer destroy it as we know it is no longer being used
             staging_buffer->buffer.destroy();
 
-            staging_buffer->buffer.size = current_texture->memory_needed;
-            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+            staging_buffer->buffer.size = size;
+            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_staging_alloc);
         }
     }
+
+    return *staging_buffer;
+}
+
+void VKTextureCache::prepare_staging_buffer(bool is_configure) {
+    assert(!is_texture_transfer_ready);
+    take_staging_buffer(current_texture->memory_needed);
+    cmd_buffer = static_cast<VKContext *>(state.context)->prerender_cmd;
 
     // now the transition
     vk::ImageSubresourceRange range{

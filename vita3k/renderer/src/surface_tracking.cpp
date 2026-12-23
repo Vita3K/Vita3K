@@ -33,11 +33,12 @@ namespace renderer {
 void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracking) {
     // A surface smaller than the pages it is in is protected with them
     const Address page = mem.host_page_size;
+    const Address surface_end = tracking->begin + tracking->size;
     Address begin = align(tracking->begin, page);
-    Address end = align_down(tracking->begin + tracking->size, page);
+    Address end = align_down(surface_end, page);
     if (begin >= end) {
         begin = align_down(tracking->begin, page);
-        end = align(tracking->begin + tracking->size, page);
+        end = align(surface_end, page);
     }
 
     // Another protection can hold these pages too, and an access to its memory ends both. Then this one starts again,
@@ -57,37 +58,78 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
         return true; }, resolve);
 }
 
-void SurfaceWrites::begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &surface, bool is_new) {
-    Surface &tracked = surfaces[surface.address];
-    tracked.written_by_transfer = false;
-    // A smaller surface leaves the rest of the image as it is
-    if (is_new || surface.end() > tracked.end) {
-        tracked.end = surface.end();
-        tracked.tracking = nullptr;
-        largest = std::max(largest, tracked.end - surface.address);
+bool SurfaceWrites::has_pixels(Address begin, Address end) const {
+    for (auto it = surfaces.lower_bound(begin - std::min(begin, largest)); it != surfaces.end() && it->first < end; ++it) {
+        if (begin < it->second.end && !it->second.stored && !it->second.is_written())
+            return false;
     }
-    if (!state.can_protect_memory)
-        return;
+    return true;
+}
 
-    if (!tracked.tracking) {
-        tracked.tracking = std::make_shared<SurfaceTracking>();
-        tracked.tracking->begin = surface.address;
-        tracked.tracking->size = tracked.end - surface.address;
+void SurfaceWrites::end_scene() {
+    scene_image = 0;
+}
+
+bool SurfaceWrites::begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &image, bool is_new) {
+    if (image.address == scene_image && !is_new)
+        return false;
+    scene_image = image.address;
+
+    const Address end = image.end();
+    const uint32_t size = end - image.address;
+    // Without the pixels of the last scene in guest memory, a write can't be told from the older ones around it
+    bool load = is_new && has_pixels(image.address, end);
+    Surface &tracked = surfaces[image.address];
+    if (!is_new)
+        load = tracked.stored && (tracked.is_written() || !tracked.image.has_pixels_of(image));
+    // A surface can be larger than the memory the game has for it, or in blocks that are apart on the host
+    if (load)
+        load = is_valid_addr_len(mem, image.address, size) && host_run_len(mem, image.address, size) == size;
+    if (load)
+        finish_writes_to(state, mem, image.address, end);
+
+    tracked.stored_before = tracked.stored;
+    tracked.stored = false;
+    tracked.overwritten = false;
+    tracked.image = image;
+    tracked.end = end;
+    largest = std::max(largest, size);
+    if (state.can_protect_memory) {
+        // Queued stores and fills protect the memory again with the same object, so it stays when the size changes
+        if (!tracked.tracking) {
+            tracked.tracking = std::make_shared<SurfaceTracking>();
+            tracked.tracking->begin = image.address;
+        }
+        const bool resized = tracked.tracking->size.exchange(size) != size;
+        if (tracked.tracking->written.exchange(false) || !tracked.tracking->tracked || is_new || resized)
+            track_surface(mem, tracked.tracking);
     }
-    if (tracked.tracking->written.exchange(false) || !tracked.tracking->tracked)
-        track_surface(mem, tracked.tracking);
+    return load;
 }
 
 void SurfaceWrites::mark_written(Address begin, Address end, Address filled) {
     for (auto it = surfaces.lower_bound(begin - std::min(begin, largest)); it != surfaces.end() && it->first < end; ++it) {
         if (begin < it->second.end && it->first != filled)
-            it->second.written_by_transfer = true;
+            it->second.overwritten = true;
     }
 }
 
 bool SurfaceWrites::is_written(Address address) const {
     const auto it = surfaces.find(address);
     return it != surfaces.end() && it->second.is_written();
+}
+
+void SurfaceWrites::mark_stored(const ColorSurfaceDesc &surface) {
+    for (auto it = surfaces.lower_bound(surface.address); it != surfaces.end() && it->first < surface.end(); ++it) {
+        Surface &other = it->second;
+        const bool covered = surface.covers(other.image);
+        if (it->first == surface.address) {
+            // A scene on a part of the image leaves the rest in memory as it was
+            other.stored = covered || other.stored_before;
+        } else if (covered) {
+            other.stored = other.overwritten = true;
+        }
+    }
 }
 
 std::shared_ptr<SurfaceTracking> SurfaceWrites::get_tracking(Address address) const {
@@ -98,6 +140,7 @@ std::shared_ptr<SurfaceTracking> SurfaceWrites::get_tracking(Address address) co
 void SurfaceWrites::clear() {
     surfaces.clear();
     largest = 0;
+    scene_image = 0;
 }
 
 // How many scenes store a surface after the CPU read it

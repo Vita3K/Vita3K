@@ -91,6 +91,7 @@ COMMAND(handle_set_context) {
     const SceGxmDepthStencilSurface *depth_stencil_surface = helper.pop<SceGxmDepthStencilSurface *>();
 
     render_context->current_render_target = rt;
+    renderer.surface_writes.end_scene();
 
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;

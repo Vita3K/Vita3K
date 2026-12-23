@@ -24,6 +24,8 @@
 
 #include <cstdint>
 
+struct MemState;
+
 namespace renderer {
 
 // A color surface in guest memory
@@ -40,6 +42,11 @@ struct ColorSurfaceDesc {
     Address end() const;
     // Whether its pixels take all the memory of the pixels of other
     bool covers(const ColorSurfaceDesc &other) const;
+    // Whether an image of it has every pixel of other, at the same place and with the same components
+    bool has_pixels_of(const ColorSurfaceDesc &other) const;
+    // The surface with the size of an image that has more of its rows and columns. Another size would move swizzled
+    // pixels, so a swizzled surface stays as it is. So does one whose memory was allocated again with fewer rows.
+    ColorSurfaceDesc widened(const MemState &mem, uint32_t image_width, uint32_t image_height) const;
 
     bool operator==(const ColorSurfaceDesc &) const = default;
 };

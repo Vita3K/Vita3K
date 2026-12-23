@@ -82,16 +82,21 @@ void VKSurfaceCache::destroy_framebuffers(vk::ImageView view) {
     }
 }
 
-void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
+void VKSurfaceCache::destroy_casted_textures(ColorSurfaceCacheInfo &info) {
     vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
-
-    // don't forget to destroy in the right order
     for (auto &casted : info.casted_textures) {
         destroy_queue.add_buffer(casted.transition_buffer);
         destroy_queue.add(casted.mip_view);
         destroy_queue.add_image(casted.texture);
     }
     info.casted_textures.clear();
+}
+
+void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
+    vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
+
+    // don't forget to destroy in the right order
+    destroy_casted_textures(info);
 
     if (info.gamma_view) {
         destroy_framebuffers(info.gamma_view);
@@ -470,7 +475,10 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             color_surface_queue.set_as_mru(&info);
 
             info.guest_format = color->colorFormat;
-            state.surface_writes.begin_scene(state, mem, surface, false);
+            // A smaller scene leaves the rest of the image as it is
+            const ColorSurfaceDesc whole = surface.widened(mem, info.original_width, info.original_height);
+            if (state.surface_writes.begin_scene(state, mem, whole, false))
+                load_color_surface(mem, info, whole);
 
             last_written_surface = &info;
             rendered_surface = &info;
@@ -549,7 +557,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     last_written_surface = &info_added;
     rendered_surface = &info_added;
-    state.surface_writes.begin_scene(state, mem, surface, true);
+    if (state.surface_writes.begin_scene(state, mem, surface, true))
+        load_color_surface(mem, info_added, surface);
 
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
     state.pipeline_cache.can_use_deferred_compilation = false;
@@ -1373,6 +1382,76 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
     return (framebuffer_array[key] = { fb_standard, fb_interlock, color_result.base_image, { framebuffer_width, framebuffer_height } });
 }
 
+vkutil::Image &VKSurfaceCache::prepare_blit_image(vk::CommandBuffer cmd_buffer, ColorSurfaceCacheInfo &info) {
+    if (!info.blit_image) {
+        info.blit_image = std::make_unique<vkutil::Image>();
+        info.blit_image->format = info.texture.format;
+        info.blit_image->width = info.original_width;
+        info.blit_image->height = info.original_height;
+        info.blit_image->init_image(vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst);
+        info.blit_image->transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
+    } else {
+        info.blit_image->transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
+    }
+    return *info.blit_image;
+}
+
+void VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface) {
+    const HostPixels pixels = get_host_pixels(info);
+    if (!can_store_color_surface(surface.format, pixels))
+        return;
+
+    const uint32_t row_bytes = surface.width * host_bytes_per_pixel(info.format, pixels);
+    TextureStagingBuffer &staging = state.texture_cache.take_staging_buffer(row_bytes * surface.height);
+    renderer::load_color_surface(surface, Ptr<const uint8_t>(surface.address).get(mem), pixels,
+        static_cast<uint8_t *>(staging.buffer.mapped_data) + staging.used_so_far, row_bytes, { 0, 0, surface.width, surface.height });
+    vk::BufferImageCopy copy{
+        .bufferOffset = staging.used_so_far,
+        .bufferRowLength = surface.width,
+        .bufferImageHeight = surface.height,
+        .imageSubresource = vkutil::color_subresource_layer,
+        .imageExtent = { surface.width, surface.height, 1 }
+    };
+    staging.used_so_far += row_bytes * surface.height;
+
+    const vk::CommandBuffer cmd_buffer = static_cast<VKContext *>(state.context)->prerender_cmd;
+    // The scenes before are done with the image
+    const vk::MemoryBarrier drawn{
+        .srcAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+        .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, drawn, {}, {});
+
+    if (state.res_multiplier == 1.0f) {
+        cmd_buffer.copyBufferToImage(staging.buffer.buffer, info.texture.image, vk::ImageLayout::eGeneral, copy);
+    } else {
+        vkutil::Image &blit_image = prepare_blit_image(cmd_buffer, info);
+        cmd_buffer.copyBufferToImage(staging.buffer.buffer, blit_image.image, vk::ImageLayout::eTransferDstOptimal, copy);
+        blit_image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc);
+
+        const int32_t width = static_cast<int32_t>(surface.width);
+        const int32_t height = static_cast<int32_t>(surface.height);
+        const vk::ImageBlit blit{
+            .srcSubresource = vkutil::color_subresource_layer,
+            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ width, height, 1 } },
+            .dstSubresource = vkutil::color_subresource_layer,
+            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(width * state.res_multiplier), static_cast<int32_t>(height * state.res_multiplier), 1 } },
+        };
+        cmd_buffer.blitImage(blit_image.image, vk::ImageLayout::eTransferSrcOptimal, info.texture.image, vk::ImageLayout::eGeneral, blit, vk::Filter::eNearest);
+    }
+
+    const vk::MemoryBarrier loaded{
+        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, loaded, {}, {});
+
+    // The pixels have the component order of this scene now. The textures cast from the image have the old pixels and order.
+    info.swizzle = color::translate_swizzle(surface.format);
+    info.mipmap_scene = 0;
+    destroy_casted_textures(info);
+}
+
 void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store) {
     // prepare_color_store() found it
     ColorSurfaceCacheInfo &surface = *color_address_lookup.find(store.surface.address)->second;
@@ -1394,21 +1473,7 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore 
 
     if (state.res_multiplier != 1.0f) {
         // scale back the image using a blit command first
-        if (!surface.blit_image)
-            surface.blit_image = std::make_unique<vkutil::Image>();
-
-        vkutil::Image &blit_image = *surface.blit_image;
-
-        if (!blit_image.image) {
-            blit_image.format = surface.texture.format;
-            blit_image.width = surface.original_width;
-            blit_image.height = surface.original_height;
-
-            blit_image.init_image(vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst);
-            blit_image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
-        } else {
-            blit_image.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
-        }
+        vkutil::Image &blit_image = prepare_blit_image(cmd_buffer, surface);
 
         vk::ImageBlit blit{
             .srcSubresource = vkutil::color_subresource_layer,
@@ -1482,6 +1547,7 @@ std::optional<ColorStore> VKSurfaceCache::prepare_color_store(const ColorSurface
     if (!can_store_color_surface(surface.format, pixels))
         return std::nullopt;
 
+    state.surface_writes.mark_stored(surface);
     return ColorStore{ .surface = surface, .pixels = pixels, .tracking = state.surface_writes.get_tracking(surface.address) };
 }
 

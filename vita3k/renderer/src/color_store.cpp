@@ -18,6 +18,7 @@
 #include <renderer/color_store.h>
 
 #include <gxm/functions.h>
+#include <mem/functions.h>
 #include <util/align.h>
 
 #include <algorithm>
@@ -55,6 +56,24 @@ bool ColorSurfaceDesc::covers(const ColorSurfaceDesc &other) const {
     // The rows of both are at the same addresses
     return address == other.address && layout == other.layout && stride == other.stride && width >= other.width && height >= other.height
         && gxm::bits_per_pixel(gxm::get_base_format(format)) == gxm::bits_per_pixel(gxm::get_base_format(other.format));
+}
+
+bool ColorSurfaceDesc::has_pixels_of(const ColorSurfaceDesc &other) const {
+    if (address != other.address || layout != other.layout || stride != other.stride || format != other.format)
+        return false;
+    // The place of a swizzled pixel depends on the size
+    if (layout == layout::Type::Swizzled)
+        return width == other.width && height == other.height;
+    return width >= other.width && height >= other.height;
+}
+
+ColorSurfaceDesc ColorSurfaceDesc::widened(const MemState &mem, uint32_t image_width, uint32_t image_height) const {
+    if (layout == layout::Type::Swizzled)
+        return *this;
+    ColorSurfaceDesc image = *this;
+    image.width = image_width;
+    image.height = image_height;
+    return is_valid_addr_len(mem, address, image.end() - address) ? image : *this;
 }
 
 ColorSurfaceDesc describe_color_surface(const SceGxmColorSurface &surface) {
