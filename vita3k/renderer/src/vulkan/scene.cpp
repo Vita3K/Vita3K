@@ -412,6 +412,8 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
 
     // bit i is set when stream i was copied into the ring
     uint32_t uploaded = 0;
+    // bit i is set when stream i is read in place
+    uint32_t mapped = 0;
     bool fits = true;
     for (int i = 0; i < max_stream_idx; i++) {
         if (state.vertex_streams[i].data) {
@@ -424,6 +426,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
 
                 context.vertex_stream_offsets[i] = offset;
                 context.vertex_stream_buffers[i] = buffer;
+                mapped |= 1u << i;
             } else {
                 // with memory mapping the ring is only needed for the repacked streams
                 if (!context.vertex_stream_ring_buffer.handle())
@@ -470,14 +473,18 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     if (!fits)
         return false;
 
-    if (!context.state.features.enable_memory_mapping) {
-        for (int i = 0; i < max_stream_idx; i++) {
-            if (!(uploaded & (1u << i))) {
-                // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
-                // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
-                // every stream is uploaded, as an upload may replace the ring.
-                context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
-            }
+    for (int i = 0; i < max_stream_idx; i++) {
+        if ((uploaded | mapped) & (1u << i))
+            continue;
+        // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
+        // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
+        // every stream is uploaded, as an upload may replace the ring.
+        if (context.state.features.enable_memory_mapping) {
+            // the ring may not exist, and the guest memory it was bound to may have been unmapped
+            context.vertex_stream_buffers[i] = context.state.default_buffer.buffer;
+            context.vertex_stream_offsets[i] = 0;
+        } else {
+            context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
         }
     }
 
