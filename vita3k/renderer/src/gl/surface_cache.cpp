@@ -294,6 +294,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
             // only the sRGB encoding changed, the stored bytes stay valid
             const bool keep_content = !surface_extent_changed && (base_format == info.format) && (purpose == SurfaceTextureRetrievePurpose::WRITING);
             const bool switched_to_srgb = keep_content && write_srgb && !info.srgb;
+            // pixels of another size can't be copied
+            const bool same_pixel_size = color::bytes_per_pixel_in_gl_storage(base_format) == color::bytes_per_pixel_in_gl_storage(info.format);
             info.width = width;
             info.height = height;
             info.original_width = original_width;
@@ -310,9 +312,10 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
             info.is_mipmap_dirty = true;
 
             bool store_rawly = false;
+            const bool keeps_pixels = (same_pixel_size && surface_extent_changed && prev_width <= info.width && prev_height <= info.height) || keep_content;
 
             auto remake_and_apply_filters = [&](GLuint bind_texture_id) {
-                if ((surface_extent_changed && prev_width <= info.width && prev_height <= info.height) || keep_content) {
+                if (keeps_pixels) {
                     // a surface whose encoding changed can also be smaller, keep what overlaps
                     const GLsizei copy_width = std::min<GLsizei>(prev_width, info.width);
                     const GLsizei copy_height = std::min<GLsizei>(prev_height, info.height);
@@ -374,7 +377,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
                 GLuint temp_texture = 0;
                 const GLsizei copy_width = std::min<GLsizei>(prev_width, info.width);
                 const GLsizei copy_height = std::min<GLsizei>(prev_height, info.height);
-                if ((surface_extent_changed && prev_width <= info.width && prev_height <= info.height) || keep_content) {
+                if (keeps_pixels) {
                     glGenTextures(1, &temp_texture);
                     glBindTexture(GL_TEXTURE_2D, temp_texture);
                     glTexImage2D(GL_TEXTURE_2D, 0, surface_internal_format, prev_width, prev_height, 0, surface_upload_format, surface_data_type, nullptr);
@@ -441,6 +444,11 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
                 glActiveTexture(active_unit);
             } else {
                 remake_and_apply_filters(info.gl_texture[0]);
+                if (!keeps_pixels) {
+                    // The next framebuffer starts it from zero like a new surface
+                    erase_framebuffers_for_color(info);
+                    uncleared_color_textures.insert(info.gl_texture[0]);
+                }
             }
 
             if (info.gl_ping_pong_texture[0]) {
@@ -1401,9 +1409,19 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         color_handle = retrieve_color_surface_texture_handle(state, mem, color->width,
             color->height, color->strideInPixels, gxm::get_base_format(color->colorFormat), color->data,
             SurfaceTextureRetrievePurpose::WRITING, swizzle_set, stored_height, nullptr, color->gamma != 0);
-        if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end())
-            ite->second->linear = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
-        state.surface_writes.begin_scene(state, mem, describe_color_surface(*color), uncleared_color_textures.contains(color_handle));
+        ColorSurfaceDesc image = describe_color_surface(*color);
+        if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end()) {
+            GLColorSurfaceCacheInfo &info = *ite->second;
+            const bool linear = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
+            // A smaller scene leaves the rest of the image as it is
+            if (info.pixel_stride == image.stride && info.linear == linear)
+                image = image.widened(mem, info.original_width, info.original_height);
+            info.linear = linear;
+        }
+        if (GLState::can_store_surfaces
+            && state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
+            && static_cast<GLState &>(state).load_color_surface(mem, color_handle, image))
+            uncleared_color_textures.erase(color_handle);
     } else {
         color_handle = target->attachments[0];
     }

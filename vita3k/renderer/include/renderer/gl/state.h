@@ -110,6 +110,7 @@ struct GLState : public renderer::State {
 
     std::vector<DownscaleTarget> downscale_targets;
     GLuint readback_framebuffer = 0;
+    GLuint upload_buffer = 0;
     std::vector<GLuint> free_visibility_queries;
 
     // Does the driver expose GL_ARB_parallel_shader_compile (or its KHR variant)?
@@ -200,8 +201,10 @@ struct GLState : public renderer::State {
     bool wait_fence(uint64_t fence, bool wait) override;
     // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored
     std::optional<ColorStore> start_color_store(GLuint texture, const ColorSurfaceDesc &surface);
+    // Copies the surface from guest memory to the texture that holds it, false if it can't
+    bool load_color_surface(MemState &mem, GLuint texture, const ColorSurfaceDesc &surface);
     void write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries);
-    GLuint get_downscale_framebuffer(uint32_t width, uint32_t height, GLenum internal_format);
+    const DownscaleTarget &get_downscale_target(uint32_t width, uint32_t height, GLenum internal_format);
 };
 
 } // namespace renderer::gl

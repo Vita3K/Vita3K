@@ -692,7 +692,7 @@ std::optional<ColorStore> GLState::start_color_store(GLuint texture, const Color
     if (res_multiplier != 1.0f) {
         // scale on the GPU so that only the guest-sized image is read back
         const GLenum internal_format = read_raw ? color::get_raw_store_internal_type(base_format) : color::translate_internal_format(base_format);
-        const GLuint scaled = get_downscale_framebuffer(surface.width, surface.height, internal_format);
+        const GLuint scaled = get_downscale_target(surface.width, surface.height, internal_format).framebuffer;
         GLint previous_draw_framebuffer = 0;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -731,6 +731,88 @@ std::optional<ColorStore> GLState::start_color_store(GLuint texture, const Color
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
     return store;
+}
+
+bool GLState::load_color_surface(MemState &mem, GLuint texture, const ColorSurfaceDesc &surface) {
+    R_PROFILE(__func__);
+
+    const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
+    const std::optional<ReadbackFormat> readback_format = get_readback_format(base_format);
+    if (!can_store_surfaces || !readback_format)
+        return false;
+
+    const GLsizei width = static_cast<GLsizei>(surface.width);
+    const GLsizei height = static_cast<GLsizei>(surface.height);
+    // the rows are packed with the default alignment of 4 bytes
+    const uint32_t row_bytes = align(surface.width * host_bytes_per_pixel(base_format, readback_format->pixels), 4);
+    const GLsizeiptr size = static_cast<GLsizeiptr>(row_bytes) * height;
+    if (!upload_buffer)
+        glGenBuffers(1, &upload_buffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, upload_buffer);
+    // the last upload may still use the old storage
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, size, nullptr, GL_STREAM_DRAW);
+    auto *pixels = static_cast<uint8_t *>(glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
+    if (!pixels) {
+        LOG_ERROR_ONCE("Could not map a buffer to load a surface");
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        return false;
+    }
+    renderer::load_color_surface(surface, Ptr<const uint8_t>(surface.address).get(mem), readback_format->pixels, pixels, row_bytes, { 0, 0, surface.width, surface.height });
+    if (!glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) {
+        LOG_ERROR_ONCE("The buffer to load a surface lost its pixels");
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        return false;
+    }
+
+    // integer storage can't be loaded from floats
+    const bool load_raw = features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(base_format);
+    const GLenum format = load_raw ? color::get_raw_store_upload_format_type(base_format) : readback_format->format;
+    const GLenum type = load_raw ? color::get_raw_store_upload_data_type(base_format) : readback_format->type;
+
+    // the draws may have stored the color through an image
+    if (features.should_use_shader_interlock())
+        glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+
+    GLint previous_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+    if (res_multiplier == 1.0f) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format, type, nullptr);
+    } else {
+        const GLenum internal_format = load_raw ? color::get_raw_store_internal_type(base_format) : color::translate_internal_format(base_format);
+        const DownscaleTarget &guest_sized = get_downscale_target(surface.width, surface.height, internal_format);
+        glBindTexture(GL_TEXTURE_2D, guest_sized.texture);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format, type, nullptr);
+
+        // keep the stored bytes, without converting to sRGB in the blit
+        const GLboolean srgb_enabled = surface_cache.support_srgb_decode && glIsEnabled(GL_FRAMEBUFFER_SRGB);
+        if (srgb_enabled)
+            glDisable(GL_FRAMEBUFFER_SRGB);
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        GLint previous_read_framebuffer = 0;
+        GLint previous_draw_framebuffer = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+
+        if (!readback_framebuffer)
+            glGenFramebuffers(1, &readback_framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, guest_sized.framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, readback_framebuffer);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        glBlitFramebuffer(0, 0, width, height, 0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+            GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+        if (scissor)
+            glEnable(GL_SCISSOR_TEST);
+        if (srgb_enabled)
+            glEnable(GL_FRAMEBUFFER_SRGB);
+    }
+    glBindTexture(GL_TEXTURE_2D, previous_texture);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    return true;
 }
 
 void GLState::write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries) {
@@ -806,10 +888,10 @@ bool GLState::wait_fence(uint64_t fence, bool wait) {
     return true;
 }
 
-GLuint GLState::get_downscale_framebuffer(uint32_t width, uint32_t height, GLenum internal_format) {
+const DownscaleTarget &GLState::get_downscale_target(uint32_t width, uint32_t height, GLenum internal_format) {
     for (const DownscaleTarget &target : downscale_targets) {
         if (target.width == width && target.height == height && target.internal_format == internal_format)
-            return target.framebuffer;
+            return target;
     }
 
     DownscaleTarget target{ width, height, internal_format };
@@ -828,8 +910,7 @@ GLuint GLState::get_downscale_framebuffer(uint32_t width, uint32_t height, GLenu
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
 
-    downscale_targets.push_back(target);
-    return target.framebuffer;
+    return downscale_targets.emplace_back(target);
 }
 
 void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) {
@@ -1254,6 +1335,10 @@ void GLState::cleanup() {
     if (readback_framebuffer) {
         glDeleteFramebuffers(1, &readback_framebuffer);
         readback_framebuffer = 0;
+    }
+    if (upload_buffer) {
+        glDeleteBuffers(1, &upload_buffer);
+        upload_buffer = 0;
     }
 
     screen_renderer.destroy();
