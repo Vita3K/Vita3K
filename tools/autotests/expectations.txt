@@ -868,9 +868,11 @@ render_store_encodings          crash    # SE5M9M9M9 can't be drawn to on lavapi
 render_surface_cached           pass
 render_surface_clip_rewrite     crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_covered          pass
+render_surface_cpu_draw         pass
 render_surface_cpu_update       pass
 render_surface_downscale        fail     # multisampled scenes are drawn without host multisampling, so edges have no averaged pixels
 render_surface_formats          fail     # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
+render_surface_freed_memory     pass
 render_surface_gamma            fail     # sceGxmColorSurfaceSetGammaMode doesn't check the mode, format and output register size
 render_surface_inside           pass
 render_surface_narrower         pass
