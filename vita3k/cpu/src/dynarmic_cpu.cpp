@@ -314,14 +314,14 @@ public:
 
 static Dynarmic::ExclusiveMonitor shared_monitor(MAX_CORE_COUNT);
 
-std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit(bool check_memory) {
     Dynarmic::A32::UserConfig config{};
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
     config.callbacks = cb.get();
     if (mem.use_page_table) {
-        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
+        config.page_table = (check_memory || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
         config.absolute_offset_page_table = true;
-    } else if (!log_mem && cpu_opt) {
+    } else if (!check_memory && cpu_opt) {
         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());
     }
     config.hook_hint_instructions = true;
@@ -339,12 +339,29 @@ DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_
     , cb(std::make_unique<ArmDynarmicCallback>(*this))
     , cp15(std::make_shared<ArmDynarmicCP15>())
     , cpu_opt(cpu_opt) {
-    jit = make_jit();
+    direct_jit = make_jit(false);
+    jit = direct_jit.get();
 }
 
 DynarmicCPU::~DynarmicCPU() = default;
 
+void DynarmicCPU::switch_jit(bool check_memory) {
+    if (check_memory && !checked_jit) {
+        checked_jit = make_jit(true);
+        // A stop requested before the other threads see this JIT only halted the other one, so end
+        // the first run at once, and the executor looks at what it has to stop for
+        checked_jit->HaltExecution(HALT_STOP);
+        shared_checked_jit = checked_jit.get();
+    }
+    const CPUContext ctx = get_context();
+    jit = check_memory ? checked_jit.get() : direct_jit.get();
+    log_mem = check_memory;
+    set_context(ctx);
+}
+
 GuestExit DynarmicCPU::run(RunMode mode) {
+    if (const bool check_memory = log_mem_requested; check_memory != log_mem)
+        switch_jit(check_memory);
     const bool step = mode == RunMode::single_step;
     Dynarmic::HaltReason reason;
     if (step) {
@@ -384,28 +401,28 @@ void DynarmicCPU::set_log_code(bool log) {
     if (log_code == log)
         return;
 
-    CPUContext ctx = get_context();
     log_code = log;
-    jit = make_jit();
-    set_context(ctx);
+    // The code is compiled with or without the logging
+    direct_jit->ClearCache();
+    if (auto *const checked = shared_checked_jit.load())
+        checked->ClearCache();
 }
 
 void DynarmicCPU::set_log_mem(bool log) {
-    if (log_mem == log)
-        return;
-
-    CPUContext ctx = get_context();
-    log_mem = log;
-    jit = make_jit();
-    set_context(ctx);
+    // The thread may be in a kernel call, which uses the registers, so the executor switches
+    if (log_mem_requested.exchange(log) != log)
+        request_stop();
 }
 
 bool DynarmicCPU::get_log_mem() {
-    return log_mem;
+    return log_mem_requested;
 }
 
 void DynarmicCPU::request_stop() {
-    jit->HaltExecution(HALT_STOP);
+    // Both, since the executor may be switching between them
+    direct_jit->HaltExecution(HALT_STOP);
+    if (auto *const checked = shared_checked_jit.load())
+        checked->HaltExecution(HALT_STOP);
 }
 
 uint32_t DynarmicCPU::get_reg(uint8_t idx) {
@@ -475,5 +492,7 @@ void DynarmicCPU::set_float_reg(uint8_t idx, float val) {
 }
 
 void DynarmicCPU::invalidate_jit_cache(Address start, size_t length) {
-    jit->InvalidateCacheRange(start, length);
+    direct_jit->InvalidateCacheRange(start, length);
+    if (auto *const checked = shared_checked_jit.load())
+        checked->InvalidateCacheRange(start, length);
 }
