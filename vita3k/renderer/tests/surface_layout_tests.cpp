@@ -143,8 +143,15 @@ TEST(surface_layout, from_linear_writes_only_the_rect) {
         { Type::Tiled, 70, 50, 96, 2 },
         { Type::Swizzled, 64, 32, 64, 4 },
         { Type::Swizzled, 32, 64, 32, 2 },
+        { Type::Swizzled, 128, 8, 128, 3 },
+        { Type::Swizzled, 8, 128, 8, 16 },
+        { Type::Swizzled, 1, 32, 1, 1 },
+        { Type::Swizzled, 32, 1, 32, 4 },
     };
-    const Rect rects[] = { { 0, 0, 1, 1 }, { 1, 3, 20, 9 }, { 30, 1, 4, 2 }, { 3, 2, 30, 11 }, { 31, 31, 2, 2 }, { 5, 0, 1, 17 } };
+    const Rect rects[] = {
+        { 0, 0, 1, 1 }, { 1, 3, 20, 9 }, { 30, 1, 4, 2 }, { 3, 2, 30, 11 }, { 31, 31, 2, 2 }, { 5, 0, 1, 17 },
+        { 5, 2, 123, 5 }, { 2, 5, 5, 123 }, { 0, 1, 1, 31 }, { 1, 0, 31, 1 },
+    };
     for (const Image &image : images) {
         for (const Rect &rect : rects) {
             if (rect.x + rect.width > image.width || rect.y + rect.height > image.height)

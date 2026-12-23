@@ -34,16 +34,6 @@ static uint32_t spread_bits(uint32_t x) {
     return x;
 }
 
-// Gathers the even bits of x into the low 16 bits
-static uint32_t gather_bits(uint32_t x) {
-    x &= 0x55555555;
-    x = (x | (x >> 1)) & 0x33333333;
-    x = (x | (x >> 2)) & 0x0F0F0F0F;
-    x = (x | (x >> 4)) & 0x00FF00FF;
-    x = (x | (x >> 8)) & 0x0000FFFF;
-    return x;
-}
-
 uint32_t swizzled_index(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     assert(std::has_single_bit(width) && std::has_single_bit(height));
     const uint32_t side = std::min(width, height);
@@ -66,8 +56,7 @@ uint32_t pixel_index(const Image &image, uint32_t x, uint32_t y) {
 }
 
 // Copies the pixels of rect between guest and linear, to linear when ToLinear is true. Linear rows
-// and the 32 pixel rows of a tile are contiguous in guest memory. Swizzled pixels are copied one at
-// a time in guest order, so only the first width * height pixels of guest are touched.
+// and the 32 pixel rows of a tile are contiguous in guest memory. Swizzled pixels are copied one at a time.
 template <bool ToLinear, typename GuestPtr, typename LinearPtr>
 static void copy(const Image &image, GuestPtr guest, LinearPtr linear, uint32_t linear_stride, const Rect &rect) {
     const uint32_t bpp = image.bytes_per_pixel;
@@ -83,19 +72,20 @@ static void copy(const Image &image, GuestPtr guest, LinearPtr linear, uint32_t 
     const uint32_t x_end = rect.x + rect.width;
     const uint32_t y_end = rect.y + rect.height;
     if (image.type == Type::Swizzled) {
-        const uint32_t side = std::min(image.width, image.height);
-        const uint32_t bits = std::bit_width(side) - 1;
-        const uint32_t count = image.width * image.height;
-        for (uint32_t i = 0; i < count; i++) {
-            uint32_t x = gather_bits(i >> 1) & (side - 1);
-            uint32_t y = gather_bits(i) & (side - 1);
-            const uint32_t square = (i >> (2 * bits)) << bits;
-            if (image.width >= image.height)
-                x |= square;
-            else
-                y |= square;
-            if (x >= rect.x && x < x_end && y >= rect.y && y < y_end)
-                copy_pixels(i, x, y, 1);
+        if (rect.width == 0 || rect.height == 0 || rect.x >= image.width || rect.y >= image.height)
+            return;
+
+        // The index is made of disjoint x and y bits, including the square number on the longer axis.
+        const uint32_t x_mask = swizzled_index(image.width - 1, 0, image.width, image.height);
+        const uint32_t first_x = swizzled_index(rect.x, 0, image.width, image.height);
+        for (uint32_t y = rect.y; y < std::min(y_end, image.height); y++) {
+            const uint32_t y_bits = swizzled_index(0, y, image.width, image.height);
+            uint32_t x_bits = first_x;
+            for (uint32_t x = rect.x; x < std::min(x_end, image.width); x++) {
+                copy_pixels(y_bits | x_bits, x, y, 1);
+                // Propagate the carry through the gaps between successive x bits.
+                x_bits = (x_bits - x_mask) & x_mask;
+            }
         }
         return;
     }

@@ -429,13 +429,7 @@ void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPi
         else
             pack_row(dst, src, x_end - rect.x, base_format, swizzle, pixels);
 
-        if (surface.layout == layout::Type::Swizzled) {
-            // from_linear() goes over the whole image of a swizzled surface
-            for (uint32_t x = rect.x; x < x_end; x++)
-                std::memcpy(guest + layout::pixel_index(image, x, y) * guest_bytes, row.data() + x * guest_bytes, guest_bytes);
-        } else {
-            layout::from_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
-        }
+        layout::from_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
     }
 }
 
