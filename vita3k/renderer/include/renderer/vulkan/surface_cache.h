@@ -21,7 +21,6 @@
 #include <mem/ptr.h>
 #include <renderer/completion.h>
 #include <renderer/gxm_types.h>
-#include <renderer/surface_tracking.h>
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
@@ -120,11 +119,6 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
 
     // only used when upscaling is enabled, to downscale the image first
     std::unique_ptr<vkutil::Image> blit_image;
-
-    // the CPU accesses to the memory of the surface, null if they can't be tracked
-    std::shared_ptr<SurfaceTracking> tracking;
-    // A transfer wrote to the surface after its last scene
-    bool written_by_transfer = false;
 };
 
 struct DepthSurfaceView {
@@ -250,8 +244,6 @@ public:
     std::optional<ColorStore> prepare_color_store(const ColorSurfaceDesc &surface);
     // Records the copy of the image for the store, after the draws
     void start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store);
-    // Makes textures use the memory of the surfaces between begin and end, which a transfer writes to
-    void mark_written(Address begin, Address end);
 
     // destroy all framebuffers associated with render_target
     // (meaning their color or depth-stencil surface is not backed by memory)

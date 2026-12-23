@@ -48,6 +48,38 @@ struct SurfaceTracking {
 // Protects the memory of the surface until the next CPU write
 void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracking);
 
+// Knows which surfaces guest memory has newer pixels of, since the CPU or a transfer wrote to them after their last
+// scene. Only for the render thread.
+class SurfaceWrites {
+public:
+    // A scene starts to draw to the surface, so the writes before it no longer count. is_new is for a new image.
+    void begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &surface, bool is_new);
+    // A transfer writes between begin and end
+    void mark_written(Address begin, Address end);
+    // Whether something wrote to the surface at address after its last scene
+    bool is_written(Address address) const;
+    // What tracks the CPU writes to the surface at address, null if nothing does
+    std::shared_ptr<SurfaceTracking> get_tracking(Address address) const;
+
+    void clear();
+
+private:
+    struct Surface {
+        Address end = 0;
+        // Null if the memory can't be protected
+        std::shared_ptr<SurfaceTracking> tracking;
+        bool written_by_transfer = false;
+
+        bool is_written() const {
+            return written_by_transfer || (tracking && tracking->written);
+        }
+    };
+
+    std::map<Address, Surface> surfaces;
+    // The size of the largest one, none that starts further below an address can reach it
+    uint32_t largest = 0;
+};
+
 // Finds the surfaces the CPU uses, by watching the memory of the ones that are not stored
 class CpuReadWatch {
 public:

@@ -1241,6 +1241,7 @@ void GLState::cleanup() {
     completions.stop(*this);
     readback_buffers.clear();
     cpu_read_watch.clear();
+    surface_writes.clear();
     if (!free_visibility_queries.empty())
         glDeleteQueries(static_cast<GLsizei>(free_visibility_queries.size()), free_visibility_queries.data());
     free_visibility_queries.clear();

@@ -437,7 +437,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     uint32_t bytes_per_stride = color->strideInPixels * gxm::bits_per_pixel(base_format) / 8;
     // The tiles of the last row are whole in memory
-    uint32_t total_surface_size = describe_color_surface(*color).end() - address;
+    const ColorSurfaceDesc surface = describe_color_surface(*color);
+    uint32_t total_surface_size = surface.end() - address;
 
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
@@ -469,9 +470,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             color_surface_queue.set_as_mru(&info);
 
             info.guest_format = color->colorFormat;
-            info.written_by_transfer = false;
-            if (info.tracking && (info.tracking->written.exchange(false) || !info.tracking->tracked))
-                track_surface(mem, info.tracking);
+            state.surface_writes.begin_scene(state, mem, surface, false);
 
             last_written_surface = &info;
             rendered_surface = &info;
@@ -550,14 +549,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     last_written_surface = &info_added;
     rendered_surface = &info_added;
-    info_added.written_by_transfer = false;
-    info_added.tracking = nullptr;
-    if (state.can_protect_memory) {
-        info_added.tracking = std::make_shared<SurfaceTracking>();
-        info_added.tracking->begin = address;
-        info_added.tracking->size = total_surface_size;
-        track_surface(mem, info_added.tracking);
-    }
+    state.surface_writes.begin_scene(state, mem, surface, true);
 
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
     state.pipeline_cache.can_use_deferred_compilation = false;
@@ -592,7 +584,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (!overlap)
         return std::nullopt;
 
-    if (ite->second->written_by_transfer || (ite->second->tracking && ite->second->tracking->written))
+    if (state.surface_writes.is_written(ite->first))
         // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
         return std::nullopt;
 
@@ -1481,13 +1473,6 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore 
     cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost, {}, copied, {}, {});
 }
 
-void VKSurfaceCache::mark_written(Address begin, Address end) {
-    for (const auto &[address, info] : color_address_lookup) {
-        if (address < end && begin < address + info->total_bytes)
-            info->written_by_transfer = true;
-    }
-}
-
 std::optional<ColorStore> VKSurfaceCache::prepare_color_store(const ColorSurfaceDesc &surface) {
     const auto it = color_address_lookup.find(surface.address);
     if (it == color_address_lookup.end() || it->second->format != gxm::get_base_format(surface.format))
@@ -1497,7 +1482,7 @@ std::optional<ColorStore> VKSurfaceCache::prepare_color_store(const ColorSurface
     if (!can_store_color_surface(surface.format, pixels))
         return std::nullopt;
 
-    return ColorStore{ .surface = surface, .pixels = pixels, .tracking = it->second->tracking };
+    return ColorStore{ .surface = surface, .pixels = pixels, .tracking = state.surface_writes.get_tracking(surface.address) };
 }
 
 void VKSurfaceCache::destroy_associated_framebuffers(const VKRenderTarget *render_target) {

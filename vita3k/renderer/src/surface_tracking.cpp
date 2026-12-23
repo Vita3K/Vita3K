@@ -51,10 +51,53 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
     add_protect(mem, begin, end - begin, MemPerm::ReadOnly, [tracking](Address addr, bool write) {
         tracking->tracked = false;
         const bool inside = addr >= tracking->begin && addr - tracking->begin < tracking->size;
-        // The renderer writes stores and transfers, see VKSurfaceCache::mark_written() for those
+        // The renderer writes stores and transfers, see SurfaceWrites::mark_written() for those
         if (write && inside && !is_renderer_thread())
             tracking->written = true;
         return true; }, resolve);
+}
+
+void SurfaceWrites::begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &surface, bool is_new) {
+    Surface &tracked = surfaces[surface.address];
+    tracked.written_by_transfer = false;
+    // A smaller surface leaves the rest of the image as it is
+    if (is_new || surface.end() > tracked.end) {
+        tracked.end = surface.end();
+        tracked.tracking = nullptr;
+        largest = std::max(largest, tracked.end - surface.address);
+    }
+    if (!state.can_protect_memory)
+        return;
+
+    if (!tracked.tracking) {
+        tracked.tracking = std::make_shared<SurfaceTracking>();
+        tracked.tracking->begin = surface.address;
+        tracked.tracking->size = tracked.end - surface.address;
+    }
+    if (tracked.tracking->written.exchange(false) || !tracked.tracking->tracked)
+        track_surface(mem, tracked.tracking);
+}
+
+void SurfaceWrites::mark_written(Address begin, Address end) {
+    for (auto it = surfaces.lower_bound(begin - std::min(begin, largest)); it != surfaces.end() && it->first < end; ++it) {
+        if (begin < it->second.end)
+            it->second.written_by_transfer = true;
+    }
+}
+
+bool SurfaceWrites::is_written(Address address) const {
+    const auto it = surfaces.find(address);
+    return it != surfaces.end() && it->second.is_written();
+}
+
+std::shared_ptr<SurfaceTracking> SurfaceWrites::get_tracking(Address address) const {
+    const auto it = surfaces.find(address);
+    return it == surfaces.end() ? nullptr : it->second.tracking;
+}
+
+void SurfaceWrites::clear() {
+    surfaces.clear();
+    largest = 0;
 }
 
 // How many scenes store a surface after the CPU read it
