@@ -78,9 +78,9 @@ void SurfaceWrites::begin_scene(State &state, MemState &mem, const ColorSurfaceD
         track_surface(mem, tracked.tracking);
 }
 
-void SurfaceWrites::mark_written(Address begin, Address end) {
+void SurfaceWrites::mark_written(Address begin, Address end, Address filled) {
     for (auto it = surfaces.lower_bound(begin - std::min(begin, largest)); it != surfaces.end() && it->first < end; ++it) {
-        if (begin < it->second.end)
+        if (begin < it->second.end && it->first != filled)
             it->second.written_by_transfer = true;
     }
 }

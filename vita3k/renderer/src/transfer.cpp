@@ -217,19 +217,22 @@ static std::pair<Address, Address> image_range(const SceGxmTransferImage &image,
     const uint32_t bytes = (rows - 1) * std::abs(image.stride) * row_height + row_bytes;
     if (image.stride < 0)
         return { address - std::min(address, bytes), address + row_bytes };
-    return { address + image.y / row_height * row_height * image.stride, address + bytes };
+    // The pixels before the image in its first row can belong to something else
+    const uint32_t left = type == SCE_GXM_TRANSFER_LINEAR ? image.x * bytes_per_pixel : 0;
+    return { address + image.y / row_height * row_height * image.stride + left, address + bytes };
 }
 
-// Runs a transfer now, or after the queued work that writes to its images and the queued transfers
+// Runs a transfer now, or after the queued work that writes to its images and the queued transfers. The surface at
+// filled already has the pixels it writes.
 static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferImage &src, SceGxmTransferType src_type,
-    const SceGxmTransferImage &dst, SceGxmTransferType dst_type, std::function<void()> &&transfer) {
+    const SceGxmTransferImage &dst, SceGxmTransferType dst_type, std::function<void()> &&transfer, Address filled = 0) {
     const auto [src_begin, src_end] = image_range(src, src_type);
     const auto [dst_begin, dst_end] = image_range(dst, dst_type);
     const auto [src_stored_begin, src_stored_end] = store_skipped_surfaces(renderer, mem, src_begin, src_end);
     const auto [dst_stored_begin, dst_stored_end] = store_skipped_surfaces(renderer, mem, dst_begin, dst_end);
     // Without surface sync, a surface that can't be protected keeps what the GPU drew, its memory may never have had it
     if (renderer.can_protect_memory || !renderer.disable_surface_sync)
-        renderer.surface_writes.mark_written(dst_begin, dst_end);
+        renderer.surface_writes.mark_written(dst_begin, dst_end, filled);
     if (renderer.completions.has_transfer() || renderer.completions.overlaps(src_stored_begin, src_stored_end)
         || renderer.completions.overlaps(dst_stored_begin, dst_stored_end))
         renderer.completions.push(HostWork{ std::move(transfer), dst_begin, dst_end, true });
@@ -379,7 +382,19 @@ COMMAND(handle_transfer_fill) {
     const uint32_t fill_color = helper.pop<uint32_t>();
     const std::shared_ptr<const SceGxmTransferImage> dest(helper.pop<SceGxmTransferImage *>());
 
-    run_transfer(renderer, mem, *dest, SCE_GXM_TRANSFER_LINEAR, *dest, SCE_GXM_TRANSFER_LINEAR, [&mem, dest, fill_color]() {
+    Address filled = 0;
+    std::shared_ptr<SurfaceTracking> tracking;
+    if (renderer.current_backend == Backend::OpenGL) {
+        // Before the fill changes the texture, which has fewer pixels than guest memory below 1x
+        const auto [begin, end] = image_range(*dest, SCE_GXM_TRANSFER_LINEAR);
+        store_skipped_surfaces(renderer, mem, begin, end);
+        auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
+        filled = gl_state.surface_cache.transfer_fill(gl_state, *dest, fill_color);
+        if (filled)
+            tracking = renderer.surface_writes.get_tracking(filled);
+    }
+
+    std::function<void()> fill_operation = [&mem, dest, fill_color, tracking]() {
         const uint32_t bytes_per_pixel = (gxm::get_bits_per_pixel(dest->format) + 7) >> 3;
         if (fill_color == 0) {
             const size_t row_bytes = static_cast<size_t>(dest->width) * bytes_per_pixel;
@@ -396,12 +411,12 @@ COMMAND(handle_transfer_fill) {
                 }
             }
         }
-    });
+        // The fill ended the protection, and the next CPU write must be seen
+        if (tracking && !tracking->tracked)
+            track_surface(mem, tracking);
+    };
 
-    if (renderer.current_backend == Backend::OpenGL) {
-        auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
-        gl_state.surface_cache.transfer_fill(gl_state, *dest, fill_color);
-    }
+    run_transfer(renderer, mem, *dest, SCE_GXM_TRANSFER_LINEAR, *dest, SCE_GXM_TRANSFER_LINEAR, std::move(fill_operation), filled);
 }
 
 } // namespace renderer

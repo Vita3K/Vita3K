@@ -54,8 +54,8 @@ class SurfaceWrites {
 public:
     // A scene starts to draw to the surface, so the writes before it no longer count. is_new is for a new image.
     void begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &surface, bool is_new);
-    // A transfer writes between begin and end
-    void mark_written(Address begin, Address end);
+    // A transfer writes between begin and end. The image of the surface at filled gets the same pixels, 0 for none.
+    void mark_written(Address begin, Address end, Address filled);
     // Whether something wrote to the surface at address after its last scene
     bool is_written(Address address) const;
     // What tracks the CPU writes to the surface at address, null if nothing does

@@ -706,7 +706,7 @@ std::optional<ColorStore> GLState::start_color_store(GLuint texture, const Color
         glBindFramebuffer(GL_READ_FRAMEBUFFER, scaled);
     }
 
-    ColorStore store{ .surface = surface, .pixels = readback_format->pixels };
+    ColorStore store{ .surface = surface, .pixels = readback_format->pixels, .tracking = surface_writes.get_tracking(surface.address) };
     // the rows are packed with the default alignment of 4 bytes
     store.row_bytes = align(surface.width * host_bytes_per_pixel(base_format, store.pixels), 4);
     const size_t size = static_cast<size_t>(store.row_bytes) * surface.height;
