@@ -119,8 +119,81 @@ TEST(color_store, packed_float_formats) {
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, HostPixels::Guest, uint32_t{ 0x7C0D0002 }), 0x78090103);
 }
 
-// A rectangle of a surface with a stride bigger than its width only writes its own pixels, in every layout
-TEST(color_store, writes_only_the_rectangle) {
+// The numbers are mantissa * 2^(exponent - 24)
+TEST(color_store, loads_shared_exponents) {
+    const auto load_pixel = [](SceGxmColorFormat format, uint32_t guest) {
+        const ColorSurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
+        std::array<uint16_t, 4> host{};
+        load_color_surface(surface, reinterpret_cast<const uint8_t *>(&guest), HostPixels::Rgba16f, reinterpret_cast<uint8_t *>(host.data()), sizeof(host), { 0, 0, 1, 1 });
+        return host;
+    };
+    using Rgba16f = std::array<uint16_t, 4>;
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, 0x7C0D0002), (Rgba16f{ 0x1C00, 0x3400, 0x380C, 0x3C00 }));
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, 0x7C0D0002), (Rgba16f{ 0x380C, 0x3400, 0x1C00, 0x3C00 }));
+    // Zero, the smallest exponents and the largest number
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, 0xF8000000), (Rgba16f{ 0, 0, 0, 0x3C00 }));
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, 0x1FEu << 18), (Rgba16f{ 0, 0, 0x01FE, 0x3C00 }));
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, (1u << 27) | (0x1FEu << 18)), (Rgba16f{ 0, 0, 0x03FC, 0x3C00 }));
+    EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, 0xFFFFFFFF), (Rgba16f{ 0x7BFC, 0x7BFC, 0x7BFC, 0x3C00 }));
+}
+
+// Every guest pixel is stored again as it was loaded
+TEST(color_store, load_and_store_keep_the_pixels) {
+    // The formats that lose bits when they are stored, or that have another order on the host
+    constexpr std::array formats{
+        SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB, SCE_GXM_COLOR_FORMAT_U8U8U8U8_RGBA, SCE_GXM_COLOR_FORMAT_U8U8U8U8_BGRA,
+        SCE_GXM_COLOR_FORMAT_U8U8U8_BGR, SCE_GXM_COLOR_FORMAT_U8U8U8_RGB, SCE_GXM_COLOR_FORMAT_U8U8_RG, SCE_GXM_COLOR_FORMAT_F16F16_RG,
+        SCE_GXM_COLOR_FORMAT_F16F16F16F16_ARGB, SCE_GXM_COLOR_FORMAT_F16F16F16F16_RGBA, SCE_GXM_COLOR_FORMAT_F16F16F16F16_BGRA, SCE_GXM_COLOR_FORMAT_F32F32_RG,
+        SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, SCE_GXM_COLOR_FORMAT_U4U4U4U4_ARGB, SCE_GXM_COLOR_FORMAT_U4U4U4U4_RGBA, SCE_GXM_COLOR_FORMAT_U4U4U4U4_BGRA,
+        SCE_GXM_COLOR_FORMAT_U5U6U5_BGR, SCE_GXM_COLOR_FORMAT_U5U6U5_RGB, SCE_GXM_COLOR_FORMAT_U1U5U5U5_ABGR, SCE_GXM_COLOR_FORMAT_U1U5U5U5_ARGB,
+        SCE_GXM_COLOR_FORMAT_U5U5U5U1_RGBA, SCE_GXM_COLOR_FORMAT_U5U5U5U1_BGRA, SCE_GXM_COLOR_FORMAT_U8U3U3U2_ARGB, SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR,
+        SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, SCE_GXM_COLOR_FORMAT_U10U10U10U2_BGRA, SCE_GXM_COLOR_FORMAT_F11F11F10_RGB,
+        SCE_GXM_COLOR_FORMAT_F10F11F11_BGR, SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, SCE_GXM_COLOR_FORMAT_U2F10F10F10_ARGB, SCE_GXM_COLOR_FORMAT_F10F10F10U2_RGBA,
+        SCE_GXM_COLOR_FORMAT_F10F10F10U2_BGRA, SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR,
+        SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB
+    };
+    constexpr uint32_t size = 256;
+    for (const SceGxmColorFormat format : formats) {
+        const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
+        const ColorSurfaceDesc surface{ 0, size, size, size, layout::Type::Tiled, format };
+        std::vector<uint8_t> guest(surface.end());
+        // Every value of a pixel of 2 bytes, and many of the larger ones
+        for (uint32_t i = 0; i < guest.size() / sizeof(uint32_t); i++) {
+            uint32_t value = ((2 * i + 1) << 16) | (2 * i);
+            if (gxm::bits_per_pixel(base_format) != 16)
+                value = i * 0x9E3779B1u;
+            // The store changes NaNs, so make them infinities
+            if (base_format == SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10) {
+                const bool alpha_low = format == SCE_GXM_COLOR_FORMAT_F10F10F10U2_RGBA || format == SCE_GXM_COLOR_FORMAT_F10F10F10U2_BGRA;
+                for (uint32_t shift = alpha_low ? 2 : 0; shift < 30; shift += 10) {
+                    if (((value >> shift) & 0x3E0) == 0x3E0)
+                        value &= ~(0x1Fu << shift);
+                }
+            }
+            std::memcpy(guest.data() + i * sizeof(value), &value, sizeof(value));
+        }
+
+        for (const HostPixels pixels : { HostPixels::Guest, HostPixels::Rgba8, HostPixels::Rgba16f }) {
+            if (!can_store_color_surface(format, pixels))
+                continue;
+            const uint32_t row_bytes = size * host_bytes_per_pixel(base_format, pixels);
+            std::vector<uint8_t> host(static_cast<size_t>(row_bytes) * size);
+            std::vector<uint8_t> stored(guest.size());
+            load_color_surface(surface, guest.data(), pixels, host.data(), row_bytes, { 0, 0, size, size });
+            store_color_surface(surface, stored.data(), pixels, host.data(), row_bytes, { 0, 0, size, size });
+
+            // SE5M9M9M9 is stored with the smallest exponent that fits, which is the same color
+            std::vector<uint8_t> loaded(host.size());
+            load_color_surface(surface, stored.data(), pixels, loaded.data(), row_bytes, { 0, 0, size, size });
+            EXPECT_EQ(loaded, host) << std::hex << format;
+            if (base_format != SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9)
+                EXPECT_EQ(stored, guest) << std::hex << format;
+        }
+    }
+}
+
+// A rectangle of a surface with a stride bigger than its width only stores and loads its own pixels, in every layout
+TEST(color_store, uses_only_the_rectangle) {
     for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled, layout::Type::Swizzled }) {
         for (const SceGxmColorFormat format : { SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB }) {
             const bool swizzled = type == layout::Type::Swizzled;
@@ -145,6 +218,16 @@ TEST(color_store, writes_only_the_rectangle) {
                 }
             }
             EXPECT_EQ(guest, expected);
+
+            // The host rows can be longer than the surface
+            const uint32_t row_pixels = width + 4;
+            const uint32_t untouched = SENTINEL * 0x01010101u;
+            std::vector<uint32_t> loaded(static_cast<size_t>(row_pixels) * surface.height, untouched);
+            load_color_surface(surface, guest.data(), HostPixels::Guest, reinterpret_cast<uint8_t *>(loaded.data()), row_pixels * 4, rect);
+            std::vector<uint32_t> expected_host(loaded.size(), untouched);
+            for (uint32_t y = rect.y; y < rect.y + rect.height; y++)
+                std::copy_n(&host[y * width + rect.x], rect.width, &expected_host[y * row_pixels + rect.x]);
+            EXPECT_EQ(loaded, expected_host);
         }
     }
 }
