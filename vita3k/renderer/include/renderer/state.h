@@ -124,6 +124,7 @@ struct State {
     CompletionQueue completions;
     ReadbackBufferPool readback_buffers;
     CpuReadWatch cpu_read_watch;
+    SurfaceWrites surface_writes;
     // Whether the CPU accesses to the surfaces can be seen, by protecting their memory
     bool can_protect_memory = true;
 

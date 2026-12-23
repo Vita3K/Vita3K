@@ -28,7 +28,6 @@
 #include <util/tracy.h>
 
 #include <renderer/gl/state.h>
-#include <renderer/vulkan/state.h>
 
 #include <algorithm>
 #include <bit>
@@ -229,8 +228,8 @@ static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferIma
     const auto [src_stored_begin, src_stored_end] = store_skipped_surfaces(renderer, mem, src_begin, src_end);
     const auto [dst_stored_begin, dst_stored_end] = store_skipped_surfaces(renderer, mem, dst_begin, dst_end);
     // Without surface sync, a surface that can't be protected keeps what the GPU drew, its memory may never have had it
-    if (renderer.current_backend == Backend::Vulkan && (renderer.can_protect_memory || !renderer.disable_surface_sync))
-        dynamic_cast<vulkan::VKState &>(renderer).surface_cache.mark_written(dst_begin, dst_end);
+    if (renderer.can_protect_memory || !renderer.disable_surface_sync)
+        renderer.surface_writes.mark_written(dst_begin, dst_end);
     if (renderer.completions.has_transfer() || renderer.completions.overlaps(src_stored_begin, src_stored_end)
         || renderer.completions.overlaps(dst_stored_begin, dst_stored_end))
         renderer.completions.push(HostWork{ std::move(transfer), dst_begin, dst_end, true });
