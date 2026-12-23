@@ -60,7 +60,7 @@ enum class HostPixels {
 // The bytes of a pixel the backend reads back
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels);
 
-// Whether store_color_surface() can write surfaces of this format from these pixels
+// Whether store_color_surface() and load_color_surface() can convert between surfaces of this format and these pixels
 bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels);
 
 // Whether the pixels are the same on the host and in guest memory, with the components in the same order
@@ -72,5 +72,8 @@ bool is_stored_as_is(const ColorSurfaceDesc &surface, HostPixels pixels);
 // Writes the pixels of rect to guest, the memory of the surface. Pixel (x, y) is at y * row_bytes + x * the bytes of a
 // host pixel in linear. Only the memory of the pixels of rect is written.
 void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPixels pixels, const uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect);
+
+// The other way around, from the memory of the surface to the pixels of rect in linear. Storing them again keeps their colors.
+void load_color_surface(const ColorSurfaceDesc &surface, const uint8_t *guest, HostPixels pixels, uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect);
 
 } // namespace renderer

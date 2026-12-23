@@ -159,6 +159,12 @@ struct FieldShifts {
     uint32_t pack(uint32_t red, uint32_t green, uint32_t blue, uint32_t alpha) const {
         return (red << r) | (green << g) | (blue << b) | (alpha << a);
     }
+
+    // The fields in R, G, B, A order
+    std::array<uint32_t, 4> unpack(uint32_t pixel, uint32_t color_bits, uint32_t alpha_bits) const {
+        const uint32_t color_mask = (1 << color_bits) - 1;
+        return { (pixel >> r) & color_mask, (pixel >> g) & color_mask, (pixel >> b) & color_mask, (pixel >> a) & ((1 << alpha_bits) - 1) };
+    }
 };
 
 // The order the format names the fields in, with color_bits bits for R, G and B and alpha_bits for A
@@ -216,14 +222,25 @@ static uint32_t pack_shared_exponent(uint16_t low, uint16_t middle, uint16_t hig
     return packed;
 }
 
-// Converts each host pixel with convert, a function from the host pixel to the guest one
-template <typename Guest, typename Host, typename Convert>
+// The opposite of pack_shared_exponent() for one of the mantissas
+static uint16_t shared_exponent_to_half(uint32_t mantissa, uint32_t exponent) {
+    if (mantissa == 0)
+        return 0;
+    // The number is mantissa * 2^(exponent - 24) and the smallest half is 2^-24
+    const uint32_t top_bit = std::bit_width(mantissa) - 1;
+    if (exponent + top_bit < 10)
+        return static_cast<uint16_t>(mantissa << exponent);
+    return static_cast<uint16_t>(((exponent + top_bit - 9) << 10) | ((mantissa << (10 - top_bit)) & 0x3FF));
+}
+
+// Converts each pixel with convert, a function from a Src to a Dst
+template <typename Dst, typename Src, typename Convert>
 static void convert_row(uint8_t *dst, const uint8_t *src, uint32_t width, Convert convert) {
     for (uint32_t x = 0; x < width; x++) {
-        Host host;
-        std::memcpy(&host, src + x * sizeof(host), sizeof(host));
-        const Guest guest = static_cast<Guest>(convert(host));
-        std::memcpy(dst + x * sizeof(guest), &guest, sizeof(guest));
+        Src from;
+        std::memcpy(&from, src + x * sizeof(from), sizeof(from));
+        const Dst to = static_cast<Dst>(convert(from));
+        std::memcpy(dst + x * sizeof(to), &to, sizeof(to));
     }
 }
 
@@ -244,14 +261,9 @@ static void order_components(uint8_t *dst, const uint8_t *src, uint32_t width, c
     });
 }
 
+// For the formats that have the same components on the host
 static void order_row(uint8_t *dst, const uint8_t *src, uint32_t width, const Components &components, const ComponentOrder &order) {
-    if (components.count == 3) {
-        // The host pixels have an alpha component that isn't stored
-        for (uint32_t x = 0; x < width; x++) {
-            for (uint32_t i = 0; i < 3; i++)
-                dst[x * 3 + i] = src[x * 4 + order[i]];
-        }
-    } else if (components.bytes == 1) {
+    if (components.bytes == 1) {
         if (components.count == 2)
             order_components<uint16_t, uint8_t>(dst, src, width, order);
         else
@@ -263,6 +275,22 @@ static void order_row(uint8_t *dst, const uint8_t *src, uint32_t width, const Co
             order_components<uint64_t, uint16_t>(dst, src, width, order);
     } else {
         order_components<uint64_t, uint32_t>(dst, src, width, order);
+    }
+}
+
+// The host pixels of U8U8U8 have an alpha component that isn't stored
+static void order_u8u8u8_row(uint8_t *dst, const uint8_t *src, uint32_t width, const ComponentOrder &order) {
+    for (uint32_t x = 0; x < width; x++) {
+        for (uint32_t i = 0; i < 3; i++)
+            dst[x * 3 + i] = src[x * 4 + order[i]];
+    }
+}
+
+static void load_u8u8u8_row(uint8_t *dst, const uint8_t *src, uint32_t width, const ComponentOrder &order) {
+    for (uint32_t x = 0; x < width; x++) {
+        for (uint32_t i = 0; i < 3; i++)
+            dst[x * 4 + order[i]] = src[x * 3 + i];
+        dst[x * 4 + 3] = 0xFF;
     }
 }
 
@@ -356,6 +384,112 @@ static void pack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmCol
     }
 }
 
+// The opposite of pack_row()
+static void unpack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmColorBaseFormat format, uint32_t swizzle, HostPixels pixels) {
+    using Rgba8 = std::array<uint8_t, 4>;
+    using Rgba16f = std::array<uint16_t, 4>;
+
+    // Repeats the top bits in the low ones, so that the largest value becomes 255
+    const auto widen = [](uint32_t value, uint32_t bits) {
+        value <<= 8 - bits;
+        for (; bits < 8; bits *= 2)
+            value |= value >> bits;
+        return static_cast<uint8_t>(value);
+    };
+
+    switch (format) {
+    case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4: {
+        const FieldShifts shifts = get_field_shifts(swizzle, 4, 4);
+        if (pixels == HostPixels::Rgba8) {
+            convert_row<Rgba8, uint16_t>(dst, src, width, [shifts, widen](uint16_t pixel) {
+                const auto [r, g, b, a] = shifts.unpack(pixel, 4, 4);
+                return Rgba8{ widen(r, 4), widen(g, 4), widen(b, 4), widen(a, 4) };
+            });
+        } else {
+            convert_row<uint16_t, uint16_t>(dst, src, width, [shifts](uint16_t pixel) {
+                const auto [r, g, b, a] = shifts.unpack(pixel, 4, 4);
+                return (r << 12) | (g << 8) | (b << 4) | a;
+            });
+        }
+        break;
+    }
+    case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
+        if (pixels == HostPixels::Rgba8) {
+            const bool rgb = swizzle == SCE_GXM_COLOR_SWIZZLE3_RGB;
+            convert_row<Rgba8, uint16_t>(dst, src, width, [rgb, widen](uint16_t pixel) {
+                const uint8_t high = widen(pixel >> 11, 5);
+                const uint8_t low = widen(pixel & 0x1F, 5);
+                return Rgba8{ rgb ? high : low, widen((pixel >> 5) & 0x3F, 6), rgb ? low : high, 0xFF };
+            });
+        } else {
+            // Swapping red and blue twice gives the same pixel
+            pack_row(dst, src, width, format, swizzle, pixels);
+        }
+        break;
+    case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5: {
+        const FieldShifts shifts = get_field_shifts(swizzle, 5, 1);
+        if (pixels == HostPixels::Rgba8) {
+            convert_row<Rgba8, uint16_t>(dst, src, width, [shifts, widen](uint16_t pixel) {
+                const auto [r, g, b, a] = shifts.unpack(pixel, 5, 1);
+                return Rgba8{ widen(r, 5), widen(g, 5), widen(b, 5), widen(a, 1) };
+            });
+        } else {
+            convert_row<uint16_t, uint16_t>(dst, src, width, [shifts](uint16_t pixel) {
+                const auto [r, g, b, a] = shifts.unpack(pixel, 5, 1);
+                return (a << 15) | (r << 10) | (g << 5) | b;
+            });
+        }
+        break;
+    }
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
+        convert_row<Rgba8, uint16_t>(dst, src, width, [widen](uint16_t pixel) {
+            return Rgba8{ widen((pixel >> 5) & 7, 3), widen((pixel >> 2) & 7, 3), widen(pixel & 3, 2), static_cast<uint8_t>(pixel >> 8) };
+        });
+        break;
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10: {
+        const FieldShifts shifts = get_field_shifts(swizzle, 10, 2);
+        convert_row<uint32_t, uint32_t>(dst, src, width, [shifts](uint32_t pixel) {
+            const auto [r, g, b, a] = shifts.unpack(pixel, 10, 2);
+            return (a << 30) | (r << 20) | (g << 10) | b;
+        });
+        break;
+    }
+    case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10: {
+        const FieldShifts shifts = get_field_shifts(swizzle, 10, 2);
+        convert_row<Rgba16f, uint32_t>(dst, src, width, [shifts](uint32_t pixel) {
+            // 0, 1/3, 2/3 and 1
+            constexpr std::array<uint16_t, 4> alphas{ 0, 0x3555, 0x3955, 0x3C00 };
+            const auto [r, g, b, a] = shifts.unpack(pixel, 10, 2);
+            return Rgba16f{ static_cast<uint16_t>(r << 5), static_cast<uint16_t>(g << 5), static_cast<uint16_t>(b << 5), alphas[a] };
+        });
+        break;
+    }
+    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
+        // Only RGB gets here, BGR is loaded as it is
+        convert_row<uint32_t, uint32_t>(dst, src, width, [](uint32_t pixel) {
+            return (pixel >> 21) | (((pixel >> 10) & 0x7FF) << 11) | ((pixel & 0x3FF) << 22);
+        });
+        break;
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
+        if (pixels == HostPixels::Rgba16f) {
+            const bool rgb = swizzle == SCE_GXM_COLOR_SWIZZLE3_RGB;
+            convert_row<Rgba16f, uint32_t>(dst, src, width, [rgb](uint32_t pixel) {
+                const uint32_t exponent = pixel >> 27;
+                const uint16_t low = shared_exponent_to_half(pixel & 0x1FF, exponent);
+                const uint16_t middle = shared_exponent_to_half((pixel >> 9) & 0x1FF, exponent);
+                const uint16_t high = shared_exponent_to_half((pixel >> 18) & 0x1FF, exponent);
+                return Rgba16f{ rgb ? high : low, middle, rgb ? low : high, 0x3C00 };
+            });
+        } else {
+            // Swapping red and blue twice gives the same pixel
+            pack_row(dst, src, width, format, swizzle, pixels);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels) {
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
     switch (base_format) {
@@ -424,7 +558,9 @@ void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPi
     for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
         const uint8_t *src = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;
         uint8_t *dst = row.data() + rect.x * guest_bytes;
-        if (components.count)
+        if (components.count == 3)
+            order_u8u8u8_row(dst, src, x_end - rect.x, order);
+        else if (components.count)
             order_row(dst, src, x_end - rect.x, components, order);
         else
             pack_row(dst, src, x_end - rect.x, base_format, swizzle, pixels);
@@ -436,6 +572,47 @@ void store_color_surface(const ColorSurfaceDesc &surface, uint8_t *guest, HostPi
         } else {
             layout::from_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
         }
+    }
+}
+
+void load_color_surface(const ColorSurfaceDesc &surface, const uint8_t *guest, HostPixels pixels, uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect) {
+    const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
+    const uint32_t swizzle = surface.format & SCE_GXM_COLOR_SWIZZLE_MASK;
+    const uint32_t guest_bytes = gxm::bits_per_pixel(base_format) / 8;
+    const uint32_t host_bytes = host_bytes_per_pixel(base_format, pixels);
+    const layout::Image image{ surface.layout, surface.width, surface.height, surface.stride, guest_bytes };
+
+    if (holds_guest_bits(surface.format, pixels)) {
+        layout::to_linear(image, guest, linear, row_bytes, rect);
+        return;
+    }
+
+    const Components components = get_components(base_format);
+    const ComponentOrder order = get_component_order(surface.format, components.count);
+    // The guest component each host component comes from
+    ComponentOrder guest_order{};
+    for (uint32_t i = 0; i < components.count; i++)
+        guest_order[order[i]] = static_cast<uint8_t>(i);
+
+    std::array<uint8_t, MAX_ROW_PIXELS * MAX_PIXEL_BYTES> row;
+    const uint32_t x_end = std::min(rect.x + rect.width, MAX_ROW_PIXELS);
+    for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
+        if (surface.layout == layout::Type::Swizzled) {
+            // to_linear() goes over the whole image of a swizzled surface
+            for (uint32_t x = rect.x; x < x_end; x++)
+                std::memcpy(row.data() + x * guest_bytes, guest + layout::pixel_index(image, x, y) * guest_bytes, guest_bytes);
+        } else {
+            layout::to_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
+        }
+
+        const uint8_t *src = row.data() + rect.x * guest_bytes;
+        uint8_t *dst = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;
+        if (components.count == 3)
+            load_u8u8u8_row(dst, src, x_end - rect.x, order);
+        else if (components.count)
+            order_row(dst, src, x_end - rect.x, components, guest_order);
+        else
+            unpack_row(dst, src, x_end - rect.x, base_format, swizzle, pixels);
     }
 }
 
