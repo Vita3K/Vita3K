@@ -49,7 +49,9 @@ enum class ExtPredicate : uint8_t {
     P3,
     NEGP0,
     NEGP1,
-    PN
+    PN,
+    // Not in the 3-bit encoding of the other values: only vector instructions can have it
+    NEGP2
 };
 
 enum class ExtVecPredicate : uint8_t {
@@ -100,10 +102,7 @@ inline ExtPredicate ext_vec_predicate_to_ext(ExtVecPredicate pred) {
     case ExtVecPredicate::NEGP1:
         return ExtPredicate::NEGP1;
     case ExtVecPredicate::NEGP2:
-        // TODO
-        assert(false);
-        LOG_CRITICAL("ExtVecPredicate::NEGP2 case hit, report this to devs.");
-        [[fallthrough]];
+        return ExtPredicate::NEGP2;
     default:
         return ExtPredicate::NONE;
     }
