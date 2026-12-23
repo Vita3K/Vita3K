@@ -198,8 +198,13 @@ private:
     // destroy all framebuffers using view as their color or depth-stencil
     void destroy_framebuffers(vk::ImageView view);
 
+    // The image of guest size that an upscaled surface is copied through, ready to be written to
+    vkutil::Image &prepare_blit_image(vk::CommandBuffer cmd_buffer, ColorSurfaceCacheInfo &info);
+    // Copies the surface from guest memory to its image, before the draws of the scene
+    void load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface);
     void init_color_surface_image(vkutil::Image &image, bool storage, uint32_t mip_levels);
 
+    void destroy_casted_textures(ColorSurfaceCacheInfo &info);
     void destroy_surface(ColorSurfaceCacheInfo &info);
     void destroy_surface(DepthStencilSurfaceCacheInfo &info);
 

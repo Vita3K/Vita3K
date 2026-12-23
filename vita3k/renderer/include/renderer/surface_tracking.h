@@ -38,7 +38,7 @@ struct State;
 // Tracks what the CPU does with the memory of a surface. The fault handler sets the flags.
 struct SurfaceTracking {
     Address begin = 0;
-    uint32_t size = 0;
+    std::atomic<uint32_t> size{ 0 };
     // The CPU wrote to the surface after its last store
     std::atomic<bool> written{ false };
     // Its pages are protected since track_surface()
@@ -52,12 +52,18 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
 // scene. Only for the render thread.
 class SurfaceWrites {
 public:
-    // A scene starts to draw to the surface, so the writes before it no longer count. is_new is for a new image.
-    void begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &surface, bool is_new);
+    // The next begin_scene() is for another scene
+    void end_scene();
+    // A scene starts to draw to an image, so the writes before it no longer count. Whether the image must be loaded from
+    // guest memory first, which then has all its pixels. The image can be larger than the surface of the scene. is_new is
+    // for one that nothing was drawn to. Does nothing for an image the scene already draws to.
+    bool begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &image, bool is_new);
     // A transfer writes between begin and end. The image of the surface at filled gets the same pixels, 0 for none.
     void mark_written(Address begin, Address end, Address filled);
     // Whether something wrote to the surface at address after its last scene
     bool is_written(Address address) const;
+    // The last scene, which drew to surface, is stored
+    void mark_stored(const ColorSurfaceDesc &surface);
     // What tracks the CPU writes to the surface at address, null if nothing does
     std::shared_ptr<SurfaceTracking> get_tracking(Address address) const;
 
@@ -65,19 +71,29 @@ public:
 
 private:
     struct Surface {
+        ColorSurfaceDesc image;
         Address end = 0;
         // Null if the memory can't be protected
         std::shared_ptr<SurfaceTracking> tracking;
-        bool written_by_transfer = false;
+        // By a transfer, or by the store of a surface that covers this one
+        bool overwritten = false;
+        // Guest memory has all the pixels of the image, and had them before the last scene
+        bool stored = false;
+        bool stored_before = false;
 
         bool is_written() const {
-            return written_by_transfer || (tracking && tracking->written);
+            return overwritten || (tracking && tracking->written);
         }
     };
+
+    // Whether guest memory has what the scenes drew between begin and end, or something newer
+    bool has_pixels(Address begin, Address end) const;
 
     std::map<Address, Surface> surfaces;
     // The size of the largest one, none that starts further below an address can reach it
     uint32_t largest = 0;
+    // The image the current scene draws to, 0 for none
+    Address scene_image = 0;
 };
 
 // Finds the surfaces the CPU uses, by watching the memory of the ones that are not stored

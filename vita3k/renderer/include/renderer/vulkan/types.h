@@ -75,7 +75,9 @@ struct VKTextureCache : public TextureCache {
     bool is_texture_transfer_ready = false;
 
     VKTextureCache(VKState &state);
-    // get an available staging buffer, wait for one if all are busy
+    // Get a staging buffer with size bytes left after used_so_far for the current scene, wait for one if all are busy.
+    // Its content is copied in the prerender command buffer.
+    TextureStagingBuffer &take_staging_buffer(uint32_t size);
     void prepare_staging_buffer(bool is_configure = false);
 
     bool init(const bool hashless_texture_cache, const fs::path &texture_folder, const std::string_view game_id);
