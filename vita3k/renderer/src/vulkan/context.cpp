@@ -44,15 +44,25 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const S
     }
 }
 
+bool VKState::can_store_samples(bool depth) const {
+    // Another format would round the depth before the store does, and D16 has no stencil
+    const bool has_samples = depth ? deep_stencil_use == vk::Format::eD32SfloatS8Uint : deep_stencil_use != vk::Format::eD16Unorm;
+    return has_samples && (res_multiplier == 1.0f || can_scale_depth);
+}
+
 void VKState::store_surface(const SurfaceDesc &surface) {
-    std::optional<SurfaceStore> store = surface_cache.prepare_color_store(surface);
+    std::optional<SurfaceStore> store = surface.samples ? surface_cache.prepare_samples_store(surface) : surface_cache.prepare_color_store(surface);
     if (!store)
         return;
+    store->watch_reads = disable_surface_sync;
 
     // the scenes that drew to it are submitted, so a command buffer of its own comes after them
     FrameObject &current = frame();
     const vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(device, current.render_pool);
-    surface_cache.start_color_store(cmd_buffer, *store);
+    if (surface.samples)
+        surface_cache.start_samples_store(cmd_buffer, *store);
+    else
+        surface_cache.start_color_store(cmd_buffer, *store);
     cmd_buffer.end();
 
     vk::Fence fence = device.createFence({});
@@ -608,8 +618,9 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     // a mask update pass cannot clear the depth stencil
     if (is_first_scene_draw && initial_depth_stencil_clear && in_maskupdate_pass)
         stop_render_pass();
-    if (is_first_scene_draw && initial_depth_stencil_clear && !in_renderpass) {
-        // a scene without draws has no macroblock selected, clear the whole target
+    // Without draws the scene leaves the depth stencil as it was
+    if (scene_has_draws && is_first_scene_draw && initial_depth_stencil_clear && !in_renderpass) {
+        // no macroblock may be selected, clear the whole target then
         const bool previous_ignore_macroblock = ignore_macroblock;
         if (last_macroblock_x == static_cast<uint16_t>(~0))
             ignore_macroblock = true;

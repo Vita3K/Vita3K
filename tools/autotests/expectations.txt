@@ -831,6 +831,7 @@ render_blend_precision          pass
 render_blend_quantization       fail     # blending is off by 1 in some channels, and a scene starts from the last render of the surface or zeros, not from its memory
 render_clear                    pass
 render_clip_planes              pass
+render_color_over_stored_depth  pass
 render_color_precision          pass
 render_command_list_twice       pass
 render_copy_between_scenes      pass
@@ -838,40 +839,44 @@ render_copy_then_scene          pass
 render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes, and a scene starts from the last render of the surface or zeros, not from its memory
 render_cull                     pass
 render_depth                    pass
-render_depth_background         fail     # depth and stencil are never stored to memory
+render_depth_background         fail     # a force load takes the last render of the surface, not its memory, and draws with a stencil test work without stencil
 render_depth_bias               pass
 render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
 render_depth_bias_two_sided     fail     # the back faces get the front bias too
-render_depth_encode             fail     # depth and stencil are never stored to memory
-render_depth_load_changed       fail     # depth and stencil are never stored to memory or loaded from it
-render_depth_plane_tiles        skip     # GPU internals, depth and stencil are never stored to memory
+render_depth_encode             pass
+render_depth_load_after_empty_scene fail # a force load only takes the depth of the scene right before, not from memory
+render_depth_load_changed       fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_plane_tiles        skip     # GPU internals
 render_depth_precision          skip     # GPU internals
-render_depth_encode_d16         fail     # depth and stencil are never stored to memory or loaded from it
+render_depth_encode_d16         fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_depth_small_values       pass
-render_depth_store              fail     # depth and stencil are never stored to memory or loaded from it
-render_depth_store_later        fail     # depth and stencil are never stored to memory
-render_depth_store_limits       skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
-render_depth_test_precision     skip     # GPU internals, depth and stencil are never stored to memory
-render_depth_tiles              fail     # depth and stencil are never stored to memory
+render_depth_store              fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_store_later        pass
+render_depth_stores_kept        pass
+render_depth_store_limits       skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_test_precision     skip     # GPU internals
+render_depth_tiles              pass
 render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
 render_line_clip                pass
 render_line_coverage            pass
-render_msaa_depth_samples       skip     # GPU internals, depth and stencil are never stored to memory
+render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
 render_msaa_resolve             fail     # multisampled scenes are drawn without host multisampling, so the samples of a pixel aren't averaged
-render_msaa_touched_tiles       skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_msaa_touched_tiles       skip     # GPU internals, the samples of a multisampled surface are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
+render_sample_cpu_over_depth    fail     # a texture gets the depth of the last scene, not what the CPU wrote over it
 render_sample_many_surfaces     pass
-render_sample_newest_kind       fail     # depth and stencil are never stored to memory
+render_sample_newest_kind       fail opengl:pass # a stencil surface is sampled as integers, which read as zeros
 render_sample_other_format      pass
+render_sample_overlapping_depths pass
 render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
 render_sample_part_of_surface   pass
-render_sample_stencil_partly_redrawn fail # depth and stencil are never stored to memory
-render_sample_stencil_smaller_redraw fail # depth and stencil are never stored to memory
+render_sample_stencil_partly_redrawn fail opengl:pass # stencil textures are not read from memory
+render_sample_stencil_smaller_redraw fail opengl:pass # stencil textures are not read from memory
 render_sample_surface_after_other_format pass
 render_sample_surface_changed_inside pass
 render_sample_surface_in_target pass
@@ -884,8 +889,9 @@ render_sample_surfaces_partly_over pass
 render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
 render_sample_transfer_over_depth pass
-render_scene_load_store         fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
-render_scene_replay             fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_sample_transfers_over_stored_depth pass
+render_scene_load_store         fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_scene_replay             fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_surface_snapshot   fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
@@ -927,7 +933,7 @@ render_texture_formats          pass
 render_texture_layouts          pass
 render_texture_lod              pass
 render_texture_sampling         pass
-render_tile_edge_snap           skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_tile_edge_snap           skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
 render_tiled_last_tiles         pass
 render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
@@ -938,6 +944,7 @@ render_transfer_textures        pass
 render_triangle_points          pass
 render_vertex_color             pass
 render_vertex_snap              skip     # GPU internals
+render_viewport_rows            pass
 requeue_lower_same              pass
 restart_callback_new_run        pass
 restart_handler_sees_init       pass

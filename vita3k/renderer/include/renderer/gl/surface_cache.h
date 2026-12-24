@@ -168,6 +168,7 @@ private:
     GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, std::int32_t width, std::int32_t height);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
+    void set_stencil_address(State &state, MemState &mem, GLDepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
     bool can_view_as_srgb(GLenum internal_format) const;
     void allocate_color_storage(GLColorSurfaceCacheInfo &info, bool store_rawly, GLenum internal_format, GLenum upload_format, GLenum data_type, float res_multiplier);
 
@@ -189,6 +190,8 @@ public:
     GLuint srgb_view_of(GLuint texture) const;
     // The texture that holds the surface, 0 if there is none
     GLuint find_color_surface(const SurfaceDesc &surface) const;
+    // The texture with the depth or stencil samples of the surface, null if there is none
+    const GLDepthStencilSurfaceCacheInfo *find_samples(const SurfaceDesc &surface) const;
     void set_color_surface_srgb(Ptr<void> address, bool srgb);
     void flush_srgb_attachment(GLuint texture);
     // the texture unit samples this surface with gamma, or something else when surface is 0
@@ -197,7 +200,7 @@ public:
     void refresh_gamma_samplings();
 
     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
-    GLuint retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
+    GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
         std::int32_t force_height = -1, const bool is_reading = false);
     GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);

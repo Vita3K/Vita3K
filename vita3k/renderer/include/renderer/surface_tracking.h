@@ -57,18 +57,18 @@ struct TextureSource {
     bool depth_stencil = true;
 };
 
-// The parts of a surface that scenes drew to or transfers wrote to, each with its last scene
+// The parts of a surface that scenes drew to, each with its last scene
 class DrawnParts {
 public:
     void add(const SurfaceDesc &part, uint32_t scene);
-    // Something else wrote to all of this memory, so the parts in it are gone
-    void remove_covered(const SurfaceDesc &memory);
     // The last scene that drew any pixel of texture, 0 for none
     uint32_t last_scene(const SurfaceDesc &texture) const;
-    // Whether every pixel of texture is in a part from this scene or a later one
+    // Whether one part has every pixel of texture and is from this scene or a later one
     bool contains_since(const SurfaceDesc &texture, uint32_t scene) const;
     // Whether surface covers all that was drawn after this scene
     bool covered_since(const SurfaceDesc &surface, uint32_t scene) const;
+    // Whether any part has depth or stencil samples of another format than surface
+    bool has_other_samples(const SurfaceDesc &surface) const;
 
 private:
     struct Part {
@@ -95,8 +95,10 @@ public:
     void mark_loaded(Address address);
     // A transfer writes between begin and end. The image of the surface at filled gets the same pixels, 0 for none.
     void mark_written(Address begin, Address end, Address filled);
-    // A transfer writes every pixel of memory, so the older depth and stencil there no longer count
-    void overwrite_samples(const SurfaceDesc &memory);
+    // The depth or stencil samples of the last scene that drew to them are stored
+    void mark_samples_stored(const SurfaceDesc &surface);
+    // The image of the depth or stencil samples at address lost them, before the current scene draws to it
+    void remove_samples(Address address);
     // The image of the surface at address is gone
     void remove_image(Address address);
     // Which image has the pixels that a texture reads. With surface sync it must have the last ones drawn of all of them.
@@ -157,10 +159,12 @@ private:
         // By scenes that stored them to guest memory or not
         DrawnParts used;
         DrawnParts stored;
-        // What transfers wrote over them, with the last scene before each transfer
-        DrawnParts transfers;
+        Address end = 0;
+        // The last scene before the last transfer to their memory, before their image lost them, or that stored another format
+        uint32_t written_scene = 0;
     };
-    std::map<Address, Samples> samples;
+    // Depth and stencil samples, which have different images. Depth with stencil in the same words is depth.
+    std::array<std::map<Address, Samples>, 2> samples;
     // The depth and stencil samples the current scene uses, and whether it stores them
     std::array<std::optional<SurfaceDesc>, 2> scene_samples;
     bool scene_samples_stored = false;
@@ -194,6 +198,8 @@ public:
     std::vector<SurfaceDesc> take_skipped(MemState &mem, Address begin, Address end);
     // The same for the surfaces that a scene on another one overwrites only in part
     std::vector<SurfaceDesc> take_overwritten(MemState &mem, const SurfaceDesc &surface);
+    // The same for the depth or stencil samples at address, and the surfaces whose protection ends with theirs
+    std::vector<SurfaceDesc> take_samples(MemState &mem, Address address);
 
     void clear();
 
@@ -251,5 +257,11 @@ void finish_writes_to(State &state, MemState &mem, Address begin, Address end);
 // Stores the surfaces that a new scene on surface overwrites only in part and whose last scene was not stored. The cache may
 // replace them.
 void store_overwritten_surfaces(State &state, MemState &mem, const SurfaceDesc &surface);
+
+// Stores the depth or stencil samples at address if their last scene was not stored, before their image loses them
+void store_skipped_samples(State &state, MemState &mem, Address address);
+
+// The same when their image is about to lose them, so textures read them from memory from now on
+void release_samples(State &state, MemState &mem, Address address);
 
 } // namespace renderer

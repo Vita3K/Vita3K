@@ -128,9 +128,25 @@ COMMAND(handle_set_context) {
         render_context->record.color_surface.downscale = false;
     }
 
+    render_context->scene_has_draws = false;
+    render_context->stored_samples = {};
     if (depth_stencil_surface && !depth_stencil_surface->disabled()) {
         render_context->record.depth_stencil_surface = *depth_stencil_surface;
-        renderer.surface_writes.use_samples(describe_depth(*depth_stencil_surface, width, height), describe_stencil(*depth_stencil_surface, width, height), depth_stencil_surface->force_store);
+        // The host image of a multisampled surface doesn't have all of its samples
+        const bool stores = depth_stencil_surface->force_store && rt->multisample_mode == SCE_GXM_MULTISAMPLE_NONE;
+        const std::array surfaces{ describe_depth(*depth_stencil_surface, width, height), describe_stencil(*depth_stencil_surface, width, height) };
+        for (size_t i = 0; i < surfaces.size(); i++) {
+            const std::optional<SurfaceDesc> &surface = surfaces[i];
+            if (!surface)
+                continue;
+            if (stores && renderer.can_store_samples(surface->has_depth())) {
+                store_overwritten_surfaces(renderer, mem, *surface);
+                render_context->stored_samples[i] = surface;
+            } else {
+                store_skipped_samples(renderer, mem, surface->address);
+            }
+        }
+        renderer.surface_writes.use_samples(surfaces[0], surfaces[1], depth_stencil_surface->force_store);
     } else {
         render_context->record.depth_stencil_surface = {};
         render_context->record.depth_stencil_surface.background_depth = 1.0f;
@@ -185,6 +201,24 @@ COMMAND(handle_sync_surface_data) {
         store_skipped_surfaces(renderer, mem, surface.address, surface.end());
     renderer.end_scene(*render_context, mem, surface, store, renderer.disable_surface_sync);
 
+    // Without draws the scene leaves the depth and stencil as they were
+    if (!render_context->scene_has_draws) {
+        render_context->stored_samples = {};
+        renderer.surface_writes.use_samples(std::nullopt, std::nullopt, false);
+    }
+    for (const std::optional<SurfaceDesc> &samples : render_context->stored_samples) {
+        if (!samples)
+            continue;
+        const bool store_samples = renderer.cpu_read_watch.should_store(renderer, mem, *samples);
+        if (store_samples) {
+            store_skipped_surfaces(renderer, mem, samples->address, samples->end());
+            renderer.store_surface(*samples);
+        }
+        // A skipped store is done before anything uses the memory
+        if (store_samples || !renderer.disable_surface_sync)
+            renderer.surface_writes.mark_samples_stored(*samples);
+    }
+
 #if DEBUG_FRAMEBUFFER
     // Before the notification, the game can use the memory for something else after it
     if (store && config.color_surface_debug && gxm::bits_per_pixel(gxm::get_base_format(surface.format)) == 32) {
@@ -236,6 +270,7 @@ COMMAND(handle_draw) {
     const std::uint32_t count = helper.pop<const std::uint32_t>();
     const std::uint32_t instance_count = helper.pop<const std::uint32_t>();
     const std::int32_t base_vertex = helper.pop<const std::int32_t>();
+    render_context->scene_has_draws = true;
 
     const uint32_t index_bytes = count * (format == SCE_GXM_INDEX_FORMAT_U16 ? 2 : 4);
     finish_writes_to(renderer, mem, indices.address(), indices.address() + index_bytes);

@@ -71,6 +71,7 @@ struct GpuWait {
 // Write the pixels the GPU copied to a surface in guest memory
 struct SurfaceStore {
     SurfaceDesc surface;
+    // How the pixels of a color surface are in the buffer, see host_samples_size() for the samples of a depth stencil surface
     HostPixels pixels = HostPixels::Guest;
     uint32_t row_bytes = 0;
     // The pixels are in buffer or at mapped. With neither the GPU already wrote them to guest memory.

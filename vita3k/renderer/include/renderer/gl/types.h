@@ -278,6 +278,8 @@ struct GLContext : public renderer::Context {
     uint32_t visibility_requested_index = 0;
     bool visibility_increment = false;
     std::vector<VisibilityQuery> visibility_queries;
+    // Before the first draw of the scene
+    bool clear_depth_stencil_pending = false;
 
     uint64_t bound_vertex_program_id = 0;
     uint32_t enabled_attrib_mask = 0;

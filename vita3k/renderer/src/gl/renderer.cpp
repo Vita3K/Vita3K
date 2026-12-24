@@ -559,7 +559,10 @@ void set_context(GLState &state, GLContext &context, MemState &mem, const GLRend
     // Sync depth/stencil based on depth stencil surface.
     if (ds_surface_fin && !state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin))
         context.record.depth_stencil_surface.force_load = 0;
-    sync_depth_stencil_data(state, context.record);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    // A scene without draws leaves them as they are
+    context.clear_depth_stencil_pending = !context.record.depth_stencil_surface.force_load;
     sync_depth_func(context, context.record.front_depth_func, true);
     sync_depth_func(context, context.record.back_depth_func, false);
     sync_depth_write_enable(context, context.record.front_depth_write_mode, true);
@@ -650,6 +653,19 @@ GLReadbackBuffer::~GLReadbackBuffer() {
     glDeleteBuffers(1, &pbo);
 }
 
+std::unique_ptr<ReadbackBuffer> GLState::bind_readback_buffer(size_t size) {
+    if (std::unique_ptr<ReadbackBuffer> buffer = readback_buffers.take(size)) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<const GLReadbackBuffer &>(*buffer).pbo);
+        return buffer;
+    }
+    auto buffer = std::make_unique<GLReadbackBuffer>();
+    glGenBuffers(1, &buffer->pbo);
+    buffer->capacity = size;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer->pbo);
+    glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(size), nullptr, GL_STREAM_READ);
+    return buffer;
+}
+
 std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
@@ -710,21 +726,58 @@ std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const Sur
     store.row_bytes = align(surface.width * host_bytes_per_pixel(base_format, store.pixels), 4);
     const size_t size = static_cast<size_t>(store.row_bytes) * surface.height;
 
-    store.buffer = readback_buffers.take(size);
-    if (store.buffer) {
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<const GLReadbackBuffer &>(*store.buffer).pbo);
-    } else {
-        auto buffer = std::make_unique<GLReadbackBuffer>();
-        glGenBuffers(1, &buffer->pbo);
-        buffer->capacity = size;
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer->pbo);
-        glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(size), nullptr, GL_STREAM_READ);
-        store.buffer = std::move(buffer);
-    }
-
+    store.buffer = bind_readback_buffer(size);
     glReadPixels(0, 0, width, height, format, type, nullptr);
     if (srgb_enabled)
         glEnable(GL_FRAMEBUFFER_SRGB);
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
+    return store;
+}
+
+std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surface) {
+    R_PROFILE(__func__);
+
+    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(surface);
+    if (!info)
+        return std::nullopt;
+
+    const GLsizei width = static_cast<GLsizei>(surface.width);
+    const GLsizei height = static_cast<GLsizei>(surface.height);
+
+    GLint previous_read_framebuffer = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+    if (!samples_readback_framebuffer)
+        glGenFramebuffers(1, &samples_readback_framebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, samples_readback_framebuffer);
+    glReadBuffer(GL_NONE);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, info->gl_texture[0], 0);
+
+    if (res_multiplier != 1.0f) {
+        const GLuint scaled = get_downscale_target(surface.width, surface.height, info->internal_format).framebuffer;
+        GLint previous_draw_framebuffer = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scaled);
+        glBlitFramebuffer(0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+            0, 0, width, height, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+        if (scissor)
+            glEnable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, scaled);
+    }
+
+    SurfaceStore store{ .surface = surface };
+    store.buffer = bind_readback_buffer(host_samples_size(surface));
+    // The rows are packed with the default alignment of 4 bytes
+    glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.width));
+    if (surface.has_depth())
+        glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    if (surface.has_stencil())
+        glReadPixels(0, 0, width, height, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, reinterpret_cast<void *>(static_cast<uintptr_t>(host_stencil_offset(surface))));
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
 
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
@@ -867,13 +920,14 @@ void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const S
 }
 
 void GLState::store_surface(const SurfaceDesc &surface) {
-    const GLuint texture = surface_cache.find_color_surface(surface);
-    if (!texture)
-        return;
-
-    std::optional<SurfaceStore> store = start_color_store(texture, surface);
+    std::optional<SurfaceStore> store;
+    if (surface.samples)
+        store = start_samples_store(surface);
+    else if (const GLuint texture = surface_cache.find_color_surface(surface))
+        store = start_color_store(texture, surface);
     if (!store)
         return;
+    store->watch_reads = disable_surface_sync;
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });
     completions.push(std::move(*store));
 }
@@ -905,7 +959,8 @@ const DownscaleTarget &GLState::get_downscale_target(uint32_t width, uint32_t he
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
     glGenFramebuffers(1, &target.framebuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
+    const bool is_depth = internal_format == GL_DEPTH32F_STENCIL8 || internal_format == UNCLAMPED_DEPTH_STENCIL_FORMAT;
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, is_depth ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
 
     return downscale_targets.emplace_back(target);
@@ -1333,6 +1388,10 @@ void GLState::cleanup() {
     if (readback_framebuffer) {
         glDeleteFramebuffers(1, &readback_framebuffer);
         readback_framebuffer = 0;
+    }
+    if (samples_readback_framebuffer) {
+        glDeleteFramebuffers(1, &samples_readback_framebuffer);
+        samples_readback_framebuffer = 0;
     }
     if (upload_buffer) {
         glDeleteBuffers(1, &upload_buffer);

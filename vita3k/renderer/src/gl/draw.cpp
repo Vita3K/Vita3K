@@ -88,6 +88,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     MemState &mem, const Config &config, int32_t base_vertex) {
     R_PROFILE(__func__);
 
+    if (context.clear_depth_stencil_pending) {
+        clear_depth_stencil(renderer, context);
+        context.clear_depth_stencil_pending = false;
+    }
+
     // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
     // unless its samples are counted for the visibility buffer
     const bool counts_visibility = !context.record.is_maskupdate && context.visibility_buffer && context.visibility_index >= 0;
