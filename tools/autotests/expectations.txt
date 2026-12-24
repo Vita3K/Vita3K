@@ -336,7 +336,7 @@ forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          fail     # sceGxmBeginScene doesn't check the sizes of the surfaces, that one is given or that another context has a scene open
-gxm_begin_scene_load_store_checks fail     # sceGxmBeginSceneEx takes a surface to load without one to store or with another stride, format or type
+gxm_begin_scene_load_store_checks pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
 gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
@@ -853,8 +853,8 @@ render_depth_plane_tiles        skip     # GPU internals
 render_depth_precision          skip     # GPU internals
 render_depth_encode_d16         pass
 render_depth_load_changed       pass
-render_depth_load_converted     fail     # a scene stores to the surface it loads
-render_depth_load_multisampled  fail     # a scene stores to the surface it loads
+render_depth_load_converted     pass
+render_depth_load_multisampled  pass
 render_depth_load_other_format  pass
 render_depth_load_other_stride  pass
 render_depth_small_values       pass
@@ -907,13 +907,13 @@ render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
 render_sample_transfer_over_depth pass
 render_sample_transfers_over_stored_depth pass
-render_scene_load_store         fail     # a scene stores to the surface it loads, and neither one of them missing nor a draw without both is an error
+render_scene_load_store         fail     # a draw with a depth test works without a depth stencil surface
 render_scene_replay             pass
 render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_surface_snapshot   fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
-render_stencil_load_other_depth fail   # a scene stores to the surface it loads
+render_stencil_load_other_depth pass
 render_stencil_load_packed      pass
 render_store_encodings          crash opengl:fail # SE5M9M9M9 can't be drawn to on lavapipe, which crashes, and with OpenGL nothing is drawn to a surface of one row
 render_surface_cached           pass

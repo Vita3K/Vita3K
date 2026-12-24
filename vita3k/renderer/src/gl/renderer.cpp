@@ -786,7 +786,8 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
 
     // Both have the same size and are in the same texture
     const SurfaceDesc &first = loaded[0] ? *loaded[0] : *loaded[1];
-    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(first);
+    const std::optional<SurfaceDesc> depth = describe_depth(surface, first.width, first.height);
+    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(depth ? *depth : *describe_stencil(surface, first.width, first.height));
     if (!info)
         return;
 
@@ -820,8 +821,8 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
     const GLsizei width = static_cast<GLsizei>(first.width);
     const GLsizei height = static_cast<GLsizei>(first.height);
     const bool scaled = res_multiplier != 1.0f;
-    // Depth of other scenes that only the texture has stays in it, and OpenGL can only leave it out of a blit
-    const bool keeps_depth = !loaded[0] && !surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth);
+    // Depth of other scenes that only the texture has stays in it when the scene has none, and OpenGL can only leave it out of a blit
+    const bool keeps_depth = !depth && !surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth);
     const bool blits = scaled || keeps_depth;
     const DownscaleTarget *guest_sized = blits ? &get_downscale_target(first.width, first.height, info->internal_format) : nullptr;
 

@@ -256,8 +256,8 @@ public:
     // The same for the depth or stencil samples of the last scene that drew to them
     std::optional<SurfaceStore> prepare_samples_store(const SurfaceDesc &surface);
     void start_samples_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store);
-    // Copies depth and stencil samples from guest memory to their image, before the draws of the scene. The ones that the
-    // surface doesn't have become the background values.
+    // Copies depth and stencil samples from guest memory to the image of surface, before the draws of the scene. The ones
+    // that loaded doesn't have become the background values.
     void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface);
 
     // destroy all framebuffers associated with render_target
