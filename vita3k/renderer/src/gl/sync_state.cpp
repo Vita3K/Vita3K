@@ -508,7 +508,14 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
     const SceGxmColorBaseFormat target_base_format = gxm::get_base_format(target.colorFormat);
     const bool target_stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(target_base_format);
 
-    if (can_be_surface && target.data.address() == data_addr && !covers_part_of_target && !target_stored_rawly) {
+    // Guest memory never has the pixels of a scene when surfaces can't be stored
+    TextureSource source;
+    if (can_be_surface && GLState::can_store_surfaces)
+        source = state.surface_writes.find_source(state, describe_texture(texture));
+    // Another surface can have newer pixels in the memory of the target
+    const bool target_is_newest = !GLState::can_store_surfaces || state.disable_surface_sync || source.color == data_addr;
+
+    if (can_be_surface && target.data.address() == data_addr && target_is_newest && !covers_part_of_target && !target_stored_rawly) {
         texture_as_surface = context.current_color_attachment;
         if (texture.gamma_mode) {
             if (const GLuint view = state.surface_cache.srgb_view_of(static_cast<GLuint>(texture_as_surface)))
@@ -538,7 +545,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             const std::uint16_t width = static_cast<std::uint16_t>(texture_width);
             const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
 
-            if (renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
+            if ((source.color || !GLState::can_store_surfaces) && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
                 std::uint32_t stride_in_pixels = width;
 
                 switch (texture.texture_type()) {
@@ -561,7 +568,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
 
                 texture_as_surface = state.surface_cache.retrieve_color_surface_texture_handle(
                     state, mem, width, height, stride_in_pixels, format_target_of_texture, Ptr<void>(data_addr),
-                    SurfaceTextureRetrievePurpose::SAMPLING, swizz_raw, nullptr, nullptr, texture.gamma_mode != 0);
+                    SurfaceTextureRetrievePurpose::SAMPLING, swizz_raw, nullptr, nullptr, texture.gamma_mode != 0, source.color);
 
                 swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(format_target_of_texture | swizz_raw));
                 only_nearest = color::is_write_surface_non_linearity_filtering(format_target_of_texture);
@@ -579,7 +586,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             }
 
             // Try to retrieve S24D8 texture
-            if (!texture_as_surface) {
+            if (!texture_as_surface && source.depth_stencil) {
                 SceGxmDepthStencilSurface lookup_temp;
                 lookup_temp.depth_data = data_addr;
                 lookup_temp.stencil_data.reset();

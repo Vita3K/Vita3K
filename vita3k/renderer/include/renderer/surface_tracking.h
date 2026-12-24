@@ -19,6 +19,7 @@
 
 #include <renderer/color_store.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <future>
@@ -48,20 +49,60 @@ struct SurfaceTracking {
 // Protects the memory of the surface until the next CPU write
 void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracking);
 
+// Where the pixels of a texture are
+struct TextureSource {
+    // The color surface whose image has them, 0 for none
+    Address color = 0;
+    // Whether they can be in a depth stencil surface
+    bool depth_stencil = true;
+};
+
+// The parts of a surface that scenes drew to or transfers wrote to, each with its last scene
+class DrawnParts {
+public:
+    void add(const ColorSurfaceDesc &part, uint32_t scene);
+    // Something else wrote to all of this memory, so the parts in it are gone
+    void remove_covered(const ColorSurfaceDesc &memory);
+    // The last scene that drew any pixel of texture, 0 for none
+    uint32_t last_scene(const ColorSurfaceDesc &texture) const;
+    // Whether every pixel of texture is in a part from this scene or a later one
+    bool contains_since(const ColorSurfaceDesc &texture, uint32_t scene) const;
+    // Whether surface covers all that was drawn after this scene
+    bool covered_since(const ColorSurfaceDesc &surface, uint32_t scene) const;
+
+private:
+    struct Part {
+        ColorSurfaceDesc desc;
+        uint32_t scene;
+    };
+    // Mostly one, a scene that draws to all of an older part replaces it
+    std::vector<Part> parts;
+};
+
 // Knows which surfaces guest memory has newer pixels of, since the CPU or a transfer wrote to them after their last
 // scene. Only for the render thread.
 class SurfaceWrites {
 public:
-    // The next begin_scene() is for another scene
-    void end_scene();
+    // Another scene starts. Its color surface, only the part it can draw to.
+    void next_scene(const std::optional<ColorSurfaceDesc> &color);
+    // The scene uses these depth and stencil samples, and stores them to guest memory or not
+    void use_samples(const std::optional<ColorSurfaceDesc> &depth, const std::optional<ColorSurfaceDesc> &stencil, bool stored);
     // A scene starts to draw to an image, so the writes before it no longer count. Whether the image must be loaded from
     // guest memory first, which then has all its pixels. The image can be larger than the surface of the scene. is_new is
     // for one that nothing was drawn to. Does nothing for an image the scene already draws to.
     bool begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &image, bool is_new);
+    // The image of the surface at address was loaded from guest memory
+    void mark_loaded(Address address);
     // A transfer writes between begin and end. The image of the surface at filled gets the same pixels, 0 for none.
     void mark_written(Address begin, Address end, Address filled);
-    // Whether something wrote to the surface at address after its last scene
-    bool is_written(Address address) const;
+    // A transfer writes every pixel of memory, so the older depth and stencil there no longer count
+    void overwrite_samples(const ColorSurfaceDesc &memory);
+    // The image of the surface at address is gone
+    void remove_image(Address address);
+    // Which image has the pixels that a texture reads. With surface sync it must have the last ones drawn of all of them.
+    // Without it guest memory doesn't have the pixels of the scenes, so it is the closest surface that starts at or below
+    // the texture.
+    TextureSource find_source(const State &state, const ColorSurfaceDesc &texture) const;
     // The last scene, which drew to surface, is stored
     void mark_stored(const ColorSurfaceDesc &surface);
     // What tracks the CPU writes to the surface at address, null if nothing does
@@ -72,14 +113,23 @@ public:
 private:
     struct Surface {
         ColorSurfaceDesc image;
+        // With the parts from before the image was made, which only guest memory has
+        DrawnParts drawn;
+        // The first scene that drew to the image
+        uint32_t image_scene = 0;
+        // The image has the pixels of all the surfaces up to this scene, 0 if it was not loaded
+        uint32_t loaded_scene = 0;
+        // The renderer still has the image
+        bool has_image = false;
         Address end = 0;
         // Null if the memory can't be protected
         std::shared_ptr<SurfaceTracking> tracking;
         // By a transfer, or by the store of a surface that covers this one
         bool overwritten = false;
-        // Guest memory has all the pixels of the image, and had them before the last scene
+        // Guest memory has all the pixels of the image
         bool stored = false;
-        bool stored_before = false;
+        // It has all that was drawn up to this scene, 0 if nothing was stored
+        uint32_t stored_scene = 0;
 
         bool is_written() const {
             return overwritten || (tracking && tracking->written);
@@ -92,8 +142,29 @@ private:
     std::map<Address, Surface> surfaces;
     // The size of the largest one, none that starts further below an address can reach it
     uint32_t largest = 0;
+    // Adds what the current scene drew to its image. Until then its textures get what was there before it.
+    void finish_image();
+    // The same for its depth and stencil samples
+    void finish_samples();
+
     // The image the current scene draws to, 0 for none
     Address scene_image = 0;
+    // The part of its color surface the current scene can draw to
+    std::optional<ColorSurfaceDesc> scene_color;
+    uint32_t scene = 0;
+
+    struct Samples {
+        // By scenes that stored them to guest memory or not
+        DrawnParts used;
+        DrawnParts stored;
+        // What transfers wrote over them, with the last scene before each transfer
+        DrawnParts transfers;
+    };
+    std::map<Address, Samples> samples;
+    // The depth and stencil samples the current scene uses, and whether it stores them
+    std::array<std::optional<ColorSurfaceDesc>, 2> scene_samples;
+    bool scene_samples_stored = false;
+    uint32_t largest_samples = 0;
 };
 
 // Finds the surfaces the CPU uses, by watching the memory of the ones that are not stored

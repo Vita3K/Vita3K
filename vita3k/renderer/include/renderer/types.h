@@ -254,6 +254,9 @@ struct RenderTarget {
     bool has_macroblock_sync;
     // a scene of this render target without color surface read the fragment color back in a way that can affect depth or stencil
     bool color_observed_without_surface = false;
+    // In guest pixels, whatever the resolution multiplier is
+    uint16_t guest_width;
+    uint16_t guest_height;
     uint16_t macroblock_width;
     uint16_t macroblock_height;
     virtual ~RenderTarget() = default;

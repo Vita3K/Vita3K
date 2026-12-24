@@ -84,6 +84,29 @@ void destroy_command_payload(Command &cmd) {
     }
 }
 
+// The samples a scene can draw to
+static std::pair<uint32_t, uint32_t> get_samples(const RenderTarget &target) {
+    return { target.guest_width * (target.multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1),
+        target.guest_height * (target.multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2) };
+}
+
+// The part of the surface a scene can draw to
+static ColorSurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const RenderTarget &target) {
+    ColorSurfaceDesc surface = describe_color_surface(color_surface);
+    // It has a pixel for each sample unless it is downscaled
+    const auto [samples_x, samples_y] = get_samples(target);
+    const uint32_t width = std::min<uint32_t>(surface.width, color_surface.downscale ? target.guest_width : samples_x);
+    const uint32_t height = std::min<uint32_t>(surface.height, color_surface.downscale ? target.guest_height : samples_y);
+    if (surface.layout != layout::Type::Swizzled) {
+        surface.width = width;
+        surface.height = height;
+    } else if (width < surface.width || height < surface.height) {
+        surface.drawn_width = width;
+        surface.drawn_height = height;
+    }
+    return surface;
+}
+
 COMMAND(handle_set_context) {
     TRACY_FUNC_COMMANDS(handle_set_context);
     RenderTarget *rt = helper.pop<RenderTarget *>();
@@ -91,18 +114,23 @@ COMMAND(handle_set_context) {
     const SceGxmDepthStencilSurface *depth_stencil_surface = helper.pop<SceGxmDepthStencilSurface *>();
 
     render_context->current_render_target = rt;
-    renderer.surface_writes.end_scene();
+
+    const auto [width, height] = get_samples(*rt);
 
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;
-        store_overwritten_surfaces(renderer, mem, describe_color_surface(*color_surface));
+        const ColorSurfaceDesc drawn = describe_drawn_surface(*color_surface, *rt);
+        store_overwritten_surfaces(renderer, mem, drawn);
+        renderer.surface_writes.next_scene(drawn);
     } else {
+        renderer.surface_writes.next_scene(std::nullopt);
         render_context->record.color_surface.data = nullptr;
         render_context->record.color_surface.downscale = false;
     }
 
     if (depth_stencil_surface && !depth_stencil_surface->disabled()) {
         render_context->record.depth_stencil_surface = *depth_stencil_surface;
+        renderer.surface_writes.use_samples(describe_depth(*depth_stencil_surface, width, height), describe_stencil(*depth_stencil_surface, width, height), depth_stencil_surface->force_store);
     } else {
         render_context->record.depth_stencil_surface = {};
         render_context->record.depth_stencil_surface.background_depth = 1.0f;
@@ -148,7 +176,8 @@ COMMAND(handle_sync_surface_data) {
 
     const SceGxmNotification vertex_notification = helper.pop<SceGxmNotification>();
     const SceGxmNotification fragment_notification = helper.pop<SceGxmNotification>();
-    const ColorSurfaceDesc surface = describe_color_surface(render_context->record.color_surface);
+    // The scene leaves the rest of the memory as it was
+    const ColorSurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context->current_render_target);
 
     const bool store = surface.address && renderer.cpu_read_watch.should_store(renderer, mem, surface);
     // The store writes to the pages it shares with other surfaces
