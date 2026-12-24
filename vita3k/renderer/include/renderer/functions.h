@@ -109,22 +109,22 @@ bool is_renderer_thread();
 // Whether the calling thread can wait for the render thread to store a surface
 bool can_wait_for_renderer(const State &state);
 
-// While one exists on a thread, a CPU read of the memory of a color surface doesn't wait for the surface to
-// be synced, it only has it synced after the next scene. For a thread that reads guest memory while it holds
-// a lock the renderer thread needs, like the one of a notification wait, which would wait for the renderer.
-struct NoCpuReadSync {
-    NoCpuReadSync();
-    ~NoCpuReadSync();
-    NoCpuReadSync(const NoCpuReadSync &) = delete;
-    NoCpuReadSync &operator=(const NoCpuReadSync &) = delete;
+// While one exists on a thread, a CPU access to the memory of a surface doesn't wait for the surface to be
+// synced, it only has it synced after the next scene. For a thread that uses guest memory while it holds a
+// lock the renderer thread needs, like the one of a notification wait, which would wait for the renderer.
+struct NoCpuSync {
+    NoCpuSync();
+    ~NoCpuSync();
+    NoCpuSync(const NoCpuSync &) = delete;
+    NoCpuSync &operator=(const NoCpuSync &) = delete;
 };
 
 /**
- * Gets the color surface that starts at address up to date in guest memory, so a CPU read that is about
- * to happen sees what the GPU drew. Returns when it is done. Does nothing if there is no such surface
- * or surface sync is not available, and when called from a renderer thread.
+ * Copies what the last scene drew to the surface at address from the host image to guest memory, if that was
+ * left out before. Returns when it is done, so the CPU can read it or write over it. Does nothing if there is
+ * no such surface or surface sync is not available, and when called from a renderer thread.
  */
-void sync_surface_for_cpu_read(State &state, Address address);
+void sync_surface_for_cpu(State &state, Address address);
 
 bool create_context(State &state, std::unique_ptr<Context> &context);
 void destroy_context(State &state, std::unique_ptr<Context> &context);

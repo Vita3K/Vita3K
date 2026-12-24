@@ -505,27 +505,28 @@ void CpuReadWatch::watch_locked(State &state, MemState &mem, Surface &watched) {
     if (watched.access->armed && watched.protect_end >= protect_end && is_protecting_reads(mem, protect_begin) && ++watched.scenes < SCENES_BEFORE_REARM)
         return;
 
-    // A write never waits, the thread may hold a lock the renderer needs. The setting can change before the access.
-    const ProtectResolveCallback resolve = [&state, begin, access = watched.access](Address, bool write) {
-        if (!write && access->waited_for)
-            sync_surface_for_cpu_read(state, begin);
+    // What the scene drew is still only in the host image. Copy it to guest memory before the CPU uses that memory.
+    const ProtectResolveCallback copy_to_guest = [&state, begin, access = watched.access](Address, bool) {
+        if (access->waited_for)
+            sync_surface_for_cpu(state, begin);
     };
 
     watched.scenes = 0;
     watched.protect_end = protect_end;
     watched.access->armed = true;
     add_protect(mem, protect_begin, protect_end - protect_begin, MemPerm::None, [&state, access = watched.access](Address addr, bool write) {
+        const bool waits = !state.disable_surface_sync && can_wait_for_renderer(state);
         if (addr < access->begin || addr >= access->end)
             access->outside = true;
-        else if (!write)
+        else if (!write || waits)
             access->read = true;
         else if (!is_renderer_thread())
             access->written = true;
-        if (!write && !state.disable_surface_sync && can_wait_for_renderer(state))
+        if (waits)
             access->waited_for = true;
         // Last, take_skipped() looks at the others once this is false
         access->armed = false;
-        return true; }, resolve);
+        return true; }, copy_to_guest);
 }
 
 bool CpuReadWatch::should_store(State &state, MemState &mem, const SurfaceDesc &surface) {

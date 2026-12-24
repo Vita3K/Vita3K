@@ -56,16 +56,19 @@ EXPORT(SceInt32, _sceDisplayGetFrameBuf, SceDisplayFrameBuf *pFrameBuf, SceDispl
     else if (sync != SCE_DISPLAY_SETBUF_NEXTFRAME && sync != SCE_DISPLAY_SETBUF_IMMEDIATE)
         return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_UPDATETIMING);
 
-    const std::lock_guard<std::mutex> guard(emuenv.display.display_info_mutex);
-
     // ignore value of sync in GetFrameBuf
-    const DisplayFrameInfo *info = &emuenv.display.next_rendered_frame;
+    DisplayFrameInfo info;
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.display.display_info_mutex);
+        info = emuenv.display.next_rendered_frame;
+    }
 
-    pFrameBuf->base = info->base;
-    pFrameBuf->pitch = info->pitch;
-    pFrameBuf->pixelformat = info->pixelformat;
-    pFrameBuf->width = info->image_size.x;
-    pFrameBuf->height = info->image_size.y;
+    // Without the lock, a write to guest memory can wait for the renderer
+    pFrameBuf->base = info.base;
+    pFrameBuf->pitch = info.pitch;
+    pFrameBuf->pixelformat = info.pixelformat;
+    pFrameBuf->width = info.image_size.x;
+    pFrameBuf->height = info.image_size.y;
 
     return SCE_DISPLAY_ERROR_OK;
 }
