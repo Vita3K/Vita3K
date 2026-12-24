@@ -59,16 +59,16 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
         return true; }, resolve);
 }
 
-void DrawnParts::add(const ColorSurfaceDesc &part, uint32_t scene) {
+void DrawnParts::add(const SurfaceDesc &part, uint32_t scene) {
     remove_covered(part);
     parts.push_back({ part, scene });
 }
 
-void DrawnParts::remove_covered(const ColorSurfaceDesc &memory) {
+void DrawnParts::remove_covered(const SurfaceDesc &memory) {
     std::erase_if(parts, [&memory](const Part &part) { return memory.covers(part.desc); });
 }
 
-uint32_t DrawnParts::last_scene(const ColorSurfaceDesc &texture) const {
+uint32_t DrawnParts::last_scene(const SurfaceDesc &texture) const {
     uint32_t last = 0;
     for (const Part &part : parts) {
         if (part.scene > last && part.desc.overlaps(texture))
@@ -77,8 +77,8 @@ uint32_t DrawnParts::last_scene(const ColorSurfaceDesc &texture) const {
     return last;
 }
 
-bool DrawnParts::contains_since(const ColorSurfaceDesc &texture, uint32_t scene) const {
-    const auto is_covered = [&](const ColorSurfaceDesc &surface) {
+bool DrawnParts::contains_since(const SurfaceDesc &texture, uint32_t scene) const {
+    const auto is_covered = [&](const SurfaceDesc &surface) {
         return std::ranges::any_of(parts, [&](const Part &part) { return part.scene >= scene && part.desc.covers(surface); });
     };
     if (is_covered(texture))
@@ -87,7 +87,7 @@ bool DrawnParts::contains_since(const ColorSurfaceDesc &texture, uint32_t scene)
         return false;
 
     // Transfers can write the rows of a surface in several steps
-    ColorSurfaceDesc row = texture;
+    SurfaceDesc row = texture;
     row.height = 1;
     for (uint32_t y = 0; y < texture.height; y++) {
         if (!is_covered(row))
@@ -97,7 +97,7 @@ bool DrawnParts::contains_since(const ColorSurfaceDesc &texture, uint32_t scene)
     return true;
 }
 
-bool DrawnParts::covered_since(const ColorSurfaceDesc &surface, uint32_t scene) const {
+bool DrawnParts::covered_since(const SurfaceDesc &surface, uint32_t scene) const {
     return std::ranges::all_of(parts, [&](const Part &part) { return part.scene <= scene || surface.covers(part.desc); });
 }
 
@@ -109,7 +109,7 @@ bool SurfaceWrites::has_pixels(Address begin, Address end) const {
     return true;
 }
 
-void SurfaceWrites::next_scene(const std::optional<ColorSurfaceDesc> &color) {
+void SurfaceWrites::next_scene(const std::optional<SurfaceDesc> &color) {
     finish_image();
     finish_samples();
     scene_color = color;
@@ -117,7 +117,7 @@ void SurfaceWrites::next_scene(const std::optional<ColorSurfaceDesc> &color) {
 }
 
 void SurfaceWrites::finish_samples() {
-    for (std::optional<ColorSurfaceDesc> &surface : scene_samples) {
+    for (std::optional<SurfaceDesc> &surface : scene_samples) {
         if (!surface)
             continue;
         Samples &tracked = samples[surface->address];
@@ -138,12 +138,12 @@ void SurfaceWrites::finish_image() {
     scene_image = 0;
 }
 
-void SurfaceWrites::use_samples(const std::optional<ColorSurfaceDesc> &depth, const std::optional<ColorSurfaceDesc> &stencil, bool stored) {
+void SurfaceWrites::use_samples(const std::optional<SurfaceDesc> &depth, const std::optional<SurfaceDesc> &stencil, bool stored) {
     scene_samples = { depth, stencil };
     scene_samples_stored = stored;
 }
 
-void SurfaceWrites::overwrite_samples(const ColorSurfaceDesc &memory) {
+void SurfaceWrites::overwrite_samples(const SurfaceDesc &memory) {
     // The last scene ended before the transfer
     finish_samples();
     for (auto it = samples.lower_bound(memory.address - std::min(memory.address, largest_samples)); it != samples.end() && it->first < memory.end(); ++it) {
@@ -160,7 +160,7 @@ void SurfaceWrites::remove_image(Address address) {
         it->second.has_image = false;
 }
 
-TextureSource SurfaceWrites::find_source(const State &state, const ColorSurfaceDesc &texture) const {
+TextureSource SurfaceWrites::find_source(const State &state, const SurfaceDesc &texture) const {
     if (state.disable_surface_sync) {
         for (auto it = surfaces.upper_bound(texture.address); it != surfaces.begin();) {
             const auto &[address, surface] = *--it;
@@ -192,7 +192,7 @@ TextureSource SurfaceWrites::find_source(const State &state, const ColorSurfaceD
         newest = &surfaces.at(scene_image);
 
     // Persona 4 samples a texture from the start of a surface that has fewer rows, and only uses those
-    ColorSurfaceDesc used = texture;
+    SurfaceDesc used = texture;
     if (newest && other_scene == 0 && newest->image.address == texture.address) {
         used.width = std::min(used.width, newest->image.width);
         used.height = std::min(used.height, newest->image.height);
@@ -214,7 +214,7 @@ TextureSource SurfaceWrites::find_source(const State &state, const ColorSurfaceD
     }
     if (!newest) {
         // Nothing drew them before the current scene here either
-        for (const std::optional<ColorSurfaceDesc> &surface : scene_samples)
+        for (const std::optional<SurfaceDesc> &surface : scene_samples)
             depth_stencil |= surface && surface->overlaps(texture);
         return { 0, depth_stencil };
     }
@@ -225,7 +225,7 @@ TextureSource SurfaceWrites::find_source(const State &state, const ColorSurfaceD
     return { in_image ? newest->image.address : 0, depth_stencil };
 }
 
-bool SurfaceWrites::begin_scene(State &state, MemState &mem, const ColorSurfaceDesc &image, bool is_new) {
+bool SurfaceWrites::begin_scene(State &state, MemState &mem, const SurfaceDesc &image, bool is_new) {
     if (image.address == scene_image && !is_new)
         return false;
     if (image.address != scene_image)
@@ -281,7 +281,7 @@ void SurfaceWrites::mark_written(Address begin, Address end, Address filled) {
     }
 }
 
-void SurfaceWrites::mark_stored(const ColorSurfaceDesc &surface) {
+void SurfaceWrites::mark_stored(const SurfaceDesc &surface) {
     for (auto it = surfaces.lower_bound(surface.address); it != surfaces.end() && it->first < surface.end(); ++it) {
         Surface &other = it->second;
         const bool covered = surface.covers(other.image);
@@ -315,7 +315,7 @@ static constexpr uint32_t STORES_AFTER_READ = 8;
 // Memory that was freed and allocated again is no longer protected, so protect it again after this many scenes
 static constexpr uint32_t SCENES_BEFORE_REARM = 3600;
 
-CpuReadWatch::Surface &CpuReadWatch::get_surface(const ColorSurfaceDesc &surface) {
+CpuReadWatch::Surface &CpuReadWatch::get_surface(const SurfaceDesc &surface) {
     Surface &watched = surfaces[surface.address];
     if (!watched.access) {
         watched.access = std::make_shared<Access>();
@@ -361,7 +361,7 @@ void CpuReadWatch::watch_locked(State &state, MemState &mem, Surface &watched) {
         return true; }, resolve);
 }
 
-bool CpuReadWatch::should_store(State &state, MemState &mem, const ColorSurfaceDesc &surface) {
+bool CpuReadWatch::should_store(State &state, MemState &mem, const SurfaceDesc &surface) {
     // Nothing tells which surfaces the CPU uses
     if (!state.can_protect_memory)
         return !state.disable_surface_sync;
@@ -410,7 +410,7 @@ bool CpuReadWatch::should_store(State &state, MemState &mem, const ColorSurfaceD
     return false;
 }
 
-void CpuReadWatch::watch(State &state, MemState &mem, const ColorSurfaceDesc &surface) {
+void CpuReadWatch::watch(State &state, MemState &mem, const SurfaceDesc &surface) {
     const std::lock_guard<std::mutex> lock(mutex);
     Surface &watched = get_surface(surface);
     watched.desc = surface;
@@ -430,7 +430,7 @@ std::vector<CpuReadWatch::StoreRequest> CpuReadWatch::take_requests() {
     return std::exchange(requests, {});
 }
 
-std::optional<ColorSurfaceDesc> CpuReadWatch::take_skipped(Address address) {
+std::optional<SurfaceDesc> CpuReadWatch::take_skipped(Address address) {
     const std::lock_guard<std::mutex> lock(mutex);
     const auto it = surfaces.find(address);
     if (it == surfaces.end())
@@ -457,7 +457,7 @@ bool CpuReadWatch::take_locked(MemState &mem, Surface &watched) {
     return true;
 }
 
-void CpuReadWatch::take_range_locked(MemState &mem, Address begin, Address end, std::vector<ColorSurfaceDesc> &taken) {
+void CpuReadWatch::take_range_locked(MemState &mem, Address begin, Address end, std::vector<SurfaceDesc> &taken) {
     if (std::ranges::none_of(surfaces, [](const auto &entry) { return entry.second.skipped; }))
         return;
     const auto [first, last] = get_protected_range(mem, begin, end);
@@ -469,16 +469,16 @@ void CpuReadWatch::take_range_locked(MemState &mem, Address begin, Address end, 
     }
 }
 
-std::vector<ColorSurfaceDesc> CpuReadWatch::take_skipped(MemState &mem, Address begin, Address end) {
+std::vector<SurfaceDesc> CpuReadWatch::take_skipped(MemState &mem, Address begin, Address end) {
     const std::lock_guard<std::mutex> lock(mutex);
-    std::vector<ColorSurfaceDesc> taken;
+    std::vector<SurfaceDesc> taken;
     take_range_locked(mem, begin, end, taken);
     return taken;
 }
 
-std::vector<ColorSurfaceDesc> CpuReadWatch::take_overwritten(MemState &mem, const ColorSurfaceDesc &surface) {
+std::vector<SurfaceDesc> CpuReadWatch::take_overwritten(MemState &mem, const SurfaceDesc &surface) {
     const std::lock_guard<std::mutex> lock(mutex);
-    std::vector<ColorSurfaceDesc> taken;
+    std::vector<SurfaceDesc> taken;
     for (auto &[address, watched] : surfaces) {
         if (address >= surface.end())
             break;
@@ -503,7 +503,7 @@ void CpuReadWatch::clear() {
 
 void run_cpu_reads(State &state) {
     for (const CpuReadWatch::StoreRequest &request : state.cpu_read_watch.take_requests()) {
-        if (const std::optional<ColorSurfaceDesc> surface = state.cpu_read_watch.take_skipped(request.address))
+        if (const std::optional<SurfaceDesc> surface = state.cpu_read_watch.take_skipped(request.address))
             state.store_surface(*surface);
 
         if (state.completions.overlaps(request.address, request.address + 1)) {
@@ -520,7 +520,7 @@ std::pair<Address, Address> store_skipped_surfaces(State &state, MemState &mem, 
     // The memory of a surface with a pending read is no longer protected
     run_cpu_reads(state);
     // All of them are taken before the first store, which can end the protection of the others
-    for (const ColorSurfaceDesc &surface : state.cpu_read_watch.take_skipped(mem, begin, end)) {
+    for (const SurfaceDesc &surface : state.cpu_read_watch.take_skipped(mem, begin, end)) {
         state.store_surface(surface);
         begin = std::min(begin, surface.address);
         end = std::max(end, surface.end());
@@ -539,10 +539,10 @@ void finish_writes_to(State &state, MemState &mem, Address begin, Address end) {
     state.get_texture_cache()->invalidate_hashes();
 }
 
-void store_overwritten_surfaces(State &state, MemState &mem, const ColorSurfaceDesc &surface) {
+void store_overwritten_surfaces(State &state, MemState &mem, const SurfaceDesc &surface) {
     // The memory of a surface with a pending read is no longer protected
     run_cpu_reads(state);
-    for (const ColorSurfaceDesc &overwritten : state.cpu_read_watch.take_overwritten(mem, surface))
+    for (const SurfaceDesc &overwritten : state.cpu_read_watch.take_overwritten(mem, surface))
         state.store_surface(overwritten);
 }
 

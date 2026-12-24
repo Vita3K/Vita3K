@@ -652,7 +652,7 @@ GLReadbackBuffer::~GLReadbackBuffer() {
     glDeleteBuffers(1, &pbo);
 }
 
-std::optional<ColorStore> GLState::start_color_store(GLuint texture, const ColorSurfaceDesc &surface) {
+std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
     if (!can_store_surfaces)
@@ -707,7 +707,7 @@ std::optional<ColorStore> GLState::start_color_store(GLuint texture, const Color
     }
 
     surface_writes.mark_stored(surface);
-    ColorStore store{ .surface = surface, .pixels = readback_format->pixels, .tracking = surface_writes.get_tracking(surface.address) };
+    SurfaceStore store{ .surface = surface, .pixels = readback_format->pixels, .tracking = surface_writes.get_tracking(surface.address) };
     // the rows are packed with the default alignment of 4 bytes
     store.row_bytes = align(surface.width * host_bytes_per_pixel(base_format, store.pixels), 4);
     const size_t size = static_cast<size_t>(store.row_bytes) * surface.height;
@@ -733,7 +733,7 @@ std::optional<ColorStore> GLState::start_color_store(GLuint texture, const Color
     return store;
 }
 
-bool GLState::load_color_surface(MemState &mem, GLuint texture, const ColorSurfaceDesc &surface) {
+bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
@@ -835,13 +835,13 @@ void GLState::write_visibility_results(MemState &mem, const std::vector<GLContex
         *Ptr<uint32_t>(address).get(mem) = result;
 }
 
-void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const ColorSurfaceDesc &surface, bool store, bool watch_reads) {
+void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
     GLContext &context = static_cast<GLContext &>(scene_context);
 
     // the render target is no longer read as it was at the scene start
     surface_cache.end_scene();
 
-    std::optional<ColorStore> color_store;
+    std::optional<SurfaceStore> color_store;
     if (store)
         color_store = start_color_store(context.current_color_attachment, surface);
     if (!color_store && context.visibility_queries.empty())
@@ -868,12 +868,12 @@ void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const C
     }
 }
 
-void GLState::store_surface(const ColorSurfaceDesc &surface) {
+void GLState::store_surface(const SurfaceDesc &surface) {
     const GLuint texture = surface_cache.find_color_surface(surface);
     if (!texture)
         return;
 
-    std::optional<ColorStore> store = start_color_store(texture, surface);
+    std::optional<SurfaceStore> store = start_color_store(texture, surface);
     if (!store)
         return;
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });

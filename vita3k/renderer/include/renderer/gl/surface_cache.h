@@ -188,7 +188,7 @@ public:
     // the sRGB view of a surface texture, or 0
     GLuint srgb_view_of(GLuint texture) const;
     // The texture that holds the surface, 0 if there is none
-    GLuint find_color_surface(const ColorSurfaceDesc &surface) const;
+    GLuint find_color_surface(const SurfaceDesc &surface) const;
     void set_color_surface_srgb(Ptr<void> address, bool srgb);
     void flush_srgb_attachment(GLuint texture);
     // the texture unit samples this surface with gamma, or something else when surface is 0

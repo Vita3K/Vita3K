@@ -29,12 +29,12 @@
 
 namespace renderer::vulkan {
 
-void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const ColorSurfaceDesc &surface, bool store, bool watch_reads) {
+void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
     VKContext &context = static_cast<VKContext &>(scene_context);
     if (!context.is_recording)
         return;
 
-    std::optional<ColorStore> color_store;
+    std::optional<SurfaceStore> color_store;
     if (store)
         color_store = surface_cache.prepare_color_store(surface);
     context.stop_recording(true, color_store ? &*color_store : nullptr);
@@ -44,8 +44,8 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const C
     }
 }
 
-void VKState::store_surface(const ColorSurfaceDesc &surface) {
-    std::optional<ColorStore> store = surface_cache.prepare_color_store(surface);
+void VKState::store_surface(const SurfaceDesc &surface) {
+    std::optional<SurfaceStore> store = surface_cache.prepare_color_store(surface);
     if (!store)
         return;
 
@@ -599,7 +599,7 @@ void VKContext::resolve_visibility_queries() {
     visibility_queries.clear();
 }
 
-void VKContext::stop_recording(bool submit, ColorStore *store) {
+void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     if (!is_recording) {
         LOG_ERROR("Stopping recording while not recording");
         return;

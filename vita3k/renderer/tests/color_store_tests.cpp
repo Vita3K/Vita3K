@@ -36,7 +36,7 @@ constexpr uint8_t SENTINEL = 0xA5;
 // Stores the one pixel host holds and returns its guest bytes as a little endian word
 template <typename Host>
 uint64_t store_pixel(SceGxmColorFormat format, HostPixels pixels, const Host &host) {
-    const ColorSurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
+    const SurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
     std::array<uint8_t, 16> guest;
     guest.fill(SENTINEL);
     EXPECT_TRUE(can_store_color_surface(format, pixels));
@@ -122,7 +122,7 @@ TEST(color_store, packed_float_formats) {
 // The numbers are mantissa * 2^(exponent - 24)
 TEST(color_store, loads_shared_exponents) {
     const auto load_pixel = [](SceGxmColorFormat format, uint32_t guest) {
-        const ColorSurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
+        const SurfaceDesc surface{ 0, 1, 1, 1, layout::Type::Linear, format };
         std::array<uint16_t, 4> host{};
         load_color_surface(surface, reinterpret_cast<const uint8_t *>(&guest), HostPixels::Rgba16f, reinterpret_cast<uint8_t *>(host.data()), sizeof(host), { 0, 0, 1, 1 });
         return host;
@@ -155,7 +155,7 @@ TEST(color_store, load_and_store_keep_the_pixels) {
     constexpr uint32_t size = 256;
     for (const SceGxmColorFormat format : formats) {
         const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
-        const ColorSurfaceDesc surface{ 0, size, size, size, layout::Type::Tiled, format };
+        const SurfaceDesc surface{ 0, size, size, size, layout::Type::Tiled, format };
         std::vector<uint8_t> guest(surface.end());
         // Every value of a pixel of 2 bytes, and many of the larger ones
         for (uint32_t i = 0; i < guest.size() / sizeof(uint32_t); i++) {
@@ -198,7 +198,7 @@ TEST(color_store, uses_only_the_rectangle) {
         for (const SceGxmColorFormat format : { SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB }) {
             const bool swizzled = type == layout::Type::Swizzled;
             const uint32_t width = swizzled ? 64 : 40;
-            const ColorSurfaceDesc surface{ 0, width, 32, swizzled ? width : 64, type, format };
+            const SurfaceDesc surface{ 0, width, 32, swizzled ? width : 64, type, format };
             std::vector<uint32_t> host(static_cast<size_t>(width) * surface.height);
             for (uint32_t i = 0; i < host.size(); i++)
                 host[i] = 0xFF000000 | i;
@@ -233,26 +233,26 @@ TEST(color_store, uses_only_the_rectangle) {
 }
 
 TEST(color_store, covers_all_the_pixels) {
-    const ColorSurfaceDesc wide{ 0x1000, 64, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    const SurfaceDesc wide{ 0x1000, 64, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(wide.covers(wide));
 
     // The same rows, but not all of their pixels
-    ColorSurfaceDesc narrow = wide;
+    SurfaceDesc narrow = wide;
     narrow.width = 32;
     EXPECT_FALSE(narrow.covers(wide));
     EXPECT_TRUE(wide.covers(narrow));
     EXPECT_TRUE(narrow.covers(narrow));
 
     // The rows end at the same address, half of each row belongs to no pixel
-    const ColorSurfaceDesc half_rows{ 0x1000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_R5G6B5 };
+    const SurfaceDesc half_rows{ 0x1000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_R5G6B5 };
     EXPECT_FALSE(half_rows.covers(wide));
     // The same bytes of each row, with half as many pixels of twice the size
-    const ColorSurfaceDesc larger_pixels{ 0x1000, 32, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    const SurfaceDesc larger_pixels{ 0x1000, 32, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(larger_pixels.covers(half_rows));
     EXPECT_TRUE(half_rows.covers(larger_pixels));
     // Pixels of one byte that start 3 bytes before the ones of the other surface
-    ColorSurfaceDesc bytes{ 0x1000 - 3, 259, 64, 512, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_U8_R };
-    ColorSurfaceDesc padded = wide;
+    SurfaceDesc bytes{ 0x1000 - 3, 259, 64, 512, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_U8_R };
+    SurfaceDesc padded = wide;
     padded.stride = 128;
     EXPECT_TRUE(bytes.covers(padded));
     EXPECT_TRUE(bytes.contains(bytes));
@@ -260,25 +260,25 @@ TEST(color_store, covers_all_the_pixels) {
     bytes.width--;
     EXPECT_FALSE(bytes.covers(padded));
     // Each row goes into the next one
-    const ColorSurfaceDesc long_rows{ 0x1000, 65, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    const SurfaceDesc long_rows{ 0x1000, 65, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(long_rows.covers(long_rows));
 
     // Every byte belongs to a pixel, whatever the other layout is
-    ColorSurfaceDesc tiled = wide;
+    SurfaceDesc tiled = wide;
     tiled.layout = layout::Type::Tiled;
     EXPECT_TRUE(wide.covers(tiled));
     EXPECT_TRUE(tiled.covers(wide));
 
     // The last row of tiles is not full, though both end at the same address
-    ColorSurfaceDesc short_tiled = tiled;
+    SurfaceDesc short_tiled = tiled;
     short_tiled.height = 40;
     EXPECT_EQ(short_tiled.end(), tiled.end());
     EXPECT_FALSE(short_tiled.covers(tiled));
 
     // Neither are the last tiles of each row
-    ColorSurfaceDesc tile_row = tiled;
+    SurfaceDesc tile_row = tiled;
     tile_row.height = 32;
-    ColorSurfaceDesc narrow_tiled = tile_row;
+    SurfaceDesc narrow_tiled = tile_row;
     narrow_tiled.width = narrow_tiled.stride = 40;
     EXPECT_EQ(narrow_tiled.end(), tile_row.end());
     EXPECT_FALSE(narrow_tiled.covers(tile_row));
@@ -287,23 +287,23 @@ TEST(color_store, covers_all_the_pixels) {
     narrow_tiled.height = 64;
     EXPECT_EQ(narrow_tiled.end(), 0x1000 + 3 * 32 * 32 * 4);
 
-    ColorSurfaceDesc moved = wide;
+    SurfaceDesc moved = wide;
     moved.address += 4;
     EXPECT_FALSE(moved.covers(wide));
 }
 
 TEST(color_store, overlaps_pixels_of_another_surface) {
-    const ColorSurfaceDesc left{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    const SurfaceDesc left{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(left.overlaps(left));
 
     // Side by side in the same rows
-    ColorSurfaceDesc right = left;
+    SurfaceDesc right = left;
     right.address += 64 * 4;
     EXPECT_FALSE(left.overlaps(right));
     EXPECT_FALSE(right.overlaps(left));
 
     // One pixel wider, so its rows end in the next ones of the left surface
-    ColorSurfaceDesc wide = right;
+    SurfaceDesc wide = right;
     wide.width = 65;
     EXPECT_TRUE(left.overlaps(wide));
     EXPECT_TRUE(wide.overlaps(left));
@@ -312,14 +312,14 @@ TEST(color_store, overlaps_pixels_of_another_surface) {
     wide.height = 1;
     EXPECT_FALSE(left.overlaps(wide));
 
-    ColorSurfaceDesc below = left;
+    SurfaceDesc below = left;
     below.address = left.end();
     EXPECT_FALSE(left.overlaps(below));
     below.address -= 128 * 4;
     EXPECT_TRUE(left.overlaps(below));
 
     // The rows of another format can have the same distance
-    ColorSurfaceDesc right_16 = right;
+    SurfaceDesc right_16 = right;
     right_16.format = SCE_GXM_COLOR_FORMAT_R5G6B5;
     right_16.stride = 256;
     right_16.width = 128;
@@ -328,19 +328,19 @@ TEST(color_store, overlaps_pixels_of_another_surface) {
     EXPECT_TRUE(left.overlaps(right_16));
 
     // Tiles side by side
-    ColorSurfaceDesc tiled = left;
+    SurfaceDesc tiled = left;
     tiled.layout = layout::Type::Tiled;
-    ColorSurfaceDesc tiled_right = tiled;
+    SurfaceDesc tiled_right = tiled;
     tiled_right.address += 2 * 32 * 32 * 4;
     EXPECT_FALSE(tiled.overlaps(tiled_right));
     tiled_right.address -= 32 * 32 * 4;
     EXPECT_TRUE(tiled.overlaps(tiled_right));
 
     // The first 32x32 pixels of a swizzled surface are the first quarter of its memory
-    ColorSurfaceDesc swizzled = left;
+    SurfaceDesc swizzled = left;
     swizzled.stride = 64;
     swizzled.layout = layout::Type::Swizzled;
-    ColorSurfaceDesc second_quarter{ 0x10000 + 32 * 32 * 4, 32, 32, 32, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    SurfaceDesc second_quarter{ 0x10000 + 32 * 32 * 4, 32, 32, 32, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(swizzled.overlaps(second_quarter));
     swizzled.drawn_width = swizzled.drawn_height = 32;
     EXPECT_FALSE(swizzled.overlaps(second_quarter));
@@ -350,48 +350,48 @@ TEST(color_store, overlaps_pixels_of_another_surface) {
 }
 
 TEST(color_store, contains_the_pixels_of_a_texture) {
-    const ColorSurfaceDesc surface{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    const SurfaceDesc surface{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
     EXPECT_TRUE(surface.contains(surface));
 
-    ColorSurfaceDesc part = surface;
+    SurfaceDesc part = surface;
     part.address += (16 * 128 + 32) * 4;
     part.width = 32;
     part.height = 48;
     EXPECT_TRUE(surface.contains(part));
     EXPECT_FALSE(part.contains(surface));
 
-    ColorSurfaceDesc past_right = part;
+    SurfaceDesc past_right = part;
     past_right.width = 33;
     EXPECT_FALSE(surface.contains(past_right));
-    ColorSurfaceDesc past_bottom = part;
+    SurfaceDesc past_bottom = part;
     past_bottom.height = 49;
     EXPECT_FALSE(surface.contains(past_bottom));
 
-    ColorSurfaceDesc other_stride = part;
+    SurfaceDesc other_stride = part;
     other_stride.stride = 64;
     EXPECT_FALSE(surface.contains(other_stride));
     // Its row is longer than the stride
-    ColorSurfaceDesc full_rows = surface;
+    SurfaceDesc full_rows = surface;
     full_rows.width = 128;
-    ColorSurfaceDesc last_row = full_rows;
+    SurfaceDesc last_row = full_rows;
     last_row.address += 63 * 128 * 4;
     last_row.height = 1;
     EXPECT_TRUE(full_rows.contains(last_row));
     last_row.width = 256;
     EXPECT_FALSE(full_rows.contains(last_row));
-    ColorSurfaceDesc other_layout = surface;
+    SurfaceDesc other_layout = surface;
     other_layout.layout = layout::Type::Tiled;
     EXPECT_FALSE(surface.contains(other_layout));
 
     // The second half of each pixel, up to the last one of the row
-    ColorSurfaceDesc second_half = surface;
+    SurfaceDesc second_half = surface;
     second_half.address += 2;
     second_half.stride = 256;
     second_half.width = 127;
     second_half.format = SCE_GXM_COLOR_FORMAT_U16_R;
     EXPECT_TRUE(surface.contains(second_half));
     // Its pixels have the second half of one pixel and the first half of the next one
-    ColorSurfaceDesc between = surface;
+    SurfaceDesc between = surface;
     between.address += 4;
     between.width = 16;
     between.stride = 64;
@@ -400,14 +400,14 @@ TEST(color_store, contains_the_pixels_of_a_texture) {
     between.address += 4;
     EXPECT_TRUE(surface.contains(between));
     // The last one ends after the row
-    ColorSurfaceDesc odd = surface;
+    SurfaceDesc odd = surface;
     odd.width = 63;
     between.address = surface.address;
     between.width = 32;
     EXPECT_TRUE(surface.contains(between));
     EXPECT_FALSE(odd.contains(between));
     // Smaller pixels can be past the end of the row
-    ColorSurfaceDesc past_end = surface;
+    SurfaceDesc past_end = surface;
     past_end.address += 64 * 4 - 2;
     past_end.stride = 512;
     past_end.width = 2;
@@ -417,31 +417,31 @@ TEST(color_store, contains_the_pixels_of_a_texture) {
     EXPECT_FALSE(surface.contains(past_end));
 
     // A smaller square is the start of a bigger one, another shape is not
-    ColorSurfaceDesc swizzled = surface;
+    SurfaceDesc swizzled = surface;
     swizzled.layout = layout::Type::Swizzled;
     swizzled.stride = 64;
-    ColorSurfaceDesc square = swizzled;
+    SurfaceDesc square = swizzled;
     square.width = square.height = square.stride = 32;
     EXPECT_TRUE(swizzled.contains(square));
     square.width = square.stride = 64;
     EXPECT_FALSE(swizzled.contains(square));
 
     // The rows of a tile are shorter with smaller pixels, so its pixels are at other places
-    ColorSurfaceDesc tiled = surface;
+    SurfaceDesc tiled = surface;
     tiled.layout = layout::Type::Tiled;
-    ColorSurfaceDesc tiled_16 = tiled;
+    SurfaceDesc tiled_16 = tiled;
     tiled_16.width *= 2;
     tiled_16.stride *= 2;
     tiled_16.format = SCE_GXM_COLOR_FORMAT_U16_R;
     EXPECT_FALSE(tiled.contains(tiled_16));
 
     // The last tiles are not all in the surface
-    ColorSurfaceDesc part_of_tiles = tiled;
+    SurfaceDesc part_of_tiles = tiled;
     part_of_tiles.height = 40;
     EXPECT_FALSE(part_of_tiles.contains(tiled));
     EXPECT_TRUE(tiled.contains(part_of_tiles));
     EXPECT_TRUE(part_of_tiles.contains(part_of_tiles));
-    ColorSurfaceDesc second_row = tiled;
+    SurfaceDesc second_row = tiled;
     second_row.address += 32 * 128 * 4;
     second_row.height = 8;
     EXPECT_TRUE(part_of_tiles.contains(second_row));

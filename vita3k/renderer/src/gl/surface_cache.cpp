@@ -928,7 +928,7 @@ static void respecify_keeping_content(const GLuint texture, const GLenum interna
     glBindTexture(GL_TEXTURE_2D, last_texture);
 }
 
-GLuint GLSurfaceCache::find_color_surface(const ColorSurfaceDesc &surface) const {
+GLuint GLSurfaceCache::find_color_surface(const SurfaceDesc &surface) const {
     const auto ite = color_surface_textures.find(surface.address);
     if (ite == color_surface_textures.end())
         return 0;
@@ -1404,7 +1404,7 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         color_handle = retrieve_color_surface_texture_handle(state, mem, color->width,
             color->height, color->strideInPixels, gxm::get_base_format(color->colorFormat), color->data,
             SurfaceTextureRetrievePurpose::WRITING, swizzle_set, stored_height, nullptr, color->gamma != 0);
-        ColorSurfaceDesc image = describe_color_surface(*color);
+        SurfaceDesc image = describe_color_surface(*color);
         if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end()) {
             GLColorSurfaceCacheInfo &info = *ite->second;
             const bool linear = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
