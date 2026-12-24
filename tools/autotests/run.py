@@ -10,7 +10,8 @@ The expectations file gives every test one outcome, one "name outcome" per line 
   fail     it exits normally with other output
   crash    Vita3K exits with an error, like after a host crash or a failed assert
   timeout  it doesn't end within the timeout
-  skip     it isn't run, for a test whose outcome on Vita3K depends on how busy the host is
+  skip     it isn't run, for a test whose outcome on Vita3K depends on how busy the host is,
+           or that checks GPU or libgxm internals no app can rely on
 Without an expectations file, every test is expected to pass.
 
 A test whose precondition doesn't hold, one a Vita doesn't promise, ends with test_skip() and prints

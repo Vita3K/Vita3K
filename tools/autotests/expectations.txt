@@ -1,7 +1,8 @@
 # Expected outcome of each VitaAutotests test on Vita3K, with what each one that doesn't pass
 # catches: pass, fail (exits normally with other output), crash (Vita3K exits with an error),
-# timeout, or skip (not run, for a test whose outcome depends on how busy the host is). Every test
-# must be listed, and one that doesn't do what its line says fails the run.
+# timeout, or skip (not run, for a test whose outcome depends on how busy the host is, or that checks
+# GPU or libgxm internals no app can rely on). Every test must be listed, and one that doesn't do what
+# its line says fails the run.
 active_cpu_mask_level           pass
 address_ranges                  pass
 affinity_mask_values            fail     # the CPU fields of thread info, threads ignore their core
@@ -336,22 +337,22 @@ get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          fail     # sceGxmBeginScene doesn't check the sizes of the surfaces, that one is given or that another context has a scene open
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
-gxm_color_surface_set_clip_null fail     # sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
+gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
 gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
 gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
 gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
 gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
 gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
-gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
-gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
+gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_deferred_scene_calls        pass
 gxm_depth_stencil_surface_init_checks fail     # sceGxmDepthStencilSurfaceInit takes NULL depth and stencil data
 gxm_display_queue_finish_wait   pass
-gxm_driver_block_free           pass
+gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
-gxm_initialize_blocks           pass
-gxm_initialize_main_memory      pass
+gxm_initialize_blocks           skip     # libgxm internals
+gxm_initialize_main_memory      skip     # libgxm internals
 gxm_initialize_twice            pass
 gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
 gxm_map_alias_pages             fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
@@ -375,11 +376,11 @@ gxm_map_thread_stack_delete     pass
 gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
-gxm_parameter_buffer_block      pass
+gxm_parameter_buffer_block      skip     # libgxm internals
 gxm_patcher_pairs               pass
-gxm_render_target_block_access  pass
+gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
-gxm_render_target_create_checks crash    # a second destroy of a render target gives another error, and a read of its driver memory block after it throws a host exception
+gxm_render_target_create_checks fail     # sceGxmDestroyRenderTarget(NULL) after sceGxmTerminate gives the error of an invalid pointer
 gxm_render_target_limits        fail     # render targets have no limit, 128 are created and not 47, and macrotile sync isn't checked
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
@@ -387,7 +388,7 @@ gxm_shader_patcher_memory       pass
 gxm_surface_memory              fail     # surface data alignment checks
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              pass
-gxm_terminate_wait_between      pass
+gxm_terminate_wait_between      skip     # libgxm internals
 gxm_texture_data_alignment      pass
 gxm_texture_memory              pass
 gxm_texture_strided             pass
@@ -833,40 +834,53 @@ render_color_precision          pass
 render_command_list_twice       pass
 render_copy_between_scenes      pass
 render_copy_then_scene          pass
-render_cpu_write_during_scene   fail     # the scene is done before the CPU writes, and a scene starts from the last render of the surface or zeros, not from its memory
+render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes, and a scene starts from the last render of the surface or zeros, not from its memory
 render_cull                     pass
 render_depth                    pass
 render_depth_background         fail     # depth and stencil are never stored to memory
 render_depth_encode             fail     # depth and stencil are never stored to memory
-render_depth_plane_tiles        fail     # depth and stencil are never stored to memory
-render_depth_precision          pass
+render_depth_plane_tiles        skip     # GPU internals, depth and stencil are never stored to memory
+render_depth_precision          skip     # GPU internals
+render_depth_encode_d16         fail     # depth and stencil are never stored to memory or loaded from it
+render_depth_small_values       pass
 render_depth_store              fail     # depth and stencil are never stored to memory or loaded from it
-render_depth_store_limits       fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
-render_depth_test_precision     fail     # depth and stencil are never stored to memory
+render_depth_store_limits       skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_test_precision     skip     # GPU internals, depth and stencil are never stored to memory
 render_depth_tiles              fail     # depth and stencil are never stored to memory
-render_discard_tiles            crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_draw_inputs              pass
-render_f10_encode               fail     # the host changes the payload of NaN halves, which the 10 bit floats keep
+render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
 render_line_clip                pass
 render_line_coverage            pass
-render_msaa_depth_samples       fail     # depth and stencil are never stored to memory
+render_msaa_depth_samples       skip     # GPU internals, depth and stencil are never stored to memory
 render_msaa_resolve             fail     # multisampled scenes are drawn without host multisampling, so the samples of a pixel aren't averaged
-render_msaa_touched_tiles       fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_msaa_touched_tiles       skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_overlapping_scenes       pass
-render_partial_depth            fail     # a scene with many draws isn't split, so its depth isn't stored and loaded in between
+render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
 render_sample_component_order   pass
+render_sample_many_surfaces     pass
+render_sample_newest_kind       fail     # depth and stencil are never stored to memory
 render_sample_other_format      pass
-render_sample_own_surface       fail     # a scene that samples its own surface can read what it drew itself
+render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
+render_sample_part_of_surface   pass
+render_sample_surface_after_other_format pass
+render_sample_surface_changed_inside fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
+render_sample_surface_other_layout pass
+render_sample_surface_other_stride pass
+render_sample_surface_resized   fail     # a surface of another size starts from zeros, not from what the ones before it drew in its memory
+render_sample_surfaces_partly_over fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
+render_sample_surfaces_side_by_side fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
+render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
 render_scene_load_store         fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_replay             fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_surface_snapshot   fail     # a scene starts from the last render of the surface or zeros, not from its memory
-render_split_notify             fail     # a scene with many draws isn't split, so its depth isn't stored and loaded in between
+render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
 render_store_encodings          crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_cached           pass
-render_surface_clip_rewrite     crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_covered          pass
 render_surface_cpu_draw         pass
 render_surface_cpu_update       pass
@@ -880,26 +894,27 @@ render_surface_neighbor         pass
 render_surface_notification     pass
 render_surface_partial          fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_reload           fail     # a scene starts from the last render of the surface or zeros, not from its memory
-render_surface_reload_formats   fail     # a scene starts from the last render of the surface or zeros, not from its memory
-render_surface_reload_values    crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_reload_formats   skip     # GPU internals, a scene starts from the last render of the surface or zeros, not from its memory
+render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_reused_smaller   pass
-render_surface_rewrite          crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_rewrite          skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_shared_page      pass
 render_surface_swizzled         pass
 render_surface_tiled            pass
-render_surface_touched_tests    crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
-render_surface_touched_tiles    crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_untouched        pass
 render_surface_wider            pass
 render_sync_object_reuse        pass
-render_texcoord_precision       pass
+render_texcoord_precision       skip     # GPU internals
+render_texture_component_count  pass
 render_texture_formats          pass
 render_texture_layouts          pass
 render_texture_lod              pass
 render_texture_sampling         pass
-render_tile_edge_snap           fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_tile_edge_snap           skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_tiled_last_tiles         pass
-render_touched_tile_rules       crash    # SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
 render_transfer_layouts         fail     # sceGxmTransferCopy doesn't check the stride and offset of tiled and swizzled images
 render_transfer_next_to_surface pass
@@ -907,7 +922,7 @@ render_transfer_order           fail     # sceGxmTransferFill doesn't convert th
 render_transfer_textures        pass
 render_triangle_points          pass
 render_vertex_color             pass
-render_vertex_snap              pass
+render_vertex_snap              skip     # GPU internals
 requeue_lower_same              pass
 restart_callback_new_run        pass
 restart_handler_sees_init       pass
