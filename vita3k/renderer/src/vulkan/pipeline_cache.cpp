@@ -935,7 +935,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
     const bool maskupdate = fragment_program_gxm.is_maskupdate;
     const bool is_fragment_disabled = !maskupdate && (record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || gxm_fragment_shader->has_no_effect());
-    const vk::PipelineShaderStageCreateInfo vertex_shader = retrieve_shader(vertex_program_gxm.program.get(mem), vertex_program.hash, true, false, mem, hints);
+    const vk::PipelineShaderStageCreateInfo vertex_shader = retrieve_shader(vertex_program_gxm.program.get(mem), record.vertex_program_hash, true, false, mem, hints);
     vk::PipelineShaderStageCreateInfo fragment_shader;
     const bool test_mask = state.features.use_mask_bit && hints.mask_test;
     if (is_fragment_disabled && test_mask) {
@@ -954,12 +954,12 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
             .pName = "main_fs"
         };
     } else if (!is_fragment_disabled) {
-        fragment_shader = retrieve_shader(gxm_fragment_shader, fragment_program.hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
+        fragment_shader = retrieve_shader(gxm_fragment_shader, record.fragment_program_hash, false, maskupdate, mem, hints, record.is_gamma_corrected);
     }
     {
         // The manifest is shared with the OpenGL renderer, which links programs, so the pair is listed
         // and not each shader. The fragment program is listed even when it is disabled for this pipeline.
-        const ShadersHash program{ fragment_program.hash, vertex_program.hash };
+        const ShadersHash program{ record.fragment_program_hash, record.vertex_program_hash };
         bool listed_now = false;
         {
             std::lock_guard<std::mutex> guard(shaders_mutex);
@@ -1084,6 +1084,8 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 }
 
 vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiveType &type, bool consider_for_async, MemState &mem) {
+    update_shader_hashes(context, mem);
+
     const GxmRecordState &record = context.record;
     // get the hash of the current context
     uint64_t key = XXH3_64bits(&record, record_pipeline_len);

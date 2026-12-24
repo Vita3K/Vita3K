@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <renderer/profile.h>
+#include <renderer/shaders.h>
 
 #include <renderer/gl/functions.h>
 #include <renderer/gl/state.h>
@@ -144,8 +145,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         renderer.poll_pending_programs();
 
     const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
-    const auto &vert_hash = gxm_vertex_program.renderer_data->hash;
-    const auto &frag_hash = gxm_fragment_program.renderer_data->hash;
+    update_shader_hashes(context, mem);
+    const auto &vert_hash = context.record.vertex_program_hash;
+    const auto &frag_hash = context.record.fragment_program_hash;
 
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.

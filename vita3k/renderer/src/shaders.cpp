@@ -19,9 +19,11 @@
 
 #include <renderer/vulkan/state.h>
 
+#include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
+#include <shader/gxp_parser.h>
 #include <shader/spirv_recompiler.h>
 #include <util/fs.h>
 #include <util/log.h>
@@ -37,13 +39,38 @@
 
 namespace renderer {
 
+// What the translation of a program depends on in the format of a texture
+static uint8_t get_texture_key(SceGxmTextureFormat format) {
+    return static_cast<uint8_t>(shader::get_texture_component_type(format)) << 3 | shader::get_texture_component_count(format);
+}
+
+// The hash of the shader translated from a program for its textures. Each texture changes a byte of its own,
+// and one with four 8 bit components, which most have, changes nothing.
+static Sha256Hash get_shader_hash(const Sha256Hash &program_hash, const SceGxmTextureFormat *textures, const TextureInfo &textures_used) {
+    Sha256Hash hash = program_hash;
+    for (size_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++) {
+        if (textures_used[i])
+            hash[i] ^= get_texture_key(textures[i]) ^ get_texture_key(SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+    }
+    return hash;
+}
+
+static Sha256Hash get_shader_hash(const SceGxmProgram &program, const shader::Hints &hints, const TextureInfo &textures_used) {
+    return get_shader_hash(sha256(&program, program.size), program.is_vertex() ? hints.vertex_textures : hints.fragment_textures, textures_used);
+}
+
+void update_shader_hashes(Context &context, const MemState &mem) {
+    const ShaderProgram &vertex = *context.record.vertex_program.get(mem)->renderer_data;
+    const ShaderProgram &fragment = *context.record.fragment_program.get(mem)->renderer_data;
+    context.record.vertex_program_hash = get_shader_hash(vertex.hash, context.shader_hints.vertex_textures, vertex.textures_used);
+    context.record.fragment_program_hash = get_shader_hash(fragment.hash, context.shader_hints.fragment_textures, fragment.textures_used);
+}
+
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
-    if (!replacement)
-        return hash;
-    std::array<uint8_t, 33> key{};
-    std::copy(hash.begin(), hash.end(), key.begin());
-    key.back() = 1;
-    return sha256(key.data(), key.size());
+    Sha256Hash variant = hash;
+    // get_shader_hash changes the bytes before this one
+    variant[SCE_GXM_MAX_TEXTURE_UNITS] ^= replacement ? 1 : 0;
+    return variant;
 }
 
 // The shader cache of a game holds:
@@ -53,7 +80,7 @@ Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
 // Only the generated shaders depend on the backend, its features and the translator version.
 static constexpr const char *MANIFEST_NAME = "hashs.dat";
 static constexpr uint32_t MANIFEST_MAGIC = 0x4D435356; // VSCM
-static constexpr uint32_t MANIFEST_VERSION = 1;
+static constexpr uint32_t MANIFEST_VERSION = 2;
 static constexpr uint32_t RECORD_MAGIC = 0x52435356; // VSCR
 static constexpr uint32_t RECORD_VERSION = 1;
 // no generated shader of this backend is in the cache
@@ -136,7 +163,7 @@ bool get_shaders_cache_hashs(State &renderer) {
     ManifestHeader header{};
     manifest.read(reinterpret_cast<char *>(&header), sizeof(header));
     if (!manifest || header.magic != MANIFEST_MAGIC || header.version != MANIFEST_VERSION) {
-        LOG_WARN("The shader cache manifest is corrupted, recreating the cache");
+        LOG_WARN("The shader cache manifest is corrupted or of another version, recreating the cache");
         manifest.close();
         reset_shaders_cache(renderer);
         return false;
@@ -240,10 +267,12 @@ static void save_shader_record(const fs::path &shader_cache_path, const Sha256Ha
     append_u32(RECORD_VERSION);
     append_u32(maskupdate ? 1 : 0);
     append_u32(static_cast<uint32_t>(hints.color_format));
-    for (const SceGxmTextureFormat format : hints.vertex_textures)
-        append_u32(static_cast<uint32_t>(format));
-    for (const SceGxmTextureFormat format : hints.fragment_textures)
-        append_u32(static_cast<uint32_t>(format));
+    // The textures the program does not use are not part of the hash, which is checked when the record is loaded
+    const TextureInfo textures_used = gxp::get_textures_used(program);
+    for (const auto &textures : { hints.vertex_textures, hints.fragment_textures }) {
+        for (size_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++)
+            append_u32(static_cast<uint32_t>(textures_used[i] ? textures[i] : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR));
+    }
     const uint32_t attribute_count = hints.attributes ? static_cast<uint32_t>(hints.attributes->size()) : 0;
     append_u32(attribute_count);
     if (attribute_count > 0)
@@ -296,7 +325,7 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
         return nullptr;
     record->program.resize(program_size);
     file.read(reinterpret_cast<char *>(record->program.data()), program_size);
-    if (!file || record->get_program().size != program_size || sha256(record->program.data(), program_size) != hash) {
+    if (!file || record->get_program().size != program_size || get_shader_hash(record->get_program(), record->hints, TextureInfo().set()) != hash) {
         LOG_WARN("The shader record {} is corrupted", hex_string(hash));
         return nullptr;
     }
@@ -304,14 +333,9 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
     return record;
 }
 
-static Sha256Hash get_shader_hash(const SceGxmProgram &program) {
-    const Sha256Hash hash_bytes = sha256(&program, program.size);
-    return hash_bytes;
-}
-
 void save_untranslated_shader_record(const fs::path &shader_cache_path, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate) {
     fs::create_directories(shader_cache_path);
-    save_shader_record(shader_cache_path, get_shader_hash(program), program, hints, maskupdate);
+    save_shader_record(shader_cache_path, get_shader_hash(program, hints, gxp::get_textures_used(program)), program, hints, maskupdate);
 }
 
 template <typename R>
@@ -336,7 +360,8 @@ static R load_shader_generic(const fs::path &shader_path) {
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache) {
     // TODO: no need to recompute the hash here
-    const std::string hash_text = hex_string(get_depth_variant_hash(get_shader_hash(program), hints.gl_depth_replacement));
+    const Sha256Hash hash = get_shader_hash(program, hints, gxp::get_textures_used(program));
+    const std::string hash_text = hex_string(get_depth_variant_hash(hash, hints.gl_depth_replacement));
     // Set Shader Hash with Version
     const std::string hash_hex_ver = fmt::format("{}-{}", shader_version, hash_text);
     const auto get_shader_path = [&](const char *ext) {
@@ -387,7 +412,7 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     fs::create_directories(shaders_cache_path);
 
     // so that the other backend can generate it too
-    save_shader_record(shader_cache_path, get_shader_hash(program), program, hints, maskupdate);
+    save_shader_record(shader_cache_path, hash, program, hints, maskupdate);
 
     if (target != shader::Target::GLSLOpenGL) {
         const auto shader_dst_path = get_shader_path("spv");
