@@ -770,8 +770,14 @@ vk::PipelineVertexInputStateCreateInfo PipelineCache::get_vertex_input_state(con
     uint32_t repacked_streams = 0;
     std::array<std::vector<uint32_t>, SCE_GXM_MAX_VERTEX_STREAMS> repacked_offsets;
     std::array<uint32_t, SCE_GXM_MAX_VERTEX_STREAMS> repacked_strides{};
-    // with memory mapping the guest buffer is read in place and cannot be repacked
-    if (!state.features.enable_memory_mapping) {
+    // with memory mapping the guest buffer is read in place and cannot be repacked, except on Metal
+    // where the streams it cannot read in place are still copied to be repacked
+#ifdef __APPLE__
+    constexpr bool can_repack = true;
+#else
+    const bool can_repack = !state.features.enable_memory_mapping;
+#endif
+    if (can_repack) {
         for (uint32_t stream_index = 0; stream_index < vertex_program.streams.size() && stream_index < SCE_GXM_MAX_VERTEX_STREAMS; stream_index++) {
             if (get_repacked_stream_layout(vertex_program, stream_index, repacked_offsets[stream_index], repacked_strides[stream_index]))
                 repacked_streams |= (1 << stream_index);
