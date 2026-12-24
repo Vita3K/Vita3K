@@ -123,6 +123,12 @@ def checkout(pytestconfig: pytest.Config) -> Path:
 
 
 @pytest.fixture(scope="session")
+def renderer(pytestconfig: pytest.Config) -> list[str]:
+    """The options for the renderer to run Vita3K with."""
+    return ["-B", pytestconfig.getoption("renderer")]
+
+
+@pytest.fixture(scope="session")
 def tests(pytestconfig: pytest.Config) -> dict[str, Path]:
     """The source of every test in the checkout."""
     return pytestconfig.stash[SUITE][1]
@@ -137,25 +143,25 @@ def logs(checkout: Path) -> Path:
 
 
 @pytest.fixture(scope="session")
-def vita(checkout: Path, logs: Path, tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+def vita(checkout: Path, logs: Path, renderer: list[str], tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     """The emulated Vita this process runs its tests on, one of its own with the vpk installed."""
     worker = os.environ.get("PYTEST_XDIST_WORKER")
     vita = new_emulated_vita(tmp_path_factory.mktemp("vita"))
     vpk = checkout / "build" / "tests" / "vita-autotests.vpk"
     install_log = logs / (f"install-{worker}.log" if worker else "install.log")
     # Installing runs the vpk once, with "list" so it only prints the test names
-    if run_vita3k(["--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg=list", str(vpk)], install_log, vita) != 0:
+    if run_vita3k([*renderer, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg=list", str(vpk)], install_log, vita) != 0:
         raise RuntimeError(f"installing {vpk} failed, see {install_log}")
     return vita
 
 
-def test_autotest(autotest: str, vita: dict[str, str], logs: Path, tests: dict[str, Path]) -> None:
+def test_autotest(autotest: str, vita: dict[str, str], logs: Path, renderer: list[str], tests: dict[str, Path]) -> None:
     __tracebackhide__ = True
     name = autotest
     log = logs / f"{name}.log"
     # So a run that never starts the test can't pass with an older output
     output_file(name, vita).unlink(missing_ok=True)
-    code = run_vita3k(["-r", TITLE_ID, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg={name}"], log, vita)
+    code = run_vita3k([*renderer, "-r", TITLE_ID, "--launch-uri", f"psgm:play?titleid={TITLE_ID}&arg={name}"], log, vita)
     output = guest_output(name, vita, log)
     (logs / f"{name}.output").write_bytes(output)
 

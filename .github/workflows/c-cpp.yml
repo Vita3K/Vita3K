@@ -232,16 +232,26 @@ jobs:
     steps: *desktop-build-steps
 
   autotests:
-    name: VitaAutotests (linux-x64, ${{ matrix.shard }})
+    name: VitaAutotests (linux-x64, ${{ matrix.part }})
     # Its own job, so a runner lost during the tests doesn't fail the build, and a rerun of the tests
-    # doesn't build again. Two jobs, each with half of the tests, since the tests are the longest part.
+    # doesn't build again. Two jobs, each with half of the tests, since the tests are the longest part,
+    # and one that runs the tests that draw with OpenGL too.
     needs: linux-x64-build
     runs-on: ubuntu-26.04
 
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/2', '2/2']
+        include:
+          - part: '1/2'
+            renderer: Vulkan
+            shard: '1/2'
+          - part: '2/2'
+            renderer: Vulkan
+            shard: '2/2'
+          - part: OpenGL
+            renderer: OpenGL
+            tests: render gxm
 
     steps:
       - uses: actions/checkout@v7
@@ -249,9 +259,9 @@ jobs:
       - name: Set up the Linux environment
         run: bash ./.ci/setup-linux.sh
 
-      # lavapipe, Mesa's CPU Vulkan driver, and pytest with pytest-xdist for run.py
+      # Mesa's CPU renderers for Vulkan and OpenGL, and pytest with pytest-xdist for run.py
       - name: Install the autotests' dependencies
-        run: sudo apt-get -y install mesa-vulkan-drivers python3-pytest python3-pytest-xdist
+        run: sudo apt-get -y install mesa-vulkan-drivers libegl1 libgl1-mesa-dri python3-pytest python3-pytest-xdist
 
       - name: Install Qt 6.11.0
         uses: jurplel/install-qt-action@v4
@@ -282,10 +292,11 @@ jobs:
       # An artifact doesn't keep the executable bit
       - name: Run the autotests
         env:
+          RENDERER: ${{ matrix.renderer }}
           SHARD: ${{ matrix.shard }}
         run: |
           chmod +x vita3k/bin/Vita3K
-          bash ./.ci/run-autotests.sh vita3k/bin/Vita3K autotests
+          bash ./.ci/run-autotests.sh vita3k/bin/Vita3K autotests ${{ matrix.tests }}
 
   android-build:
     name: Android
