@@ -180,7 +180,7 @@ void GLSurfaceCache::do_typeless_copy(const GLuint dest_texture, const GLuint so
 
 GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
     const SceGxmColorBaseFormat base_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
-    std::uint16_t *stored_height, std::uint16_t *stored_width, bool srgb) {
+    std::uint16_t *stored_height, std::uint16_t *stored_width, bool srgb, Address surface) {
     // Create the key to access the cache struct
     const std::uint64_t key = address.address();
 
@@ -190,8 +190,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
     width = static_cast<uint16_t>(width * state.res_multiplier);
     height = static_cast<uint16_t>(height * state.res_multiplier);
 
-    // Of course, this works under the assumption that range must be unique :D
-    auto ite = color_surface_textures.lower_bound(key);
+    // The closest surface that starts at or below the address, unless the one to sample is known
+    auto ite = surface ? color_surface_textures.find(surface) : color_surface_textures.lower_bound(key);
     bool invalidated = false;
 
     bool overlap = false;
@@ -204,10 +204,6 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
         // not part of a surface, let the texture cache handle it
         return 0;
     }
-
-    // guest memory has newer pixels, and the ones of the last scene if surfaces can be stored
-    if (GLState::can_store_surfaces && purpose == SurfaceTextureRetrievePurpose::SAMPLING && state.surface_writes.is_written(static_cast<Address>(ite->first)))
-        return 0;
 
     GLenum surface_internal_format = color::translate_internal_format(base_format);
     GLenum surface_upload_format = color::translate_format(base_format);
@@ -285,6 +281,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
             erase_framebuffers_for_color(info);
             // Clear out. We will recreate later
             release_srgb_copies(info);
+            state.surface_writes.remove_image(static_cast<Address>(ite->first));
             color_surface_textures.erase(ite);
             invalidated = true;
         } else if (surface_stat_changed) {
@@ -775,6 +772,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
         erase_framebuffers_for_color(evicted);
 
         last_use_color_surface_index.erase(last_use_color_surface_index.begin());
+        state.surface_writes.remove_image(evicted_address);
         color_surface_textures.erase(first_key);
     }
 
@@ -1420,8 +1418,10 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         }
         if (GLState::can_store_surfaces
             && state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
-            && static_cast<GLState &>(state).load_color_surface(mem, color_handle, image))
+            && static_cast<GLState &>(state).load_color_surface(mem, color_handle, image)) {
             uncleared_color_textures.erase(color_handle);
+            state.surface_writes.mark_loaded(image.address);
+        }
     } else {
         color_handle = target->attachments[0];
     }

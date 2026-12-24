@@ -95,6 +95,8 @@ void VKSurfaceCache::destroy_casted_textures(ColorSurfaceCacheInfo &info) {
 void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
     vkutil::DestroyQueue &destroy_queue = state.frame().destroy_queue;
 
+    state.surface_writes.remove_image(info.data.address());
+
     // don't forget to destroy in the right order
     destroy_casted_textures(info);
 
@@ -477,8 +479,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             info.guest_format = color->colorFormat;
             // A smaller scene leaves the rest of the image as it is
             const ColorSurfaceDesc whole = surface.widened(mem, info.original_width, info.original_height);
-            if (state.surface_writes.begin_scene(state, mem, whole, false))
-                load_color_surface(mem, info, whole);
+            if (state.surface_writes.begin_scene(state, mem, whole, false) && load_color_surface(mem, info, whole))
+                state.surface_writes.mark_loaded(whole.address);
 
             last_written_surface = &info;
             rendered_surface = &info;
@@ -557,8 +559,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     last_written_surface = &info_added;
     rendered_surface = &info_added;
-    if (state.surface_writes.begin_scene(state, mem, surface, true))
-        load_color_surface(mem, info_added, surface);
+    if (state.surface_writes.begin_scene(state, mem, surface, true) && load_color_surface(mem, info_added, surface))
+        state.surface_writes.mark_loaded(surface.address);
 
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
     state.pipeline_cache.can_use_deferred_compilation = false;
@@ -568,7 +570,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return { info_added.texture.view, &info_added.texture };
 }
 
-std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
     // Create the key to access the cache struct
     const uint32_t address = (texture.data_addr << 2);
 
@@ -578,23 +580,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const uint32_t width = static_cast<uint32_t>(original_width * state.res_multiplier);
     const uint32_t height = static_cast<uint32_t>(original_height * state.res_multiplier);
 
-    bool overlap = true;
-    // Of course, this works under the assumption that range must be unique :D
-    auto ite = color_address_lookup.upper_bound(address);
-    if (ite == color_address_lookup.begin())
-        // no match
-        overlap = false;
-    else
-        --ite;
-    // ite is now the first item with an address lower or equal to key
-
-    overlap = (overlap && (ite->first + ite->second->total_bytes) > address);
-
-    if (!overlap)
-        return std::nullopt;
-
-    if (state.surface_writes.is_written(ite->first))
-        // Guest wrote to the surface backing memory since it was rendered, so GPU data is stale.
+    const auto ite = color_address_lookup.find(surface);
+    if (ite == color_address_lookup.end())
         return std::nullopt;
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
@@ -637,6 +624,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         stride_bytes = pixel_stride * gxm::bits_per_pixel(base_format) / 8;
     }
     uint32_t total_surface_size = stride_bytes * original_height;
+    // A part of a surface ends before the end of its last row
+    if (tiling == SurfaceTiling::Linear)
+        total_surface_size -= stride_bytes - std::min<uint32_t>(stride_bytes, original_width * gxm::bits_per_pixel(base_format) / 8);
 
     ColorSurfaceCacheInfo &info = *ite->second;
 
@@ -674,6 +664,11 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const uint32_t data_delta = address - ite->first;
     uint32_t start_sourced_line = static_cast<uint32_t>((data_delta / stride_bytes) * state.res_multiplier);
     uint32_t start_x = static_cast<uint32_t>((data_delta % stride_bytes) / bytes_per_pixel_requested * state.res_multiplier);
+
+    // In pixels of the texture
+    const uint32_t image_width = info.width * bytes_per_pixel_in_store / bytes_per_pixel_requested;
+    if (start_x >= image_width || start_sourced_line >= info.height)
+        return std::nullopt;
 
     if (static_cast<uint16_t>(start_sourced_line + height) > info.height)
         LOG_WARN_ONCE("Trying to use texture partially in the surface cache");
@@ -769,8 +764,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
         // the texture keeps its content between scenes, so only what was drawn since needs a copy
         const bool image_to_image = bytes_per_pixel_requested == bytes_per_pixel_in_store;
-        const int32_t copy_width = static_cast<int32_t>(std::min<uint32_t>(width, info.width));
-        const int32_t copy_height = static_cast<int32_t>(std::min<uint32_t>(height, info.height));
+        // Without surface sync, the texture can go past the image
+        const int32_t copy_width = static_cast<int32_t>(std::min<uint32_t>(width, image_width - start_x));
+        const int32_t copy_height = static_cast<int32_t>(std::min<uint32_t>(height, info.height - start_sourced_line));
         int32_t part_x0 = 0, part_y0 = 0, part_x1 = copy_width, part_y1 = copy_height;
         bool partial_copy = false;
         if (casted && casted->valid && image_to_image) {
@@ -902,7 +898,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .imageOffset = { 0,
                     static_cast<int32_t>(start_sourced_line),
                     0 },
-                .imageExtent = { info.width, height, 1 }
+                .imageExtent = { info.width, static_cast<uint32_t>(copy_height), 1 }
             };
             cmd_buffer.copyImageToBuffer(info.texture.image, vk::ImageLayout::eGeneral, casted->transition_buffer.buffer, copy_image_buffer);
 
@@ -924,7 +920,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .setBufferOffset(start_x * bytes_per_pixel_requested)
                 .setBufferRowLength(dst_pixel_stride)
                 .setImageOffset({ 0, 0, 0 })
-                .setImageExtent({ width, height, 1 });
+                .setImageExtent({ static_cast<uint32_t>(copy_width), static_cast<uint32_t>(copy_height), 1 });
             cmd_buffer.copyBufferToImage(casted->transition_buffer.buffer, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, copy_image_buffer);
         }
         if (casted->mip_view) {
@@ -1396,10 +1392,10 @@ vkutil::Image &VKSurfaceCache::prepare_blit_image(vk::CommandBuffer cmd_buffer, 
     return *info.blit_image;
 }
 
-void VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface) {
+bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface) {
     const HostPixels pixels = get_host_pixels(info);
     if (!can_store_color_surface(surface.format, pixels))
-        return;
+        return false;
 
     const uint32_t row_bytes = surface.width * host_bytes_per_pixel(info.format, pixels);
     TextureStagingBuffer &staging = state.texture_cache.take_staging_buffer(row_bytes * surface.height);
@@ -1450,6 +1446,7 @@ void VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &in
     info.swizzle = color::translate_swizzle(surface.format);
     info.mipmap_scene = 0;
     destroy_casted_textures(info);
+    return true;
 }
 
 void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store) {

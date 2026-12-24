@@ -240,6 +240,12 @@ static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferIma
         transfer();
 }
 
+// The transfer writes every pixel of the linear image dst
+static void overwrite_samples(State &renderer, const SceGxmTransferImage &dst) {
+    if (const std::optional<ColorSurfaceDesc> memory = describe_transfer(dst))
+        renderer.surface_writes.overwrite_samples(*memory);
+}
+
 COMMAND(handle_transfer_copy) {
     TRACY_FUNC_COMMANDS(handle_transfer_copy);
     const uint32_t colorKeyValue = helper.pop<uint32_t>();
@@ -290,6 +296,8 @@ COMMAND(handle_transfer_copy) {
         }
     };
 
+    if (dst_type == SCE_GXM_TRANSFER_LINEAR && colorKeyMode == SCE_GXM_TRANSFER_COLORKEY_NONE)
+        overwrite_samples(renderer, images[1]);
     run_transfer(renderer, mem, images[0], src_type, images[1], dst_type, std::move(copy_operation));
 }
 
@@ -374,6 +382,7 @@ COMMAND(handle_transfer_downscale) {
         }
     };
 
+    overwrite_samples(renderer, *dst);
     run_transfer(renderer, mem, *src, SCE_GXM_TRANSFER_LINEAR, *dst, SCE_GXM_TRANSFER_LINEAR, std::move(downscale_operation));
 }
 
@@ -416,6 +425,7 @@ COMMAND(handle_transfer_fill) {
             track_surface(mem, tracking);
     };
 
+    overwrite_samples(renderer, *dest);
     run_transfer(renderer, mem, *dest, SCE_GXM_TRANSFER_LINEAR, *dest, SCE_GXM_TRANSFER_LINEAR, std::move(fill_operation), filled);
 }
 

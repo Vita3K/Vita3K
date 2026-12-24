@@ -76,7 +76,8 @@ static void run_color_store(State &state, MemState &mem, ColorStore &store) {
     }
 
     if (pixels) {
-        store_color_surface(surface, Ptr<uint8_t>(surface.address).get(mem), store.pixels, pixels, store.row_bytes, { 0, 0, surface.width, surface.height });
+        store_color_surface(surface, Ptr<uint8_t>(surface.address).get(mem), store.pixels, pixels, store.row_bytes,
+            { 0, 0, surface.drawn_width ? surface.drawn_width : surface.width, surface.drawn_height ? surface.drawn_height : surface.height });
         // The next CPU access must be seen before the guest knows the pixels are there
         if (store.tracking)
             track_surface(mem, store.tracking);

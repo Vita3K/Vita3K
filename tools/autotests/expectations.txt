@@ -838,12 +838,17 @@ render_cpu_write_during_scene   skip     # GPU internals, the scene is done befo
 render_cull                     pass
 render_depth                    pass
 render_depth_background         fail     # depth and stencil are never stored to memory
+render_depth_bias               pass
+render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
+render_depth_bias_two_sided     fail     # the back faces get the front bias too
 render_depth_encode             fail     # depth and stencil are never stored to memory
+render_depth_load_changed       fail     # depth and stencil are never stored to memory or loaded from it
 render_depth_plane_tiles        skip     # GPU internals, depth and stencil are never stored to memory
 render_depth_precision          skip     # GPU internals
 render_depth_encode_d16         fail     # depth and stencil are never stored to memory or loaded from it
 render_depth_small_values       pass
 render_depth_store              fail     # depth and stencil are never stored to memory or loaded from it
+render_depth_store_later        fail     # depth and stencil are never stored to memory
 render_depth_store_limits       skip     # GPU internals, depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_depth_test_precision     skip     # GPU internals, depth and stencil are never stored to memory
 render_depth_tiles              fail     # depth and stencil are never stored to memory
@@ -864,14 +869,20 @@ render_sample_newest_kind       fail     # depth and stencil are never stored to
 render_sample_other_format      pass
 render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
 render_sample_part_of_surface   pass
+render_sample_stencil_partly_redrawn fail # depth and stencil are never stored to memory
+render_sample_stencil_smaller_redraw fail # depth and stencil are never stored to memory
 render_sample_surface_after_other_format pass
-render_sample_surface_changed_inside fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
+render_sample_surface_changed_inside pass
+render_sample_surface_in_target pass
 render_sample_surface_other_layout pass
 render_sample_surface_other_stride pass
-render_sample_surface_resized   fail     # a surface of another size starts from zeros, not from what the ones before it drew in its memory
-render_sample_surfaces_partly_over fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
-render_sample_surfaces_side_by_side fail     # a texture gets the surface that starts closest below it, even if another one was drawn there later
+render_sample_surface_partly_redrawn pass
+render_sample_surface_resized   pass
+render_sample_surface_smaller_redraw pass
+render_sample_surfaces_partly_over pass
+render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
+render_sample_transfer_over_depth pass
 render_scene_load_store         fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_replay             fail     # depth and stencil are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
@@ -883,6 +894,7 @@ render_surface_cached           pass
 render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_covered          pass
 render_surface_cpu_draw         pass
+render_surface_cpu_fill_unread  fail     # a CPU write to a surface nothing read since its last scene is lost
 render_surface_cpu_update       pass
 render_surface_downscale        fail     # multisampled scenes are drawn without host multisampling, so edges have no averaged pixels
 render_surface_formats          fail     # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
@@ -893,6 +905,7 @@ render_surface_narrower         pass
 render_surface_neighbor         pass
 render_surface_notification     pass
 render_surface_partial          fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_surface_partial_cpu_write pass
 render_surface_reload           fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_reload_formats   skip     # GPU internals, a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
@@ -903,6 +916,7 @@ render_surface_swizzled         pass
 render_surface_tiled            pass
 render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_unread_writers   fail     # a CPU write to a surface nothing read since its last scene is lost
 render_surface_untouched        pass
 render_surface_wider            pass
 render_sync_object_reuse        pass

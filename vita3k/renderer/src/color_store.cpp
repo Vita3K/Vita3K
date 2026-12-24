@@ -54,6 +54,15 @@ Rows get_rows(const ColorSurfaceDesc &surface) {
     return { size, size, 1 };
 }
 
+// The first address after the pixels that a scene can draw to
+Address drawn_end(const ColorSurfaceDesc &surface) {
+    if (!surface.drawn_width)
+        return surface.end();
+    // A swizzled pixel is after all the ones above and to the left of it
+    const uint32_t last = layout::swizzled_index(surface.drawn_width - 1, surface.drawn_height - 1, surface.width, surface.height);
+    return surface.address + (last + 1) * (gxm::bits_per_pixel(gxm::get_base_format(surface.format)) / 8);
+}
+
 // A format with pixels of this many bytes
 SceGxmColorFormat format_of_size(uint32_t bytes_per_pixel) {
     switch (bytes_per_pixel) {
@@ -63,6 +72,19 @@ SceGxmColorFormat format_of_size(uint32_t bytes_per_pixel) {
     case 8: return SCE_GXM_COLOR_FORMAT_F32F32_GR;
     default: return SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR;
     }
+}
+
+// Whether the rows of a linear surface have all the bytes of the rows of another one
+bool has_bytes_of(const ColorSurfaceDesc &surface, const ColorSurfaceDesc &other) {
+    const Rows rows = get_rows(surface);
+    const Rows other_rows = get_rows(other);
+    // The rows of the other one can go into the next ones
+    if (surface.layout != layout::Type::Linear || other.layout != layout::Type::Linear || other.address < surface.address
+        || other_rows.distance != rows.distance || other.width > other.stride)
+        return false;
+    const uint32_t row = (other.address - surface.address) / rows.distance;
+    const uint32_t start = (other.address - surface.address) % rows.distance;
+    return row + other_rows.count <= rows.count && start + other_rows.used <= rows.used;
 }
 
 } // namespace
@@ -79,22 +101,20 @@ Address ColorSurfaceDesc::end() const {
 }
 
 bool ColorSurfaceDesc::covers(const ColorSurfaceDesc &other) const {
-    if (other.address < address || other.end() > end())
+    if (*this == other || contains(other) || has_bytes_of(*this, other))
+        return true;
+    if (drawn_width || other.address < address || other.end() > end())
         return false;
     // Every byte of its memory belongs to a pixel
     if (layout == layout::Type::Linear && width == stride)
         return true;
     if (layout == layout::Type::Tiled && width == stride && width % layout::TILE_SIZE == 0 && height % layout::TILE_SIZE == 0)
         return true;
-    if (layout == layout::Type::Swizzled && std::has_single_bit(width) && std::has_single_bit(height))
-        return true;
-    // The rows of both are at the same addresses
-    return address == other.address && layout == other.layout && stride == other.stride && width >= other.width && height >= other.height
-        && gxm::bits_per_pixel(gxm::get_base_format(format)) == gxm::bits_per_pixel(gxm::get_base_format(other.format));
+    return layout == layout::Type::Swizzled && std::has_single_bit(width) && std::has_single_bit(height);
 }
 
 bool ColorSurfaceDesc::overlaps(const ColorSurfaceDesc &other) const {
-    if (other.address >= end() || address >= other.end())
+    if (other.address >= drawn_end(*this) || address >= drawn_end(other))
         return false;
     const ColorSurfaceDesc &first = address <= other.address ? *this : other;
     const ColorSurfaceDesc &second = address <= other.address ? other : *this;
@@ -110,7 +130,7 @@ bool ColorSurfaceDesc::overlaps(const ColorSurfaceDesc &other) const {
 }
 
 bool ColorSurfaceDesc::contains(const ColorSurfaceDesc &texture) const {
-    if (texture.address < address || texture.layout != layout)
+    if (texture.address < address || texture.layout != layout || drawn_width)
         return false;
     // Smaller squares are the first pixels of a bigger one
     if (layout == layout::Type::Swizzled && !(width == height && texture.width == texture.height)
@@ -129,7 +149,15 @@ bool ColorSurfaceDesc::contains(const ColorSurfaceDesc &texture) const {
 
     const uint32_t row = (texture.address - address) / rows.distance;
     const uint32_t start = (texture.address - address) % rows.distance;
-    return row + texture_rows.count <= rows.count && start + texture_rows.used < rows.used + bytes_per_pixel;
+    if (layout == layout::Type::Linear) {
+        // Its pixels can start between the ones that an image of the surface can be read as
+        const uint32_t texture_pixel_bytes = gxm::bits_per_pixel(gxm::get_base_format(texture.format)) / 8;
+        return start % texture_pixel_bytes == 0 && has_bytes_of(*this, texture);
+    }
+    // Only the first pixels of the last tiles can be in the surface
+    const uint32_t tile_bytes = layout::TILE_SIZE * layout::TILE_SIZE * bytes_per_pixel;
+    return texture.stride == stride && start % tile_bytes == 0 && start / tile_bytes * layout::TILE_SIZE + texture.width <= width
+        && row * layout::TILE_SIZE + texture.height <= height;
 }
 
 bool ColorSurfaceDesc::has_pixels_of(const ColorSurfaceDesc &other) const {
@@ -222,6 +250,22 @@ ColorSurfaceDesc describe_texture(const SceGxmTexture &texture) {
         break;
     }
     return desc;
+}
+
+std::optional<ColorSurfaceDesc> describe_transfer(const SceGxmTransferImage &image) {
+    const uint32_t image_pixel_bytes = gxm::get_bits_per_pixel(image.format) / 8;
+    // No surface has pixels of 16 bytes, they are two of 8
+    const uint32_t bytes_per_pixel = std::min(image_pixel_bytes, MAX_PIXEL_BYTES);
+    if (image.stride <= 0 || bytes_per_pixel == 0 || image.stride % bytes_per_pixel != 0)
+        return std::nullopt;
+    return ColorSurfaceDesc{
+        .address = image.address.address() + image.y * image.stride + image.x * image_pixel_bytes,
+        .width = image.width * (image_pixel_bytes / bytes_per_pixel),
+        .height = image.height,
+        .stride = image.stride / bytes_per_pixel,
+        .layout = layout::Type::Linear,
+        .format = format_of_size(bytes_per_pixel),
+    };
 }
 
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels) {

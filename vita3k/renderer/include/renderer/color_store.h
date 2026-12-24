@@ -38,6 +38,10 @@ struct ColorSurfaceDesc {
     uint32_t stride;
     layout::Type layout;
     SceGxmColorFormat format;
+    // The first columns and rows, which are all that a scene can draw to, 0 for all. Only for a swizzled surface, since its
+    // pixels are at other places with another size.
+    uint32_t drawn_width = 0;
+    uint32_t drawn_height = 0;
 
     // The first address after the surface
     Address end() const;
@@ -46,8 +50,7 @@ struct ColorSurfaceDesc {
     // Whether a pixel of it and one of other are in the same memory. Can be true for two surfaces with different layouts or
     // strides that only have memory between the same addresses.
     bool overlaps(const ColorSurfaceDesc &other) const;
-    // Whether every pixel of texture is at the place of one of its pixels. The components of a pixel can be read apart, so
-    // a row of the texture can go past this one by less than a pixel.
+    // Whether every pixel of texture is at the place of one of its pixels, or of a component of it
     bool contains(const ColorSurfaceDesc &texture) const;
     // Whether an image of it has every pixel of other, at the same place and with the same components
     bool has_pixels_of(const ColorSurfaceDesc &other) const;
@@ -64,6 +67,9 @@ std::optional<ColorSurfaceDesc> describe_depth(const SceGxmDepthStencilSurface &
 std::optional<ColorSurfaceDesc> describe_stencil(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
 // The memory of the first level of a texture. The format only has the right size.
 ColorSurfaceDesc describe_texture(const SceGxmTexture &texture);
+// The memory of a linear transfer image, none if its rows go backwards or don't start at whole pixels. The format only has
+// the right size.
+std::optional<ColorSurfaceDesc> describe_transfer(const SceGxmTransferImage &image);
 
 // The pixels a backend reads back from its image of a surface, one component after the other in R, G, B, A order
 enum class HostPixels {
