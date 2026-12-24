@@ -1624,7 +1624,8 @@ void VKSurfaceCache::start_samples_store(vk::CommandBuffer cmd_buffer, SurfaceSt
 void VKSurfaceCache::load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) {
     // Both have the same size and are in the same image
     const SurfaceDesc &first = loaded[0] ? *loaded[0] : *loaded[1];
-    DepthStencilSurfaceCacheInfo *info = find_samples(first);
+    const std::optional<SurfaceDesc> depth = describe_depth(surface, first.width, first.height);
+    DepthStencilSurfaceCacheInfo *info = find_samples(depth ? *depth : *describe_stencil(surface, first.width, first.height));
     if (!info)
         return;
 
@@ -1640,8 +1641,8 @@ void VKSurfaceCache::load_samples(MemState &mem, const DepthStencilDesc &loaded,
     vk::ImageSubresourceRange missing = vkutil::ds_subresource_range;
     missing.aspectMask = {};
     if (!loaded[0]) {
-        // Depth of other scenes that only the image has stays in it
-        if (state.surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth))
+        // Depth of other scenes that only the image has stays in it when the scene has none
+        if (depth || state.surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth))
             missing.aspectMask |= vk::ImageAspectFlagBits::eDepth;
         else
             layers.aspectMask = vk::ImageAspectFlagBits::eStencil;
