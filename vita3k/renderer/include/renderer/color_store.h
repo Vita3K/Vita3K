@@ -22,6 +22,7 @@
 #include <renderer/gxm_types.h>
 #include <renderer/surface_layout.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -77,6 +78,8 @@ SurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
 // The memory of the depth and stencil samples, none for the ones the surface doesn't have
 std::optional<SurfaceDesc> describe_depth(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
 std::optional<SurfaceDesc> describe_stencil(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
+// Both of a surface, which are in one host image. No value for one that has no memory of its own.
+using DepthStencilDesc = std::array<std::optional<SurfaceDesc>, 2>;
 // The memory of the first level of a texture. The format only has the right size.
 SurfaceDesc describe_texture(const SceGxmTexture &texture);
 
@@ -118,5 +121,8 @@ uint32_t host_samples_size(const SurfaceDesc &surface);
 
 // Writes the depth and stencil samples to guest, the memory of the surface
 void store_depth_stencil(const SurfaceDesc &surface, uint8_t *guest, const uint8_t *host);
+
+// The other way around. Storing the samples again gives the same memory, but for the mask of DF32M.
+void load_depth_stencil(const SurfaceDesc &surface, const uint8_t *guest, uint8_t *host);
 
 } // namespace renderer

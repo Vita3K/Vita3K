@@ -555,10 +555,7 @@ void set_context(GLState &state, GLContext &context, MemState &mem, const GLRend
         sync_mask(state, context, mem);
 
     context.state_cache.invalidate();
-    // TODO: Take request to force load from given memory
     // Sync depth/stencil based on depth stencil surface.
-    if (ds_surface_fin && !state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin))
-        context.record.depth_stencil_surface.force_load = 0;
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_STENCIL_TEST);
     // A scene without draws leaves them as they are
@@ -769,7 +766,7 @@ std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surf
         glBindFramebuffer(GL_READ_FRAMEBUFFER, scaled);
     }
 
-    SurfaceStore store{ .surface = surface };
+    SurfaceStore store{ .surface = surface, .tracking = surface_writes.get_samples_tracking(surface) };
     store.buffer = bind_readback_buffer(host_samples_size(surface));
     // The rows are packed with the default alignment of 4 bytes
     glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.width));
@@ -782,6 +779,80 @@ std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surf
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
     return store;
+}
+
+void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) {
+    R_PROFILE(__func__);
+
+    // Both have the same size and are in the same texture
+    const SurfaceDesc &first = loaded[0] ? *loaded[0] : *loaded[1];
+    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(first);
+    if (!info)
+        return;
+
+    // OpenGL only takes a depth as a float together with a stencil, in a word each
+    const uint32_t count = first.width * first.height;
+    loaded_depth_stencil.resize(static_cast<size_t>(count) * 2);
+    for (uint32_t i = 0; i < count; i++) {
+        loaded_depth_stencil[i * 2] = std::bit_cast<uint32_t>(surface.background_depth);
+        loaded_depth_stencil[i * 2 + 1] = surface.stencil;
+    }
+    for (const std::optional<SurfaceDesc> &samples : loaded) {
+        if (!samples)
+            continue;
+        loaded_samples.resize(host_samples_size(*samples));
+        load_depth_stencil(*samples, Ptr<const uint8_t>(samples->address).get(mem), loaded_samples.data());
+        if (samples->has_depth()) {
+            for (uint32_t i = 0; i < count; i++)
+                memcpy(&loaded_depth_stencil[i * 2], loaded_samples.data() + i * sizeof(float), sizeof(float));
+        }
+        // Stencil in memory of its own is used instead of the one next to the depth
+        if (samples->has_stencil() && !(samples->has_depth() && loaded[1])) {
+            const uint8_t *stencil = loaded_samples.data() + host_stencil_offset(*samples);
+            const uint32_t row_bytes = host_stencil_row_bytes(*samples);
+            for (uint32_t y = 0; y < first.height; y++) {
+                for (uint32_t x = 0; x < first.width; x++)
+                    loaded_depth_stencil[(y * first.width + x) * 2 + 1] = stencil[y * row_bytes + x];
+            }
+        }
+    }
+
+    const GLsizei width = static_cast<GLsizei>(first.width);
+    const GLsizei height = static_cast<GLsizei>(first.height);
+    const bool scaled = res_multiplier != 1.0f;
+    // Depth of other scenes that only the texture has stays in it, and OpenGL can only leave it out of a blit
+    const bool keeps_depth = !loaded[0] && !surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth);
+    const bool blits = scaled || keeps_depth;
+    const DownscaleTarget *guest_sized = blits ? &get_downscale_target(first.width, first.height, info->internal_format) : nullptr;
+
+    GLint previous_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+    glBindTexture(GL_TEXTURE_2D, blits ? guest_sized->texture : info->gl_texture[0]);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(first.width));
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, loaded_depth_stencil.data());
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glBindTexture(GL_TEXTURE_2D, previous_texture);
+    if (!blits)
+        return;
+
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    GLint previous_read_framebuffer = 0;
+    GLint previous_draw_framebuffer = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_framebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw_framebuffer);
+    if (!samples_readback_framebuffer)
+        glGenFramebuffers(1, &samples_readback_framebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, guest_sized->framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, samples_readback_framebuffer);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, info->gl_texture[0], 0);
+    glBlitFramebuffer(0, 0, width, height, 0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+        (keeps_depth ? 0 : GL_DEPTH_BUFFER_BIT) | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
 }
 
 bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface) {

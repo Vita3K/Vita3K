@@ -142,6 +142,7 @@ struct VKState : public renderer::State {
     void cleanup() override;
     void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
     bool can_store_samples(bool depth) const override;
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
     void store_surface(const SurfaceDesc &surface) override;
     bool wait_fence(uint64_t fence, bool wait) override;
 

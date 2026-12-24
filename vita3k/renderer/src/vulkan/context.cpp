@@ -50,6 +50,10 @@ bool VKState::can_store_samples(bool depth) const {
     return has_samples && (res_multiplier == 1.0f || can_scale_depth);
 }
 
+void VKState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) {
+    surface_cache.load_samples(mem, loaded, surface);
+}
+
 void VKState::store_surface(const SurfaceDesc &surface) {
     std::optional<SurfaceStore> store = surface.samples ? surface_cache.prepare_samples_store(surface) : surface_cache.prepare_color_store(surface);
     if (!store)
@@ -155,8 +159,6 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
         // no memory backing the depth stencil
         force_load = false;
         force_store = false;
-    } else {
-        force_load = state.surface_cache.begin_depth_stencil_scene(*ds_surface_fin);
     }
     if (context.state.features.support_shader_interlock || features.use_mask_bit)
         // Preserve depth/stencil when a mask update splits the scene.
