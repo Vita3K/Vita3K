@@ -335,21 +335,21 @@ bool is_renderer_thread() {
     return renderer_thread;
 }
 
-static thread_local int cpu_read_sync_suppressed = 0;
+static thread_local int cpu_sync_suppressed = 0;
 
-NoCpuReadSync::NoCpuReadSync() {
-    ++cpu_read_sync_suppressed;
+NoCpuSync::NoCpuSync() {
+    ++cpu_sync_suppressed;
 }
 
-NoCpuReadSync::~NoCpuReadSync() {
-    --cpu_read_sync_suppressed;
+NoCpuSync::~NoCpuSync() {
+    --cpu_sync_suppressed;
 }
 
 bool can_wait_for_renderer(const State &state) {
-    return !is_renderer_thread() && cpu_read_sync_suppressed == 0 && !state.render_abort.load(std::memory_order_relaxed);
+    return !is_renderer_thread() && cpu_sync_suppressed == 0 && !state.render_abort.load(std::memory_order_relaxed);
 }
 
-void sync_surface_for_cpu_read(State &state, Address address) {
+void sync_surface_for_cpu(State &state, Address address) {
     if (!can_wait_for_renderer(state))
         return;
 

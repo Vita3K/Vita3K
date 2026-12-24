@@ -239,8 +239,8 @@ private:
 class CpuReadWatch {
 public:
     // Whether the scene that just ended must store the surface. Watches its memory if not.
-    // With surface sync, every scene stores a surface the CPU has accessed. The first read waits until the last scene
-    // is stored. Without it, no read waits and the next few scenes after one are stored.
+    // With surface sync, every scene stores a surface the CPU has accessed. Only the first access waits, until the last
+    // scene is in guest memory. Without it, no access waits and the next few scenes after a read are stored.
     bool should_store(State &state, MemState &mem, const SurfaceDesc &surface);
     // Watches for the next read of a surface that was stored
     void watch(State &state, MemState &mem, const SurfaceDesc &surface);
@@ -274,12 +274,14 @@ private:
         std::atomic<Address> end;
         // The pages are still protected
         std::atomic<bool> armed{ false };
+        // A read, or a write that waits for the surface to be stored
         std::atomic<bool> read{ false };
+        // A write that doesn't wait, so a store would undo it
         std::atomic<bool> written{ false };
         // A thread waits for the surface to be stored, its request may still be to come
         std::atomic<bool> waited_for{ false };
-        // The access was next to the surface, in one of its pages. A read there waits too, since the reads of the surface
-        // after it don't fault.
+        // The access was next to the surface, in one of its pages. It waits too, since the ones to the surface after
+        // it don't fault.
         std::atomic<bool> outside{ false };
     };
     struct Surface {

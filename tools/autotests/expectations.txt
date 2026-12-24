@@ -847,6 +847,7 @@ render_depth_bias_two_sided     fail     # the back faces get the front bias too
 render_depth_encode             pass
 render_depth_load_after_empty_scene pass
 render_depth_load_many_surfaces pass
+render_depth_load_parts         pass
 render_depth_load_rounded       fail     # the host image keeps the drawn depth as a 32 bit float, so D16 and S8D24 are not rounded down when a scene loads it
 render_depth_load_separate_surfaces fail # a multisampled scene that loads one surface and stores to another draws to the first one
 render_depth_plane_tiles        skip     # GPU internals
@@ -877,7 +878,8 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
-render_sample_cpu_over_depth    fail     # a CPU write to a part of a surface replaces its last scene when that was not stored yet
+render_sample_cpu_over_depth    pass
+render_sample_depth_formats     pass
 render_sample_depth_other_layout pass opengl:fail # the depth of a surface is sampled as if the texture had its layout and stride
 render_sample_depth_stencil_loaded pass
 render_sample_loaded_depth      pass
@@ -920,13 +922,14 @@ render_surface_cached           pass
 render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_covered          pass
 render_surface_cpu_draw         pass
-render_surface_cpu_fill_unread  fail     # a CPU write to a surface nothing read since its last scene is lost
+render_surface_cpu_fill_unread  pass
 render_surface_cpu_update       pass
 render_surface_downscale        fail     # multisampled scenes are drawn without host multisampling, so edges have no averaged pixels
 render_surface_formats          fail opengl:pass # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
 render_surface_freed_memory     pass
 render_surface_gamma            fail     # sceGxmColorSurfaceSetGammaMode doesn't check the mode, format and output register size
 render_surface_inside           pass
+render_surface_many_redrawn     pass
 render_surface_narrower         pass
 render_surface_neighbor         pass
 render_surface_notification     pass
@@ -934,7 +937,8 @@ render_surface_other_format     fail     # a scene that changes the color format
 render_surface_other_stride     fail     # the same with another stride or layout
 render_surface_partial          fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_partial_cpu_write pass
-render_surface_reload           fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_surface_parts            fail     # a scene on a larger or moved surface loses what was drawn to the rest of its memory
+render_surface_reload           pass
 render_surface_reload_formats   skip     # GPU internals, a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_reused_smaller   pass
@@ -944,7 +948,7 @@ render_surface_swizzled         pass
 render_surface_tiled            pass
 render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
-render_surface_unread_writers   fail     # a CPU write to a surface nothing read since its last scene is lost
+render_surface_unread_writers   pass
 render_surface_untouched        pass
 render_surface_wider            pass
 render_sync_object_reuse        pass
@@ -958,6 +962,7 @@ render_tile_edge_snap           skip     # GPU internals, and a scene starts fro
 render_tiled_last_tiles         pass
 render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
+render_transfer_from_surface    pass
 render_transfer_layouts         fail     # sceGxmTransferCopy doesn't check the stride and offset of tiled and swizzled images
 render_transfer_next_to_surface pass
 render_transfer_order           fail     # sceGxmTransferFill doesn't convert the color to the format, and the color key of a copy never matches if it has bits outside of its mask
