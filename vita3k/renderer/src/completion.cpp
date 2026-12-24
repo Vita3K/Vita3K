@@ -66,8 +66,8 @@ void ReadbackBufferPool::clear() {
     free_bytes = 0;
 }
 
-static void run_color_store(State &state, MemState &mem, ColorStore &store) {
-    const ColorSurfaceDesc &surface = store.surface;
+static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
+    const SurfaceDesc &surface = store.surface;
     const uint8_t *pixels = store.mapped;
     if (store.buffer) {
         pixels = store.buffer->map(static_cast<size_t>(store.row_bytes) * surface.height);
@@ -108,7 +108,7 @@ bool CompletionQueue::empty() {
 }
 
 static bool writes_to(const CompletionWork &work, Address begin, Address end) {
-    if (const auto *store = std::get_if<ColorStore>(&work))
+    if (const auto *store = std::get_if<SurfaceStore>(&work))
         return store->surface.address < end && begin < store->surface.end();
     if (const auto *host_work = std::get_if<HostWork>(&work))
         return host_work->begin < end && begin < host_work->end;
@@ -148,7 +148,7 @@ bool CompletionQueue::has_signal(const SceGxmSyncObject *sync) {
 bool CompletionQueue::cpu_uses(Address begin, Address end) {
     const std::lock_guard<std::mutex> lock(mutex);
     return std::ranges::any_of(queue, [&](const CompletionWork &work) {
-        if (const auto *store = std::get_if<ColorStore>(&work))
+        if (const auto *store = std::get_if<SurfaceStore>(&work))
             return store->buffer && store->surface.address < end && begin < store->surface.end();
         if (const auto *host_work = std::get_if<HostWork>(&work))
             return host_work->is_transfer || (host_work->begin < end && begin < host_work->end);
@@ -168,7 +168,7 @@ bool CompletionQueue::run_front(State &state, MemState &mem, bool wait) {
                                      [&](GpuWait &gpu) {
                                          return state.wait_fence(gpu.fence, wait);
                                      },
-                                     [&](ColorStore &store) {
+                                     [&](SurfaceStore &store) {
                                          run_color_store(state, mem, store);
                                          return true;
                                      },
@@ -197,7 +197,7 @@ bool CompletionQueue::run_front(State &state, MemState &mem, bool wait) {
         popped_count++;
     }
     popped.notify_all();
-    if (auto *store = std::get_if<ColorStore>(&finished); store && store->buffer)
+    if (auto *store = std::get_if<SurfaceStore>(&finished); store && store->buffer)
         state.readback_buffers.give(std::move(store->buffer));
     return true;
 }

@@ -201,7 +201,7 @@ private:
     // The image of guest size that an upscaled surface is copied through, ready to be written to
     vkutil::Image &prepare_blit_image(vk::CommandBuffer cmd_buffer, ColorSurfaceCacheInfo &info);
     // Copies the surface from guest memory to its image, before the draws of the scene. False if it can't.
-    bool load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface);
+    bool load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const SurfaceDesc &surface);
     void init_color_surface_image(vkutil::Image &image, bool storage, uint32_t mip_levels);
 
     void destroy_casted_textures(ColorSurfaceCacheInfo &info);
@@ -246,9 +246,9 @@ public:
         vk::RenderPass standard_render_pass, vk::RenderPass interlock_render_pass, vk::ImageView &color_view, vk::ImageView &ds_view);
 
     // The store of the last pixels drawn to the surface, nothing if it isn't cached or its format can't be stored
-    std::optional<ColorStore> prepare_color_store(const ColorSurfaceDesc &surface);
+    std::optional<SurfaceStore> prepare_color_store(const SurfaceDesc &surface);
     // Records the copy of the image for the store, after the draws
-    void start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store);
+    void start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store);
 
     // destroy all framebuffers associated with render_target
     // (meaning their color or depth-stencil surface is not backed by memory)

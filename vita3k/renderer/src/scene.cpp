@@ -91,8 +91,8 @@ static std::pair<uint32_t, uint32_t> get_samples(const RenderTarget &target) {
 }
 
 // The part of the surface a scene can draw to
-static ColorSurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const RenderTarget &target) {
-    ColorSurfaceDesc surface = describe_color_surface(color_surface);
+static SurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const RenderTarget &target) {
+    SurfaceDesc surface = describe_color_surface(color_surface);
     // It has a pixel for each sample unless it is downscaled
     const auto [samples_x, samples_y] = get_samples(target);
     const uint32_t width = std::min<uint32_t>(surface.width, color_surface.downscale ? target.guest_width : samples_x);
@@ -119,7 +119,7 @@ COMMAND(handle_set_context) {
 
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;
-        const ColorSurfaceDesc drawn = describe_drawn_surface(*color_surface, *rt);
+        const SurfaceDesc drawn = describe_drawn_surface(*color_surface, *rt);
         store_overwritten_surfaces(renderer, mem, drawn);
         renderer.surface_writes.next_scene(drawn);
     } else {
@@ -177,7 +177,7 @@ COMMAND(handle_sync_surface_data) {
     const SceGxmNotification vertex_notification = helper.pop<SceGxmNotification>();
     const SceGxmNotification fragment_notification = helper.pop<SceGxmNotification>();
     // The scene leaves the rest of the memory as it was
-    const ColorSurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context->current_render_target);
+    const SurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context->current_render_target);
 
     const bool store = surface.address && renderer.cpu_read_watch.should_store(renderer, mem, surface);
     // The store writes to the pages it shares with other surfaces

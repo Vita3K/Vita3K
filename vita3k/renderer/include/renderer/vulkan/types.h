@@ -372,7 +372,7 @@ struct VKContext : public renderer::Context {
     void refresh_scene_framebuffers();
     void write_rendertarget_descriptors();
     // Ends the command buffers and submits them. The color surface of the scene is copied for the guest if store is not null.
-    void stop_recording(bool submit = true, ColorStore *store = nullptr);
+    void stop_recording(bool submit = true, SurfaceStore *store = nullptr);
 
     // check (when the render target has macroblock set) if we are drawing to another block
     void check_for_macroblock_change(bool is_draw);

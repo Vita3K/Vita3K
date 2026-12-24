@@ -444,7 +444,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     uint32_t bytes_per_stride = color->strideInPixels * gxm::bits_per_pixel(base_format) / 8;
     // The tiles of the last row are whole in memory
-    const ColorSurfaceDesc surface = describe_color_surface(*color);
+    const SurfaceDesc surface = describe_color_surface(*color);
     uint32_t total_surface_size = surface.end() - address;
 
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
@@ -478,7 +478,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
             info.guest_format = color->colorFormat;
             // A smaller scene leaves the rest of the image as it is
-            const ColorSurfaceDesc whole = surface.widened(mem, info.original_width, info.original_height);
+            const SurfaceDesc whole = surface.widened(mem, info.original_width, info.original_height);
             if (state.surface_writes.begin_scene(state, mem, whole, false) && load_color_surface(mem, info, whole))
                 state.surface_writes.mark_loaded(whole.address);
 
@@ -1392,7 +1392,7 @@ vkutil::Image &VKSurfaceCache::prepare_blit_image(vk::CommandBuffer cmd_buffer, 
     return *info.blit_image;
 }
 
-bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const ColorSurfaceDesc &surface) {
+bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const SurfaceDesc &surface) {
     const HostPixels pixels = get_host_pixels(info);
     if (!can_store_color_surface(surface.format, pixels))
         return false;
@@ -1449,7 +1449,7 @@ bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &in
     return true;
 }
 
-void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore &store) {
+void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store) {
     // prepare_color_store() found it
     ColorSurfaceCacheInfo &surface = *color_address_lookup.find(store.surface.address)->second;
 
@@ -1535,7 +1535,7 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, ColorStore 
     cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost, {}, copied, {}, {});
 }
 
-std::optional<ColorStore> VKSurfaceCache::prepare_color_store(const ColorSurfaceDesc &surface) {
+std::optional<SurfaceStore> VKSurfaceCache::prepare_color_store(const SurfaceDesc &surface) {
     const auto it = color_address_lookup.find(surface.address);
     if (it == color_address_lookup.end() || it->second->format != gxm::get_base_format(surface.format))
         return std::nullopt;
@@ -1545,7 +1545,7 @@ std::optional<ColorStore> VKSurfaceCache::prepare_color_store(const ColorSurface
         return std::nullopt;
 
     state.surface_writes.mark_stored(surface);
-    return ColorStore{ .surface = surface, .pixels = pixels, .tracking = state.surface_writes.get_tracking(surface.address) };
+    return SurfaceStore{ .surface = surface, .pixels = pixels, .tracking = state.surface_writes.get_tracking(surface.address) };
 }
 
 void VKSurfaceCache::destroy_associated_framebuffers(const VKRenderTarget *render_target) {

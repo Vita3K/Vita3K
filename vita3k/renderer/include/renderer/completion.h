@@ -69,8 +69,8 @@ struct GpuWait {
 };
 
 // Write the pixels the GPU copied to a surface in guest memory
-struct ColorStore {
-    ColorSurfaceDesc surface;
+struct SurfaceStore {
+    SurfaceDesc surface;
     HostPixels pixels = HostPixels::Guest;
     uint32_t row_bytes = 0;
     // The pixels are in buffer or at mapped. With neither the GPU already wrote them to guest memory.
@@ -103,7 +103,7 @@ struct HostWork {
     bool is_transfer = false;
 };
 
-using CompletionWork = std::variant<GpuWait, ColorStore, NotificationSignal, SyncObjectSignal, HostWork>;
+using CompletionWork = std::variant<GpuWait, SurfaceStore, NotificationSignal, SyncObjectSignal, HostWork>;
 
 // Work the guest sees once the GPU is done, in the order it was queued: first the pixels and results of a scene are
 // written to guest memory, then its notifications are signaled. A backend that can wait for the GPU on any thread

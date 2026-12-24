@@ -257,9 +257,9 @@ struct State {
     // Ends the scene of context on the GPU and queues what the guest sees of it, but for its notifications: the results
     // of its visibility tests, and the pixels of surface if store is true. With watch_reads, the CPU reads of the surface
     // are watched once its pages hold them.
-    virtual void end_scene(Context &context, MemState &mem, const ColorSurfaceDesc &surface, bool store, bool watch_reads) = 0;
+    virtual void end_scene(Context &context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) = 0;
     // Queues the store of the last pixels drawn to surface, outside of its scene
-    virtual void store_surface(const ColorSurfaceDesc &surface) = 0;
+    virtual void store_surface(const SurfaceDesc &surface) = 0;
     // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
     virtual bool wait_fence(uint64_t fence, bool wait) = 0;
 

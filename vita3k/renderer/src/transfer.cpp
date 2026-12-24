@@ -242,7 +242,7 @@ static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferIma
 
 // The transfer writes every pixel of the linear image dst
 static void overwrite_samples(State &renderer, const SceGxmTransferImage &dst) {
-    if (const std::optional<ColorSurfaceDesc> memory = describe_transfer(dst))
+    if (const std::optional<SurfaceDesc> memory = describe_transfer(dst))
         renderer.surface_writes.overwrite_samples(*memory);
 }
 
