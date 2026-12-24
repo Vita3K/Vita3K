@@ -23,6 +23,7 @@
 #include <renderer/surface_layout.h>
 
 #include <cstdint>
+#include <optional>
 
 struct MemState;
 
@@ -42,6 +43,12 @@ struct ColorSurfaceDesc {
     Address end() const;
     // Whether its pixels take all the memory of the pixels of other
     bool covers(const ColorSurfaceDesc &other) const;
+    // Whether a pixel of it and one of other are in the same memory. Can be true for two surfaces with different layouts or
+    // strides that only have memory between the same addresses.
+    bool overlaps(const ColorSurfaceDesc &other) const;
+    // Whether every pixel of texture is at the place of one of its pixels. The components of a pixel can be read apart, so
+    // a row of the texture can go past this one by less than a pixel.
+    bool contains(const ColorSurfaceDesc &texture) const;
     // Whether an image of it has every pixel of other, at the same place and with the same components
     bool has_pixels_of(const ColorSurfaceDesc &other) const;
     // The surface with the size of an image that has more of its rows and columns. Another size would move swizzled
@@ -52,6 +59,11 @@ struct ColorSurfaceDesc {
 };
 
 ColorSurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
+// The memory of the depth and stencil samples, none for the ones the surface doesn't have. The format only has the right size.
+std::optional<ColorSurfaceDesc> describe_depth(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
+std::optional<ColorSurfaceDesc> describe_stencil(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
+// The memory of the first level of a texture. The format only has the right size.
+ColorSurfaceDesc describe_texture(const SceGxmTexture &texture);
 
 // The pixels a backend reads back from its image of a surface, one component after the other in R, G, B, A order
 enum class HostPixels {
