@@ -41,6 +41,12 @@ struct RenderFragUniformBlock {
     float is_srgb;
     float surface_lod;
     uint32_t surface_mask;
+    // bitmask of the sampled texture units holding a typeless cast needing the UV re-anchor
+    float cast_sampler_mask;
+    // bitmask of those units that read the high 32-bit word / use a byte-offset view
+    float cast_phase_mask;
+    float inv_frag_width;
+    float inv_frag_height;
 };
 
 enum FragUniformFieldId : uint32_t {
@@ -51,7 +57,11 @@ enum FragUniformFieldId : uint32_t {
     FRAG_UNIFORM_res_multiplier,
     FRAG_UNIFORM_is_srgb,
     FRAG_UNIFORM_surface_lod,
-    FRAG_UNIFORM_surface_mask
+    FRAG_UNIFORM_surface_mask,
+    FRAG_UNIFORM_cast_sampler_mask,
+    FRAG_UNIFORM_cast_phase_mask,
+    FRAG_UNIFORM_inv_frag_width,
+    FRAG_UNIFORM_inv_frag_height
 };
 
 template <typename T>
@@ -90,6 +100,23 @@ struct UniformBlockExtended {
 
     static constexpr uint32_t get_buffer_addresses_offset(uint16_t buffer_count, uint16_t texture_count) {
         return align(sizeof(T), 8);
+    }
+
+    // bitmasks of the fragment texture units holding a typeless cast: cast_sampler_bits
+    // marks units that need the shader-side UV re-anchor, cast_phase_bits marks units
+    // reading the high 32-bit word of each 64-bit store texel (or a separate phase view)
+    uint16_t cast_sampler_bits = 0;
+    uint16_t cast_phase_bits = 0;
+
+    void set_cast_sampler_bit(int idx, bool is_cast, bool phase_hi, bool phase_view) {
+        const uint16_t bit = uint16_t(1u << idx);
+        const uint16_t new_sampler = is_cast ? (cast_sampler_bits | bit) : (cast_sampler_bits & ~bit);
+        const uint16_t new_phase = ((is_cast && phase_hi) || phase_view) ? (cast_phase_bits | bit) : (cast_phase_bits & ~bit);
+        if (new_sampler != cast_sampler_bits || new_phase != cast_phase_bits) {
+            changed = true;
+            cast_sampler_bits = new_sampler;
+            cast_phase_bits = new_phase;
+        }
     }
 
     void set_viewport_ratio(int idx, const std::pair<float, float> &ratio) {

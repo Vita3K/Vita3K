@@ -115,6 +115,8 @@ void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
     info.alternate_views.clear();
     destroy_queue.add(info.reinterpret_store_view);
     destroy_queue.add(info.mip_view);
+    // the flag describes the cast views of this surface, not the next one reusing its cache entry
+    info.has_phase_view = false;
 
     destroy_framebuffers(info.texture.view);
     destroy_queue.add_image(info.texture);
@@ -170,6 +172,7 @@ void VKSurfaceCache::cleanup() {
             state.device.destroy(info.reinterpret_store_view);
             info.reinterpret_store_view = nullptr;
         }
+        info.has_phase_view = false;
         if (info.mip_view) {
             state.device.destroy(info.mip_view);
             info.mip_view = nullptr;
@@ -205,18 +208,25 @@ void VKSurfaceCache::cleanup() {
         info.texture.destroy();
     }
 
+    for (ReinterpretDescriptorSlot &slot : reinterpret_desc_slots) {
+        for (vk::DescriptorPool pool : slot.pools)
+            state.device.destroyDescriptorPool(pool);
+        slot.pools.clear();
+        slot.sets.clear();
+        slot.next = 0;
+        slot.frame_timestamp = 0;
+    }
+
     if (reinterpret_pipeline) {
         state.device.destroy(reinterpret_pipeline);
         state.device.destroy(reinterpret_pipeline_layout);
         state.device.destroy(reinterpret_desc_layout);
-        state.device.destroy(reinterpret_desc_pool);
         state.device.destroy(reinterpret_shader);
         if (reinterpret_sampler) {
             state.device.destroy(reinterpret_sampler);
             reinterpret_sampler = nullptr;
         }
         reinterpret_pipeline = nullptr;
-        reinterpret_desc_sets.clear();
     }
 
     color_address_lookup.clear();
@@ -421,6 +431,8 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
     info.alternate_views.clear();
     destroy_queue.add(info.mip_view);
     info.mip_view = nullptr;
+    // the reinterpret store view was created on the old image, recreate it on the replacement
+    destroy_queue.add(info.reinterpret_store_view);
     destroy_queue.add_image(old_image);
     old_image = std::move(image);
     return true;
@@ -708,17 +720,37 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (static_cast<uint16_t>(start_sourced_line + height) > info.height)
         LOG_WARN_ONCE("Trying to use texture partially in the surface cache");
 
+    const bool is_typeless_cast = bytes_per_pixel_requested != bytes_per_pixel_in_store;
+
     // The compute reinterpret pass is made for a 64-bit surface read as a 32-bit view at its start
     // (Uncharted's G-buffer normals), at an upscaled resolution. Other patterns keep the buffer path.
     const uint32_t native_byte_offset = data_delta % stride_bytes;
-    const uint32_t sub_texel_byte = native_byte_offset % bytes_per_pixel_in_store;
+    const uint32_t sub_texel_byte = bytes_per_pixel_in_store ? (native_byte_offset % bytes_per_pixel_in_store) : 0u;
     const uint32_t guard_ratio = bytes_per_pixel_requested ? (bytes_per_pixel_in_store / bytes_per_pixel_requested) : 0u;
     const uint32_t guard_store_col = native_byte_offset / bytes_per_pixel_in_store;
-    const bool use_compute_deinterleave = state.res_multiplier != 1.0f
+
+    // A cast view can start on either 32-bit word of a 64-bit store texel. Games that read both
+    // words bind two byte-offset views, while others bind one view and select the word with a
+    // shader-side UV offset. Which layout the cast needs is only known once a phase view is seen.
+    const bool cast_phase_hi = is_typeless_cast && bytes_per_pixel_in_store != 0 && bytes_per_pixel_requested != 0
+        && (sub_texel_byte / bytes_per_pixel_requested) != 0;
+    if (cast_phase_hi)
+        info.has_phase_view = true;
+
+    // The compute pass writes through a storage view, so the destination format must support
+    // storage images; devices without it keep the existing transfer path.
+    const bool destination_supports_storage = static_cast<bool>(
+        state.physical_device.getFormatProperties(vk_format).optimalTilingFeatures & vk::FormatFeatureFlagBits::eStorageImage);
+    const bool use_compute_deinterleave = state.res_multiplier > 1.0f
         && bytes_per_pixel_in_store == 8 && bytes_per_pixel_requested == 4 && guard_ratio == 2
         && guard_store_col == 0 && start_sourced_line == 0
         && (sub_texel_byte % bytes_per_pixel_requested) == 0
-        && info.original_width > 0 && info.original_height > 0;
+        && info.original_width > 0 && info.original_height > 0
+        && destination_supports_storage;
+    // A wide view (twice the store width) expects both 32-bit words of each 64-bit store
+    // texel interleaved, while separate byte-offset views each expect only their own word.
+    const bool cast_interleaves = use_compute_deinterleave && !info.has_phase_view
+        && width == guard_ratio * info.texture.width;
 
     // We should be able to use this texture, so set it as mru
     color_surface_queue.set_as_mru(&info);
@@ -786,7 +818,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
         // Look in cast cache and grab one. The cache really does not store immediate grab on now, but rather to reduce the synchronization in the pipeline (use different texture)
         for (size_t i = 0; i < casted_vec.size();) {
-            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format)) {
+            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format) && (casted_vec[i].texture.format == vk_format) && (casted_vec[i].compute_reinterpret == use_compute_deinterleave) && (casted_vec[i].interleave_layout == cast_interleaves)) {
                 casted = &casted_vec[i];
 
                 if (casted->scene_timestamp == scene_timestamp) {
@@ -795,7 +827,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                         (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
                         casted->texture.layout,
                         casted->texture.format,
-                        (casted->mip_view != nullptr) && !base_level_only
+                        (casted->mip_view != nullptr) && !base_level_only,
+                        is_typeless_cast && casted->interleave_layout,
+                        cast_phase_hi,
+                        is_typeless_cast && !casted->interleave_layout && info.has_phase_view
                     };
                 }
 
@@ -827,7 +862,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                     (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
                     casted->texture.layout,
                     casted->texture.format,
-                    (casted->mip_view != nullptr) && !base_level_only
+                    (casted->mip_view != nullptr) && !base_level_only,
+                    is_typeless_cast && casted->interleave_layout,
+                    cast_phase_hi,
+                    is_typeless_cast && !casted->interleave_layout && info.has_phase_view
                 };
             partial_copy = true;
         }
@@ -859,7 +897,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .cropped_y = start_sourced_line,
                 .cropped_width = width,
                 .cropped_height = height,
-                .format = base_format
+                .format = base_format,
+                .interleave_layout = cast_interleaves,
+                .compute_reinterpret = use_compute_deinterleave
             };
             casted->texture.width = width;
             casted->texture.height = height;
@@ -876,7 +916,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             else
                 resulting_swizzle = swizzle;
 
-            casted->mip_levels = get_surface_mip_levels(vk_format, casted->texture.width, casted->texture.height);
+            // mip generation averages neighbouring texels, which would mix the low and high
+            // 32-bit words of an interleaved cast, so it only uses its base level
+            casted->mip_levels = cast_interleaves ? 1 : get_surface_mip_levels(vk_format, casted->texture.width, casted->texture.height);
             if (use_compute_deinterleave) {
                 // the compute pass writes this image through an R32_UINT storage view, the consumer samples its real format view
                 casted->texture.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eStorage,
@@ -972,8 +1014,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer,
                 vk::PipelineStageFlagBits::eComputeShader, {}, {}, {}, store_to_compute);
 
-            vk::DescriptorSet dset = reinterpret_desc_sets[reinterpret_desc_idx];
-            reinterpret_desc_idx = (reinterpret_desc_idx + 1) % static_cast<uint32_t>(reinterpret_desc_sets.size());
+            vk::DescriptorSet dset = acquire_reinterpret_descriptor_set();
 
             vk::DescriptorImageInfo store_ii{ reinterpret_sampler, info.reinterpret_store_view, vk::ImageLayout::eGeneral };
             vk::DescriptorImageInfo cast_ii{ nullptr, casted->reinterpret_view, vk::ImageLayout::eGeneral };
@@ -984,13 +1025,20 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             writes[1].setImageInfo(cast_ii);
             state.device.updateDescriptorSets(writes, {});
 
+            // Two layouts, chosen per consumer style:
+            //  interleave=1: cast[2j] = lo word, cast[2j+1] = hi word of store texel j, for games that
+            //    bind one wider view and select the word with UV offsets (paired with the shader-side
+            //    UV re-anchor at resolution multipliers != 1).
+            //  interleave=0: every column = word[half_index], for games that bind a separate
+            //    byte-offset view per word and sample with plain UVs.
             ReinterpretPushConstants pc{
                 .out_width = width,
                 .out_height = height,
                 .scaled_store_w = info.texture.width,
                 .scaled_store_h = info.texture.height,
                 .ratio = guard_ratio,
-                .half_index = half_index
+                .half_index = half_index,
+                .interleave = cast_interleaves ? 1u : 0u
             };
             cmd_buffer.bindPipeline(vk::PipelineBindPoint::eCompute, reinterpret_pipeline);
             cmd_buffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, reinterpret_pipeline_layout, 0, dset, {});
@@ -1054,7 +1102,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
             casted->texture.layout,
             casted->texture.format,
-            (casted->mip_view != nullptr) && !base_level_only
+            (casted->mip_view != nullptr) && !base_level_only,
+            is_typeless_cast && casted->interleave_layout,
+            cast_phase_hi,
+            is_typeless_cast && !casted->interleave_layout && info.has_phase_view
         };
     } else {
         // the renderpass external dependencies should take care of the barrier
@@ -1861,21 +1912,41 @@ void VKSurfaceCache::ensure_reinterpret_pipeline() {
         .layout = reinterpret_pipeline_layout
     };
     reinterpret_pipeline = state.device.createComputePipeline(nullptr, pipeline_info).value;
+}
 
-    constexpr uint32_t NB_SETS = 256;
-    std::array<vk::DescriptorPoolSize, 2> pool_sizes{
-        vk::DescriptorPoolSize{ vk::DescriptorType::eCombinedImageSampler, NB_SETS },
-        vk::DescriptorPoolSize{ vk::DescriptorType::eStorageImage, NB_SETS }
-    };
-    vk::DescriptorPoolCreateInfo pool_info{ .maxSets = NB_SETS };
-    pool_info.setPoolSizes(pool_sizes);
-    reinterpret_desc_pool = state.device.createDescriptorPool(pool_info);
+vk::DescriptorSet VKSurfaceCache::acquire_reinterpret_descriptor_set() {
+    ReinterpretDescriptorSlot &slot = reinterpret_desc_slots[state.current_frame_idx];
 
-    std::vector<vk::DescriptorSetLayout> layouts(NB_SETS, reinterpret_desc_layout);
-    vk::DescriptorSetAllocateInfo alloc_info{ .descriptorPool = reinterpret_desc_pool };
-    alloc_info.setSetLayouts(layouts);
-    reinterpret_desc_sets = state.device.allocateDescriptorSets(alloc_info);
-    reinterpret_desc_idx = 0;
+    // new_frame() waits for this slot's fences and resets its command pools before the slot is
+    // reused, so the descriptor sets of the previous frame are no longer read by any dispatch.
+    if (slot.frame_timestamp != state.frame_timestamp) {
+        for (vk::DescriptorPool pool : slot.pools)
+            state.device.destroyDescriptorPool(pool);
+        slot.pools.clear();
+        slot.sets.clear();
+        slot.next = 0;
+        slot.frame_timestamp = state.frame_timestamp;
+    }
+
+    if (slot.next == slot.sets.size()) {
+        constexpr uint32_t BATCH = 64;
+        std::array<vk::DescriptorPoolSize, 2> pool_sizes{
+            vk::DescriptorPoolSize{ vk::DescriptorType::eCombinedImageSampler, BATCH },
+            vk::DescriptorPoolSize{ vk::DescriptorType::eStorageImage, BATCH }
+        };
+        vk::DescriptorPoolCreateInfo pool_info{ .maxSets = BATCH };
+        pool_info.setPoolSizes(pool_sizes);
+        vk::DescriptorPool pool = state.device.createDescriptorPool(pool_info);
+        slot.pools.push_back(pool);
+
+        std::vector<vk::DescriptorSetLayout> layouts(BATCH, reinterpret_desc_layout);
+        vk::DescriptorSetAllocateInfo alloc_info{ .descriptorPool = pool };
+        alloc_info.setSetLayouts(layouts);
+        std::vector<vk::DescriptorSet> sets = state.device.allocateDescriptorSets(alloc_info);
+        slot.sets.insert(slot.sets.end(), sets.begin(), sets.end());
+    }
+
+    return slot.sets[slot.next++];
 }
 
 } // namespace renderer::vulkan

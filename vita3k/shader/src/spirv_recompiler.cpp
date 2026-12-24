@@ -1137,7 +1137,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
+        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32), f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1164,6 +1164,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(is_srgb);
         ADD_FRAG_UNIFORM_MEMBER(surface_lod);
         ADD_FRAG_UNIFORM_MEMBER(surface_mask);
+        ADD_FRAG_UNIFORM_MEMBER(cast_sampler_mask);
+        ADD_FRAG_UNIFORM_MEMBER(cast_phase_mask);
+        ADD_FRAG_UNIFORM_MEMBER(inv_frag_width);
+        ADD_FRAG_UNIFORM_MEMBER(inv_frag_height);
 
 #undef ADD_FRAG_UNIFORM_MEMBER
         // the resolution multiplier does not require a high precision
@@ -1196,6 +1200,14 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             spv_params.is_srgb_constant = b.makeBoolConstant(false, true);
             b.addDecoration(spv_params.is_srgb_constant, spv::DecorationSpecId, static_cast<int>(GAMMA_CORRECTION_SPECIALIZATION_ID));
             b.addName(spv_params.is_srgb_constant, "is_srgb");
+        }
+
+        if (translation_state.is_vulkan) {
+            // specialization constant telling the shader that a sampled unit needs the cast UV re-anchor:
+            // layout (constant_id = SURFACE_CAST_SPECIALIZATION_ID) const bool has_surface_casts = false;
+            spv_params.has_surface_casts_constant = b.makeBoolConstant(false, true);
+            b.addDecoration(spv_params.has_surface_casts_constant, spv::DecorationSpecId, static_cast<int>(SURFACE_CAST_SPECIALIZATION_ID));
+            b.addName(spv_params.has_surface_casts_constant, "has_surface_casts");
         }
     }
 
