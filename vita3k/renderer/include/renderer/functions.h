@@ -277,6 +277,7 @@ void resolve_z_order_compressed_image(uint32_t width, uint32_t height, const uin
 // Do not use a depth-stencil format as x8d24 is not supported on all GPUs for Vulkan
 void convert_x8u24_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t width, const uint32_t height);
+void convert_u5u6u5_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_x8u24_to_u24x8(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);

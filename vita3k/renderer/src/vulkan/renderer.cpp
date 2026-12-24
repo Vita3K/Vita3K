@@ -593,23 +593,27 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         physical_device_memory = physical_device.getMemoryProperties();
         physical_device_queue_families = physical_device.getQueueFamilyProperties();
 
-        const auto rgba4_features = physical_device.getFormatProperties(vk::Format::eR4G4B4A4UnormPack16).optimalTilingFeatures;
-        const auto required_rgba4_features = vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eSampledImageFilterLinear
+        const auto required_surface_features = vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eSampledImageFilterLinear
             | vk::FormatFeatureFlagBits::eColorAttachment | vk::FormatFeatureFlagBits::eColorAttachmentBlend
             | vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst;
-        const auto rgba4_usages = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst
+        const auto surface_usages = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst
             | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eInputAttachment;
-        vk::ImageFormatProperties rgba4_properties;
-        const auto rgba4_result = physical_device.getImageFormatProperties(vk::Format::eR4G4B4A4UnormPack16,
-            vk::ImageType::e2D, vk::ImageTiling::eOptimal, rgba4_usages, {}, &rgba4_properties);
-        if (rgba4_result != vk::Result::eSuccess && rgba4_result != vk::Result::eErrorFormatNotSupported) {
-            LOG_ERROR("Failed to query RGBA4444 surface support: {}", vk::to_string(rgba4_result));
+        const auto query_surface_support = [&](const vk::Format format, bool &supported) {
+            const auto features = physical_device.getFormatProperties(format).optimalTilingFeatures;
+            vk::ImageFormatProperties properties;
+            const auto result = physical_device.getImageFormatProperties(format, vk::ImageType::e2D, vk::ImageTiling::eOptimal, surface_usages, {}, &properties);
+            if (result != vk::Result::eSuccess && result != vk::Result::eErrorFormatNotSupported) {
+                LOG_ERROR("Failed to query {} surface support: {}", vk::to_string(format), vk::to_string(result));
+                return false;
+            }
+            supported = result == vk::Result::eSuccess && (features & required_surface_features) == required_surface_features;
+            LOG_INFO("Vulkan {} optimal tiling features: {}; surface usage query: {}",
+                vk::to_string(format), vk::to_string(features), vk::to_string(result));
+            return true;
+        };
+        if (!query_surface_support(vk::Format::eR4G4B4A4UnormPack16, support_native_rgba4_surface)
+            || !query_surface_support(vk::Format::eR5G6B5UnormPack16, support_native_rgb565_surface))
             return false;
-        }
-        support_native_rgba4_surface = rgba4_result == vk::Result::eSuccess
-            && (rgba4_features & required_rgba4_features) == required_rgba4_features;
-        LOG_INFO("Vulkan RGBA4444 optimal tiling features: {}; surface usage query: {}",
-            vk::to_string(rgba4_features), vk::to_string(rgba4_result));
 
 #ifdef __ANDROID__
         if (custom_driver_requested) {

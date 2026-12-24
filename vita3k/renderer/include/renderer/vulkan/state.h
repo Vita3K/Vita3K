@@ -125,6 +125,8 @@ struct VKState : public renderer::State {
     bool support_standard_layout = false;
     bool support_rasterized_order_access = false;
     bool support_native_rgba4_surface = false;
+    // Macs with Intel or AMD GPUs have no 16-bit RGB565 format at all
+    bool support_native_rgb565_surface = false;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
 #ifdef __ANDROID__
