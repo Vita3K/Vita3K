@@ -26,6 +26,7 @@
 
 #include <optional>
 #include <set>
+#include <vector>
 
 namespace renderer::vulkan {
 
@@ -66,6 +67,8 @@ struct CastedTexture {
     vkutil::Image texture;
     // only used if an image to image copy is not possible
     vkutil::Buffer transition_buffer;
+    // storage view of the texture, used as the output of the typeless reinterpret compute pass
+    vk::ImageView reinterpret_view = nullptr;
     uint64_t scene_timestamp = 0;
     uint32_t cropped_x = 0;
     uint32_t cropped_y = 0;
@@ -108,6 +111,10 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
         bool sampled_only;
     };
     std::vector<AlternateView> alternate_views;
+
+    // R32G32_UINT view of this surface, used as the raw-word input to the
+    // typeless reinterpret compute pass. Only created if that path is taken.
+    vk::ImageView reinterpret_store_view = nullptr;
 
     // sRGB attachment view of the UNORM image used for interlock storage access
     vk::ImageView gamma_view = nullptr;
@@ -163,6 +170,16 @@ struct SurfaceRetrieveResult {
     vkutil::Image *base_image;
 };
 
+// for use with the surface_cast_reinterpret shader
+struct ReinterpretPushConstants {
+    uint32_t out_width;
+    uint32_t out_height;
+    uint32_t scaled_store_w;
+    uint32_t scaled_store_h;
+    uint32_t ratio;
+    uint32_t half_index;
+};
+
 class VKSurfaceCache {
 private:
     VKState &state;
@@ -212,6 +229,22 @@ private:
     uint32_t get_surface_mip_levels(vk::Format format, uint32_t width, uint32_t height);
     void generate_mipmaps(vkutil::Image &image, uint32_t mip_levels);
     vk::ImageView retrieve_alternate_view(ColorSurfaceCacheInfo &info, vk::Format format, vk::ComponentMapping mapping, uint32_t levels, bool sampled_only);
+
+    // compute pipeline that re-groups a typeless byte-reinterpret so the wanted
+    // 32-bit half is written coherently at fully upscaled resolution, instead of
+    // being interleaved every column (which misaligns the sampling)
+    vk::ShaderModule reinterpret_shader = nullptr;
+    vk::DescriptorSetLayout reinterpret_desc_layout = nullptr;
+    vk::PipelineLayout reinterpret_pipeline_layout = nullptr;
+    vk::Pipeline reinterpret_pipeline = nullptr;
+    vk::DescriptorPool reinterpret_desc_pool = nullptr;
+    std::vector<vk::DescriptorSet> reinterpret_desc_sets;
+    uint32_t reinterpret_desc_idx = 0;
+    // point sampler used to texelFetch the store inside the reinterpret shader
+    vk::Sampler reinterpret_sampler = nullptr;
+
+    // lazily build the reinterpret compute pipeline (no-op once built)
+    void ensure_reinterpret_pipeline();
 
 public:
     // a draw of the current scene may write anywhere in this area of its color surface
