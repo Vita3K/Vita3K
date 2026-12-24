@@ -372,20 +372,32 @@ void sync_stencil_data(const GxmRecordState &state, const MemState &mem) {
     }
 }
 
-void sync_depth_stencil_data(const GLState &renderer, const GxmRecordState &state) {
-    glEnable(GL_DEPTH_TEST);
-    glEnable(GL_STENCIL_TEST);
+void clear_depth_stencil(const GLState &renderer, GLContext &context) {
+    const GxmRecordState &state = context.record;
     glDepthMask(GL_TRUE);
     glStencilMask(0xFF);
-
-    if (state.depth_stencil_surface.force_load)
-        return;
+    // A smaller scene leaves the rest of the texture as it is. A multisampled one can be larger than the render target.
+    if (context.render_target->multisample_mode == SCE_GXM_MULTISAMPLE_NONE) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, context.render_target->width, context.render_target->height);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer
     set_clear_depth(renderer, state);
     glClearStencil(state.depth_stencil_surface.stencil);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+    // Back to the state of the next draw
+    GLStateCache &cache = context.state_cache;
+    cache.depth_mask_valid = cache.scissor_valid = cache.scissor_rect_valid = false;
+    cache.stencil_front.valid = cache.stencil_back.valid = false;
+    sync_depth_write_enable(context, state.front_depth_write_mode, true);
+    sync_stencil_func(context, state, false);
+    sync_stencil_func(context, state, true);
+    sync_clipping(renderer, context);
 }
 
 void sync_polygon_mode(GLContext &context, const SceGxmPolygonMode mode, const bool front) {

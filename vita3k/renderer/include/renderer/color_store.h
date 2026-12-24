@@ -38,10 +38,22 @@ struct SurfaceDesc {
     uint32_t stride;
     layout::Type layout;
     SceGxmColorFormat format;
+    // What the samples of a depth stencil surface are: D16, S8D24, DF32, DF32M or S8. Then format only has the right size.
+    // Without a value for a color surface.
+    std::optional<SceGxmDepthStencilFormat> samples{};
+    // The mask that the last scene left in DF32M samples
+    bool mask = false;
     // The first columns and rows, which are all that a scene can draw to, 0 for all. Only for a swizzled surface, since its
     // pixels are at other places with another size.
     uint32_t drawn_width = 0;
     uint32_t drawn_height = 0;
+
+    bool has_depth() const {
+        return samples && samples != SCE_GXM_DEPTH_STENCIL_FORMAT_S8;
+    }
+    bool has_stencil() const {
+        return samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 || samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24;
+    }
 
     // The first address after the surface
     Address end() const;
@@ -62,14 +74,11 @@ struct SurfaceDesc {
 };
 
 SurfaceDesc describe_color_surface(const SceGxmColorSurface &surface);
-// The memory of the depth and stencil samples, none for the ones the surface doesn't have. The format only has the right size.
+// The memory of the depth and stencil samples, none for the ones the surface doesn't have
 std::optional<SurfaceDesc> describe_depth(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
 std::optional<SurfaceDesc> describe_stencil(const SceGxmDepthStencilSurface &surface, uint32_t width, uint32_t height);
 // The memory of the first level of a texture. The format only has the right size.
 SurfaceDesc describe_texture(const SceGxmTexture &texture);
-// The memory of a linear transfer image, none if its rows go backwards or don't start at whole pixels. The format only has
-// the right size.
-std::optional<SurfaceDesc> describe_transfer(const SceGxmTransferImage &image);
 
 // The pixels a backend reads back from its image of a surface, one component after the other in R, G, B, A order
 enum class HostPixels {
@@ -100,5 +109,14 @@ void store_color_surface(const SurfaceDesc &surface, uint8_t *guest, HostPixels 
 
 // The other way around, from the memory of the surface to the pixels of rect in linear. Storing them again keeps their colors.
 void load_color_surface(const SurfaceDesc &surface, const uint8_t *guest, HostPixels pixels, uint8_t *linear, uint32_t row_bytes, const layout::Rect &rect);
+
+// A backend reads back the depth of all the samples as floats and then their stencil as bytes, whatever of them the surface has.
+// A row of stencil values takes a multiple of 4 bytes.
+uint32_t host_stencil_offset(const SurfaceDesc &surface);
+uint32_t host_stencil_row_bytes(const SurfaceDesc &surface);
+uint32_t host_samples_size(const SurfaceDesc &surface);
+
+// Writes the depth and stencil samples to guest, the memory of the surface
+void store_depth_stencil(const SurfaceDesc &surface, uint8_t *guest, const uint8_t *host);
 
 } // namespace renderer

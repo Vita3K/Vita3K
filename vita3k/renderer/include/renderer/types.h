@@ -18,6 +18,7 @@
 #pragma once
 
 #include <gxm/types.h>
+#include <renderer/color_store.h>
 #include <renderer/commands.h>
 #include <renderer/gxm_types.h>
 #include <shader/spirv_recompiler.h>
@@ -27,6 +28,7 @@
 #include <array>
 #include <bitset>
 #include <map>
+#include <optional>
 #include <vector>
 
 static constexpr auto DEFAULT_RES_WIDTH = 960;
@@ -198,6 +200,9 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
 struct Context {
     RenderTarget *current_render_target{};
     GxmRecordState record;
+    // The depth and stencil samples that the scene stores to guest memory
+    std::array<std::optional<SurfaceDesc>, 2> stored_samples;
+    bool scene_has_draws = false;
 
     CommandList command_list;
     CommandAllocFunc alloc_func;

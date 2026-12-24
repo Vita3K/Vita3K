@@ -70,14 +70,18 @@ static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
     const SurfaceDesc &surface = store.surface;
     const uint8_t *pixels = store.mapped;
     if (store.buffer) {
-        pixels = store.buffer->map(static_cast<size_t>(store.row_bytes) * surface.height);
+        pixels = store.buffer->map(surface.samples ? host_samples_size(surface) : static_cast<size_t>(store.row_bytes) * surface.height);
         if (!pixels)
             LOG_ERROR("Could not read back a surface, the guest surface at {} is left unchanged", log_hex(surface.address));
     }
 
     if (pixels) {
-        store_color_surface(surface, Ptr<uint8_t>(surface.address).get(mem), store.pixels, pixels, store.row_bytes,
-            { 0, 0, surface.drawn_width ? surface.drawn_width : surface.width, surface.drawn_height ? surface.drawn_height : surface.height });
+        uint8_t *guest = Ptr<uint8_t>(surface.address).get(mem);
+        if (surface.samples)
+            store_depth_stencil(surface, guest, pixels);
+        else
+            store_color_surface(surface, guest, store.pixels, pixels, store.row_bytes,
+                { 0, 0, surface.drawn_width ? surface.drawn_width : surface.width, surface.drawn_height ? surface.drawn_height : surface.height });
         // The next CPU access must be seen before the guest knows the pixels are there
         if (store.tracking)
             track_surface(mem, store.tracking);

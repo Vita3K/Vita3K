@@ -110,6 +110,7 @@ struct GLState : public renderer::State {
 
     std::vector<DownscaleTarget> downscale_targets;
     GLuint readback_framebuffer = 0;
+    GLuint samples_readback_framebuffer = 0;
     GLuint upload_buffer = 0;
     std::vector<GLuint> free_visibility_queries;
 
@@ -197,10 +198,17 @@ struct GLState : public renderer::State {
     void preclose_action() override;
 
     void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
+    bool can_store_samples(bool) const override {
+        return can_store_surfaces;
+    }
     void store_surface(const SurfaceDesc &surface) override;
     bool wait_fence(uint64_t fence, bool wait) override;
     // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored
     std::optional<SurfaceStore> start_color_store(GLuint texture, const SurfaceDesc &surface);
+    // The same for depth or stencil samples, nothing if no texture has them
+    std::optional<SurfaceStore> start_samples_store(const SurfaceDesc &surface);
+    // A buffer of at least size bytes, bound for the GPU to write to
+    std::unique_ptr<ReadbackBuffer> bind_readback_buffer(size_t size);
     // Copies the surface from guest memory to the texture that holds it, false if it can't
     bool load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface);
     void write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries);

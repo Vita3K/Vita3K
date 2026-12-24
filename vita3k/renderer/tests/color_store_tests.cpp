@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -447,4 +448,89 @@ TEST(color_store, contains_the_pixels_of_a_texture) {
     EXPECT_TRUE(part_of_tiles.contains(second_row));
     second_row.height = 9;
     EXPECT_FALSE(part_of_tiles.contains(second_row));
+}
+
+namespace {
+
+SurfaceDesc linear_samples(SceGxmDepthStencilFormat samples, uint32_t width, uint32_t height, uint32_t stride) {
+    SceGxmDepthStencilSurface surface{};
+    surface.set_type(SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR);
+    surface.set_format(samples);
+    surface.set_stride(stride);
+    surface.depth_data = Ptr<void>(samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 ? 0 : 0x1000);
+    surface.stencil_data = Ptr<void>(0x9000);
+    return samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 ? *describe_stencil(surface, width, height) : *describe_depth(surface, width, height);
+}
+
+// Stores one depth and stencil value and returns the guest sample
+uint32_t store_sample(SceGxmDepthStencilFormat samples, float depth, uint8_t stencil, bool mask = false) {
+    SurfaceDesc surface = linear_samples(samples, 1, 1, 32);
+    surface.mask = mask;
+    std::array<uint8_t, 8> host{};
+    if (surface.has_depth())
+        std::memcpy(host.data(), &depth, sizeof(depth));
+    if (surface.has_stencil())
+        host[host_stencil_offset(surface)] = stencil;
+    uint32_t sample = 0;
+    store_depth_stencil(surface, reinterpret_cast<uint8_t *>(&sample), host.data());
+    return sample;
+}
+
+} // namespace
+
+// The expected values are the output of the render_depth_encode and render_depth_encode_d16 hardware tests
+TEST(depth_store, rounds_down) {
+    // A depth of n / 2^16 is stored as n, and so is anything below the next one
+    for (uint32_t value = 0; value < 0x10000; value++) {
+        const float depth = std::ldexp(static_cast<float>(value), -16);
+        ASSERT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, depth, 0), value);
+        ASSERT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, std::nextafter(std::ldexp(static_cast<float>(value + 1), -16), 0.0f), 0), value);
+        ASSERT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, depth, 0x42), 0x42000000 | (value << 8));
+    }
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, 1.0f, 0), 0xFFFFu);
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, 1.0f, 0xFF), 0xFFFFFFFFu);
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, std::nextafter(1.0f, 0.0f), 0), 0xFFFFFFu);
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, std::ldexp(1.0f, -24), 1), 0x01000001u);
+}
+
+TEST(depth_store, float_depth_is_stored_as_it_is) {
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32, 0.25f, 0), 0x3E800000u);
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M, 0.25f, 0, false), 0x3E800000u);
+    EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M, 0.25f, 0, true), 0xBE800000u);
+}
+
+// Only the samples of the surface are written, each at its place
+TEST(depth_store, leaves_the_memory_around_the_samples) {
+    constexpr uint32_t width = 33;
+    constexpr uint32_t height = 40;
+    constexpr uint32_t stride = 64;
+    for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled }) {
+        for (const SceGxmDepthStencilFormat samples : { SCE_GXM_DEPTH_STENCIL_FORMAT_S8, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_FORMAT_D16 }) {
+            SurfaceDesc surface = linear_samples(samples, width, height, stride);
+            surface.layout = type;
+            std::vector<uint8_t> host(host_samples_size(surface));
+            const uint32_t bytes = samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 ? 1 : samples == SCE_GXM_DEPTH_STENCIL_FORMAT_D16 ? 2
+                                                                                                                                : 4;
+            std::vector<uint8_t> guest(stride * 64 * bytes, SENTINEL);
+            std::vector<uint8_t> expected = guest;
+            for (uint32_t y = 0; y < height; y++) {
+                for (uint32_t x = 0; x < width; x++) {
+                    const uint32_t depth_bits = y * width + x;
+                    const uint8_t stencil = static_cast<uint8_t>(y * 5 + x);
+                    const float depth = std::ldexp(static_cast<float>(depth_bits), samples == SCE_GXM_DEPTH_STENCIL_FORMAT_D16 ? -16 : -24);
+                    if (surface.has_depth())
+                        std::memcpy(host.data() + (y * width + x) * sizeof(depth), &depth, sizeof(depth));
+                    if (surface.has_stencil())
+                        host[host_stencil_offset(surface) + y * host_stencil_row_bytes(surface) + x] = stencil;
+                    const uint32_t sample = samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8 ? stencil
+                        : samples == SCE_GXM_DEPTH_STENCIL_FORMAT_D16                  ? depth_bits
+                                                                                       : (static_cast<uint32_t>(stencil) << 24) | depth_bits;
+                    const uint32_t index = type == layout::Type::Linear ? y * stride + x : layout::tiled_index(x, y, stride);
+                    std::memcpy(expected.data() + index * bytes, &sample, bytes);
+                }
+            }
+            store_depth_stencil(surface, guest.data(), host.data());
+            EXPECT_EQ(guest, expected) << std::hex << samples;
+        }
+    }
 }

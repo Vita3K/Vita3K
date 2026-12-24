@@ -128,6 +128,11 @@ void VKSurfaceCache::destroy_surface(DepthStencilSurfaceCacheInfo &info) {
     }
     info.read_surfaces.clear();
 
+    if (info.blit_image) {
+        destroy_queue.add_image(*info.blit_image);
+        info.blit_image.reset();
+    }
+
     destroy_queue.add(info.depth_view);
     destroy_queue.add(info.stencil_view);
 
@@ -192,6 +197,9 @@ void VKSurfaceCache::cleanup() {
             state.device.destroy(info.stencil_view);
             info.stencil_view = nullptr;
         }
+
+        if (info.blit_image)
+            info.blit_image->destroy();
 
         info.texture.destroy();
     }
@@ -947,7 +955,24 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     }
 }
 
-SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height) {
+void VKSurfaceCache::set_stencil_address(MemState &mem, DepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data) {
+    if (info.surface.stencil_data == stencil_data)
+        return;
+
+    // This image may have the only copy of the stencil at the old address, and another one of that at the new address
+    release_samples(state, mem, info.surface.stencil_data.address());
+    release_samples(state, mem, stencil_data.address());
+    stencil_address_lookup.erase(info.surface.stencil_data.address());
+    info.surface.stencil_data = stencil_data;
+    if (!stencil_data)
+        return;
+    DepthStencilSurfaceCacheInfo *&owner = stencil_address_lookup[stencil_data.address()];
+    if (owner)
+        owner->surface.stencil_data.reset();
+    owner = &info;
+}
+
+SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height) {
     // when writing we use the render target size which is already upscaled
     int32_t memory_width = static_cast<int32_t>(width / state.res_multiplier);
     int32_t memory_height = static_cast<int32_t>(height / state.res_multiplier);
@@ -982,21 +1007,33 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
             || cached_info->stride_samples != depth_stencil->get_stride()
             || cached_info->tiling != tiling;
 
-        if (!need_remake)
+        if (!need_remake) {
+            // The same depth can come with stencil at another address
+            if (!is_stencil_only)
+                set_stencil_address(mem, *cached_info, depth_stencil->stencil_data);
+            else if (depth_stencil->force_load)
+                store_skipped_samples(state, mem, cached_info->surface.depth_data.address());
+            else // The scene clears the depth of the image too
+                release_samples(state, mem, cached_info->surface.depth_data.address());
             return {
                 cached_info->texture.view,
                 &cached_info->texture
             };
+        }
     } else {
         // retrieve a new depth stencil
         cached_info = ds_surface_queue.get_lru();
     }
 
+    if (cached_info->texture.image) {
+        // The image may be the only copy of its last scene
+        release_samples(state, mem, cached_info->surface.depth_data.address());
+        release_samples(state, mem, cached_info->surface.stencil_data.address());
+    }
+
     // erase it if it was used previously
     if (cached_info->surface.depth_data)
         depth_address_lookup.erase(cached_info->surface.depth_data.address());
-    if (cached_info->surface.stencil_data)
-        stencil_address_lookup.erase(cached_info->surface.stencil_data.address());
     if (cached_info->texture.image)
         destroy_surface(*cached_info);
 
@@ -1005,8 +1042,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
     cached_info->has_stored_data = depth_stencil->force_store;
     if (depth_stencil->depth_data)
         depth_address_lookup[depth_stencil->depth_data.address()] = cached_info;
-    if (depth_stencil->stencil_data)
-        stencil_address_lookup[depth_stencil->stencil_data.address()] = cached_info;
+    set_stencil_address(mem, *cached_info, depth_stencil->stencil_data);
 
     cached_info->surface = *depth_stencil;
     cached_info->memory_width = memory_width;
@@ -1335,7 +1371,7 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
     }
 
     if (depth_stencil) {
-        ds_result = retrieve_depth_stencil_for_framebuffer(depth_stencil, target->width, target->height);
+        ds_result = retrieve_depth_stencil_for_framebuffer(mem, depth_stencil, target->width, target->height);
     } else {
         ds_result.view = target->depthstencil.view;
         ds_result.base_image = &target->depthstencil;
@@ -1390,6 +1426,16 @@ vkutil::Image &VKSurfaceCache::prepare_blit_image(vk::CommandBuffer cmd_buffer, 
         info.blit_image->transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst);
     }
     return *info.blit_image;
+}
+
+std::unique_ptr<ReadbackBuffer> VKSurfaceCache::take_readback_buffer(size_t size) {
+    if (std::unique_ptr<ReadbackBuffer> buffer = state.readback_buffers.take(size))
+        return buffer;
+    auto readback = std::make_unique<VKReadbackBuffer>();
+    readback->capacity = size;
+    readback->buffer = vkutil::Buffer(size);
+    readback->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_readback_alloc);
+    return readback;
 }
 
 bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &info, const SurfaceDesc &surface) {
@@ -1506,14 +1552,7 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStor
         row_pixels = store.surface.width;
         store.row_bytes = row_pixels * pixel_bytes;
         const size_t size = static_cast<size_t>(store.row_bytes) * store.surface.height;
-        store.buffer = state.readback_buffers.take(size);
-        if (!store.buffer) {
-            auto readback = std::make_unique<VKReadbackBuffer>();
-            readback->capacity = size;
-            readback->buffer = vkutil::Buffer(size);
-            readback->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_readback_alloc);
-            store.buffer = std::move(readback);
-        }
+        store.buffer = take_readback_buffer(size);
         buffer = static_cast<const VKReadbackBuffer &>(*store.buffer).buffer.buffer;
     }
 
@@ -1546,6 +1585,83 @@ std::optional<SurfaceStore> VKSurfaceCache::prepare_color_store(const SurfaceDes
 
     state.surface_writes.mark_stored(surface);
     return SurfaceStore{ .surface = surface, .pixels = pixels, .tracking = state.surface_writes.get_tracking(surface.address) };
+}
+
+DepthStencilSurfaceCacheInfo *VKSurfaceCache::find_samples(const SurfaceDesc &surface) const {
+    const auto &lookup = surface.has_depth() ? depth_address_lookup : stencil_address_lookup;
+    const auto it = lookup.find(surface.address);
+    return it == lookup.end() ? nullptr : it->second;
+}
+
+std::optional<SurfaceStore> VKSurfaceCache::prepare_samples_store(const SurfaceDesc &surface) {
+    if (!find_samples(surface))
+        return std::nullopt;
+
+    return SurfaceStore{ .surface = surface };
+}
+
+void VKSurfaceCache::start_samples_store(vk::CommandBuffer cmd_buffer, SurfaceStore &store) {
+    const SurfaceDesc &surface = store.surface;
+    // prepare_samples_store() found it
+    DepthStencilSurfaceCacheInfo &info = *find_samples(surface);
+    vkutil::Image *image = &info.texture;
+
+    // The draws are done before the blit or the copy reads the samples
+    const vk::MemoryBarrier drawn{
+        .srcAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+        .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests, vk::PipelineStageFlagBits::eAllCommands, {}, drawn, {}, {});
+    info.texture.transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc, vkutil::ds_subresource_range);
+
+    if (state.res_multiplier != 1.0f) {
+        if (!info.blit_image) {
+            // The size of the image was rounded down, this fits every surface it can be for
+            info.blit_image = std::make_unique<vkutil::Image>(static_cast<uint32_t>(std::ceil((info.texture.width + 1) / state.res_multiplier)),
+                static_cast<uint32_t>(std::ceil((info.texture.height + 1) / state.res_multiplier)), info.texture.format);
+            info.blit_image->init_image(vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst);
+        }
+        info.blit_image->transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, vkutil::ds_subresource_range);
+
+        const vk::ImageSubresourceLayers layers{ vkutil::ds_subresource_range.aspectMask, 0, 0, 1 };
+        const vk::ImageBlit blit{
+            .srcSubresource = layers,
+            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(surface.width * state.res_multiplier), static_cast<int32_t>(surface.height * state.res_multiplier), 1 } },
+            .dstSubresource = layers,
+            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(surface.width), static_cast<int32_t>(surface.height), 1 } },
+        };
+        cmd_buffer.blitImage(info.texture.image, vk::ImageLayout::eTransferSrcOptimal, info.blit_image->image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eNearest);
+        info.blit_image->transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc, vkutil::ds_subresource_range);
+        image = info.blit_image.get();
+    }
+
+    store.buffer = take_readback_buffer(host_samples_size(surface));
+    const vk::Buffer buffer = static_cast<const VKReadbackBuffer &>(*store.buffer).buffer.buffer;
+    if (surface.has_depth()) {
+        const vk::BufferImageCopy copy{
+            .bufferRowLength = surface.width,
+            .imageSubresource = { vk::ImageAspectFlagBits::eDepth, 0, 0, 1 },
+            .imageExtent = { surface.width, surface.height, 1 }
+        };
+        cmd_buffer.copyImageToBuffer(image->image, vk::ImageLayout::eTransferSrcOptimal, buffer, copy);
+    }
+    if (surface.has_stencil()) {
+        const vk::BufferImageCopy copy{
+            .bufferOffset = host_stencil_offset(surface),
+            .bufferRowLength = host_stencil_row_bytes(surface),
+            .imageSubresource = { vk::ImageAspectFlagBits::eStencil, 0, 0, 1 },
+            .imageExtent = { surface.width, surface.height, 1 }
+        };
+        cmd_buffer.copyImageToBuffer(image->image, vk::ImageLayout::eTransferSrcOptimal, buffer, copy);
+    }
+
+    info.texture.transition_to(cmd_buffer, vkutil::ImageLayout::DepthStencilReadOnly, vkutil::ds_subresource_range);
+    // The copy is done before the next draws use the image and the CPU reads the buffer
+    const vk::MemoryBarrier copied{
+        .srcAccessMask = vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite | vk::AccessFlagBits::eHostRead,
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost, {}, copied, {}, {});
 }
 
 void VKSurfaceCache::destroy_associated_framebuffers(const VKRenderTarget *render_target) {

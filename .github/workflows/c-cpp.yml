@@ -13,7 +13,7 @@ env:
   QT_VERSION: '6.11.0'
   SCCACHE_GHA_ENABLED: "true"
   # The VitaAutotests commit to test with. Bump it to pick up new tests.
-  AUTOTESTS_REF: 7abc86d3a41bc98dbdf31bcdf15d7cdcdbc86750
+  AUTOTESTS_REF: aec84a6c5d397182bb0905305265e2dd879329e6
 
 jobs:
   desktop-build:
