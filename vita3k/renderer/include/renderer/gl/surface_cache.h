@@ -101,7 +101,8 @@ inline constexpr GLenum UNCLAMPED_DEPTH_STENCIL_FORMAT = 0x8DAC; // GL_DEPTH32F_
 
 struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     SceGxmDepthStencilSurface surface;
-    GLenum internal_format = GL_DEPTH24_STENCIL8;
+    // Depth is a 32 bit float on the GPU, whatever its format in guest memory is
+    GLenum internal_format = GL_DEPTH32F_STENCIL8;
     GLObjectArray<1> gl_texture;
     std::int32_t width;
     std::int32_t height;
