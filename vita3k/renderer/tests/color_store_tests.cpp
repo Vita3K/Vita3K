@@ -275,3 +275,101 @@ TEST(color_store, covers_all_the_pixels) {
     moved.address += 4;
     EXPECT_FALSE(moved.covers(wide));
 }
+
+TEST(color_store, overlaps_pixels_of_another_surface) {
+    const ColorSurfaceDesc left{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_TRUE(left.overlaps(left));
+
+    // Side by side in the same rows
+    ColorSurfaceDesc right = left;
+    right.address += 64 * 4;
+    EXPECT_FALSE(left.overlaps(right));
+    EXPECT_FALSE(right.overlaps(left));
+
+    // One pixel wider, so its rows end in the next ones of the left surface
+    ColorSurfaceDesc wide = right;
+    wide.width = 65;
+    EXPECT_TRUE(left.overlaps(wide));
+    EXPECT_TRUE(wide.overlaps(left));
+    // Unless there is no next row
+    wide.address += 63 * 128 * 4;
+    wide.height = 1;
+    EXPECT_FALSE(left.overlaps(wide));
+
+    ColorSurfaceDesc below = left;
+    below.address = left.end();
+    EXPECT_FALSE(left.overlaps(below));
+    below.address -= 128 * 4;
+    EXPECT_TRUE(left.overlaps(below));
+
+    // The rows of another format can have the same distance
+    ColorSurfaceDesc right_16 = right;
+    right_16.format = SCE_GXM_COLOR_FORMAT_R5G6B5;
+    right_16.stride = 256;
+    right_16.width = 128;
+    EXPECT_FALSE(left.overlaps(right_16));
+    right_16.stride = 192;
+    EXPECT_TRUE(left.overlaps(right_16));
+
+    // Tiles side by side
+    ColorSurfaceDesc tiled = left;
+    tiled.layout = layout::Type::Tiled;
+    ColorSurfaceDesc tiled_right = tiled;
+    tiled_right.address += 2 * 32 * 32 * 4;
+    EXPECT_FALSE(tiled.overlaps(tiled_right));
+    tiled_right.address -= 32 * 32 * 4;
+    EXPECT_TRUE(tiled.overlaps(tiled_right));
+}
+
+TEST(color_store, contains_the_pixels_of_a_texture) {
+    const ColorSurfaceDesc surface{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_TRUE(surface.contains(surface));
+
+    ColorSurfaceDesc part = surface;
+    part.address += (16 * 128 + 32) * 4;
+    part.width = 32;
+    part.height = 48;
+    EXPECT_TRUE(surface.contains(part));
+    EXPECT_FALSE(part.contains(surface));
+
+    ColorSurfaceDesc past_right = part;
+    past_right.width = 33;
+    EXPECT_FALSE(surface.contains(past_right));
+    ColorSurfaceDesc past_bottom = part;
+    past_bottom.height = 49;
+    EXPECT_FALSE(surface.contains(past_bottom));
+
+    ColorSurfaceDesc other_stride = part;
+    other_stride.stride = 64;
+    EXPECT_FALSE(surface.contains(other_stride));
+    ColorSurfaceDesc other_layout = surface;
+    other_layout.layout = layout::Type::Tiled;
+    EXPECT_FALSE(surface.contains(other_layout));
+
+    // The second half of each pixel, up to the last one of the row
+    ColorSurfaceDesc second_half = surface;
+    second_half.address += 2;
+    second_half.stride = 256;
+    second_half.width = 127;
+    second_half.format = SCE_GXM_COLOR_FORMAT_U16_R;
+    EXPECT_TRUE(surface.contains(second_half));
+
+    // A smaller square is the start of a bigger one, another shape is not
+    ColorSurfaceDesc swizzled = surface;
+    swizzled.layout = layout::Type::Swizzled;
+    swizzled.stride = 64;
+    ColorSurfaceDesc square = swizzled;
+    square.width = square.height = square.stride = 32;
+    EXPECT_TRUE(swizzled.contains(square));
+    square.width = square.stride = 64;
+    EXPECT_FALSE(swizzled.contains(square));
+
+    // The rows of a tile are shorter with smaller pixels, so its pixels are at other places
+    ColorSurfaceDesc tiled = surface;
+    tiled.layout = layout::Type::Tiled;
+    ColorSurfaceDesc tiled_16 = tiled;
+    tiled_16.width *= 2;
+    tiled_16.stride *= 2;
+    tiled_16.format = SCE_GXM_COLOR_FORMAT_U16_R;
+    EXPECT_FALSE(tiled.contains(tiled_16));
+}
