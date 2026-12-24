@@ -6,14 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from suite import SUITE, find_tests, load_expectations
+from suite import RENDERERS, SUITE, find_tests, load_expectations, select_tests
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("vita-autotests")
     group.addoption("--checkout", type=Path, help="VitaAutotests checkout with its vpk built in build/")
     group.addoption("--expectations", type=Path, help="file with the expected outcome of every test, all pass without one")
-    group.addoption("--autotest", action="append", default=[], metavar="NAME", help="a test to run, all of them by default, can be given more than once")
+    group.addoption("--autotest", action="append", default=[], metavar="NAME", help="a test or a folder of tests to run, all of them by default, can be given more than once")
+    group.addoption("--renderer", choices=RENDERERS, default="Vulkan", help="the renderer to run the tests with, Vulkan by default")
     group.addoption("--shard", metavar="I/N", help="run only the Ith of N equal parts of the tests, to split a run over several machines")
 
 
@@ -28,11 +29,7 @@ def pytest_configure(config: pytest.Config) -> None:
     tests = find_tests(checkout)
     if not tests:
         raise pytest.UsageError(f"{checkout} has no tests, no .expected files under tests/")
-    # Each test once, since two runs of one test would share its log
-    names = list(dict.fromkeys(config.getoption("autotest"))) or sorted(tests)
-    unknown = [name for name in names if name not in tests]
-    if unknown:
-        raise pytest.UsageError(f"not tests: {', '.join(unknown)}")
+    names = select_tests(checkout, tests, config.getoption("autotest"))
     if shard := config.getoption("shard"):
         try:
             index, count = map(int, shard.split("/"))
@@ -43,5 +40,5 @@ def pytest_configure(config: pytest.Config) -> None:
         # Every Nth test, so the slow ones of a family spread over the shards
         names = names[index - 1::count]
     path = config.getoption("expectations")
-    expectations = load_expectations(path, tests) if path else dict.fromkeys(tests, ("pass", ""))
+    expectations = load_expectations(path, tests, config.getoption("renderer")) if path else dict.fromkeys(tests, ("pass", ""))
     config.stash[SUITE] = (checkout, tests, {name: expectations[name] for name in names})
