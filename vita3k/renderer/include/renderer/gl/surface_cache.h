@@ -106,13 +106,10 @@ struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     GLObjectArray<1> gl_texture;
     std::int32_t width;
     std::int32_t height;
-    // multisample mode of the render target that last wrote it
-    SceGxmMultisampleMode multisample_mode = SCE_GXM_MULTISAMPLE_NONE;
     // copy with one texel per sample, given to textures reading a multisampled depth
     GLObjectArray<1> sample_texture;
     std::int32_t sample_texture_width = 0;
     std::int32_t sample_texture_height = 0;
-    bool has_stored_data = false;
 };
 
 void generate_surface_mipmaps(GLuint texture, float res_multiplier);
@@ -165,7 +162,7 @@ private:
         const GLenum dest_upload_format, const GLenum dest_type, const int dest_bpp, const GLenum source_format, const GLenum source_type,
         const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int dest_width, const int height);
     void save_scene_start(GLColorSurfaceCacheInfo &info);
-    GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, std::int32_t width, std::int32_t height);
+    GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, SceGxmMultisampleMode multisample_mode, std::int32_t width, std::int32_t height);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
     void set_stencil_address(State &state, MemState &mem, GLDepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
@@ -218,7 +215,6 @@ public:
     std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier, bool support_get_texture_sub_image);
     // Fills the pixels of a surface too, whose address it returns, or 0 if there is none or it can't
     Address transfer_fill(const State &state, const SceGxmTransferImage &dest, std::uint32_t fill_color);
-    bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);
 };
 } // namespace gl
 } // namespace renderer

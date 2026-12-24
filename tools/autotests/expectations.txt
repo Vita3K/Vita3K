@@ -336,6 +336,7 @@ forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          fail     # sceGxmBeginScene doesn't check the sizes of the surfaces, that one is given or that another context has a scene open
+gxm_begin_scene_load_store_checks fail     # sceGxmBeginSceneEx takes a surface to load without one to store or with another stride, format or type
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
 gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
@@ -839,21 +840,29 @@ render_copy_then_scene          pass
 render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes, and a scene starts from the last render of the surface or zeros, not from its memory
 render_cull                     pass
 render_depth                    pass
-render_depth_background         fail     # a force load takes the last render of the surface, not its memory, and draws with a stencil test work without stencil
+render_depth_background         fail     # draws with a stencil test work without stencil, and the mask of DF32M is not loaded
 render_depth_bias               pass
 render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
 render_depth_bias_two_sided     fail     # the back faces get the front bias too
 render_depth_encode             pass
-render_depth_load_after_empty_scene fail # a force load only takes the depth of the scene right before, not from memory
-render_depth_load_changed       fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_load_after_empty_scene pass
+render_depth_load_many_surfaces pass
+render_depth_load_rounded       fail     # the host image keeps the drawn depth as a 32 bit float, so D16 and S8D24 are not rounded down when a scene loads it
+render_depth_load_separate_surfaces fail # a multisampled scene that loads one surface and stores to another draws to the first one
 render_depth_plane_tiles        skip     # GPU internals
 render_depth_precision          skip     # GPU internals
-render_depth_encode_d16         fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_encode_d16         pass
+render_depth_load_changed       pass
+render_depth_load_converted     fail     # a scene stores to the surface it loads
+render_depth_load_multisampled  fail     # a scene stores to the surface it loads
+render_depth_load_other_format  pass
+render_depth_load_other_stride  pass
 render_depth_small_values       pass
-render_depth_store              fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_store              pass
 render_depth_store_later        pass
 render_depth_stores_kept        pass
 render_depth_store_limits       skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_store_unused_memory fail     # a scene stores stencil next to a depth format without stencil
 render_depth_test_precision     skip     # GPU internals
 render_depth_tiles              pass
 render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
@@ -868,12 +877,19 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
-render_sample_cpu_over_depth    fail     # a texture gets the depth of the last scene, not what the CPU wrote over it
+render_sample_cpu_over_depth    fail     # a CPU write to a part of a surface replaces its last scene when that was not stored yet
+render_sample_depth_other_layout pass opengl:fail # the depth of a surface is sampled as if the texture had its layout and stride
+render_sample_depth_stencil_loaded pass
+render_sample_loaded_depth      pass
 render_sample_many_surfaces     pass
+render_sample_moved_stencil     pass
+render_sample_multisampled_depth pass
+render_sample_multisampled_parts fail  # a texture of a part of multisampled depth, or of multisampled stencil, reads guest memory, which never gets them
 render_sample_newest_kind       pass
 render_sample_other_format      pass
 render_sample_overlapping_depths pass
 render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
+render_sample_part_of_depth     pass opengl:fail # a texture with a color format over all of a depth surface samples its image, not its bytes
 render_sample_part_of_surface   pass
 render_sample_stencil_partly_redrawn pass
 render_sample_stencil_smaller_redraw pass
@@ -885,17 +901,20 @@ render_sample_surface_other_stride pass
 render_sample_surface_partly_redrawn pass
 render_sample_surface_resized   pass
 render_sample_surface_smaller_redraw pass
+render_sample_surface_swizzles  fail     # textures of a U1U5U5U5 or U2U10U10U10 surface with alpha at the other end take its image, and Vulkan has no U4U4U4U4 swizzles without alpha and swaps red and blue of U2U10U10U10 in memory
 render_sample_surfaces_partly_over pass
 render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
 render_sample_transfer_over_depth pass
 render_sample_transfers_over_stored_depth pass
-render_scene_load_store         fail     # a scene starts from the last render of the surface or zeros, not from its memory
-render_scene_replay             fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_scene_load_store         fail     # a scene stores to the surface it loads, and neither one of them missing nor a draw without both is an error
+render_scene_replay             pass
 render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_scene_surface_snapshot   fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
+render_stencil_load_other_depth fail   # a scene stores to the surface it loads
+render_stencil_load_packed      pass
 render_store_encodings          crash opengl:fail # SE5M9M9M9 can't be drawn to on lavapipe, which crashes, and with OpenGL nothing is drawn to a surface of one row
 render_surface_cached           pass
 render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
@@ -911,6 +930,8 @@ render_surface_inside           pass
 render_surface_narrower         pass
 render_surface_neighbor         pass
 render_surface_notification     pass
+render_surface_other_format     fail     # a scene that changes the color format of a surface and draws to a part of it loses the rest
+render_surface_other_stride     fail     # the same with another stride or layout
 render_surface_partial          fail     # a scene starts from the last render of the surface or zeros, not from its memory
 render_surface_partial_cpu_write pass
 render_surface_reload           fail     # a scene starts from the last render of the surface or zeros, not from its memory

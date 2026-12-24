@@ -258,8 +258,11 @@ struct State {
     // of its visibility tests, and the pixels of surface if store is true. With watch_reads, the CPU reads of the surface
     // are watched once its pages hold them.
     virtual void end_scene(Context &context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) = 0;
-    // Whether depth and stencil samples can be stored to guest memory
+    // Whether depth and stencil samples can be stored to guest memory and loaded from it
     virtual bool can_store_samples(bool depth) const = 0;
+    // Copies depth and stencil samples from guest memory to the image of surface, before the first draw of the scene. The ones
+    // that loaded doesn't have become the background values.
+    virtual void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) = 0;
     // Queues the store of the last pixels or samples drawn to surface, outside of its scene
     virtual void store_surface(const SurfaceDesc &surface) = 0;
     // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.

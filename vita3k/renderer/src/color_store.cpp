@@ -829,6 +829,12 @@ static uint32_t depth_to_fixed(float depth, uint32_t bits) {
     return static_cast<uint32_t>(std::min(std::max(0.0f, depth) * scale, scale - 1.0f));
 }
 
+// The opposite of depth_to_fixed()
+static float fixed_to_depth(uint32_t depth, uint32_t bits) {
+    const uint32_t scale = 1u << bits;
+    return depth == scale - 1 ? 1.0f : static_cast<float>(depth) / static_cast<float>(scale);
+}
+
 void store_depth_stencil(const SurfaceDesc &surface, uint8_t *guest, const uint8_t *host) {
     const uint32_t guest_bytes = bytes_per_sample(*surface.samples);
     const layout::Image image{ surface.layout, surface.width, surface.height, surface.stride, guest_bytes };
@@ -869,6 +875,46 @@ void store_depth_stencil(const SurfaceDesc &surface, uint8_t *guest, const uint8
             }
         }
         layout::from_linear(image, guest, row.data(), 0, { 0, y, width, 1 });
+    }
+}
+
+void load_depth_stencil(const SurfaceDesc &surface, const uint8_t *guest, uint8_t *host) {
+    const uint32_t guest_bytes = bytes_per_sample(*surface.samples);
+    const layout::Image image{ surface.layout, surface.width, surface.height, surface.stride, guest_bytes };
+    const uint32_t width = std::min(surface.width, MAX_ROW_PIXELS);
+    const uint32_t depth_row_bytes = surface.width * sizeof(float);
+    uint8_t *stencil = host + host_stencil_offset(surface);
+    const uint32_t stencil_row_bytes = host_stencil_row_bytes(surface);
+
+    if (surface.samples == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32) {
+        layout::to_linear(image, guest, host, depth_row_bytes, { 0, 0, width, surface.height });
+        return;
+    }
+    if (surface.samples == SCE_GXM_DEPTH_STENCIL_FORMAT_S8) {
+        layout::to_linear(image, guest, stencil, stencil_row_bytes, { 0, 0, width, surface.height });
+        return;
+    }
+
+    std::array<uint8_t, MAX_ROW_PIXELS * sizeof(uint32_t)> row;
+    for (uint32_t y = 0; y < surface.height; y++) {
+        layout::to_linear(image, guest, row.data(), 0, { 0, y, width, 1 });
+        uint8_t *depth_row = host + static_cast<size_t>(y) * depth_row_bytes;
+        if (surface.samples == SCE_GXM_DEPTH_STENCIL_FORMAT_D16) {
+            convert_row<float, uint16_t>(depth_row, row.data(), width, [](uint16_t depth) {
+                return fixed_to_depth(depth, 16);
+            });
+        } else if (surface.samples == SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M) {
+            convert_row<uint32_t, uint32_t>(depth_row, row.data(), width, [](uint32_t depth) {
+                return depth & 0x7FFFFFFF;
+            });
+        } else {
+            convert_row<float, uint32_t>(depth_row, row.data(), width, [](uint32_t sample) {
+                return fixed_to_depth(sample & 0xFFFFFF, 24);
+            });
+            convert_row<uint8_t, uint32_t>(stencil + static_cast<size_t>(y) * stencil_row_bytes, row.data(), width, [](uint32_t sample) {
+                return sample >> 24;
+            });
+        }
     }
 }
 

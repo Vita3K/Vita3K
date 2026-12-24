@@ -111,6 +111,9 @@ struct GLState : public renderer::State {
     std::vector<DownscaleTarget> downscale_targets;
     GLuint readback_framebuffer = 0;
     GLuint samples_readback_framebuffer = 0;
+    // The samples of the last load, kept to not allocate them for each one
+    std::vector<uint8_t> loaded_samples;
+    std::vector<uint32_t> loaded_depth_stencil;
     GLuint upload_buffer = 0;
     std::vector<GLuint> free_visibility_queries;
 
@@ -201,6 +204,7 @@ struct GLState : public renderer::State {
     bool can_store_samples(bool) const override {
         return can_store_surfaces;
     }
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
     void store_surface(const SurfaceDesc &surface) override;
     bool wait_fence(uint64_t fence, bool wait) override;
     // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored

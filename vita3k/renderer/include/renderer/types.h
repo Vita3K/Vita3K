@@ -200,8 +200,9 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
 struct Context {
     RenderTarget *current_render_target{};
     GxmRecordState record;
-    // The depth and stencil samples that the scene stores to guest memory
-    std::array<std::optional<SurfaceDesc>, 2> stored_samples;
+    // The depth and stencil samples that the scene stores to guest memory, and the ones it loads from there first
+    DepthStencilDesc stored_samples;
+    DepthStencilDesc loaded_samples;
     bool scene_has_draws = false;
 
     CommandList command_list;

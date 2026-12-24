@@ -499,6 +499,62 @@ TEST(depth_store, float_depth_is_stored_as_it_is) {
     EXPECT_EQ(store_sample(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M, 0.25f, 0, true), 0xBE800000u);
 }
 
+// Loading samples and storing them again gives the same memory
+TEST(depth_store, load_and_store_keep_the_samples) {
+    constexpr uint32_t width = 256;
+    constexpr uint32_t height = 256;
+    const auto round_trip = [](SceGxmDepthStencilFormat samples, layout::Type type, const auto &guest) {
+        SurfaceDesc surface = linear_samples(samples, width, height, width);
+        surface.layout = type;
+        std::vector<uint8_t> host(host_samples_size(surface));
+        load_depth_stencil(surface, reinterpret_cast<const uint8_t *>(guest.data()), host.data());
+        auto stored = guest;
+        std::ranges::fill(stored, 0);
+        store_depth_stencil(surface, reinterpret_cast<uint8_t *>(stored.data()), host.data());
+        EXPECT_EQ(stored, guest) << std::hex << samples;
+        return host;
+    };
+    for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled }) {
+        std::vector<uint16_t> words(width * height);
+        std::vector<uint32_t> samples(width * height);
+        std::vector<uint8_t> bytes(width * height);
+        for (uint32_t i = 0; i < width * height; i++) {
+            words[i] = static_cast<uint16_t>(i);
+            // Both ends of the range, and all stencil values
+            samples[i] = (i << 24) | (i & 1 ? 0xFFFFFF - i : i);
+            bytes[i] = static_cast<uint8_t>(i * 7);
+        }
+        round_trip(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, type, words);
+        round_trip(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, type, samples);
+        round_trip(SCE_GXM_DEPTH_STENCIL_FORMAT_S8, type, bytes);
+        for (uint32_t i = 0; i < width * height; i++)
+            samples[i] = i << 14;
+        round_trip(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32, type, samples);
+        round_trip(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M, type, samples);
+    }
+}
+
+// The expected values are the output of the render_depth_encode_d16 hardware test
+TEST(depth_store, the_largest_value_is_loaded_as_one) {
+    const auto load = [](SceGxmDepthStencilFormat samples, uint32_t guest) {
+        const SurfaceDesc surface = linear_samples(samples, 1, 1, 32);
+        std::vector<uint8_t> memory(32 * 4);
+        std::memcpy(memory.data(), &guest, sizeof(guest));
+        std::vector<uint8_t> host(host_samples_size(surface));
+        load_depth_stencil(surface, memory.data(), host.data());
+        float depth;
+        std::memcpy(&depth, host.data(), sizeof(depth));
+        return depth;
+    };
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, 0xFFFF), 1.0f);
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, 0xFFFE), std::ldexp(65534.0f, -16));
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_D16, 0x8000), 0.5f);
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, 0x42FFFFFF), 1.0f);
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, 0x42800000), 0.5f);
+    // The mask is in the sign
+    EXPECT_EQ(load(SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M, 0xBE800000), 0.25f);
+}
+
 // Only the samples of the surface are written, each at its place
 TEST(depth_store, leaves_the_memory_around_the_samples) {
     constexpr uint32_t width = 33;

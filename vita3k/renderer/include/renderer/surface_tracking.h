@@ -79,14 +79,47 @@ private:
     std::vector<Part> parts;
 };
 
+// Depth with stencil in the same words is depth
+enum class SamplesKind : uint8_t {
+    Depth,
+    Stencil,
+};
+
+// What the depth or stencil samples of a scene are when it starts
+enum class SamplesStart {
+    // The background values
+    Background,
+    // The ones the host image already has
+    Image,
+    // The ones in guest memory
+    Memory,
+};
+
 // Knows which surfaces guest memory has newer pixels of, since the CPU or a transfer wrote to them after their last
 // scene. Only for the render thread.
 class SurfaceWrites {
 public:
     // Another scene starts. Its color surface, only the part it can draw to.
     void next_scene(const std::optional<SurfaceDesc> &color);
-    // The scene uses these depth and stencil samples, and stores them to guest memory or not
-    void use_samples(const std::optional<SurfaceDesc> &depth, const std::optional<SurfaceDesc> &stencil, bool stored);
+    // The scene starts with the samples of loaded, which has none without a force load, and draws to the ones of drawn.
+    // store is for a force store, and in_memory whether guest memory gets the stored depth and the stored stencil.
+    SamplesStart begin_samples(const State &state, MemState &mem, const DepthStencilDesc &loaded, const DepthStencilDesc &drawn, bool store, std::array<bool, 2> in_memory);
+    // Whether the first draw of the current scene replaces the image with the samples in guest memory
+    bool loads_samples() const {
+        return scene_start == SamplesStart::Memory;
+    }
+    // Whether that can happen to a scene with only stencil, since something can still write to the memory before the first draw
+    bool can_load_stencil() const {
+        return scene_samples_in_memory[std::to_underlying(SamplesKind::Stencil)];
+    }
+    // Whether guest memory has or gets the samples at address, and not only their image. It never gets multisampled ones.
+    bool has_samples_in_memory(Address address, SamplesKind kind) const;
+    // Of the last scene that drew to the depth or stencil samples at address
+    SceGxmMultisampleMode get_multisample_mode(Address address, SamplesKind kind) const;
+    // The first draw of the scene, from which on it changes the images and the memory of its surfaces
+    void begin_draws(MemState &mem, SceGxmMultisampleMode multisample_mode);
+    // The scene ends. Without draws it changed nothing.
+    void end_samples(bool has_draws);
     // A scene starts to draw to an image, so the writes before it no longer count. Whether the image must be loaded from
     // guest memory first, which then has all its pixels. The image can be larger than the surface of the scene. is_new is
     // for one that nothing was drawn to. Does nothing for an image the scene already draws to.
@@ -98,7 +131,7 @@ public:
     // The depth or stencil samples of the last scene that drew to them are stored
     void mark_samples_stored(const SurfaceDesc &surface);
     // The image of the depth or stencil samples at address lost them, before the current scene draws to it
-    void remove_samples(Address address);
+    void remove_samples(Address address, SamplesKind kind);
     // The image of the surface at address is gone
     void remove_image(Address address);
     // Which image has the pixels that a texture reads. With surface sync it must have the last ones drawn of all of them.
@@ -109,6 +142,8 @@ public:
     void mark_stored(const SurfaceDesc &surface);
     // What tracks the CPU writes to the surface at address, null if nothing does
     std::shared_ptr<SurfaceTracking> get_tracking(Address address) const;
+    // The same for the depth or stencil samples at address
+    std::shared_ptr<SurfaceTracking> get_samples_tracking(const SurfaceDesc &surface) const;
 
     void clear();
 
@@ -138,6 +173,8 @@ private:
         }
     };
 
+    // Something else than the scenes on the samples writes to the ones that share memory with surface
+    void mark_samples_written(const SurfaceDesc &surface);
     // Whether guest memory has what the scenes drew between begin and end, or something newer
     bool has_pixels(Address begin, Address end) const;
 
@@ -146,8 +183,6 @@ private:
     uint32_t largest = 0;
     // Adds what the current scene drew to its image. Until then its textures get what was there before it.
     void finish_image();
-    // The same for its depth and stencil samples
-    void finish_samples();
 
     // The image the current scene draws to, 0 for none
     Address scene_image = 0;
@@ -162,12 +197,41 @@ private:
         Address end = 0;
         // The last scene before the last transfer to their memory, before their image lost them, or that stored another format
         uint32_t written_scene = 0;
+        // The last scene that used them
+        uint32_t scene = 0;
+        SceGxmMultisampleMode multisample_mode = SCE_GXM_MULTISAMPLE_NONE;
+        // The part of the host image with the samples that guest memory has, or gets once something reads them
+        std::optional<SurfaceDesc> image;
+        // Null if the memory can't be protected
+        std::shared_ptr<SurfaceTracking> tracking;
+        // By a transfer or another surface
+        bool overwritten = false;
+        // Guest memory has or gets the ones of the last scene that stored them
+        bool in_memory = true;
+        // If not, whether the image still has them
+        bool image_stored = false;
+
+        bool is_written() const {
+            return overwritten || (tracking && tracking->written);
+        }
     };
-    // Depth and stencil samples, which have different images. Depth with stencil in the same words is depth.
+    // Where the scene finds the samples it loads
+    SamplesStart find_samples(const MemState &mem, const DepthStencilDesc &loaded, const DepthStencilDesc &drawn, std::array<bool, 2> in_memory) const;
+    // Depth and stencil samples, which have different images
     std::array<std::map<Address, Samples>, 2> samples;
-    // The depth and stencil samples the current scene uses, and whether it stores them
-    std::array<std::optional<SurfaceDesc>, 2> scene_samples;
+    // Of this kind, or of the kind of a surface
+    auto &samples_of(this auto &self, SamplesKind kind) {
+        return self.samples[std::to_underlying(kind)];
+    }
+    auto &samples_of(this auto &self, const SurfaceDesc &surface) {
+        return self.samples_of(surface.has_depth() ? SamplesKind::Depth : SamplesKind::Stencil);
+    }
+    // The depth and stencil samples the current scene uses and loads, what it starts with, and whether it stores them
+    DepthStencilDesc scene_samples;
+    DepthStencilDesc scene_loaded;
+    SamplesStart scene_start = SamplesStart::Background;
     bool scene_samples_stored = false;
+    std::array<bool, 2> scene_samples_in_memory{};
     uint32_t largest_samples = 0;
 };
 
@@ -262,6 +326,6 @@ void store_overwritten_surfaces(State &state, MemState &mem, const SurfaceDesc &
 void store_skipped_samples(State &state, MemState &mem, Address address);
 
 // The same when their image is about to lose them, so textures read them from memory from now on
-void release_samples(State &state, MemState &mem, Address address);
+void release_samples(State &state, MemState &mem, Address address, SamplesKind kind);
 
 } // namespace renderer
