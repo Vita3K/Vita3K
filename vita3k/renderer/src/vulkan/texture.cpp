@@ -122,7 +122,9 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     }
 
     bool is_depth_surface = false;
-    if (!lookup_result.has_value() && source.depth_stencil && is_depth_stencil_compatible_format(base_format, is_depth_surface)) {
+    if (!lookup_result.has_value() && source.depth_stencil && is_depth_stencil_compatible_format(base_format, is_depth_surface)
+        // The host stencil can only be sampled as integers. With surface sync guest memory has it.
+        && (is_depth_surface || context.state.disable_surface_sync)) {
         // Try to retrieve depth/stencil cache
         lookup_result = context.state.surface_cache.retrieve_depth_stencil_as_texture(texture, &texture_viewport);
     }
