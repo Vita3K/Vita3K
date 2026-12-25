@@ -1764,6 +1764,13 @@ QGroupBox[flat=&quot;true&quot;]::title {
                     </widget>
                    </item>
                    <item>
+                    <widget class="QCheckBox" name="pause_on_focus_loss">
+                     <property name="text">
+                      <string>Pause Emulation on Focus Loss</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item>
                     <widget class="QCheckBox" name="show_live_area_screen">
                      <property name="text">
                       <string>Show Live Area Before Booting</string>
