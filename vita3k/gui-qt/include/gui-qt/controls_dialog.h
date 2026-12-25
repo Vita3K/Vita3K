@@ -249,6 +249,7 @@ private:
     int m_ctrl_capturing_tab = -1;
     int m_ctrl_capturing_index = -1;
     bool m_ctrl_capturing_axis = false;
+    std::array<bool, SDL_GAMEPAD_AXIS_COUNT> m_ctrl_held_triggers{}; // since before the capture, ignored until released
 
     QListWidgetItem *m_keyboard_category_item = nullptr;
     QListWidgetItem *m_hotkeys_category_item = nullptr;
