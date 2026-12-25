@@ -23,6 +23,7 @@
 
 #include <condition_variable>
 #include <queue>
+#include <thread>
 #include <vector>
 
 struct MemState;
@@ -63,6 +64,8 @@ struct VoiceScheduler {
     std::recursive_mutex mutex;
     std::condition_variable_any condvar;
     bool is_updating = false;
+    // Thread currently inside update(), so a callback can detect a re-entrant release wait on itself.
+    std::thread::id updating_thread{};
 
 protected:
     void deque_insert(const MemState &mem, Voice *voice);
