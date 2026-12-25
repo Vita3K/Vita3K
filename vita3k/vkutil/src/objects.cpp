@@ -213,7 +213,7 @@ RingBuffer::RingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
     buffer = Buffer(padded_ring_capacity(usage, capacity));
 }
 
-bool RingBuffer::allocate(uint32_t data_size, bool overwrite_when_full) {
+bool RingBuffer::allocate(uint64_t data_size, bool overwrite_when_full) {
     if (data_size > capacity) {
         // grow as much as allowed, what still does not fit is cut so that nothing is written past the buffer
         grow(data_size);
@@ -266,11 +266,11 @@ void HostRingBuffer::create() {
     head = tail = 0;
 }
 
-bool HostRingBuffer::grow(const uint32_t needed) {
+bool HostRingBuffer::grow(const uint64_t needed) {
     if (capacity >= max_capacity)
         return false;
     uint32_t new_capacity = capacity;
-    while (new_capacity < max_capacity && new_capacity < 2 * static_cast<uint64_t>(needed) + capacity)
+    while (new_capacity < max_capacity && (needed >= max_capacity || new_capacity < 2 * needed + capacity))
         new_capacity = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(new_capacity) * 2, max_capacity));
     // everything allocated so far stays in the old buffer until its work has completed
     base = align(head, alignment);
@@ -285,6 +285,11 @@ bool HostRingBuffer::grow(const uint32_t needed) {
 }
 
 void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
+    // allocate() cuts what the ring cannot hold, but uniform blocks keep their offset in the full request
+    if (static_cast<uint64_t>(data_offset) + offset + size > buffer.size) {
+        LOG_ERROR("Ring buffer {}: {} bytes at offset {} do not fit, skipping the copy", name, size, offset);
+        return;
+    }
     memcpy(static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset, data, size);
 
     if (!is_coherent)

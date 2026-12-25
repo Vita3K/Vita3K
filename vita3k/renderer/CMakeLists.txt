@@ -94,6 +94,7 @@ if(NOT ANDROID)
 	add_executable(
 		renderer-tests
 		tests/color_store_tests.cpp
+		tests/ring_buffer_tests.cpp
 		tests/surface_layout_tests.cpp
 	)
 
