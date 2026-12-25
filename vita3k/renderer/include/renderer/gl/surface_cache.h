@@ -181,7 +181,7 @@ public:
 
     GLuint retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
         const SceGxmColorBaseFormat color_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
-        std::uint16_t *stored_height = nullptr, std::uint16_t *stored_width = nullptr, bool srgb = false, Address surface = 0);
+        bool srgb = false, Address surface = 0);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
     // created is set when the copy was (re)made and still has the default sampling parameters
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
@@ -200,8 +200,7 @@ public:
     GLuint retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
         std::int32_t force_height = -1, const bool is_reading = false);
     GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
-        GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr,
-        std::uint16_t *stored_height = nullptr);
+        GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);
 
     void set_render_target(const GLRenderTarget *new_target) {

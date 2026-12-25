@@ -180,7 +180,7 @@ void GLSurfaceCache::do_typeless_copy(const GLuint dest_texture, const GLuint so
 
 GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
     const SceGxmColorBaseFormat base_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
-    std::uint16_t *stored_height, std::uint16_t *stored_width, bool srgb, Address surface) {
+    bool srgb, Address surface) {
     // Create the key to access the cache struct
     const std::uint64_t key = address.address();
 
@@ -220,14 +220,6 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
     if (overlap) {
         GLColorSurfaceCacheInfo &info = *ite->second;
         auto used_iterator = std::ranges::find(last_use_color_surface_index, ite->first);
-
-        if (stored_height) {
-            *stored_height = info.original_height;
-        }
-
-        if (stored_width) {
-            *stored_width = info.original_width;
-        }
 
         if (purpose != SurfaceTextureRetrievePurpose::WRITING
             && (base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || info.format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8
@@ -777,14 +769,6 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
     }
 
     last_use_color_surface_index.push_back(key);
-
-    if (stored_height) {
-        *stored_height = height;
-    }
-
-    if (stored_width) {
-        *stored_width = width;
-    }
 
     return texture_handle_return;
 }
@@ -1385,7 +1369,7 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
 }
 
 GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
-    GLuint *color_texture_handle, GLuint *ds_texture_handle, std::uint16_t *stored_height) {
+    GLuint *color_texture_handle, GLuint *ds_texture_handle) {
     if (!target) {
         LOG_ERROR("Unable to retrieve framebuffer with no active render target!");
         return 0;
@@ -1403,7 +1387,7 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         std::uint32_t swizzle_set = color->colorFormat & SCE_GXM_COLOR_SWIZZLE_MASK;
         color_handle = retrieve_color_surface_texture_handle(state, mem, color->width,
             color->height, color->strideInPixels, gxm::get_base_format(color->colorFormat), color->data,
-            SurfaceTextureRetrievePurpose::WRITING, swizzle_set, stored_height, nullptr, color->gamma != 0);
+            SurfaceTextureRetrievePurpose::WRITING, swizzle_set, color->gamma != 0);
         SurfaceDesc image = describe_color_surface(*color);
         if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end()) {
             GLColorSurfaceCacheInfo &info = *ite->second;
