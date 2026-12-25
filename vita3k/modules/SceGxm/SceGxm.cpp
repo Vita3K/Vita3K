@@ -2625,7 +2625,40 @@ EXPORT(int, sceGxmDepthStencilSurfaceInit, SceGxmDepthStencilSurface *surface, S
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    constexpr uint32_t DEPTH_STENCIL_ALIGNMENT = 16;
+    bool needs_depth = true;
+    bool needs_stencil = false;
+    switch (depthStencilFormat) {
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_DF32:
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M:
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24:
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_D16:
+        break;
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_S8:
+        needs_depth = false;
+        needs_stencil = true;
+        break;
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8:
+    case SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8:
+        needs_stencil = true;
+        break;
+    default:
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
     if ((strideInSamples == 0) || ((strideInSamples % SCE_GXM_TILE_SIZEX) != 0)) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if ((depthData.address() % DEPTH_STENCIL_ALIGNMENT) != 0 || (stencilData.address() % DEPTH_STENCIL_ALIGNMENT) != 0) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    }
+
+    if (surfaceType != SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR && surfaceType != SCE_GXM_DEPTH_STENCIL_SURFACE_TILED) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if ((needs_depth && !depthData) || (needs_stencil && !stencilData)) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
