@@ -862,7 +862,7 @@ render_depth_store              pass
 render_depth_store_later        pass
 render_depth_stores_kept        pass
 render_depth_store_limits       skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
-render_depth_store_unused_memory fail     # a scene stores stencil next to a depth format without stencil
+render_depth_store_unused_memory pass
 render_depth_test_precision     skip     # GPU internals
 render_depth_tiles              pass
 render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
