@@ -2122,13 +2122,11 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
         *load_surface_copy = *loadDepthStencilSurface;
     }
 
+    const SceGxmValidRegion region = validRegion ? *validRegion : SceGxmValidRegion{ renderTarget->width - 1u, renderTarget->height - 1u };
     renderer::set_context(*emuenv.renderer, context->renderer.get(), renderTarget->renderer.get(), color_surface_copy,
-        depth_stencil_surface_copy, load_surface_copy);
+        depth_stencil_surface_copy, load_surface_copy, region);
 
-    const std::uint32_t xmax = (validRegion ? validRegion->xMax : renderTarget->width - 1);
-    const std::uint32_t ymax = (validRegion ? validRegion->yMax : renderTarget->height - 1);
-
-    CALL_EXPORT(sceGxmSetDefaultRegionClipAndViewport, context, xmax, ymax);
+    CALL_EXPORT(sceGxmSetDefaultRegionClipAndViewport, context, region.xMax, region.yMax);
     return 0;
 }
 

@@ -29,6 +29,7 @@
 #include <bitset>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 static constexpr auto DEFAULT_RES_WIDTH = 960;
@@ -199,11 +200,17 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
 
 struct Context {
     RenderTarget *current_render_target{};
+    // The tiles of the render target that the scene can draw to, all others stay as they were
+    SceGxmValidRegion valid_region{};
     GxmRecordState record;
     // The depth and stencil samples that the scene stores to guest memory, and the ones it loads from there first
     DepthStencilDesc stored_samples;
     DepthStencilDesc loaded_samples;
     bool scene_has_draws = false;
+
+    // The pixels of the host images that the scene can draw to, without the resolution multiplier.
+    // Without downscale the images of a multisampled scene are twice as large as its render target.
+    std::pair<uint32_t, uint32_t> get_drawn_size() const;
 
     CommandList command_list;
     CommandAllocFunc alloc_func;

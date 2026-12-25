@@ -346,11 +346,15 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
     } else {
         // the framebuffer is smaller than the render target when its surfaces are
         const bool own_framebuffer = !maskupdate && current_framebuffer_extent.width;
+        // and a smaller scene leaves the rest of its images as it is
+        const auto [drawn_width, drawn_height] = get_drawn_size();
+        const uint32_t width = std::min<uint32_t>(render_target->width, static_cast<uint32_t>(drawn_width * state.res_multiplier));
+        const uint32_t height = std::min<uint32_t>(render_target->height, static_cast<uint32_t>(drawn_height * state.res_multiplier));
         curr_renderpass_info.renderArea = vk::Rect2D{
             .offset = { 0, 0 },
             .extent = {
-                own_framebuffer ? std::min<uint32_t>(render_target->width, current_framebuffer_extent.width) : render_target->width,
-                own_framebuffer ? std::min<uint32_t>(render_target->height, current_framebuffer_extent.height) : render_target->height }
+                own_framebuffer ? std::min<uint32_t>(width, current_framebuffer_extent.width) : width,
+                own_framebuffer ? std::min<uint32_t>(height, current_framebuffer_extent.height) : height }
         };
     }
 

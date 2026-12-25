@@ -376,13 +376,10 @@ void clear_depth_stencil(const GLState &renderer, GLContext &context) {
     const GxmRecordState &state = context.record;
     glDepthMask(GL_TRUE);
     glStencilMask(0xFF);
-    // A smaller scene leaves the rest of the texture as it is. A multisampled one can be larger than the render target.
-    if (context.render_target->multisample_mode == SCE_GXM_MULTISAMPLE_NONE) {
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(0, 0, context.render_target->width, context.render_target->height);
-    } else {
-        glDisable(GL_SCISSOR_TEST);
-    }
+    // A smaller scene leaves the rest of the texture as it is
+    const auto [width, height] = context.get_drawn_size();
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, static_cast<GLsizei>(width * renderer.res_multiplier), static_cast<GLsizei>(height * renderer.res_multiplier));
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer

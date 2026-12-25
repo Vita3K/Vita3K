@@ -34,6 +34,7 @@
 #include <renderer/vulkan/types.h>
 
 #include <config/state.h>
+#include <util/align.h>
 #include <util/log.h>
 #include <util/tracy.h>
 
@@ -86,19 +87,31 @@ void destroy_command_payload(Command &cmd) {
     }
 }
 
-// The samples a scene can draw to
-static std::pair<uint32_t, uint32_t> get_samples(const RenderTarget &target) {
-    return { target.guest_width * (target.multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1),
-        target.guest_height * (target.multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2) };
+// The pixels of the render target that a scene can draw to
+static std::pair<uint32_t, uint32_t> get_pixels(const Context &context) {
+    return { context.valid_region.xMax + 1, context.valid_region.yMax + 1 };
+}
+
+std::pair<uint32_t, uint32_t> Context::get_drawn_size() const {
+    const auto [width, height] = get_pixels(*this);
+    const uint32_t factor = current_render_target->multisample_mode && !record.color_surface.downscale ? 2 : 1;
+    return { width * factor, height * factor };
+}
+
+// The samples of these pixels
+static std::pair<uint32_t, uint32_t> get_samples(const Context &context) {
+    const SceGxmMultisampleMode multisample_mode = context.current_render_target->multisample_mode;
+    const auto [width, height] = get_pixels(context);
+    return { width * (multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1), height * (multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2) };
 }
 
 // The part of the surface a scene can draw to
-static SurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const RenderTarget &target) {
+static SurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const Context &context) {
     SurfaceDesc surface = describe_color_surface(color_surface);
     // It has a pixel for each sample unless it is downscaled
-    const auto [samples_x, samples_y] = get_samples(target);
-    const uint32_t width = std::min<uint32_t>(surface.width, color_surface.downscale ? target.guest_width : samples_x);
-    const uint32_t height = std::min<uint32_t>(surface.height, color_surface.downscale ? target.guest_height : samples_y);
+    const auto [drawn_width, drawn_height] = color_surface.downscale ? get_pixels(context) : get_samples(context);
+    const uint32_t width = std::min(surface.width, drawn_width);
+    const uint32_t height = std::min(surface.height, drawn_height);
     if (surface.layout != layout::Type::Swizzled) {
         surface.width = width;
         surface.height = height;
@@ -117,12 +130,16 @@ COMMAND(handle_set_context) {
     const SceGxmDepthStencilSurface *load_surface = helper.pop<SceGxmDepthStencilSurface *>();
 
     render_context->current_render_target = rt;
+    // It is made of whole tiles
+    const SceGxmValidRegion region = helper.pop<SceGxmValidRegion>();
+    render_context->valid_region.xMax = std::min<uint32_t>(region.xMax | (layout::TILE_SIZE - 1), rt->guest_width - 1);
+    render_context->valid_region.yMax = std::min<uint32_t>(region.yMax | (layout::TILE_SIZE - 1), rt->guest_height - 1);
 
-    const auto [width, height] = get_samples(*rt);
+    const auto [width, height] = get_samples(*render_context);
 
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;
-        const SurfaceDesc drawn = describe_drawn_surface(*color_surface, *rt);
+        const SurfaceDesc drawn = describe_drawn_surface(*color_surface, *render_context);
         store_overwritten_surfaces(renderer, mem, drawn);
         renderer.surface_writes.next_scene(drawn);
     } else {
@@ -229,7 +246,7 @@ COMMAND(handle_sync_surface_data) {
     const SceGxmNotification vertex_notification = helper.pop<SceGxmNotification>();
     const SceGxmNotification fragment_notification = helper.pop<SceGxmNotification>();
     // The scene leaves the rest of the memory as it was
-    const SurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context->current_render_target);
+    const SurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context);
 
     const bool store = surface.address && renderer.cpu_read_watch.should_store(renderer, mem, surface);
     // The store writes to the pages it shares with other surfaces
