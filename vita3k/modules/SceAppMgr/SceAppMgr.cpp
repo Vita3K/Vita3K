@@ -561,12 +561,12 @@ EXPORT(int, _sceAppMgrReceiveShellEvent) {
 EXPORT(int, _sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
     TRACY_FUNC(_sceAppMgrReceiveSystemEvent, systemEvent);
     if (!systemEvent)
-        return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER);
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
 
     // An idle poll must not repeatedly invoke the guest's resume handlers.
     *systemEvent = {};
     STUBBED("No queued system events");
-    return 0;
+    return SCE_APPMGR_ERROR_STATE;
 }
 
 EXPORT(int, _sceAppMgrSaveDataAddMount) {

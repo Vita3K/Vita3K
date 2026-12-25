@@ -27,7 +27,7 @@ appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks,
 appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
 appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
-appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory
+appmgr_system_event             pass
 async_cancel_queued             fail     # async reads are stubs, so a queued read can't be cancelled and its wait and result are never filled in
 async_complete_cancel           fail     # sceIoReadAsync and the async completion calls are stubs, no event UID or result to complete or cancel
 async_dir_calls                 fail     # async directory calls are stubs, no event UID, no wait result and no descriptor
