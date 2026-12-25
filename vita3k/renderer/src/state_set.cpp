@@ -36,6 +36,8 @@
 
 #include <config/state.h>
 
+#include <algorithm>
+
 namespace renderer {
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
@@ -60,6 +62,21 @@ COMMAND_SET_STATE(region_clip) {
     // borders are inclusive
     render_context->record.region_clip_max.x = static_cast<SceInt>(align(xMax, SCE_GXM_TILE_SIZEX)) - 1;
     render_context->record.region_clip_max.y = static_cast<SceInt>(align(yMax, SCE_GXM_TILE_SIZEY)) - 1;
+
+    if (render_context->current_render_target) {
+        // A scene only draws to its valid region, whatever the mode is
+        GxmRecordState &record = render_context->record;
+        const auto [width, height] = render_context->get_drawn_size();
+        const SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
+        if (record.region_clip_mode == SCE_GXM_REGION_CLIP_NONE) {
+            record.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
+            record.region_clip_min = {};
+            record.region_clip_max = last;
+        }
+        // A clip outside of it is empty
+        record.region_clip_max.x = std::max(std::min(record.region_clip_max.x, last.x), record.region_clip_min.x - 1);
+        record.region_clip_max.y = std::max(std::min(record.region_clip_max.y, last.y), record.region_clip_min.y - 1);
+    }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:

@@ -660,7 +660,8 @@ vk::RenderPass PipelineCache::retrieve_render_pass(vk::Format format, bool force
         .storeOp = store_op,
         .stencilLoadOp = load_op,
         .stencilStoreOp = store_op,
-        .initialLayout = force_load ? vk::ImageLayout::eDepthStencilReadOnlyOptimal : vk::ImageLayout::eUndefined,
+        // an undefined layout would also discard the samples outside of the render area
+        .initialLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal,
         .finalLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal
     };
 

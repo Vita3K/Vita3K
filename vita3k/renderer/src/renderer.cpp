@@ -293,12 +293,12 @@ void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_
 }
 
 void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface,
-    SceGxmDepthStencilSurface *load_surface) {
+    SceGxmDepthStencilSurface *load_surface, SceGxmValidRegion valid_region) {
     for (SceGxmDepthStencilSurface *surface : { depth_stencil_surface, load_surface }) {
         if (surface)
             surface->drop_unused_data();
     }
-    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface, load_surface);
+    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface, load_surface, valid_region);
 }
 
 void set_vertex_stream(State &state, Context *ctx, const std::size_t index, const std::size_t data_len, const Ptr<const void> stream) {

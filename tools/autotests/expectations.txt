@@ -829,7 +829,7 @@ rename_bare_new_name            fail     # a rename to a name with no device par
 render_blend                    pass
 render_blend_order              pass
 render_blend_precision          pass
-render_blend_quantization       fail     # blending is off by 1 in some channels, and a scene starts from the last render of the surface or zeros, not from its memory
+render_blend_quantization       fail     # blending is off by 1 in some channels
 render_clear                    pass
 render_clip_planes              pass
 render_color_over_stored_depth  pass
@@ -837,7 +837,7 @@ render_color_precision          pass
 render_command_list_twice       pass
 render_copy_between_scenes      pass
 render_copy_then_scene          pass
-render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes, and a scene starts from the last render of the surface or zeros, not from its memory
+render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes
 render_cull                     pass
 render_depth                    pass
 render_depth_background         fail     # draws with a stencil test work without stencil, and the mask of DF32M is not loaded
@@ -862,18 +862,25 @@ render_depth_small_values       pass
 render_depth_store              pass
 render_depth_store_later        pass
 render_depth_stores_kept        pass
-render_depth_store_limits       skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
+render_depth_store_limits       skip     # GPU internals
+render_depth_store_multisampled fail # the depth and stencil of multisampled scenes are not stored to memory or loaded from it
+render_depth_store_range        fail     # a depth above 1 is limited to 1 in the float formats
 render_depth_store_unused_memory pass
 render_depth_test_precision     skip     # GPU internals
 render_depth_tiles              pass
 render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_depth_valid_region       pass
 render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
+render_half_constants           fail     # 11 of the half float constants of shaders have the wrong value
 render_line_clip                pass
 render_line_coverage            pass
 render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
+render_msaa_all_samples         fail     # only a quarter of the samples of a 4x scene is drawn on OpenGL, and only a quarter of its depth is read
+render_msaa_change_downscale    fail     # the host image of the depth has other samples with and without downscale, and is not converted
 render_msaa_resolve             fail     # multisampled scenes are drawn without host multisampling, so the samples of a pixel aren't averaged
-render_msaa_touched_tiles       skip     # GPU internals, the samples of a multisampled surface are never stored to memory, and a scene starts from the last render of the surface or zeros, not from its memory
+render_msaa_touched_tiles       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
+render_near_far_planes          fail     # the near and far planes don't cut at z = -w and w, and z below 0 is clamped at each vertex
 render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
@@ -909,10 +916,11 @@ render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
 render_sample_transfer_over_depth pass
 render_sample_transfers_over_stored_depth pass
+render_sample_valid_region      pass
 render_scene_load_store         fail     # a draw with a depth test works without a depth stencil surface
 render_scene_replay             pass
-render_scene_state_reset        fail     # a scene starts from the last render of the surface or zeros, not from its memory
-render_scene_surface_snapshot   fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_scene_state_reset        fail     # back faces are tested with the front depth function
+render_scene_surface_snapshot   fail     # the clip of a color surface is ignored
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
 render_stencil_load_other_depth pass
@@ -929,17 +937,18 @@ render_surface_formats          fail opengl:pass # U4U4U4U4 is drawn to a 4 bit 
 render_surface_freed_memory     pass
 render_surface_gamma            fail     # sceGxmColorSurfaceSetGammaMode doesn't check the mode, format and output register size
 render_surface_inside           pass
+render_surface_last_row_write   fail     # a CPU write to a page the surface only partly covers is lost after the surface was read
 render_surface_many_redrawn     pass
 render_surface_narrower         pass
 render_surface_neighbor         pass
 render_surface_notification     pass
 render_surface_other_format     fail     # a scene that changes the color format of a surface and draws to a part of it loses the rest
 render_surface_other_stride     fail     # the same with another stride or layout
-render_surface_partial          fail     # a scene starts from the last render of the surface or zeros, not from its memory
+render_surface_partial          fail     # the clip of a color surface and the region clip mode that keeps what is outside are ignored
 render_surface_partial_cpu_write pass
 render_surface_parts            fail     # a scene on a larger or moved surface loses what was drawn to the rest of its memory
 render_surface_reload           pass
-render_surface_reload_formats   skip     # GPU internals, a scene starts from the last render of the surface or zeros, not from its memory
+render_surface_reload_formats   skip     # GPU internals
 render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_reused_smaller   pass
 render_surface_rewrite          skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
@@ -950,6 +959,7 @@ render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be dra
 render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_unread_writers   pass
 render_surface_untouched        pass
+render_surface_valid_region     pass opengl:fail # only a quarter of the samples of a 4x scene is drawn
 render_surface_wider            pass
 render_sync_object_reuse        pass
 render_texcoord_precision       skip     # GPU internals
@@ -958,7 +968,7 @@ render_texture_formats          pass
 render_texture_layouts          pass
 render_texture_lod              pass
 render_texture_sampling         pass
-render_tile_edge_snap           skip     # GPU internals, and a scene starts from the last render of the surface or zeros, not from its memory
+render_tile_edge_snap           skip     # GPU internals
 render_tiled_last_tiles         pass
 render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
