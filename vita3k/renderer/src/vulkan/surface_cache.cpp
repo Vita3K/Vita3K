@@ -1487,37 +1487,38 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStor
 
     const uint32_t pixel_bytes = host_bytes_per_pixel(surface.format, store.pixels);
 
-    vk::Buffer buffer;
+    const auto copy_to_buffer = [&](vk::Buffer buffer, uint32_t offset, uint32_t row_pixels) {
+        const vk::BufferImageCopy copy{
+            .bufferOffset = offset,
+            .bufferRowLength = row_pixels,
+            .bufferImageHeight = store.surface.height,
+            .imageSubresource = vkutil::color_subresource_layer,
+            .imageOffset = { 0, 0, 0 },
+            .imageExtent = { width, height, 1 }
+        };
+        cmd_buffer.copyImageToBuffer(image_to_copy, image_layout, buffer, copy);
+    };
+
+    vk::Buffer mapping;
     uint32_t offset = 0;
-    uint32_t row_pixels = store.surface.stride;
     // The GPU must not write to the memory before the queued work that uses it. With the DoubleBuffer method, a queued transfer
     // may read an earlier store, whose pixels are still in the copy of the memory.
     const bool can_write_mapping = !state.completions.cpu_uses(store.surface.address, store.surface.end());
     if (is_stored_as_is(store.surface, store.pixels) && state.features.enable_memory_mapping && can_write_mapping)
-        std::tie(buffer, offset) = state.get_matching_mapping(Ptr<void>(store.surface.address));
+        std::tie(mapping, offset) = state.get_matching_mapping(Ptr<void>(store.surface.address));
 
-    if (buffer) {
-        // The GPU writes to the memory the guest mapped, or to its copy with the DoubleBuffer method
-        store.row_bytes = row_pixels * pixel_bytes;
-        if (state.mapping_method == MappingMethod::DoubleBuffer)
-            store.mapped = state.get_mapped_pointer(store.surface.address, store.surface.end() - store.surface.address);
-    } else {
-        row_pixels = store.surface.width;
+    // The GPU writes to the memory the guest mapped, or to its copy with the DoubleBuffer method
+    if (mapping)
+        copy_to_buffer(mapping, offset, store.surface.stride);
+
+    // The CPU doesn't read the DoubleBuffer copy, which is usually uncached video memory: a 960x544 surface takes it 20 ms
+    if (!mapping || state.mapping_method == MappingMethod::DoubleBuffer) {
+        const uint32_t row_pixels = mapping ? store.surface.stride : store.surface.width;
         store.row_bytes = row_pixels * pixel_bytes;
         const size_t size = static_cast<size_t>(store.row_bytes) * store.surface.height;
         store.buffer = take_readback_buffer(size);
-        buffer = static_cast<const VKReadbackBuffer &>(*store.buffer).buffer.buffer;
+        copy_to_buffer(static_cast<const VKReadbackBuffer &>(*store.buffer).buffer.buffer, 0, row_pixels);
     }
-
-    const vk::BufferImageCopy copy{
-        .bufferOffset = offset,
-        .bufferRowLength = row_pixels,
-        .bufferImageHeight = store.surface.height,
-        .imageSubresource = vkutil::color_subresource_layer,
-        .imageOffset = { 0, 0, 0 },
-        .imageExtent = { width, height, 1 }
-    };
-    cmd_buffer.copyImageToBuffer(image_to_copy, image_layout, buffer, copy);
 
     // The copy is done before anything uses the surface or the buffer again: the next draws, copies, reads of the memory as vertices or indices, and the CPU
     const vk::MemoryBarrier copied{

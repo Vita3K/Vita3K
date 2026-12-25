@@ -68,7 +68,7 @@ void ReadbackBufferPool::clear() {
 
 static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
     const SurfaceDesc &surface = store.surface;
-    const uint8_t *pixels = store.mapped;
+    const uint8_t *pixels = nullptr;
     if (store.buffer) {
         pixels = store.buffer->map(surface.samples ? host_samples_size(surface) : static_cast<size_t>(store.row_bytes) * surface.height);
         if (!pixels)
@@ -88,7 +88,7 @@ static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
     }
 
     // The GPU wrote to guest memory itself, which doesn't end the protection
-    if (!store.buffer && !store.mapped && store.tracking && !store.tracking->tracked)
+    if (!store.buffer && store.tracking && !store.tracking->tracked)
         track_surface(mem, store.tracking);
 
     if (store.buffer)
