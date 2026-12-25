@@ -1300,7 +1300,13 @@ EXPORT(SceInt32, sceSaveDataDialogGetResult, SceSaveDataDialogResult *result) {
         }
         if (result->slotInfo && selected < save_dialog.slot_info.size()) {
             result_slotinfo->isExist = save_dialog.slot_info[selected].isExist;
-            result_slotinfo->slotParam = save_dialog.slot_info[selected].slotParam;
+            if (result_slotinfo->isExist && result_slotinfo->slotParam && selected < save_dialog.slot_id.size()) {
+                SceAppUtilSaveDataSlotParam slot_param{};
+                if (sdslot_read_slot_param(emuenv, save_dialog.slot_id[selected], &slot_param, export_name))
+                    copy_to_guest(emuenv.mem, result_slotinfo->slotParam.address(), &slot_param, sizeof(slot_param));
+                else
+                    result_slotinfo->isExist = 0;
+            }
         }
         result->userdata = save_dialog.userdata;
         return 0;
