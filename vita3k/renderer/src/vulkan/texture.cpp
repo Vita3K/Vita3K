@@ -312,6 +312,8 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
     const vk::FormatProperties a2rgb10_support = state.physical_device.getFormatProperties(vk::Format::eA2R10G10B10UnormPack32);
     support_e5rgb9 = static_cast<bool>(e5rgb9_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
     support_a2rgb10 = static_cast<bool>(a2rgb10_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
+    const vk::FormatProperties rgb565_support = state.physical_device.getFormatProperties(vk::Format::eR5G6B5UnormPack16);
+    support_rgb565 = static_cast<bool>(rgb565_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
 
     // TODO: PVRTC is mapped to RGBA8, so keep software decoding until native PVRTC formats are mapped.
     support_pvrt = false;
@@ -409,6 +411,9 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const uint16_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
 
     vk::Format vk_format = texture::translate_format(base_format);
+    if (vk_format == vk::Format::eR5G6B5UnormPack16 && !support_rgb565)
+        // the upload converts it
+        vk_format = vk::Format::eR8G8B8A8Unorm;
     if (gxm::is_bcn_format(base_format) && !support_dxt)
         // texture will be decompressed
         vk_format = bcn_to_rgba8(vk_format);
@@ -528,6 +533,11 @@ void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
     if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8) {
         text_data = add_alpha_channel(pixels, pixels_per_stride, height, temp_data);
         base_format = (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8) ? SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 : SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8;
+    } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5 && !support_rgb565) {
+        temp_data.resize(pixels_per_stride * height * 4);
+        renderer::texture::convert_u5u6u5_to_u8u8u8u8(temp_data.data(), pixels, pixels_per_stride, height);
+        text_data = temp_data.data();
+        base_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
     }
 
     vk::DeviceSize upload_size;
@@ -633,11 +643,12 @@ void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &textur
 }
 
 void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, bool is_srgb, uint16_t nb_components, uint16_t mipcount, bool swap_rb) {
+    const bool convert_rgb565 = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5 && !support_rgb565;
     uint32_t texture_size;
     if (renderer::texture::is_astc_format(base_format)) {
         texture_size = renderer::texture::get_compressed_size(base_format, width, height);
     } else {
-        const size_t bpp = gxm::bits_per_pixel(base_format);
+        const size_t bpp = convert_rgb565 ? 32 : gxm::bits_per_pixel(base_format);
         texture_size = static_cast<uint32_t>((align(width, 4) * align(height, 4) * bpp) / 8);
     }
     current_texture->memory_needed = align(texture_size, 16);
@@ -658,6 +669,8 @@ void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
         state.frame().destroy_queue.add_image(image);
 
     vk::Format vk_format = texture::translate_format(base_format);
+    if (convert_rgb565)
+        vk_format = vk::Format::eR8G8B8A8Unorm;
     if (is_srgb)
         vk_format = linear_to_srgb(vk_format);
 

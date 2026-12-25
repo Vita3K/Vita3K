@@ -240,6 +240,19 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
     }
 }
 
+// Keeps the top bits in the first component, as eR5G6B5UnormPack16 does
+void convert_u5u6u5_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height) {
+    auto dst = static_cast<uint32_t *>(dest);
+    auto src = static_cast<const uint16_t *>(data);
+
+    for (uint32_t i = 0; i < width * height; ++i) {
+        const uint32_t r = src[i] >> 11;
+        const uint32_t g = (src[i] >> 5) & 0x3F;
+        const uint32_t b = src[i] & 0x1F;
+        dst[i] = 0xFF000000 | (((b << 3) | (b >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 3) | (r >> 2));
+    }
+}
+
 bool is_u5u5u5u1(const SceGxmTextureFormat format) {
     if (gxm::get_base_format(format) != SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5)
         return false;

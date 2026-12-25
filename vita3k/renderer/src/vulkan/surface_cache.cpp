@@ -431,7 +431,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(color->colorFormat);
     vk::Format vk_format = color::translate_surface_format(base_format,
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.support_native_rgba4_surface, state.support_native_rgb565_surface, state.features.support_shader_interlock);
 
     SurfaceTiling tiling;
     if (color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR)
@@ -594,7 +594,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
     vk::Format vk_format = color::translate_surface_format(base_format,
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.support_native_rgba4_surface, state.support_native_rgb565_surface, state.features.support_shader_interlock);
 
     const bool is_srgb = texture.gamma_mode != 0;
     if (is_srgb) {
@@ -722,6 +722,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         return { info.mip_view, info.texture.layout, info.texture.format, true };
     };
 
+    // Use another view if the swizzle or the gamma correction differs, or if an RGBA8 image stands in for RGB565, which has no alpha
+    const bool use_alternate = vk_format != info.texture.format || swizzle != info.swizzle
+        || (info.format == SCE_GXM_COLOR_BASE_FORMAT_U5U6U5 && !state.support_native_rgb565_surface);
+
     if (state.features.use_texture_viewport && base_format == info.format) {
         // use a texture viewport
         *texture_viewport = {
@@ -731,8 +735,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             .offset = { start_x / static_cast<float>(info.width), start_sourced_line / static_cast<float>(info.height) }
         };
 
-        // use the other view with the correct swizzle / gamma correction if anything differs
-        const bool use_alternate = vk_format != info.texture.format || swizzle != info.swizzle;
         TextureLookupResult result = sample_whole_surface(use_alternate, vkutil::color_to_texture_swizzle(info.swizzle, swizzle));
         result.format = info.texture.format;
         return result;
@@ -947,7 +949,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         };
     } else {
         // the renderpass external dependencies should take care of the barrier
-        const bool use_alternate = swizzle != info.swizzle || vk_format != info.texture.format;
         TextureLookupResult result = sample_whole_surface(use_alternate, vkutil::color_to_texture_swizzle(info.swizzle, swizzle));
         if (use_alternate)
             result.layout = vkutil::ImageLayout::ColorAttachmentReadWrite;

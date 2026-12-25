@@ -152,6 +152,7 @@ public:
     bool support_x8d24 = false;
     bool support_e5rgb9 = false;
     bool support_a2rgb10 = false;
+    bool support_rgb565 = false;
 
     bool init(const bool hashless_texture_cache, const fs::path &texture_folder, const std::string_view game_id, const size_t sampler_cache_size = 0);
     void set_replacement_state(bool import_textures, bool export_textures, bool export_as_png);
