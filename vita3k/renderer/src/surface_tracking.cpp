@@ -517,10 +517,10 @@ void CpuReadWatch::watch_locked(State &state, MemState &mem, Surface &watched) {
     add_protect(mem, protect_begin, protect_end - protect_begin, MemPerm::None, [&state, access = watched.access](Address addr, bool write) {
         if (addr < access->begin || addr >= access->end)
             access->outside = true;
-        else if (write)
-            access->written = true;
-        else
+        else if (!write)
             access->read = true;
+        else if (!is_renderer_thread())
+            access->written = true;
         if (!write && !state.disable_surface_sync && can_wait_for_renderer(state))
             access->waited_for = true;
         // Last, take_skipped() looks at the others once this is false
