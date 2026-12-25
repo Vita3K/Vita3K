@@ -62,6 +62,10 @@ struct DisplayState {
     SceUID vblank_event = 0;
     // vblank_count in 60Hz units, this is what the game sees through sceDisplayGetVcount
     std::atomic<std::uint64_t> vcount_60hz{ 0 };
+    // the rates an app can run at, in Hz
+    // never below the native rate, the touch panel and the motion sensor are sampled on vblanks and must keep their 60 Hz
+    static constexpr int MIN_VBLANK_RATE = 60;
+    static constexpr int MAX_VBLANK_RATE = 6000;
     // emulated vblank rate in Hz, 0 follows the refresh rate of the host screen
     std::atomic<int> vblank_rate{ 60 };
     // refresh rate of the screen the game window is on, only the Qt frontend updates it

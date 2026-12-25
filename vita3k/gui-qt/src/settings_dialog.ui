@@ -3005,7 +3005,7 @@ QGroupBox[flat=&quot;true&quot;]::title {
                   <item>
                    <widget class="QLabel" name="vblank_max">
                     <property name="text">
-                     <string>240 Hz</string>
+                     <string>6000 Hz</string>
                     </property>
                    </widget>
                   </item>

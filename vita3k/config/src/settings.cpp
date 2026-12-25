@@ -50,7 +50,8 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.import_textures = cfg.import_textures;
     current.export_textures = cfg.export_textures;
     current.export_as_png = cfg.export_as_png;
-    current.vblank_rate = cfg.vblank_rate;
+    // only a custom config can change it, an app that is not made for another rate runs at the wrong speed
+    current.vblank_rate = Config::CurrentConfig{}.vblank_rate;
     current.shader_cache = cfg.shader_cache;
     current.spirv_shader = cfg.spirv_shader;
     current.texture_cache = cfg.texture_cache;
@@ -96,7 +97,6 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.import_textures = current.import_textures;
     cfg.export_textures = current.export_textures;
     cfg.export_as_png = current.export_as_png;
-    cfg.vblank_rate = current.vblank_rate;
     cfg.shader_cache = current.shader_cache;
     cfg.spirv_shader = current.spirv_shader;
     cfg.texture_cache = current.texture_cache;
