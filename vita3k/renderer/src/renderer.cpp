@@ -293,6 +293,8 @@ void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_
 }
 
 void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface) {
+    if (depth_stencil_surface)
+        depth_stencil_surface->drop_unused_data();
     renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface);
 }
 
