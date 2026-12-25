@@ -46,7 +46,7 @@ static void touch_input_byte(volatile uint8_t *input_addr, size_t index) {
 }
 
 SceOff FileStats::read(void *input_data, const int element_size, const SceSize element_count) const {
-    if (!wrapped_file)
+    if (!wrapped_file && !image_file)
         return -1;
 
     if (element_size == 0 || element_count == 0)
@@ -59,6 +59,12 @@ SceOff FileStats::read(void *input_data, const int element_size, const SceSize e
         touch_input_byte(input_addr, i);
     touch_input_byte(input_addr, size - 1);
 
+    if (image_file) {
+        const auto read = image_file->read(image_pos, input_data, static_cast<size_t>(element_size) * element_count);
+        image_pos += read;
+        return read / element_size;
+    }
+
     return fread(input_data, element_size, element_count, wrapped_file.get());
 }
 
@@ -70,6 +76,9 @@ SceOff FileStats::write(const void *data, const SceSize size, const int count) c
 }
 
 int FileStats::truncate(const SceOff size) const {
+    if (!wrapped_file)
+        return -1;
+
 #ifdef _WIN32
     return _chsize_s(_fileno(get_file_pointer()), size);
 #else
@@ -78,6 +87,9 @@ int FileStats::truncate(const SceOff size) const {
 }
 
 int FileStats::sync() const {
+    if (!wrapped_file)
+        return -1;
+
     if (fflush(get_file_pointer()) != 0)
         return -1;
 #ifdef _WIN32
@@ -88,6 +100,26 @@ int FileStats::sync() const {
 }
 
 bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
+    if (image_file) {
+        SceOff base = 0;
+        switch (seek_mode) {
+        case SCE_SEEK_SET:
+            break;
+        case SCE_SEEK_CUR:
+            base = image_pos;
+            break;
+        case SCE_SEEK_END:
+            base = image_file->size();
+            break;
+        default:
+            return false;
+        }
+        if (base + offset < 0)
+            return false;
+        image_pos = base + offset;
+        return true;
+    }
+
     if (!wrapped_file)
         return false;
 
@@ -114,6 +146,9 @@ bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
 }
 
 SceOff FileStats::tell() const {
+    if (image_file)
+        return image_pos;
+
     if (!wrapped_file)
         return -1;
 

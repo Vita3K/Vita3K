@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <io/app_image.h>
 #include <io/filesystem.h>
 #include <io/types.h>
 #include <io/util.h>
@@ -30,6 +31,8 @@
 class FileStats : public VitaStats {
     // Host file pointer
     FilePtr wrapped_file;
+    std::unique_ptr<AppImageFile> image_file;
+    mutable SceOff image_pos = 0;
 
 public:
     std::mutex mutex;
@@ -49,8 +52,22 @@ public:
         file_info.access_mode = SCE_S_IFREG;
     }
 
+    explicit FileStats(const char *vita, const std::string &t, std::unique_ptr<AppImageFile> file)
+        : wrapped_file(nullptr, std::fclose)
+        , image_file(std::move(file)) {
+        file_info.vita_loc = vita;
+        file_info.translated = t;
+        file_info.open_mode = SCE_O_RDONLY;
+        file_info.file_mode = SCE_SO_IFREG | SCE_SO_IROTH;
+        file_info.access_mode = SCE_S_IFREG;
+    }
+
     bool is_regular_file() const {
         return file_info.file_mode & SCE_SO_IFREG;
+    }
+
+    const AppImageFile *get_image_file() const {
+        return image_file.get();
     }
 
     // Check if the file is writable
@@ -67,6 +84,7 @@ public:
     }
 
     int close() {
+        image_file.reset();
         FILE *const stream = wrapped_file.release();
         return stream ? std::fclose(stream) : 0;
     }
@@ -85,9 +103,22 @@ public:
 class DirStats : public VitaStats {
     // Shared directory pointer
     DirPtr dir_ptr;
+    std::vector<std::string> image_entries;
+    size_t image_entry_index = 0;
+    bool from_image = false;
 
 public:
     std::mutex mutex;
+
+    DirStats(const char *vita, const std::string &t, std::vector<std::string> entries)
+        : image_entries(std::move(entries))
+        , from_image(true) {
+        file_info.vita_loc = vita;
+        file_info.translated = t;
+        file_info.open_mode = SCE_O_RDONLY;
+        file_info.file_mode = SCE_SO_IFDIR | SCE_SO_IROTH;
+        file_info.access_mode = SCE_S_IFDIR | SCE_S_IRUSR;
+    }
 
     DirStats(const char *vita, const std::string &t, const fs::path &file, DirPtr ptr) {
         dir_ptr = std::move(ptr);
@@ -102,6 +133,14 @@ public:
 
     auto get_dir_ptr() const {
         return get_system_dir_ptr(dir_ptr);
+    }
+
+    bool is_from_image() const {
+        return from_image;
+    }
+
+    const std::string *next_image_entry() {
+        return image_entry_index < image_entries.size() ? &image_entries[image_entry_index++] : nullptr;
     }
 
     bool is_directory() const {
@@ -126,6 +165,14 @@ struct IOState {
     std::string savedata;
     std::string title_id;
     std::string app_path;
+
+    // Set when the running app is read from an image instead of ux0:app
+    std::shared_ptr<const AppImage> app_image;
+    fs::path app_image_cache_path;
+
+    fs::path running_image_path() const {
+        return app_image ? app_image->image_path() : fs::path{};
+    }
 
     std::string user_id;
     std::string user_name;

@@ -243,6 +243,7 @@ int main(int argc, char *argv[]) {
     if (emuenv.cfg.content_path.has_value()) {
         const auto extension = string_utils::tolower(emuenv.cfg.content_path->extension().string());
         const auto is_archive = (extension == ".vpk") || (extension == ".zip");
+        const auto is_image = extension == ".vci";
         const auto is_rif = (extension == ".rif") || (emuenv.cfg.content_path->filename() == "work.bin");
         const auto is_directory = fs::is_directory(*emuenv.cfg.content_path);
 
@@ -263,6 +264,9 @@ int main(int argc, char *argv[]) {
         } else if (is_rif) {
             LOG_INFO("Installing license from CLI: {}", emuenv.cfg.content_path->string());
             copy_license(emuenv, *emuenv.cfg.content_path);
+        } else if (is_image) {
+            LOG_INFO("Running image from CLI: {}", emuenv.cfg.content_path->string());
+            emuenv.cfg.run_image_path = fs::absolute(*emuenv.cfg.content_path);
         } else {
             LOG_ERROR("File: [{}] is not a supported content type.", emuenv.cfg.content_path->string());
         }
@@ -280,7 +284,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (emuenv.cfg.frontend == Frontend::sdl) {
-        if (!emuenv.cfg.run_app_path) {
+        if (!emuenv.cfg.run_app_path && !emuenv.cfg.run_image_path) {
             LOG_ERROR("The SDL frontend needs an installed app to run, given with -r");
             return 1;
         }
@@ -293,7 +297,7 @@ int main(int argc, char *argv[]) {
             },
         };
 
-        const int exit_code = sdl_frontend::run(emuenv, session, AppLaunchRequest{ .app_path = *emuenv.cfg.run_app_path }, hooks);
+        const int exit_code = sdl_frontend::run(emuenv, session, AppLaunchRequest{ .app_path = emuenv.cfg.run_app_path.value_or(""), .image_path = emuenv.cfg.run_image_path.value_or(fs::path{}) }, hooks);
 #ifdef _WIN32
         CoUninitialize();
 #endif
