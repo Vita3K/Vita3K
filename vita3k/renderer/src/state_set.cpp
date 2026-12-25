@@ -214,7 +214,6 @@ COMMAND_SET_STATE(viewport) {
         case Backend::OpenGL:
             // We need to sync again state that uses the flip
             gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
-            gl::sync_clipping(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context));
             break;
 
         case Backend::Vulkan:

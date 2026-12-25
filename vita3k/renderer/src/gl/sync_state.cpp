@@ -143,7 +143,7 @@ void sync_viewport_flat(const GLState &state, GLContext &context) {
     const GLsizei display_h = context.record.color_surface.height;
 
     const GLint vx = 0;
-    const GLint vy = static_cast<GLint>((context.current_framebuffer_height - display_h) * state.res_multiplier);
+    const GLint vy = 0;
     const GLsizei vw = static_cast<GLsizei>(display_w * state.res_multiplier);
     const GLsizei vh = static_cast<GLsizei>(display_h * state.res_multiplier);
 
@@ -190,15 +190,8 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
 }
 
 void sync_clipping(const GLState &state, GLContext &context) {
-    const GLsizei display_h = context.current_framebuffer_height;
     const GLsizei scissor_x = context.record.region_clip_min.x;
-    GLsizei scissor_y = 0;
-
-    if (context.record.viewport_flip[1] == -1.0f)
-        scissor_y = context.record.region_clip_min.y;
-    else
-        scissor_y = display_h - context.record.region_clip_max.y - 1;
-
+    const GLsizei scissor_y = context.record.region_clip_min.y;
     const GLsizei scissor_w = context.record.region_clip_max.x - context.record.region_clip_min.x + 1;
     const GLsizei scissor_h = context.record.region_clip_max.y - context.record.region_clip_min.y + 1;
 
@@ -574,7 +567,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
 
                 texture_as_surface = state.surface_cache.retrieve_color_surface_texture_handle(
                     state, mem, width, height, stride_in_pixels, format_target_of_texture, Ptr<void>(data_addr),
-                    SurfaceTextureRetrievePurpose::SAMPLING, swizz_raw, nullptr, nullptr, texture.gamma_mode != 0, source.color);
+                    SurfaceTextureRetrievePurpose::SAMPLING, swizz_raw, texture.gamma_mode != 0, source.color);
 
                 swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(format_target_of_texture | swizz_raw));
                 only_nearest = color::is_write_surface_non_linearity_filtering(format_target_of_texture);
