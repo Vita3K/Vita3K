@@ -180,6 +180,14 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             context.curr_frag_ublock.set_viewport_offset(index, texture_viewport.offset);
         }
     }
+
+    if (!is_vertex) {
+        const uint32_t old_cast_units = context.curr_frag_ublock.cast_sampler_bits | context.curr_frag_ublock.cast_phase_bits;
+        context.curr_frag_ublock.set_cast_sampler_bit(index, lookup_result->is_typeless_cast, lookup_result->cast_phase_hi, lookup_result->is_cast_phase_view);
+        // pipelines are specialized on whether a sampled unit holds a cast
+        if ((context.curr_frag_ublock.cast_sampler_bits | context.curr_frag_ublock.cast_phase_bits) != old_cast_units)
+            context.refresh_pipeline = true;
+    }
 }
 
 TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
