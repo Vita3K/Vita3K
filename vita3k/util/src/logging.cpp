@@ -36,6 +36,7 @@
 #include <functional>
 #include <iostream>
 #include <mutex>
+#include <system_error>
 #include <vector>
 
 namespace logging {
@@ -147,7 +148,30 @@ void set_level(spdlog::level::level_enum log_level) {
 
 ExitCode add_sink(const fs::path &log_path) {
     try {
-        sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_path.native(), true));
+        // Append across launches so the start of a session is not lost on every restart. When the file
+        // reaches the cap, keep it as vita3k.log.prev instead of truncating it, so the log of a crash,
+        // freeze, or hang survives the relaunch used to inspect it.
+        constexpr uintmax_t LOG_SIZE_CAP = 32ull * 1024 * 1024;
+        bool truncate = true;
+        std::error_code ec;
+        const bool exists = fs::exists(log_path, ec);
+        if (!ec && exists) {
+            const uintmax_t size = fs::file_size(log_path, ec);
+            if (!ec) {
+                if (size > LOG_SIZE_CAP) {
+                    fs::path previous_path = log_path;
+                    previous_path += ".prev";
+                    fs::remove(previous_path, ec);
+                    ec.clear();
+                    fs::rename(log_path, previous_path, ec);
+                    // Start a fresh file after rotating; if the rename failed, truncate the old one.
+                    truncate = !ec;
+                } else {
+                    truncate = false;
+                }
+            }
+        }
+        sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_path.native(), truncate));
     } catch (const spdlog::spdlog_ex &ex) {
         std::cerr << "File log initialization failed: " << ex.what() << std::endl;
         return InitConfigFailed;
