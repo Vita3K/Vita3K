@@ -348,7 +348,7 @@ gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the
 gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
 gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
 gxm_deferred_scene_calls        pass
-gxm_depth_stencil_surface_init_checks fail     # sceGxmDepthStencilSurfaceInit takes NULL depth and stencil data
+gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
 gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
@@ -386,7 +386,7 @@ gxm_render_target_limits        fail     # render targets have no limit, 128 are
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       pass
-gxm_surface_memory              fail     # surface data alignment checks
+gxm_surface_memory              pass
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      skip     # libgxm internals
