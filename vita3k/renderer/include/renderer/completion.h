@@ -74,9 +74,8 @@ struct SurfaceStore {
     // How the pixels of a color surface are in the buffer, see host_samples_size() for the samples of a depth stencil surface
     HostPixels pixels = HostPixels::Guest;
     uint32_t row_bytes = 0;
-    // The pixels are in buffer or at mapped. With neither the GPU already wrote them to guest memory.
+    // The pixels. Without it the GPU already wrote them to guest memory.
     std::unique_ptr<ReadbackBuffer> buffer;
-    const uint8_t *mapped = nullptr;
     // Watch for the next CPU read once the pixels are there
     bool watch_reads = false;
     // Tracks the CPU writes to the surface, null if nothing does
