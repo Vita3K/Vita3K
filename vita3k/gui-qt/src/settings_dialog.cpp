@@ -1509,7 +1509,6 @@ void SettingsDialog::update_gpu_visibility() {
 
     // OpenGL-only widgets
     m_ui->gb_opengl_options->setVisible(!is_vulkan);
-    m_ui->spirv_shader->setVisible(!is_vulkan);
 
     // Shown for both backends: the OpenGL renderer compiles asynchronously too, using its
     // own worker threads. The wording follows the backend because OpenGL has no pipelines.
