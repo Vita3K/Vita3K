@@ -333,7 +333,9 @@ COMMAND(handle_draw) {
 
     if (!render_context->scene_has_draws) {
         render_context->scene_has_draws = true;
-        renderer.surface_writes.begin_draws(mem, render_context->current_render_target->multisample_mode);
+        // Without downscale the image has all samples, so it is read as one without multisampling
+        const bool downscaled = render_context->record.color_surface.downscale;
+        renderer.surface_writes.begin_draws(mem, downscaled ? render_context->current_render_target->multisample_mode : SCE_GXM_MULTISAMPLE_NONE);
         // A scene without draws leaves the image as it is, and what the draw reads can still come from it
         if (renderer.surface_writes.loads_samples()) {
             const DepthStencilDesc &loaded = render_context->loaded_samples;

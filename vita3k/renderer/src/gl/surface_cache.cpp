@@ -1263,15 +1263,8 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
     const GLenum internal_format = !is_reading && support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
         ? UNCLAMPED_DEPTH_STENCIL_FORMAT
         : GL_DEPTH32F_STENCIL8;
-    if (force_width > 0)
-        force_width = static_cast<int32_t>(force_width * state.res_multiplier);
-    else
-        force_width = target->width;
-
-    if (force_height > 0)
-        force_height = static_cast<int32_t>(force_height * state.res_multiplier);
-    else
-        force_height = target->height;
+    force_width = static_cast<int32_t>(force_width * state.res_multiplier);
+    force_height = static_cast<int32_t>(force_height * state.res_multiplier);
 
     const bool is_stencil_only = surface.depth_data.address() == 0;
     std::size_t found_index = static_cast<std::size_t>(-1);
@@ -1447,7 +1440,9 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
     }
 
     if (depth_stencil) {
-        ds_handle = retrieve_depth_stencil_texture_handle(state, mem, *depth_stencil);
+        // A scene without downscale draws every sample
+        const int32_t sample_scale = color && !color->downscale && target->multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+        ds_handle = retrieve_depth_stencil_texture_handle(state, mem, *depth_stencil, target->guest_width * sample_scale, target->guest_height * sample_scale);
     } else {
         ds_handle = target->attachments[1];
     }

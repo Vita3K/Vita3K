@@ -197,8 +197,8 @@ public:
     void refresh_gamma_samplings();
 
     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
-    GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
-        std::int32_t force_height = -1, const bool is_reading = false);
+    GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width,
+        std::int32_t force_height, const bool is_reading = false);
     GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);

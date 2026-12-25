@@ -876,7 +876,7 @@ render_half_constants           fail     # 11 of the half float constants of sha
 render_line_clip                pass
 render_line_coverage            pass
 render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
-render_msaa_all_samples         fail     # only a quarter of the samples of a 4x scene is drawn on OpenGL, and only a quarter of its depth is read
+render_msaa_all_samples         pass
 render_msaa_change_downscale    fail     # the host image of the depth has other samples with and without downscale, and is not converted
 render_msaa_resolve             fail     # multisampled scenes are drawn without host multisampling, so the samples of a pixel aren't averaged
 render_msaa_touched_tiles       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
@@ -959,7 +959,7 @@ render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be dra
 render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_surface_unread_writers   pass
 render_surface_untouched        pass
-render_surface_valid_region     pass opengl:fail # only a quarter of the samples of a 4x scene is drawn
+render_surface_valid_region     pass
 render_surface_wider            pass
 render_sync_object_reuse        pass
 render_texcoord_precision       skip     # GPU internals
