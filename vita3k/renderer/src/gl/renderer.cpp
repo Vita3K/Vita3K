@@ -429,17 +429,20 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
+    // A color surface without downscale has a pixel for each sample, and the framebuffer is as large as its smallest attachment
+    const int sample_scale = params.multisampleMode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    const GLsizei samples_width = static_cast<GLsizei>(params.width * sample_scale * state.res_multiplier);
+    const GLsizei samples_height = static_cast<GLsizei>(params.height * sample_scale * state.res_multiplier);
     glBindTexture(GL_TEXTURE_2D, render_target->attachments[1]);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, render_target->width, render_target->height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, samples_width, samples_height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
 
     if (state.features.use_mask_bit) {
         render_target->masktexture.init(glGenTextures, glDeleteTextures);
         glBindTexture(GL_TEXTURE_2D, render_target->masktexture[0]);
         // we need to make the masktexture format immutable, otherwise image load operations
         // won't work on mesa drivers
-        const uint16_t mask_scale = (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) ? 2 : 1;
-        render_target->mask_width = render_target->width * mask_scale;
-        render_target->mask_height = render_target->height * mask_scale;
+        render_target->mask_width = static_cast<uint16_t>(samples_width);
+        render_target->mask_height = static_cast<uint16_t>(samples_height);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, render_target->mask_width, render_target->mask_height);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
