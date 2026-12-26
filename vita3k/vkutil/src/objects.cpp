@@ -285,6 +285,11 @@ bool HostRingBuffer::grow(const uint32_t needed) {
 }
 
 void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
+    // allocate() cuts what the ring cannot hold, but uniform blocks keep their offset in the full request
+    if (static_cast<uint64_t>(data_offset) + offset + size > buffer.size) {
+        LOG_ERROR("Ring buffer {}: {} bytes at offset {} do not fit, skipping the copy", name, size, offset);
+        return;
+    }
     memcpy(static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset, data, size);
 
     if (!is_coherent)
