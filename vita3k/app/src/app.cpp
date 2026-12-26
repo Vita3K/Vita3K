@@ -25,10 +25,13 @@
 #include <io/state.h>
 #include <packages/license.h>
 #include <packages/sfo.h>
+#include <packages/vci.h>
 #include <renderer/functions.h>
 #include <renderer/shaders.h>
 #include <renderer/state.h>
+#include <util/bytes.h>
 #include <util/fs.h>
+#include <util/hash.h>
 #include <util/log.h>
 #include <util/net_utils.h>
 
@@ -247,18 +250,95 @@ bool switch_emulator_path(EmuEnvState &emuenv, const fs::path &vita_fs_path) {
     return true;
 }
 
-bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, const bool update_last_time_used) {
+// The directory the files of an image are extracted to. Each image has its own, so a file left by
+// another image of the title is never taken for one of this image, and so has each Vita3K that runs
+// the image. owner keeps the directory until it is released.
+static fs::path get_image_cache_path(const fs::path &cache_path, const std::string &title_id, const fs::path &image_path, std::shared_ptr<void> &owner) {
+    std::error_code error;
+    const auto identity = fmt::format("{}|{}|{}", fs_utils::path_to_utf8(fs::weakly_canonical(image_path, error)),
+        fs::file_size(image_path, error), fs::last_write_time(image_path, error).time_since_epoch().count());
+    const auto name = hex_string(sha256(identity.data(), identity.size())).substr(0, 16);
+    const auto title_cache = cache_path / "vci" / title_id;
+    fs::create_directories(title_cache, error);
+    const auto lock_path = [](const fs::path &dir) {
+        return fs_utils::path_concat(dir, ".lock");
+    };
+
+    fs::path cache_dir;
+    for (int n = 0; (n < 16) && !owner; n++) {
+        cache_dir = title_cache / fmt::format("{}-{}", name, n);
+        auto lock = std::make_shared<fs_utils::LockFile>(lock_path(cache_dir));
+        if (lock->locked())
+            owner = std::move(lock);
+    }
+    if (!owner) {
+        LOG_WARN("No directory of {} is free, nothing is extracted from the image", title_cache);
+        return {};
+    }
+
+    // What no running Vita3K holds is removed
+    std::vector<fs::path> others;
+    for (fs::directory_iterator entry(title_cache, error), end; !error && (entry != end); entry.increment(error)) {
+        if (entry->is_directory(error) && (entry->path() != cache_dir))
+            others.push_back(entry->path());
+    }
+    for (const auto &dir : others) {
+        if (const fs_utils::LockFile lock(lock_path(dir)); lock.locked())
+            fs::remove_all(dir, error);
+    }
+
+    return cache_dir;
+}
+
+static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) {
+    std::string title_id;
+    SceNpDrmLicense license{};
+    auto image = open_vci_image(image_path, title_id, license);
+
+    sfo::SfoAppInfo info;
+    vfs::FileBuffer param;
+    if (!image || !image->read_file("sce_sys/param.sfo", param) || !sfo::get_param_info(info, param, emuenv.cfg.sys_lang)) {
+        LOG_ERROR("Failed to open the app image {}", image_path);
+        return false;
+    }
+
+    emuenv.io.app_image = std::move(image);
+    emuenv.io.app_image_cache_path = get_image_cache_path(emuenv.cache_path, title_id, image_path, emuenv.io.app_image_cache_owner);
+    emuenv.io.app_path = title_id;
+    emuenv.io.title_id = info.app_title_id;
+    emuenv.io.addcont = info.app_addcont;
+    emuenv.io.content_id = info.app_content_id;
+    emuenv.io.savedata = info.app_savedata;
+    emuenv.current_app_title = info.app_title;
+    emuenv.app_info.app_version = info.app_version;
+    emuenv.app_info.app_category = info.app_category;
+    emuenv.app_info.app_short_title = info.app_short_title;
+
+    // get_license keeps the SKU flag in host order
+    license.sku_flag = byte_swap(license.sku_flag);
+    emuenv.license.rif[info.app_title_id] = license;
+
+    return true;
+}
+
+bool setup_game_launch(EmuEnvState &emuenv, const AppLaunchRequest &launch_request, const bool update_last_time_used) {
     if (!ensure_current_user(emuenv))
         return false;
 
-    if (!set_app_info(emuenv, app_path))
+    emuenv.io.app_image.reset();
+    emuenv.io.app_image_cache_owner.reset();
+    if (launch_request.image_path.empty() ? !set_app_info(emuenv, launch_request.app_path) : !set_image_app_info(emuenv, launch_request.image_path))
         return false;
 
+    const std::string app_path = emuenv.io.app_path;
     get_license(emuenv, emuenv.io.title_id, emuenv.io.content_id);
-    if (update_last_time_used)
-        update_last_time_app_used(emuenv, app_path);
-    else
-        continue_app_session(emuenv, app_path);
+    // An image isn't in the apps list, so no time played is counted for it
+    if (!emuenv.io.app_image) {
+        if (update_last_time_used)
+            update_last_time_app_used(emuenv, app_path);
+        else
+            continue_app_session(emuenv, app_path);
+    }
     set_current_config(emuenv, app_path);
     reset_perf_metrics(emuenv);
     return true;
@@ -275,8 +355,10 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
 
-    const auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";
-    if (fs::exists(bg_path))
+    auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";
+    if (emuenv.io.app_image)
+        bg_path = emuenv.io.app_image->extract_file("sce_sys/pic0.png", emuenv.io.app_image_cache_path);
+    if (!bg_path.empty() && fs::exists(bg_path))
         renderer.precompile_bg_path = fs_utils::path_to_utf8(bg_path);
 
     if (renderer::get_shaders_cache_hashs(renderer) && emuenv.cfg.shader_cache) {
@@ -344,6 +426,12 @@ bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) 
 }
 
 void abort_game_launch(EmuEnvState &emuenv) {
+    // The license of an image must not be used for an installed copy of the title
+    if (emuenv.io.app_image)
+        emuenv.license.rif.erase(emuenv.io.title_id);
+    emuenv.io.app_image.reset();
+    emuenv.io.app_image_cache_path.clear();
+    emuenv.io.app_image_cache_owner.reset();
     emuenv.io.app_path.clear();
     emuenv.io.title_id.clear();
     emuenv.io.addcont.clear();
@@ -364,8 +452,10 @@ void abort_game_launch(EmuEnvState &emuenv) {
 }
 
 void request_in_process_launch(EmuEnvState &emuenv, AppLaunchRequest request) {
-    if (request.app_path.empty())
+    if (request.app_path.empty()) {
         request.app_path = emuenv.io.app_path;
+        request.image_path = emuenv.io.running_image_path();
+    }
 
     emuenv.post_app_launch_request(std::move(request));
     if (emuenv.renderer)

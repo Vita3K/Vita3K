@@ -89,6 +89,7 @@
 #include <QCloseEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -481,6 +482,8 @@ void MainWindow::initialize() {
         this, &MainWindow::on_install_zip_triggered);
     connect(m_ui->install_license_action, &QAction::triggered,
         this, &MainWindow::on_install_license_triggered);
+    connect(m_ui->run_image_action, &QAction::triggered,
+        this, &MainWindow::on_run_image_triggered);
     connect(m_ui->exit_action, &QAction::triggered, this, &QWidget::close);
 
     connect(m_ui->debug_threads_action, &QAction::triggered, this, [this] { open_debug_widget(DebugWidget::Threads); });
@@ -628,13 +631,26 @@ void MainWindow::initialize() {
 
     init_discord();
 
-    if (emuenv.cfg.run_app_path.has_value()) {
+    if (emuenv.cfg.run_image_path.has_value()) {
+        QTimer::singleShot(0, this, [this]() {
+            const fs::path image_path = *emuenv.cfg.run_image_path;
+            emuenv.cfg.run_image_path.reset();
+            boot_image(image_path);
+        });
+    } else if (emuenv.cfg.run_app_path.has_value()) {
         QTimer::singleShot(0, this, [this]() {
             const std::string title_id = *emuenv.cfg.run_app_path;
             emuenv.cfg.run_app_path.reset();
             boot_game(title_id);
         });
     }
+}
+
+void MainWindow::on_run_image_triggered() {
+    const QString path = QFileDialog::getOpenFileName(this, tr("Run Cartridge Image"), {},
+        tr("Vita Cartridge Image (VCI) File (*.vci)"));
+    if (!path.isEmpty())
+        boot_image(gui::utils::to_fs_path(path));
 }
 
 void MainWindow::on_install_firmware_triggered() {
@@ -686,7 +702,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
                 continue;
             const QString path = url.toLocalFile();
             const QString ext = QFileInfo(path).suffix().toLower();
-            if (ext == QStringLiteral("pup") || ext == QStringLiteral("vpk")
+            if (ext == QStringLiteral("pup") || ext == QStringLiteral("vpk") || ext == QStringLiteral("vci")
                 || ext == QStringLiteral("zip") || ext == QStringLiteral("pkg")
                 || ext == QStringLiteral("bin") || ext == QStringLiteral("rif") || path.endsWith(QStringLiteral("work.bin"))
                 || QFileInfo(path).isDir() || path.endsWith(QStringLiteral("theme.xml"))) {
@@ -768,6 +784,9 @@ void MainWindow::handle_drop(const QString &path) {
             this, &MainWindow::on_install_finished);
         connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
         dlg->exec();
+
+    } else if (ext == ".vci") {
+        boot_image(drop_path);
 
     } else if (ext == ".vpk" || ext == ".zip") {
         auto *dlg = new ArchiveInstallDialog(emuenv, { drop_path }, this);
@@ -929,6 +948,12 @@ void MainWindow::boot_game(const std::string &title_id) {
     });
 }
 
+void MainWindow::boot_image(const fs::path &image_path) {
+    boot_game(AppLaunchRequest{
+        .image_path = image_path,
+    });
+}
+
 void MainWindow::boot_game(const AppLaunchRequest &launch_request, const bool prompt_before_closing_existing) {
     if (m_sdl_pump_timer)
         m_sdl_pump_timer->stop();
@@ -976,8 +1001,12 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     const bool live_area_of_app = m_live_area_widget && m_live_area_title_id == launch_request.app_path;
     const bool update_last_time_used = launch_request.reason != AppLaunchReason::LoadExec && !live_area_of_app;
     if (!m_app_session.begin_launch(launch_request, update_last_time_used)) {
-        QMessageBox::critical(this, tr("Error"),
-            tr("Could not find app '%1' in apps list.").arg(QString::fromStdString(launch_request.app_path)));
+        if (launch_request.image_path.empty())
+            QMessageBox::critical(this, tr("Error"),
+                tr("Could not find app '%1' in apps list.").arg(QString::fromStdString(launch_request.app_path)));
+        else
+            QMessageBox::critical(this, tr("Error"),
+                tr("Could not open the cartridge image '%1'.").arg(gui::utils::to_qt_path(launch_request.image_path)));
         return std::nullopt;
     }
     if (m_theme_manager)
@@ -1108,7 +1137,7 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
             .arg(QString::fromStdString(emuenv.current_app_title),
                 QString::fromStdString(emuenv.io.title_id)));
 
-    LOG_INFO("Game started: {} ({})", emuenv.current_app_title, launch_request.app_path);
+    LOG_INFO("Game started: {} ({})", emuenv.current_app_title, emuenv.io.app_path);
 
     if (m_settings_dialog)
         m_settings_dialog->set_storage_path_locked(true);
@@ -1172,6 +1201,7 @@ void MainWindow::restart_running_app() {
 
     AppLaunchRequest relaunch_request{
         .app_path = emuenv.io.app_path,
+        .image_path = emuenv.io.running_image_path(),
     };
     on_game_closed();
     boot_game(relaunch_request, false);

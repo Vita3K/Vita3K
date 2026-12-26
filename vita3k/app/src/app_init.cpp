@@ -48,6 +48,7 @@
 #include <overlay/display_manager.h>
 #include <overlay/input.h>
 #include <overlay/trophy_notification.h>
+#include <packages/license.h>
 #include <packages/sfo.h>
 #include <regmgr/state.h>
 #include <renderer/functions.h>
@@ -511,6 +512,9 @@ void shutdown_app_runtime(EmuEnvState &state) {
 
     state.net.deinit();
 
+    // The license of an image must not be used for an installed copy of the title
+    if (state.io.app_image)
+        state.license.rif.erase(state.io.title_id);
     io_deinit(state.io);
 
     state.camera.deinit();
