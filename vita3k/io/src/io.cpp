@@ -97,8 +97,13 @@ static std::optional<std::string> get_app_image_path(const IOState &io, const Vi
         clean_path += name;
     }
 
+    // The names of ux0: match in any letter case, as the names inside the image do
+    const auto same_letter = [](const char a, const char b) {
+        const auto lower = [](const char c) { return ((c >= 'A') && (c <= 'Z')) ? static_cast<char>(c - 'A' + 'a') : c; };
+        return lower(a) == lower(b);
+    };
     const auto &root = io.device_paths.app0;
-    if (root.empty() || !clean_path.starts_with(root))
+    if (root.empty() || (clean_path.size() < root.size()) || !std::equal(root.begin(), root.end(), clean_path.begin(), same_letter))
         return std::nullopt;
     if (clean_path.size() == root.size())
         return std::string{};
@@ -106,6 +111,16 @@ static std::optional<std::string> get_app_image_path(const IOState &io, const Vi
         return std::nullopt;
 
     return clean_path.substr(root.size() + 1);
+}
+
+// The error of a path that names nothing in the app image: ENOTDIR when it goes through a file
+static int app_image_missing_error(const AppImage &image, std::string_view image_path) {
+    for (auto slash = image_path.find_last_of('/'); slash != std::string_view::npos; slash = image_path.find_last_of('/')) {
+        image_path = image_path.substr(0, slash);
+        if (const auto parent = image.stat(image_path))
+            return parent->is_directory ? SCE_ERROR_ERRNO_ENOENT : SCE_ERROR_ERRNO_ENOTDIR;
+    }
+    return SCE_ERROR_ERRNO_ENOENT;
 }
 
 constexpr bool log_file_op = true;
@@ -164,8 +179,10 @@ SceSize get_directory_used_size(const VitaIoDevice device, const std::string &vf
 } // namespace vfs
 
 bool AppImage::read_file(const std::string_view path, std::vector<uint8_t> &buf) const {
+    // What is read whole is a module at most
+    constexpr uint64_t max_size = 1ULL << 30;
     const auto file = open(path);
-    if (!file)
+    if (!file || (file->size() > max_size))
         return false;
 
     buf.resize(file->size());
@@ -457,11 +474,9 @@ fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path
     auto device = device::get_device(path);
 
     const auto translated_path = translate_path(path, device, io.device_paths);
-    if (const auto image_path = get_app_image_path(io, device, translated_path)) {
-        const auto extracted = io.app_image->extract_file(*image_path, io.app_image_cache_path);
-        if (!extracted.empty())
-            return extracted;
-    }
+    // No host path when the file can't be extracted, the path in ux0:app is not this app
+    if (const auto image_path = get_app_image_path(io, device, translated_path))
+        return io.app_image->extract_file(*image_path, io.app_image_cache_path);
 
     return device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio).string();
 }
@@ -947,16 +962,31 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     }
 
     if (const auto image_path = get_app_image_path(io, device, translated_path)) {
+        // The checks of a host file in the same order, in a parent that can't be written
         const auto image_stat = io.app_image->stat(*image_path);
+        const int missing_error = image_stat ? 0 : app_image_missing_error(*io.app_image, *image_path);
+        if (missing_error == SCE_ERROR_ERRNO_ENOTDIR)
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
+        if (image_stat && image_stat->is_directory)
+            return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if (image_stat && ((flags & (SCE_O_CREAT | SCE_O_EXCL)) == (SCE_O_CREAT | SCE_O_EXCL)))
+            return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
+        if ((flags & (SCE_O_APPEND | SCE_O_TRUNC)) == (SCE_O_APPEND | SCE_O_TRUNC))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         if (!image_stat) {
+            // A create is refused by the parent, when there is one
+            const auto slash = image_path->find_last_of('/');
+            const auto parent = (slash == std::string::npos) ? std::string_view{} : std::string_view(*image_path).substr(0, slash);
+            if ((flags & SCE_O_CREAT) && io.app_image->stat(parent))
+                return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
             LOG_ERROR("Missing file {} in the app image (target path: {})", *image_path, path);
             return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
         }
-        if (image_stat->is_directory)
-            return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if ((flags & (SCE_O_CREAT | SCE_O_TRUNC)) == (SCE_O_CREAT | SCE_O_TRUNC))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         if (open_access_refused(flags))
             return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
-        if (can_write(flags)) {
+        if (flags & SCE_O_WRONLY) {
             LOG_ERROR("Cannot open {} for writing, the app runs from a read-only image", path);
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         }
@@ -968,6 +998,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
 
         const auto normalized_path = device::construct_normalized_path(device, translated_path);
         auto file = std::make_shared<FileStats>(path, normalized_path, std::move(image_file));
+        file->read_only = true;
         SceUID fd;
         {
             std::lock_guard lock(io.fd_mutex);
@@ -1645,7 +1676,7 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
             const auto image_stat = io.app_image->stat(*image_path);
             if (!image_stat) {
                 LOG_ERROR("Missing file {} in the app image (target path: {})", *image_path, file);
-                return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+                return IO_ERROR(app_image_missing_error(*io.app_image, *image_path));
             }
             fill_app_image_stat(io, file, *image_stat, statp);
             return 0;
@@ -1873,7 +1904,7 @@ int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const
         return IO_ERROR(error);
     // Nothing in an app image is open to write
     if (image_path)
-        return io.app_image->stat(*image_path) ? 0 : IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        return io.app_image->stat(*image_path) ? 0 : IO_ERROR(app_image_missing_error(*io.app_image, *image_path));
     LOG_TRACE_IF(log_file_op, "{}: Syncing path: {} ({})", export_name, clean_path, host_path);
     // A device root syncs every file open on the device and a failed one doesn't fail the call.
     // Another path syncs the files open on it, so a directory has nothing to flush.

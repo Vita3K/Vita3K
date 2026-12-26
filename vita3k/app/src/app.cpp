@@ -31,6 +31,7 @@
 #include <renderer/state.h>
 #include <util/bytes.h>
 #include <util/fs.h>
+#include <util/hash.h>
 #include <util/log.h>
 #include <util/net_utils.h>
 
@@ -249,6 +250,27 @@ bool switch_emulator_path(EmuEnvState &emuenv, const fs::path &vita_fs_path) {
     return true;
 }
 
+// The directory the files of an image are extracted to. Each image has its own, so a file left by
+// another image of the title is never taken for one of this image.
+static fs::path get_image_cache_path(const fs::path &cache_path, const std::string &title_id, const fs::path &image_path) {
+    std::error_code error;
+    const auto identity = fmt::format("{}|{}|{}", fs_utils::path_to_utf8(fs::weakly_canonical(image_path, error)),
+        fs::file_size(image_path, error), fs::last_write_time(image_path, error).time_since_epoch().count());
+    const auto name = hex_string(sha256(identity.data(), identity.size())).substr(0, 16);
+
+    // What the other images left is removed, as far as it can be
+    const auto title_cache = cache_path / "vci" / title_id;
+    std::vector<fs::path> stale;
+    for (fs::directory_iterator entry(title_cache, error), end; !error && (entry != end); entry.increment(error)) {
+        if (entry->path().filename() != name)
+            stale.push_back(entry->path());
+    }
+    for (const auto &path : stale)
+        fs::remove_all(path, error);
+
+    return title_cache / name;
+}
+
 static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) {
     std::string title_id;
     SceNpDrmLicense license{};
@@ -262,14 +284,7 @@ static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) 
     }
 
     emuenv.io.app_image = std::move(image);
-    emuenv.io.app_image_cache_path = emuenv.cache_path / "vci" / title_id;
-    // Files extracted from another image of this title aren't reused
-    std::error_code cache_error;
-    fs::remove_all(emuenv.io.app_image_cache_path, cache_error);
-    if (cache_error) {
-        LOG_WARN("Failed to clear {}, nothing is extracted from the image: {}", emuenv.io.app_image_cache_path, cache_error.message());
-        emuenv.io.app_image_cache_path.clear();
-    }
+    emuenv.io.app_image_cache_path = get_image_cache_path(emuenv.cache_path, title_id, image_path);
     emuenv.io.app_path = title_id;
     emuenv.io.title_id = info.app_title_id;
     emuenv.io.addcont = info.app_addcont;
@@ -297,10 +312,13 @@ bool setup_game_launch(EmuEnvState &emuenv, const AppLaunchRequest &launch_reque
 
     const std::string app_path = emuenv.io.app_path;
     get_license(emuenv, emuenv.io.title_id, emuenv.io.content_id);
-    if (update_last_time_used && !emuenv.io.app_image)
-        update_last_time_app_used(emuenv, app_path);
-    else
-        continue_app_session(emuenv, app_path);
+    // An image isn't in the apps list, so no time played is counted for it
+    if (!emuenv.io.app_image) {
+        if (update_last_time_used)
+            update_last_time_app_used(emuenv, app_path);
+        else
+            continue_app_session(emuenv, app_path);
+    }
     set_current_config(emuenv, app_path);
     reset_perf_metrics(emuenv);
     return true;

@@ -869,9 +869,7 @@ bool collect_raw_files(const ExFatVolume &volume, const ExFatEntry &dir, const s
     return true;
 }
 
-} // namespace
-
-std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::string &title_id, SceNpDrmLicense &license) {
+std::shared_ptr<const AppImage> read_vci_image(const fs::path &vci_path, std::string &title_id, SceNpDrmLicense &license) {
     std::ifstream img(vci_path, std::ios::binary);
     if (!img) {
         LOG_ERROR("Failed to open VCI file: {}", fs_utils::path_to_utf8(vci_path));
@@ -967,14 +965,21 @@ std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::st
 
     auto tree = std::make_shared<VciTree>();
     tree->path = vci_path;
-    try {
-        if (!load_pfs(*tree, img, volume, raw_files, klicensee))
-            return nullptr;
-    } catch (const std::exception &e) {
-        LOG_ERROR("VCI: failed to read the PFS of {}: {}", title_id, e.what());
+    if (!load_pfs(*tree, img, volume, raw_files, klicensee))
         return nullptr;
-    }
 
     LOG_INFO("Mounted VCI {} [{}], {} entries", fs_utils::path_to_utf8(vci_path), title_id, tree->nodes.size());
     return std::make_shared<VciImage>(std::move(tree));
+}
+
+} // namespace
+
+std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::string &title_id, SceNpDrmLicense &license) {
+    // A damaged image can also fail in the conversion of a name or in the key derivation
+    try {
+        return read_vci_image(vci_path, title_id, license);
+    } catch (const std::exception &e) {
+        LOG_ERROR("VCI: failed to read {}: {}", fs_utils::path_to_utf8(vci_path), e.what());
+        return nullptr;
+    }
 }

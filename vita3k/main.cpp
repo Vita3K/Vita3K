@@ -285,7 +285,7 @@ int main(int argc, char *argv[]) {
 
     if (emuenv.cfg.frontend == Frontend::sdl) {
         if (!emuenv.cfg.run_app_path && !emuenv.cfg.run_image_path) {
-            LOG_ERROR("The SDL frontend needs an installed app to run, given with -r");
+            LOG_ERROR("The SDL frontend needs an app to run: an installed one given with -r, or a .vci file");
             return 1;
         }
         app::AppSessionController session(emuenv);

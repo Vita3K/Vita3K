@@ -286,7 +286,7 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path, uint16_t
     if (from_image)
         res = vfs::read_file(emuenv.io, device, module_buffer, emuenv.vita_fs_path, translated_module_path);
     else if (device == VitaIoDevice::app0)
-        res = vfs::read_app_file(module_buffer, emuenv.io, emuenv.vita_fs_path, translated_module_path);
+        res = vfs::read_app_file(module_buffer, emuenv.vita_fs_path, emuenv.io.app_path, translated_module_path);
     else
         res = vfs::read_file(device, module_buffer, emuenv.vita_fs_path, translated_module_path);
     if (!res) {

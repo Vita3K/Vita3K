@@ -1137,7 +1137,7 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
             .arg(QString::fromStdString(emuenv.current_app_title),
                 QString::fromStdString(emuenv.io.title_id)));
 
-    LOG_INFO("Game started: {} ({})", emuenv.current_app_title, launch_request.app_path);
+    LOG_INFO("Game started: {} ({})", emuenv.current_app_title, emuenv.io.app_path);
 
     if (m_settings_dialog)
         m_settings_dialog->set_storage_path_locked(true);

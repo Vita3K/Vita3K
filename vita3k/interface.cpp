@@ -779,7 +779,8 @@ ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv) {
 
 ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv, const AppLaunchRequest &launch_request) {
     if (load_app_impl(main_module_id, emuenv, launch_request) != Success) {
-        std::string message = fmt::format(fmt::runtime(lang::get(lang::str::load_app_failed_msg)), emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / emuenv.self_path);
+        const fs::path app_dir = emuenv.io.app_image ? emuenv.io.running_image_path() : emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path;
+        std::string message = fmt::format(fmt::runtime(lang::get(lang::str::load_app_failed_msg)), app_dir / emuenv.self_path);
         LOG_ERROR(message);
         return ModuleLoadFailed;
     }
