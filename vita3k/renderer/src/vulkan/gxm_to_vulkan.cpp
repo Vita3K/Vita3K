@@ -792,13 +792,12 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
         return vk::Format::eR16Snorm;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
         return vk::Format::eR16Sfloat;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
-        return vk::Format::eR32Uint;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return vk::Format::eR32Sint;
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    // Shaders sample 32 bit integers as the floats with the same bits
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return vk::Format::eR32Sfloat;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
@@ -812,7 +811,6 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
         return vk::Format::eR16G16Sfloat;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return vk::Format::eR32G32Uint;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
         return vk::Format::eR32G32Sfloat;
 
