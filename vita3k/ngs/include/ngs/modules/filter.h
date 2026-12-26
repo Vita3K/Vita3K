@@ -69,6 +69,19 @@ namespace ngs {
 class FilterModule : public Module {
 public:
     bool process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) override;
+
+    /// Clears the biquad history when the voice starts a new playback.
+    ///
+    /// The x/y history lives in scratch_data and is what makes the filter continuous across blocks.
+    /// That is right within a playback and wrong across two of them: a Voice is reusable, and the
+    /// samples the previous playback left in the delay line would be filtered into the new one. The
+    /// audible result is a short burst of the old stream at the start of the new one, which is
+    /// easiest to reproduce with a single-sample delay and a silent first input.
+    ///
+    /// Only a transition into ACTIVE from something else starts a playback. Audio blocks never
+    /// change the state, and pause/resume is not a new playback, so neither clears anything.
+    void on_state_change(const MemState &mem, ModuleData &data, const VoiceState previous) override;
+
     uint32_t module_id() const override { return 0x5CE4; }
 
     static constexpr uint32_t get_max_parameter_size() {
