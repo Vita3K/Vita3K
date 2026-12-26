@@ -241,14 +241,8 @@ static spv::Function *make_fx10_pack_func(spv::Builder &b, const SpirvUtilFuncti
     // Get function parameter id (input vector)
     spv::Id extracted = fx10_pack_func->getParamId(0);
 
-    // Clamp input float vector to range [-2.0, 2.0]
-    // This ensures values fit in signed 10-bit FX10 format range
-    spv::Id min_val = create_constant_vector_or_scalar(b, b.makeFloatConstant(-2.f), 3);
-    spv::Id max_val = create_constant_vector_or_scalar(b, b.makeFloatConstant(2.f), 3);
-    spv::Id clamped = b.createBuiltinCall(vec3_f32, utils.std_builtins, GLSLstd450FClamp, { extracted, min_val, max_val });
-
-    // Convert clamped float vector to signed 10-bit integer vector (normalized)
-    spv::Id int_vec = convert_to_int(b, utils, clamped, DataType::C10, true);
+    // Convert the float vector to a signed 10-bit integer vector (normalized), clamped to [-2.0, 2.0]
+    spv::Id int_vec = convert_to_int(b, utils, extracted, DataType::C10, true);
 
     // Bitcast int vector to unsigned vector for safe bitwise operations
     spv::Id int_vec_u = b.createUnaryOp(spv::OpBitcast, vec3_u32, int_vec);
@@ -1652,19 +1646,23 @@ spv::Id convert_to_int(spv::Builder &b, const SpirvUtilFunctions &utils, spv::Id
     const auto target_comp_type = is_uint ? b.makeUintType(32) : b.makeIntType(32);
     const auto target_type = b.isVector(opr) ? b.makeVectorType(target_comp_type, comp_count) : target_comp_type;
 
-    if (normal) {
-        const float constant_range = get_int_normalize_range_constants(type);
-        const spv::Id normalizer = b.makeFloatConstant(constant_range);
-        const auto normalizer_vec = create_constant_vector_or_scalar(b, normalizer, comp_count);
-        const bool is_fx10 = type == DataType::C10; // fx10 range is [-2,2]
-        const auto range_begin_vec = create_constant_vector_or_scalar(b, b.makeFloatConstant(is_uint ? 0.f : (is_fx10 ? -2.f : -1.f)), comp_count);
-        const auto range_end_vec = create_constant_vector_or_scalar(b, b.makeFloatConstant(is_fx10 ? 2.f : 1.f), comp_count);
+    const float largest = get_int_normalize_range_constants(type);
+    // Scaled values are from -1 to 1, or from -2 to 2 for fixed point with 10 bits
+    const float range_end = !normal ? largest : (type == DataType::C10 ? 2.f : 1.f);
+    const float range_begin = is_uint ? 0.f : (normal ? -range_end : -largest - 1.f);
+    const auto constant = [&](float value) {
+        return create_constant_vector_or_scalar(b, b.makeFloatConstant(value), comp_count);
+    };
 
-        // opr = round(clamp(opr * norm), -1, 1)
-        opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450FClamp, { opr, range_begin_vec, range_end_vec });
-        opr = b.createBinOp(spv::OpFMul, opr_type, opr, normalizer_vec);
-        opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450Round, { opr });
+    if (!is_uint) {
+        // A NaN gives 0, also for unsigned integers, where it is the lower bound
+        const spv::Id bool_type = b.isVector(opr) ? b.makeVectorType(b.makeBoolType(), comp_count) : b.makeBoolType();
+        opr = b.createTriOp(spv::OpSelect, opr_type, b.createUnaryOp(spv::OpIsNan, bool_type, opr), constant(0.f), opr);
     }
+    opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450NClamp, { opr, constant(range_begin), constant(range_end) });
+    if (normal)
+        opr = b.createBinOp(spv::OpFMul, opr_type, opr, constant(largest));
+    opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450RoundEven, { opr });
 
     if (!is_uint) {
         opr = b.createUnaryOp(spv::OpConvertFToS, target_type, opr);
