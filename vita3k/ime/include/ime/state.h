@@ -43,6 +43,9 @@ struct ImeLangState {
 struct Ime {
     ImeLangState lang;
     std::mutex mutex;
+    // Held while the text goes to the buffer of the game, which can wait for the render thread. That one never takes this
+    // lock. Taken before the other one.
+    std::mutex buffer_mutex;
 
     bool state = false;
     SceImeEditText edit_text;
