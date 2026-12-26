@@ -887,18 +887,18 @@ render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
 render_sample_cpu_over_depth    pass
 render_sample_depth_formats     pass
-render_sample_depth_other_layout pass opengl:fail # the depth of a surface is sampled as if the texture had its layout and stride
+render_sample_depth_other_layout pass
 render_sample_depth_stencil_loaded pass
 render_sample_loaded_depth      pass
 render_sample_many_surfaces     pass
 render_sample_moved_stencil     pass
 render_sample_multisampled_depth pass
-render_sample_multisampled_parts fail  # a texture of a part of multisampled depth, or of multisampled stencil, reads guest memory, which never gets them
+render_sample_multisampled_parts fail  # a texture of multisampled stencil reads guest memory, which never gets it
 render_sample_newest_kind       pass
 render_sample_other_format      pass
 render_sample_overlapping_depths pass
 render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
-render_sample_part_of_depth     pass opengl:fail # a texture with a color format over all of a depth surface samples its image, not its bytes
+render_sample_part_of_depth     pass
 render_sample_part_of_surface   pass
 render_sample_stencil_partly_redrawn pass
 render_sample_stencil_smaller_redraw pass

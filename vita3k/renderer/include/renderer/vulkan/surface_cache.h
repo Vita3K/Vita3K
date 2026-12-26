@@ -27,6 +27,10 @@
 #include <optional>
 #include <set>
 
+namespace renderer {
+struct TextureSource;
+}
+
 namespace renderer::vulkan {
 
 struct VKRenderTarget;
@@ -245,7 +249,7 @@ public:
     std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
-    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const SceGxmTexture &texture, TextureViewport *texture_viewport);
+    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, uint32_t memory_width, uint32_t memory_height, TextureViewport *texture_viewport);
 
     Framebuffer &retrieve_framebuffer_handle(MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         vk::RenderPass standard_render_pass, vk::RenderPass interlock_render_pass, vk::ImageView &color_view, vk::ImageView &ds_view);

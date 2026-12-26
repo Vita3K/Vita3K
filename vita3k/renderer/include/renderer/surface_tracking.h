@@ -53,8 +53,13 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
 struct TextureSource {
     // The color surface whose image has them, 0 for none
     Address color = 0;
-    // Whether they can be in a depth stencil surface
-    bool depth_stencil = true;
+    // The depth surface whose image has them, 0 for none
+    Address depth = 0;
+    // The same for stencil. Only without surface sync, since guest memory has it otherwise.
+    Address stencil = 0;
+    // The sample of that depth or stencil at the start of the texture
+    uint32_t column = 0;
+    uint32_t row = 0;
 };
 
 // The parts of a surface that scenes drew to, each with its last scene
@@ -135,9 +140,9 @@ public:
     // The image of the surface at address is gone
     void remove_image(Address address);
     // Which image has the pixels that a texture reads. With surface sync it must have the last ones drawn of all of them.
-    // Without it guest memory doesn't have the pixels of the scenes, so it is the closest surface that starts at or below
-    // the texture.
-    TextureSource find_source(const State &state, const SurfaceDesc &texture) const;
+    // Without it guest memory doesn't have the pixels of the scenes, so it is the closest color surface that starts at or
+    // below the texture, and the last drawn depth or stencil of those that do.
+    TextureSource find_source(const State &state, const SceGxmTexture &gxm_texture) const;
     // The last scene, which drew to surface, is stored
     void mark_stored(const SurfaceDesc &surface);
     // What tracks the CPU writes to the surface at address, null if nothing does
@@ -191,6 +196,8 @@ private:
     uint32_t scene = 0;
 
     struct Samples {
+        // Of the last scene that drew to them
+        SurfaceDesc surface{};
         // By scenes that stored them to guest memory or not
         DrawnParts used;
         DrawnParts stored;
@@ -208,8 +215,8 @@ private:
         bool overwritten = false;
         // Guest memory has or gets the ones of the last scene that stored them
         bool in_memory = true;
-        // If not, whether the image still has them
-        bool image_stored = false;
+        // By the scenes that stored them, for the ones that the image still has
+        DrawnParts image_stored;
 
         bool is_written() const {
             return overwritten || (tracking && tracking->written);

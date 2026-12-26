@@ -512,11 +512,11 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
     const SceGxmColorBaseFormat target_base_format = gxm::get_base_format(target.colorFormat);
     const bool target_stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(target_base_format);
 
-    // Guest memory never has the pixels of a scene when surfaces can't be stored
     TextureSource source;
-    if (can_be_surface && GLState::can_store_surfaces)
-        source = state.surface_writes.find_source(state, describe_texture(texture));
-    // Another surface can have newer pixels in the memory of the target
+    if (can_be_surface)
+        source = state.surface_writes.find_source(state, texture);
+    // Another surface can have newer pixels in the memory of the target. Guest memory never has the ones of a scene when
+    // surfaces can't be stored.
     const bool target_is_newest = !GLState::can_store_surfaces || state.disable_surface_sync || source.color == data_addr;
 
     if (can_be_surface && target.data.address() == data_addr && target_is_newest && !covers_part_of_target && !target_stored_rawly) {
@@ -589,13 +589,8 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
                 }
             }
 
-            // Try to retrieve S24D8 texture
-            if (!texture_as_surface && source.depth_stencil) {
-                SceGxmDepthStencilSurface lookup_temp;
-                lookup_temp.depth_data = data_addr;
-                lookup_temp.stencil_data.reset();
-
-                texture_as_surface = state.surface_cache.retrieve_depth_stencil_texture_handle(state, mem, lookup_temp, width, height, true);
+            if (!texture_as_surface && source.depth) {
+                texture_as_surface = state.surface_cache.retrieve_depth_as_texture(state, index, source, width, height);
                 if (texture_as_surface) {
                     only_nearest = true;
                 }
@@ -647,48 +642,48 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
 
-        if (base_format != SCE_GXM_TEXTURE_BASE_FORMAT_X8U24) {
-            // a surface keeps the components apart, unlike the packed upload of a U4U4U4U4 or U5U6U5 texture
-            SceGxmTextureFormat swizzle_format = format;
-            if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4)
-                swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
-            else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
-                swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
-            const GLint *swizzle = texture::translate_swizzle(swizzle_format);
+        // a surface keeps the components apart, unlike the packed upload of a U4U4U4U4 or U5U6U5 texture
+        SceGxmTextureFormat swizzle_format = format;
+        if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4)
+            swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
+        else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
+            swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
+        // The image has the depth in red, for both component orders of the texture
+        static constexpr GLint depth_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+        const GLint *swizzle = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_X8U24 ? depth_swizzle : texture::translate_swizzle(swizzle_format);
 
-            if (swizzle) {
-                GLint desired_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
-                if (swizzle_surface) {
-                    if (std::memcmp(swizzle_surface, swizzle, 16) != 0) {
-                        for (int i = 0; i < 4; i++) {
-                            if ((swizzle[i] < GL_RED) || (swizzle[i] > GL_ALPHA)) {
-                                desired_swizzle[i] = swizzle[i];
-                            } else {
-                                desired_swizzle[i] = GL_RED + i;
-                                for (int j = 0; j < 4; j++) {
-                                    if (swizzle[i] == swizzle_surface[j]) {
-                                        desired_swizzle[i] = GL_RED + j;
-                                        break;
-                                    }
+        if (swizzle) {
+            GLint desired_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+            if (swizzle_surface) {
+                if (std::memcmp(swizzle_surface, swizzle, 16) != 0) {
+                    for (int i = 0; i < 4; i++) {
+                        if ((swizzle[i] < GL_RED) || (swizzle[i] > GL_ALPHA)) {
+                            desired_swizzle[i] = swizzle[i];
+                        } else {
+                            desired_swizzle[i] = GL_RED + i;
+                            for (int j = 0; j < 4; j++) {
+                                if (swizzle[i] == swizzle_surface[j]) {
+                                    desired_swizzle[i] = GL_RED + j;
+                                    break;
                                 }
                             }
                         }
                     }
-                } else {
-                    static bool has_happened = false;
-                    LOG_TRACE_IF(!has_happened, "No surface swizzle found, use default texture swizzle");
-                    has_happened = true;
-                    std::memcpy(desired_swizzle, swizzle, sizeof(desired_swizzle));
                 }
+            } else {
+                static bool has_happened = false;
+                LOG_TRACE_IF(!has_happened, "No surface swizzle found, use default texture swizzle");
+                has_happened = true;
+                std::memcpy(desired_swizzle, swizzle, sizeof(desired_swizzle));
+            }
 
 #ifdef __ANDROID__
-                for (int i = 0; i < 4; i++) {
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + i, desired_swizzle[i]);
-                }
-#else
-                glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, desired_swizzle);
-#endif
+            for (int i = 0; i < 4; i++) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + i, desired_swizzle[i]);
             }
+#else
+            glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, desired_swizzle);
+#endif
         }
     } else {
         renderer::texture::finish_writes_to_texture(state, mem, texture);

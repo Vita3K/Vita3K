@@ -19,6 +19,7 @@
 
 #include <gxm/functions.h>
 #include <renderer/functions.h>
+#include <renderer/surface_tracking.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
@@ -1066,105 +1067,38 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Mem
     };
 }
 
-std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_texture(const SceGxmTexture &texture, TextureViewport *texture_viewport) {
-    SceGxmTextureBaseFormat base_format = gxm::get_base_format(gxm::get_format(texture));
-    SamplesKind kind = SamplesKind::Depth;
-    uint32_t bytes_per_sample = 4;
-    switch (base_format) {
-        // 8bit stencil
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S8:
-        bytes_per_sample = 1;
-        kind = SamplesKind::Stencil;
-        break;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
-        bytes_per_sample = 2;
-        [[fallthrough]];
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        break;
-    default:
+std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_texture(const TextureSource &source, uint32_t memory_width, uint32_t memory_height, TextureViewport *texture_viewport) {
+    const bool is_stencil = source.stencil != 0;
+    const SamplesKind kind = is_stencil ? SamplesKind::Stencil : SamplesKind::Depth;
+    const Address surface_address = is_stencil ? source.stencil : source.depth;
+    const auto &surfaces = is_stencil ? stencil_address_lookup : depth_address_lookup;
+    const auto it = surfaces.find(surface_address);
+    if (it == surfaces.end())
         return std::nullopt;
-    }
-    int32_t memory_width = gxm::get_width(texture);
-    int32_t memory_height = gxm::get_height(texture);
-
-    SurfaceTiling tiling;
-    uint32_t stride_samples;
-
-    switch (texture.texture_type()) {
-    case SCE_GXM_TEXTURE_LINEAR:
-        tiling = SurfaceTiling::Linear;
-        stride_samples = align(memory_width, 8);
-        break;
-    case SCE_GXM_TEXTURE_LINEAR_STRIDED:
-        tiling = SurfaceTiling::Linear;
-        stride_samples = (gxm::get_stride_in_bytes(texture) * 8) / gxm::bits_per_pixel(base_format);
-        break;
-    case SCE_GXM_TEXTURE_TILED:
-        tiling = SurfaceTiling::Tiled;
-        stride_samples = align(memory_width, 32);
-        break;
-    default:
-        // a depth/stencil is never swizzled
-        return std::nullopt;
-    }
-
-    if (stride_samples % 32 != 0)
-        // a depth/stencil always has a stride which is a multiple of the tile size
-        return std::nullopt;
-
-    // take upscaling into account
-    uint32_t width = static_cast<uint32_t>(memory_width * state.res_multiplier);
-    uint32_t height = static_cast<uint32_t>(memory_height * state.res_multiplier);
-    uint32_t total_bytes = bytes_per_sample * stride_samples * memory_height;
-
-    const uint32_t address = texture.data_addr << 2;
-    // The closest surface that starts at or below the texture
-    const auto &surfaces = kind == SamplesKind::Depth ? depth_address_lookup : stencil_address_lookup;
-    auto it = surfaces.upper_bound(address);
-    if (it == surfaces.begin())
-        return std::nullopt;
-    --it;
-    const uint32_t surface_address = it->first;
     DepthStencilSurfaceCacheInfo &cached_info = *it->second;
-    if (tiling != cached_info.tiling || stride_samples != cached_info.stride_samples)
-        return std::nullopt;
 
-    // The image has the size of an upscaled render target, and memory has every sample of its pixels
+    // The image has the size of an upscaled render target, rounded down, and memory has every sample of its pixels
     const SceGxmMultisampleMode multisample_mode = state.surface_writes.get_multisample_mode(surface_address, kind);
-    const int32_t samples_x = multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
-    const int32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
-    const int32_t surface_width = static_cast<int32_t>(cached_info.texture.width / state.res_multiplier) * samples_x;
-    const int32_t surface_height = static_cast<int32_t>(cached_info.texture.height / state.res_multiplier) * samples_y;
-    width /= samples_x;
-    height /= samples_y;
+    const uint32_t samples_x = multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    const uint32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
+    const uint32_t surface_width = static_cast<uint32_t>(std::ceil(cached_info.texture.width / state.res_multiplier)) * samples_x;
+    const uint32_t surface_height = static_cast<uint32_t>(std::ceil(cached_info.texture.height / state.res_multiplier)) * samples_y;
+    const uint32_t width = std::max(static_cast<uint32_t>(memory_width * state.res_multiplier) / samples_x, 1U);
+    const uint32_t height = std::max(static_cast<uint32_t>(memory_height * state.res_multiplier) / samples_y, 1U);
 
-    // the texture must be contained entirely in the surface
-    uint32_t surface_bytes = stride_samples * surface_height;
-    // note: we don't support sampling the stencil from a D24S8 depth-stencil
-    // so we can assume any stencil uses only 1 byte per sample
-    if (kind == SamplesKind::Depth)
-        surface_bytes *= cached_info.surface.get_format() == SCE_GXM_DEPTH_STENCIL_FORMAT_D16 ? 2 : 4;
-    if (address + total_bytes > surface_address + surface_bytes)
+    // the image must have the start and all rows of the texture
+    if (source.column >= surface_width || source.row + memory_height > surface_height)
         return std::nullopt;
 
     // we sample from it, set the surface as most recently used
     ds_surface_queue.set_as_mru(&cached_info);
 
-    const bool is_stencil = kind == SamplesKind::Stencil;
-
-    const uint32_t delta_samples = (address - surface_address) / bytes_per_sample;
-    uint32_t delta_col_samples = delta_samples % stride_samples;
-    uint32_t delta_row_samples = delta_samples / stride_samples;
-
     vk::ImageView ds_attachment = reinterpret_cast<VKContext *>(state.context)->current_ds_view;
     const bool reading_ds_attachment = cached_info.texture.view == ds_attachment;
     const bool same_dimension = memory_width == surface_width
         && memory_height == surface_height
-        && delta_col_samples == 0
-        && delta_row_samples == 0;
+        && source.column == 0
+        && source.row == 0;
 
     if (!reading_ds_attachment && (state.features.use_texture_viewport || same_dimension)) {
         // we can just sample from the surface itself
@@ -1188,8 +1122,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         const float inv_surface_height = 1 / static_cast<float>(surface_height);
         if (state.features.use_texture_viewport) {
             texture_viewport->offset = {
-                delta_col_samples * inv_surface_width,
-                delta_row_samples * inv_surface_height
+                source.column * inv_surface_width,
+                source.row * inv_surface_height
             };
             texture_viewport->ratio = {
                 memory_width * inv_surface_width,
@@ -1211,8 +1145,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         auto &read_surface = cached_info.read_surfaces[i];
         if (read_surface.depth_view.width == width
             && read_surface.depth_view.height == height
-            && read_surface.delta_row == delta_row_samples
-            && read_surface.delta_col == delta_col_samples) {
+            && read_surface.delta_row == source.row
+            && read_surface.delta_col == source.column) {
             read_surface_idx = i;
             break;
         }
@@ -1224,8 +1158,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         DepthSurfaceView read_only{
             .depth_view = vkutil::Image(width, height, state.deep_stencil_use),
             .scene_timestamp = 0,
-            .delta_col = delta_col_samples,
-            .delta_row = delta_row_samples,
+            .delta_col = source.column,
+            .delta_row = source.row,
         };
         read_only.depth_view.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
         // we want a texture view with only the depth or stencil aspect bit
@@ -1268,8 +1202,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
     vk::CommandBuffer cmd_buffer = context->prerender_cmd;
 
-    delta_row_samples *= state.res_multiplier;
-    delta_col_samples *= state.res_multiplier;
+    // The size of the image is rounded down, so its last samples can be past its end
+    const uint32_t column = std::min(static_cast<uint32_t>(source.column * state.res_multiplier) / samples_x, cached_info.texture.width - 1);
+    const uint32_t row = std::min(static_cast<uint32_t>(source.row * state.res_multiplier) / samples_y, cached_info.texture.height - 1);
 
     read_only.depth_view.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, vkutil::ds_subresource_range);
 
@@ -1278,10 +1213,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     layers.aspectMask = vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil;
     vk::ImageCopy image_copy{
         .srcSubresource = layers,
-        .srcOffset = { static_cast<int>(delta_col_samples), static_cast<int>(delta_row_samples), 0 },
+        .srcOffset = { static_cast<int>(column), static_cast<int>(row), 0 },
         .dstSubresource = layers,
         .dstOffset = { 0, 0, 0 },
-        .extent = { std::min(width, cached_info.texture.width - delta_col_samples), std::min(height, cached_info.texture.height - delta_row_samples), 1U }
+        .extent = { std::min(width, cached_info.texture.width - column), std::min(height, cached_info.texture.height - row), 1U }
     };
     cmd_buffer.copyImage(cached_info.texture.image, vk::ImageLayout::eTransferSrcOptimal, read_only.depth_view.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
 

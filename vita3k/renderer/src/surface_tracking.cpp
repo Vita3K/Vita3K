@@ -21,11 +21,12 @@
 #include <renderer/state.h>
 #include <renderer/texture_cache.h>
 
+#include <gxm/functions.h>
 #include <mem/functions.h>
 #include <util/align.h>
 
 #include <algorithm>
-
+#include <tuple>
 #include <utility>
 
 namespace renderer {
@@ -105,7 +106,7 @@ void SurfaceWrites::end_samples(bool has_draws) {
             continue;
         Samples &tracked = samples_of(*surface)[surface->address];
         tracked.used.add(*surface, scene);
-        if (scene_samples_stored) {
+        if (scene_samples_stored && tracked.in_memory) {
             // The image can have the older samples of another format, only memory has the last ones for sure
             if (tracked.stored.has_other_samples(*surface))
                 tracked.written_scene = scene;
@@ -131,7 +132,8 @@ void SurfaceWrites::mark_samples_written(const SurfaceDesc &surface) {
         for (auto it = kind.lower_bound(first); it != kind.end() && it->first < surface.end(); ++it) {
             Samples &other = it->second;
             const bool same = it->first == surface.address && surface.samples && &kind == &samples_of(surface);
-            if (other.image && !same && other.image->overlaps(surface))
+            // Without them in memory the image is the only one that has its samples
+            if (other.in_memory && other.image && !same && other.image->overlaps(surface))
                 other.overwritten = true;
         }
     }
@@ -158,7 +160,7 @@ SamplesStart SurfaceWrites::find_samples(const MemState &mem, const DepthStencil
         }
         const Samples &last = it->second;
         all_in_memory &= last.in_memory;
-        image_stored |= last.image_stored;
+        image_stored |= last.image_stored.last_scene(*surface) != 0;
         in_image &= last.image && last.image->has_pixels_of(*surface) && last.image->samples == surface->samples && !last.is_written();
         // Depth and stencil that different scenes used last can be in different images
         in_image &= last_scene.value_or(last.scene) == last.scene;
@@ -226,20 +228,22 @@ void SurfaceWrites::begin_draws(MemState &mem, SceGxmMultisampleMode multisample
         const uint32_t size = surface->end() - surface->address;
         largest_samples = std::max(largest_samples, size);
         Samples &tracked = samples_of(*surface)[surface->address];
+        tracked.surface = *surface;
         tracked.scene = scene;
         tracked.multisample_mode = multisample_mode;
         // The image doesn't have what was written to the memory before this scene
         if (tracked.is_written())
             tracked.written_scene = scene - 1;
+        if (scene_start != SamplesStart::Image)
+            tracked.image_stored = {};
         if (!scene_samples_stored) {
             // The scene changes the image, but not the memory
             tracked.image.reset();
-            tracked.image_stored &= scene_start == SamplesStart::Image;
             continue;
         }
 
         mark_samples_written(*surface);
-        tracked.image_stored = true;
+        tracked.image_stored.add(*surface, scene);
         tracked.in_memory = scene_samples_in_memory[i];
         tracked.overwritten = false;
         // A smaller scene leaves the rest of the image as it is
@@ -264,7 +268,7 @@ void SurfaceWrites::remove_samples(Address address, SamplesKind kind) {
     // The current scene has its samples in the new image
     if (removed.scene != scene) {
         removed.image.reset();
-        removed.image_stored = false;
+        removed.image_stored = {};
     }
 }
 
@@ -273,16 +277,67 @@ void SurfaceWrites::remove_image(Address address) {
         it->second.has_image = false;
 }
 
-TextureSource SurfaceWrites::find_source(const State &state, const SurfaceDesc &texture) const {
+// The samples that a texture of this format can read from an image, no value for none
+static std::optional<SamplesKind> get_samples_kind(SceGxmTextureBaseFormat format) {
+    switch (format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+        return SamplesKind::Depth;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S8:
+        return SamplesKind::Stencil;
+    default:
+        return std::nullopt;
+    }
+}
+
+// Reads the texture from the image of this depth or stencil, if its texels are at the places of the samples
+static void set_samples(TextureSource &source, const SurfaceDesc &surface, const SurfaceDesc &texture) {
+    const auto start = surface.find_start(texture);
+    if (!start)
+        return;
+    (surface.has_depth() ? source.depth : source.stencil) = surface.address;
+    std::tie(source.column, source.row) = *start;
+}
+
+TextureSource SurfaceWrites::find_source(const State &state, const SceGxmTexture &gxm_texture) const {
+    const SurfaceDesc texture = describe_texture(gxm_texture);
+    const std::optional<SamplesKind> kind = get_samples_kind(gxm::get_base_format(gxm::get_format(gxm_texture)));
+    TextureSource source;
     if (state.disable_surface_sync) {
         for (auto it = surfaces.upper_bound(texture.address); it != surfaces.begin();) {
             const auto &[address, surface] = *--it;
             if (texture.address - address >= largest)
                 break;
-            if (surface.has_image)
-                return { (texture.address < surface.end && !surface.is_written()) ? address : 0 };
+            if (surface.has_image) {
+                if (texture.address < surface.end && !surface.is_written())
+                    source.color = address;
+                break;
+            }
         }
-        return {};
+        if (!kind)
+            return source;
+
+        const SurfaceDesc *last = nullptr;
+        uint32_t last_scene = 0;
+        const auto &tracked = samples_of(*kind);
+        const Address first = texture.address - std::min(texture.address, largest_samples);
+        for (auto it = tracked.lower_bound(first); it != tracked.end() && it->first <= texture.address; ++it) {
+            // The image doesn't have the ones from before it was replaced
+            if (const uint32_t used = it->second.used.last_scene(texture); used > std::max(last_scene, it->second.written_scene)) {
+                last = &it->second.surface;
+                last_scene = used;
+            }
+        }
+        // Nothing drew them before the current scene, which can sample its own surface
+        const std::optional<SurfaceDesc> &current = scene_samples[std::to_underlying(*kind)];
+        if (!last && current && current->address <= texture.address && current->overlaps(texture))
+            last = &*current;
+        if (last)
+            set_samples(source, *last, texture);
+        return source;
     }
 
     const Address end = texture.end();
@@ -343,22 +398,28 @@ TextureSource SurfaceWrites::find_source(const State &state, const SurfaceDesc &
     // Until the first draw the image doesn't have what the scene loads from memory, and never the one of another surface
     const bool in_scene = scene_samples[0] && scene_samples[0]->overlaps(texture);
     const bool loaded_from_memory = loads_samples() && (in_scene || (scene_loaded[0] && scene_loaded[0]->overlaps(texture)));
-    bool depth_stencil = closest && !loaded_from_memory && !closest->is_written() && !only_in_memory && closest->used.last_scene(texture) > newest_scene
+    const bool in_depth_image = closest && !loaded_from_memory && !closest->is_written() && !only_in_memory && closest->used.last_scene(texture) > newest_scene
         && (!replaced || closest->used.contains_since(texture, replaced + 1));
-    // The last pixels are depth or stencil, so no color image has them
-    if (samples_stored > newest_scene)
-        return { 0, depth_stencil };
-    other_scene = std::max(other_scene, samples_stored);
-    if (!newest) {
-        // Nothing drew them before the current scene here either
-        depth_stencil |= in_scene && !loaded_from_memory;
-        return { 0, depth_stencil };
+    if (kind == SamplesKind::Depth) {
+        if (in_depth_image)
+            set_samples(source, closest->surface, texture);
+        else if (!newest && !samples_stored && in_scene && !loaded_from_memory)
+            // Nothing drew them before the current scene here either
+            set_samples(source, *scene_samples[0], texture);
     }
+    // All of them are stored after the last color, but guest memory never gets them
+    const bool stored_in_image = in_depth_image && closest->image_stored.contains_since(texture, newest_scene + 1);
+    // The last pixels are depth or stencil, so no color image has them
+    if (!newest || samples_stored > newest_scene || stored_in_image)
+        return source;
+    other_scene = std::max(other_scene, samples_stored);
 
     // Guest memory has the pixels of all the surfaces, the image doesn't have the ones drawn to another surface since
     const bool in_image = newest->has_image && !newest->is_written() && newest->image.contains(used)
         && (newest->loaded_scene >= other_scene || newest->drawn.contains_since(used, std::max(other_scene, newest->image_scene)));
-    return { in_image ? newest->image.address : 0, depth_stencil };
+    if (in_image)
+        source.color = newest->image.address;
+    return source;
 }
 
 bool SurfaceWrites::begin_scene(State &state, MemState &mem, const SurfaceDesc &image, bool is_new) {
