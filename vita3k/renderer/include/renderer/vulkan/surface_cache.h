@@ -72,6 +72,7 @@ struct CastedTexture {
     uint32_t cropped_width = 0;
     uint32_t cropped_height = 0;
     SceGxmColorBaseFormat format;
+    vk::ComponentMapping swizzle;
     uint32_t mip_levels = 1;
     vk::ImageView mip_view = nullptr;
     // the texture holds the surface content as of the last copy, except for the dirty rectangle (surface coordinates)
