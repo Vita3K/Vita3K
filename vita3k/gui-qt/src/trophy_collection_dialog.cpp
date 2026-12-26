@@ -162,6 +162,10 @@ TrophyCollectionDialog::TrophyCollectionDialog(EmuEnvState &emuenv,
 
     m_app_proxy = new AppSortProxy(this);
     m_app_proxy->setSourceModel(m_app_model);
+    connect(m_app_proxy, &QAbstractItemModel::layoutChanged, this, [this] {
+        for (int i = 0; i < m_app_model->rowCount(); ++i)
+            update_app_row_height(i);
+    });
 
     m_app_table = new QTableView(this);
     m_app_table->setObjectName(QStringLiteral("trophy_app_table"));
@@ -541,7 +545,9 @@ void TrophyCollectionDialog::update_app_row_height(int row) {
         }
     }
 
-    m_app_table->setRowHeight(row, row_height);
+    const QModelIndex proxy_idx = m_app_proxy->mapFromSource(m_app_model->index(row, AC_Icon));
+    if (proxy_idx.isValid())
+        m_app_table->setRowHeight(proxy_idx.row(), row_height);
 }
 
 void TrophyCollectionDialog::adjust_app_icon_column() {
@@ -859,11 +865,16 @@ void TrophyCollectionDialog::restore_persistent_state() {
 
     const QByteArray app_header_state = m_gui_settings->get_value(gui::tr_appHeaderState).toByteArray();
     if (!app_header_state.isEmpty()) {
-        m_app_table->horizontalHeader()->restoreState(app_header_state);
         auto *hdr = m_app_table->horizontalHeader();
         hdr->restoreState(app_header_state);
+        const bool had_sort = hdr->isSortIndicatorShown();
+        const int col = hdr->sortIndicatorSection();
+        const Qt::SortOrder order = hdr->sortIndicatorOrder();
         hdr->setSortIndicatorShown(true);
-        m_app_table->sortByColumn(hdr->sortIndicatorSection(), hdr->sortIndicatorOrder());
+        if (had_sort && col >= AC_Name && col < AC_Count)
+            m_app_table->sortByColumn(col, order);
+        else
+            m_app_table->sortByColumn(AC_Name, Qt::AscendingOrder);
         enable_app_column_resizing();
         m_has_saved_app_header_state = true;
     }
