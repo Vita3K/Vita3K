@@ -35,6 +35,7 @@ struct MemState;
 
 namespace renderer {
 struct State;
+struct TextureSource;
 
 namespace gl {
 
@@ -106,10 +107,6 @@ struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     GLObjectArray<1> gl_texture;
     std::int32_t width;
     std::int32_t height;
-    // copy with one texel per sample, given to textures reading a multisampled depth
-    GLObjectArray<1> sample_texture;
-    std::int32_t sample_texture_width = 0;
-    std::int32_t sample_texture_height = 0;
 };
 
 void generate_surface_mipmaps(GLuint texture, float res_multiplier);
@@ -135,6 +132,15 @@ private:
     GLObjectArray<1> srgb_flush_pbo;
     std::size_t srgb_flush_pbo_size = 0;
     std::unordered_set<GLuint> pending_srgb_flush;
+
+    struct DepthCopy {
+        GLObjectArray<1> texture;
+        GLenum internal_format = 0;
+        GLint width = 0;
+        GLint height = 0;
+    };
+    // What the texture units sample instead of a part of a depth surface or a multisampled one, with one texel per sample
+    std::array<DepthCopy, 2 * SCE_GXM_MAX_TEXTURE_UNITS> depth_copies;
 
     // read and draw framebuffers used to scale multisampled depth surfaces
     GLObjectArray<2> depth_scale_framebuffers;
@@ -162,7 +168,6 @@ private:
         const GLenum dest_upload_format, const GLenum dest_type, const int dest_bpp, const GLenum source_format, const GLenum source_type,
         const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int dest_width, const int height);
     void save_scene_start(GLColorSurfaceCacheInfo &info);
-    GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, SceGxmMultisampleMode multisample_mode, std::int32_t width, std::int32_t height);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
     void set_stencil_address(State &state, MemState &mem, GLDepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
@@ -198,7 +203,9 @@ public:
 
     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
     GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width,
-        std::int32_t force_height, const bool is_reading = false);
+        std::int32_t force_height);
+    // The texture with the depth that source says for a texture unit, 0 if there is none
+    GLuint retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, std::int32_t width, std::int32_t height);
     GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);
