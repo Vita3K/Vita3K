@@ -16,6 +16,8 @@ add_library(
 	src/usse_translator_entry.cpp
 	src/usse_utilities.cpp
 	src/spirv_recompiler.cpp
+	src/vita_clip.cpp
+	src/vita_depth.cpp
 )
 
 target_include_directories(shader PUBLIC include)

@@ -20,11 +20,13 @@
 #include <SPIRV/GLSL.std.450.h>
 #include <SPIRV/SpvBuilder.h>
 
+#include <shader/uniform_block.h>
 #include <shader/usse_decoder_helpers.h>
 #include <shader/usse_disasm.h>
 #include <shader/usse_types.h>
 #include <util/log.h>
 
+#include <functional>
 #include <optional>
 
 using namespace shader;
@@ -40,6 +42,155 @@ static spv::Id postprocess_dot_result_for_store(spv::Builder &b, spv::Id dot_res
     std::vector<spv::Id> comps(comp_count, dot_result);
 
     return b.createCompositeConstruct(type_result, comps);
+}
+
+// The VMAD of a vertex program as a Vita computes it, measured on one. It is not fused and neither step is IEEE:
+// - the multiplier leaves out the low columns of the product of the two 24-bit mantissas (see below), rounds it to
+//   nearest at bit 23, and when it has 25 bits the last is dropped;
+// - the adder aligns the smaller operand to half a unit of the larger one, dropping the rest, adds or subtracts,
+//   and drops what does not fit 24 bits.
+// So 1 - 0.149 can end one unit above the IEEE result, which is enough to move a vertex to the other side of a
+// sixteenth of a pixel. Measured through the depth a Vita stores for 2900 products, 2300 of them where the product
+// is near half a unit: all of them agree. Operands this does not cover (zeros, infinities, NaN and exponents far
+// from 0) keep the host result.
+//
+// The floats of the operands are taken one after the other in a loop, and so are the 18 rows of the multiplier: a
+// driver writes the function out wherever it is called, and one written for whole vectors with its rows in a line
+// takes AMD's OpenGL driver 5 s to compile for a vertex program that calls it 38 times (RX 9070 XT), 0.1 s for each
+// call. It writes out a loop whose count it knows as well, so zero, which is 0, is one it cannot know.
+static spv::Id create_vita_mad(spv::Builder &b, const spv::Id std_builtins, const spv::Id src0, const spv::Id src1, const spv::Id src2, const spv::Id host_result, const spv::Id zero) {
+    const int comp_count = b.getNumComponents(src0);
+    const spv::Id type = b.makeUintType(32);
+    const spv::Id type_bool = b.makeBoolType();
+    const spv::Id type_float = b.makeFloatType(32);
+    const spv::Id type_result = b.getTypeId(host_result);
+
+    const auto constant = [&](const std::uint32_t value) {
+        return b.makeUintConstant(value);
+    };
+    const auto op = [&](const spv::Op opcode, const spv::Id left, const spv::Id right) {
+        return b.createBinOp(opcode, type, left, right);
+    };
+    const auto compare = [&](const spv::Op opcode, const spv::Id left, const spv::Id right) {
+        return b.createBinOp(opcode, type_bool, left, right);
+    };
+    const auto select = [&](const spv::Id condition, const spv::Id if_true, const spv::Id if_false) {
+        return b.createTriOp(spv::OpSelect, type, condition, if_true, if_false);
+    };
+    const auto exponent = [&](const spv::Id bits) {
+        return op(spv::OpBitwiseAnd, op(spv::OpShiftRightLogical, bits, constant(23)), constant(0xFF));
+    };
+    const auto mantissa = [&](const spv::Id bits) {
+        return op(spv::OpBitwiseOr, op(spv::OpBitwiseAnd, bits, constant(0x7FFFFF)), constant(0x800000));
+    };
+    const auto exponent_within = [&](const spv::Id value, const std::uint32_t first, const std::uint32_t count) {
+        return compare(spv::OpULessThanEqual, op(spv::OpISub, value, constant(first)), constant(count));
+    };
+    const auto local = [&](const spv::Id var_type, const char *name) {
+        return b.createVariable(spv::NoPrecision, spv::StorageClassFunction, var_type, name);
+    };
+    const auto load = [&](const spv::Id var) {
+        return b.createLoad(var, spv::NoPrecision);
+    };
+    // body(i) for i from 0 to count - 1
+    const auto for_each = [&](const std::uint32_t count, const char *name, const std::function<void(spv::Id)> &body) {
+        const spv::Id iterator = local(type, name);
+        const spv::Id end = op(spv::OpIAdd, constant(count), zero);
+        auto &loop = b.makeNewLoop();
+        b.createStore(constant(0), iterator);
+        b.createBranch(true, &loop.head);
+        b.setBuildPoint(&loop.head);
+        const spv::Id more = compare(spv::OpULessThan, load(iterator), end);
+        b.createLoopMerge(&loop.merge, &loop.continue_target, spv::LoopControlMaskNone, {});
+        b.createConditionalBranch(more, &loop.body, &loop.merge);
+        b.setBuildPoint(&loop.body);
+        body(load(iterator));
+        b.createBranch(true, &loop.continue_target);
+        b.setBuildPoint(&loop.continue_target);
+        b.createStore(op(spv::OpIAdd, load(iterator), constant(1)), iterator);
+        b.createBranch(true, &loop.head);
+        b.setBuildPoint(&loop.merge);
+        b.closeLoop();
+    };
+
+    // one float of each operand, and the result for it
+    const auto mad = [&](const spv::Id float0, const spv::Id float1, const spv::Id float2, const spv::Id host) {
+        const spv::Id bits0 = b.createUnaryOp(spv::OpBitcast, type, float0);
+        const spv::Id bits1 = b.createUnaryOp(spv::OpBitcast, type, float1);
+        const spv::Id bits2 = b.createUnaryOp(spv::OpBitcast, type, float2);
+        const spv::Id exponent0 = exponent(bits0);
+        const spv::Id exponent1 = exponent(bits1);
+        const spv::Id exponent2 = exponent(bits2);
+        const spv::Id addend_is_zero = compare(spv::OpIEqual, exponent2, constant(0));
+
+        // Exponents that keep every step below away from zero, the subnormals and infinity
+        const spv::Id covered = b.createBinOp(spv::OpLogicalAnd, type_bool,
+            b.createBinOp(spv::OpLogicalAnd, type_bool, exponent_within(exponent0, 96, 62), exponent_within(exponent1, 96, 62)),
+            b.createBinOp(spv::OpLogicalOr, type_bool, addend_is_zero, exponent_within(exponent2, 64, 126)));
+
+        // The multiplier sums the partial products of the columns 18 and up of the 24 by 24 bits, counts those of column
+        // 17 as if they were in column 18 in place of all it leaves out, and adds half of bit 23
+        const spv::Id mantissa0 = mantissa(bits0);
+        const spv::Id mantissa1 = mantissa(bits1);
+        const spv::Id columns = local(type, "vita_mad_columns");
+        b.createStore(op(spv::OpIMul, op(spv::OpShiftRightLogical, mantissa0, constant(18)), mantissa1), columns);
+        for_each(18, "vita_mad_row", [&](const spv::Id bit) {
+            const spv::Id set = op(spv::OpBitwiseAnd, op(spv::OpShiftRightLogical, mantissa0, bit), constant(1));
+            b.createStore(op(spv::OpIAdd, load(columns), op(spv::OpIMul, set, op(spv::OpShiftRightLogical, mantissa1, op(spv::OpISub, constant(18), bit)))), columns);
+        });
+        // bit i of one with bit 17 - i of the other
+        const spv::Id mirrored = op(spv::OpShiftRightLogical, b.createUnaryOp(spv::OpBitReverse, type, mantissa1), constant(14));
+        const spv::Id all_columns = op(spv::OpIAdd, load(columns), b.createUnaryOp(spv::OpBitCount, type, op(spv::OpBitwiseAnd, mantissa0, mirrored)));
+        const spv::Id product = op(spv::OpShiftRightLogical, op(spv::OpIAdd, all_columns, constant(16)), constant(5));
+        const spv::Id carry = op(spv::OpShiftRightLogical, product, constant(24));
+        const spv::Id product_mantissa = op(spv::OpShiftRightLogical, product, carry);
+        const spv::Id product_exponent = op(spv::OpIAdd, op(spv::OpISub, op(spv::OpIAdd, exponent0, exponent1), constant(127)), carry);
+        const spv::Id product_sign = op(spv::OpBitwiseAnd, op(spv::OpBitwiseXor, bits0, bits1), constant(0x80000000));
+
+        const spv::Id addend_mantissa = select(addend_is_zero, constant(0), mantissa(bits2));
+        const spv::Id addend_sign = op(spv::OpBitwiseAnd, bits2, constant(0x80000000));
+
+        // The larger of the two in magnitude and the smaller one
+        const spv::Id product_is_larger = compare(spv::OpUGreaterThanEqual,
+            op(spv::OpBitwiseOr, op(spv::OpShiftLeftLogical, product_exponent, constant(24)), product_mantissa),
+            op(spv::OpBitwiseOr, op(spv::OpShiftLeftLogical, exponent2, constant(24)), addend_mantissa));
+        const spv::Id larger_exponent = select(product_is_larger, product_exponent, exponent2);
+        const spv::Id larger_mantissa = select(product_is_larger, product_mantissa, addend_mantissa);
+        const spv::Id larger_sign = select(product_is_larger, product_sign, addend_sign);
+        const spv::Id smaller_exponent = select(product_is_larger, exponent2, product_exponent);
+        const spv::Id smaller_mantissa = select(product_is_larger, addend_mantissa, product_mantissa);
+        const spv::Id smaller_sign = select(product_is_larger, addend_sign, product_sign);
+
+        // In halves of a unit of the larger one
+        const spv::Id distance = b.createBuiltinCall(type, std_builtins, GLSLstd450UMin, { op(spv::OpISub, larger_exponent, smaller_exponent), constant(31) });
+        const spv::Id aligned = op(spv::OpShiftRightLogical, op(spv::OpShiftLeftLogical, smaller_mantissa, constant(1)), distance);
+        const spv::Id doubled = op(spv::OpShiftLeftLogical, larger_mantissa, constant(1));
+        const spv::Id sum = select(compare(spv::OpIEqual, larger_sign, smaller_sign), op(spv::OpIAdd, doubled, aligned), op(spv::OpISub, doubled, aligned));
+
+        // Back to 24 bits: bit 24 is the top one when the exponent stays
+        const spv::Id top = b.createBuiltinCall(type, std_builtins, GLSLstd450FindUMsb, { sum });
+        const spv::Id shift_right = op(spv::OpISub, b.createBuiltinCall(type, std_builtins, GLSLstd450UMax, { top, constant(23) }), constant(23));
+        const spv::Id shift_left = op(spv::OpISub, constant(23), b.createBuiltinCall(type, std_builtins, GLSLstd450UMin, { top, constant(23) }));
+        const spv::Id sum_mantissa = op(spv::OpShiftLeftLogical, op(spv::OpShiftRightLogical, sum, shift_right), shift_left);
+        const spv::Id sum_exponent = op(spv::OpISub, op(spv::OpIAdd, larger_exponent, top), constant(24));
+        spv::Id bits = op(spv::OpBitwiseOr, larger_sign, op(spv::OpShiftLeftLogical, sum_exponent, constant(23)));
+        bits = op(spv::OpBitwiseOr, bits, op(spv::OpBitwiseAnd, sum_mantissa, constant(0x7FFFFF)));
+        bits = select(compare(spv::OpIEqual, sum, constant(0)), constant(0), bits);
+
+        return b.createTriOp(spv::OpSelect, type_float, covered, b.createUnaryOp(spv::OpBitcast, type_float, bits), host);
+    };
+
+    if (comp_count == 1)
+        return mad(src0, src1, src2, host_result);
+
+    const spv::Id result = local(type_result, "vita_mad_result");
+    b.createStore(host_result, result);
+    for_each(comp_count, "vita_mad_float", [&](const spv::Id index) {
+        const auto at = [&](const spv::Id vector) { return b.createBinOp(spv::OpVectorExtractDynamic, type_float, vector, index); };
+        const spv::Id value = mad(at(src0), at(src1), at(src2), at(host_result));
+        b.createStore(value, b.createAccessChain(spv::StorageClassFunction, result, { index }));
+    });
+    return load(result);
 }
 
 bool USSETranslatorVisitor::vmad(
@@ -150,6 +301,29 @@ bool USSETranslatorVisitor::vmad(
     }
 
     spv::Id fma_result = m_b.createBuiltinCall(m_b.getTypeId(vsrc0), std_builtins, GLSLstd450Fma, { vsrc0, vsrc1, vsrc2 });
+
+    if (m_features.emulate_vita_precision && m_program.is_vertex()) {
+        const spv::Id type = m_b.getTypeId(vsrc0);
+        if (type == type_f32_v[m_b.getNumComponents(vsrc0)] && m_b.getTypeId(vsrc1) == type && m_b.getTypeId(vsrc2) == type) {
+            // a function of the shader for each size, made where it is first called
+            spv::Function *&function = m_vita_mad_functions[m_b.getNumComponents(vsrc0)];
+            if (!function) {
+                spv::Block *const caller = m_b.getBuildPoint();
+                spv::Block *entry = nullptr;
+                function = m_b.makeFunctionEntry(spv::NoPrecision, type, "vita_mad", spv::LinkageTypeMax, { type, type, type, type }, {}, &entry);
+                // 0, from what a driver cannot tell is not under it: the count of units in a pixel
+                spv::Id zero = m_b.makeUintConstant(0);
+                if (m_spirv_params.render_info_id != spv::NoResult) {
+                    const spv::Id units = m_b.createLoad(utils::create_access_chain(m_b, spv::StorageClassUniform, m_spirv_params.render_info_id, { m_b.makeIntConstant(VERT_UNIFORM_units_per_pixel) }), spv::NoPrecision);
+                    const spv::Id none = m_b.createBuiltinCall(type_f32, std_builtins, GLSLstd450FMin, { m_b.makeFloatConstant(0.0f), units });
+                    zero = m_b.createUnaryOp(spv::OpBitcast, m_b.makeUintType(32), m_b.createUnaryOp(spv::OpConvertFToS, m_b.makeIntType(32), none));
+                }
+                m_b.makeReturn(false, create_vita_mad(m_b, std_builtins, function->getParamId(0), function->getParamId(1), function->getParamId(2), function->getParamId(3), zero));
+                m_b.setBuildPoint(caller);
+            }
+            fma_result = m_b.createFunctionCall(function, { vsrc0, vsrc1, vsrc2, fma_result });
+        }
+    }
 
     store(inst.opr.dest, fma_result, write_mask, dest_repeat_offset);
     END_REPEAT()

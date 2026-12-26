@@ -61,6 +61,7 @@ public:
     int repeat_multiplier[4];
 
     void do_texture_queries(const NonDependentTextureQueryCallInfos &texture_queries);
+    spv::Id to_low_byte_if_16bit(spv::Id sample, const int texture_index);
     // extra1 is either lod or ddx, extra2 is ddy
     spv::Id do_fetch_texture(const spv::Id tex, const int texture_index, const int dim, const Coord &coord, const DataType dest_type, const int lod_mode,
         const spv::Id extra1 = spv::NoResult, const spv::Id extra2 = spv::NoResult, const int gather4_comp = -1);
@@ -857,6 +858,8 @@ private:
     const SceGxmProgram &m_program;
 
     const FeatureState &m_features;
+    // The functions computing a VMAD as a Vita does, for 1 to 4 floats (see vmad)
+    std::array<spv::Function *, 5> m_vita_mad_functions{};
 };
 
 constexpr int sgx543_pc_bits = 20;

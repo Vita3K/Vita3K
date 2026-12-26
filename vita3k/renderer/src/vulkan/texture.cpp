@@ -135,6 +135,11 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             context.curr_frag_ublock.base_block.surface_mask |= bit;
         else
             context.curr_frag_ublock.base_block.surface_mask &= ~bit;
+        renderer::texture::set_low_byte_bits(context.curr_frag_ublock.base_block.low_byte_mask, index, base_format);
+        // a surface has the levels the host made for it, and the anisotropic filter needs the gradients
+        const bool host_lod = lookup_result.has_value() || context.state.texture_cache.anisotropic_filtering > 1;
+        renderer::texture::set_bilinear_bits(context.curr_frag_ublock.base_block.bilinear_mask, context.curr_frag_ublock.base_block.level_filter_mask, index, texture, base_format, host_lod);
+        renderer::texture::set_lod_bits(context.curr_frag_ublock.base_block.lod_info, index, texture, host_lod);
     }
 
     if (lookup_result.has_value()) {
@@ -396,7 +401,7 @@ static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, c
 }
 
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
-    const SceGxmTextureFormat format = gxm::get_format(gxm_texture);
+    const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(format);
@@ -420,7 +425,8 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, base_format);
+    // the stride is in texels of the guest format
+    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, gxm::get_base_format(gxm::get_format(gxm_texture)));
     if (mip_count > 1)
         // using mips, the overall memory needed will be 4/3 of the base memory
         // round up to 3/2

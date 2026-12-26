@@ -20,6 +20,7 @@
 #include <renderer/commands.h>
 #include <renderer/types.h>
 
+#include <array>
 #include <string>
 
 struct MemState;
@@ -38,6 +39,25 @@ struct VertexProgram;
 struct YUVConversionCache;
 
 bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend, GXPPtrMap &gxp_ptr_map);
+// The blend info the shader blends with instead of the host (see shader::Hints::shader_blend), 0 if the host blends
+uint32_t get_shader_blend(const State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend);
+// Whether a draw of these primitives with this fragment program interpolates its inputs as a Vita does, from the
+// corners of each triangle, which a geometry shader gives the fragment shader. So do the corners of triangles drawn
+// as points, where the geometry shader can give them the size of a point; the other point modes are sprites
+bool uses_vita_iterators(const State &state, const FragmentProgram &fragment_program, SceGxmPrimitiveType type, SceGxmPolygonMode polygon_mode, bool maskupdate);
+// Whether a draw of these primitives takes the depth a Vita computes for the pixels of its triangles, which the
+// fragment shader writes from what a geometry shader gives it (see shader::VITA_DEPTH_LOCATIONS). All the filled
+// triangles do, with or without a fragment program, so that the passes of a game over the same triangles agree. A
+// program that writes the depth itself keeps its own.
+bool uses_vita_depth(const State &state, const SceGxmProgram &fragment_program, SceGxmPrimitiveType type, SceGxmPolygonMode polygon_mode, bool maskupdate);
+// Whether the draw picks the pixels of its lines as a Vita does, with a geometry shader (see shader::VITA_LINE_LOCATION).
+// reads_surface is whether the shader of the draw reads the surface. The lines of the host are kept where the quads covering
+// the lines would write depth or stencil outside of them.
+bool uses_vita_lines(const State &state, const GxmRecordState &record, SceGxmPrimitiveType type, bool maskupdate, bool reads_surface);
+// The blend info the shader blends a draw with: the one of its fragment program, or 0 for lines the host blends. Where
+// the shader blends only to round as a Vita does, the host blends the lines which would otherwise be those of the host
+// (see uses_vita_lines): they have the pixels of a Vita, blended as without high accuracy.
+uint32_t get_draw_shader_blend(const State &state, const GxmRecordState &record, const FragmentProgram &fragment_program, const SceGxmProgram &program, SceGxmPrimitiveType type, bool maskupdate);
 bool create(std::unique_ptr<VertexProgram> &vp, State &state, const SceGxmProgram &program, GXPPtrMap &gxp_ptr_map, const std::vector<SceGxmVertexAttribute> &attributes);
 void create(SceGxmSyncObject *sync, State &state);
 void destroy(SceGxmSyncObject *sync, State &state);
@@ -196,6 +216,25 @@ struct VulkanDeviceInfo {
 
 VulkanDeviceInfo enumerate_vulkan_devices(const std::string &custom_driver_name = {});
 
+// A Vita draws what is up to half a viewport past each side of its viewport: its guard band reaches 1.5 w in clip
+// space, where a host clips at w. With a viewport, the host is given one this many times as large around the same
+// center, and the vertex shader shrinks x and y by as much (see RenderVertUniformBlock::viewport_flip).
+constexpr float HOST_GUARD_BAND = 1.5f;
+
+// The same for a draw, with what the viewport of the host is larger by: a host may end its viewport at a whole pixel,
+// which loses the last row of a band that ends between two pixels, and a Vita draws the pixels of a wide line also
+// past the band. The viewport is larger by a pixel, or by what the quads covering lines reach past them (see
+// create_vita_line_geometry_shader). units_per_pixel, screen_width and screen_height are those of
+// RenderVertUniformBlock: the viewport is larger for the size of surface the band was measured for only.
+float get_clipped_guard_band(const GxmRecordState &record, bool lines, float units_per_pixel, float screen_width, float screen_height);
+
+// The pixels of the guard band, for the scissor of a draw that no geometry shader clips to it: the first column and
+// row, then those after the last, in pixels of a surface scale times the size of that of the Vita and in the
+// coordinates of the viewport given to the host. A Vita snaps the corners it makes at the band to a sixteenth of a
+// pixel and draws a pixel whose center is on the first edge, not one whose center is on the last. False without a
+// viewport, where there is no band.
+bool get_guard_band_pixels(const GxmRecordState &record, float units_per_pixel, float scale, std::array<int32_t, 4> &pixels);
+
 namespace texture {
 
 // Paletted textures.
@@ -285,10 +324,24 @@ void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uin
 
 // U1U5U5U5 textures keep their 1-bit field in bit 15 (ABGR, ARGB, 1BGR, 1RGB) or in
 // bit 0 (U5U5U5U1_RGBA/BGRA, U5U5U5X1_RGB1/BGR1, for which this returns true).
-// Uploads rotate the texels so that each backend sees a single layout.
 bool is_u5u5u5u1(const SceGxmTextureFormat format);
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
+
+// A Vita widens the 5 and 6 bit fields of U5U6U5 and U1U5U5U5 textures to 8 bits by repeating their high
+// bits, where a GPU divides, which gives 230 instead of 231 for 28 of 31. So these are uploaded as U8U8U8U8,
+// with the swizzle of get_upload_format: the fields of a texel, from the least significant one, become the
+// bytes of the U8U8U8U8 texel, so the same swizzle names them.
+bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
+// Set or clear the fragment uniform bits saying that texture unit index holds a U16 or S16 texture
+void set_low_byte_bits(uint32_t &low_byte_mask, const size_t index, const SceGxmTextureBaseFormat base_format);
+// Set or clear the fragment uniform bits saying that the shader filters the texture of unit index (see FeatureState::emulate_vita_precision).
+// host_lod is the one given to set_lod_bits. The bit of level_filter_mask says that it also filters the texels of its levels
+void set_bilinear_bits(uint32_t &bilinear_mask, uint32_t &level_filter_mask, const size_t index, const SceGxmTexture &texture, const SceGxmTextureBaseFormat base_format, const bool host_lod);
+// Set or clear the fragment uniform byte saying how the shader picks the levels of the texture of unit index (see
+// RenderFragUniformBlock::lod_info). host_lod leaves the choice to the sampler of the host
+void set_lod_bits(uint32_t *lod_info, const size_t index, const SceGxmTexture &texture, const bool host_lod);
+// the format a texture is uploaded and sampled as
+SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
+void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
 uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uint16_t height);
 // whether more than one mip level gets uploaded for this texture

@@ -192,7 +192,7 @@ static GLenum bcn_to_rgba8(const SceGxmTextureBaseFormat format) {
 void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     R_PROFILE(__func__);
 
-    const SceGxmTextureFormat fmt = gxm::get_format(gxm_texture);
+    const SceGxmTextureFormat fmt = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
     uint32_t width = gxm::get_width(gxm_texture);
     uint32_t height = gxm::get_height(gxm_texture);

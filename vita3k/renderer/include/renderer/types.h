@@ -157,6 +157,8 @@ struct GxmRecordState {
     std::array<float, 4> viewport_flip = { 1.0f, 1.0f, 1.0f, 1.0f };
     float z_offset = 0.5f;
     float z_scale = 0.5f;
+    // x offset, y offset, x scale and y scale of the viewport as the host is given it (the width without its sign)
+    std::array<float, 4> viewport_xy = { 0.0f, 0.0f, 1.0f, 1.0f };
 
     GxmStencilStateValues front_stencil_state_values;
     GxmStencilStateValues back_stencil_state_values;
@@ -236,6 +238,12 @@ struct ShaderProgram {
 };
 
 struct FragmentProgram : ShaderProgram {
+    // When not 0, the SceGxmBlendInfo the shader blends with instead of the host, see shader::Hints::shader_blend
+    uint32_t shader_blend = 0;
+    // The inputs the shader interpolates as a Vita does, from the corners of a triangle, see shader::Hints::vita_iterators
+    std::vector<uint32_t> vita_iterator_locations;
+    // the locations of all the inputs it interpolates, which the geometry shader drawing lines passes on
+    std::vector<uint32_t> input_locations;
 };
 
 struct VertexProgram : ShaderProgram {

@@ -17,6 +17,7 @@
 
 #include <xxh3.h>
 
+#include <renderer/functions.h>
 #include <renderer/types.h>
 #include <renderer/vulkan/functions.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
@@ -353,8 +354,18 @@ bool create(std::unique_ptr<FragmentProgram> &fp, VKState &state, const SceGxmPr
         };
     }
 
+    fp_vk->host_blending = fp_vk->blending;
+    fp_vk->host_blending_hash = XXH_INLINE_XXH3_64bits(&fp_vk->host_blending, sizeof(vk::PipelineColorBlendAttachmentState));
+
+    // the shader blends itself, the pipeline must not blend again
+    fp_vk->shader_blend = get_shader_blend(state, program, blend);
+    if (fp_vk->shader_blend != 0)
+        fp_vk->blending.blendEnable = VK_FALSE;
+
     // compute blending hash, as it will be used for the pipeline hash
     fp_vk->blending_hash = XXH_INLINE_XXH3_64bits(&fp_vk->blending, sizeof(vk::PipelineColorBlendAttachmentState));
+    if (fp_vk->shader_blend != 0)
+        fp_vk->blending_hash ^= XXH_INLINE_XXH3_64bits(&fp_vk->shader_blend, sizeof(fp_vk->shader_blend)) + 0x9e3779b97f4a7c15ULL;
     return true;
 }
 
