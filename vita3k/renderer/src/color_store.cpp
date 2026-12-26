@@ -160,6 +160,30 @@ bool SurfaceDesc::contains(const SurfaceDesc &texture) const {
         && row * layout::TILE_SIZE + texture.height <= height;
 }
 
+std::optional<std::pair<uint32_t, uint32_t>> SurfaceDesc::find_start(const SurfaceDesc &texture) const {
+    const uint32_t bits_per_pixel = gxm::bits_per_pixel(gxm::get_base_format(format));
+    const uint32_t offset = texture.address - address;
+    if (texture.address < address || texture.layout != layout || texture.stride != stride || layout == layout::Type::Swizzled
+        || gxm::bits_per_pixel(gxm::get_base_format(texture.format)) != bits_per_pixel || offset % (bits_per_pixel / 8) != 0)
+        return std::nullopt;
+    const uint32_t pixel = offset / (bits_per_pixel / 8);
+    uint32_t column = pixel % stride;
+    uint32_t row = pixel / stride;
+    if (layout == layout::Type::Tiled) {
+        constexpr uint32_t TILE_PIXELS = layout::TILE_SIZE * layout::TILE_SIZE;
+        if (pixel % TILE_PIXELS != 0)
+            return std::nullopt;
+        const uint32_t tile = pixel / TILE_PIXELS;
+        const uint32_t tiles_per_row = stride / layout::TILE_SIZE;
+        column = tile % tiles_per_row * layout::TILE_SIZE;
+        row = tile / tiles_per_row * layout::TILE_SIZE;
+    }
+    // The rest of its rows would be in the next rows of the surface
+    if (column + texture.width > stride)
+        return std::nullopt;
+    return std::pair{ column, row };
+}
+
 bool SurfaceDesc::has_pixels_of(const SurfaceDesc &other) const {
     if (address != other.address || layout != other.layout || stride != other.stride || format != other.format)
         return false;

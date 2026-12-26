@@ -25,6 +25,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 struct MemState;
 
@@ -65,6 +66,8 @@ struct SurfaceDesc {
     bool overlaps(const SurfaceDesc &other) const;
     // Whether every pixel of texture is at the place of one of its pixels, or of a component of it
     bool contains(const SurfaceDesc &texture) const;
+    // The column and row of the pixel at the start of texture. No value if the pixels after it are at other places.
+    std::optional<std::pair<uint32_t, uint32_t>> find_start(const SurfaceDesc &texture) const;
     // Whether an image of it has every pixel of other, at the same place and with the same components
     bool has_pixels_of(const SurfaceDesc &other) const;
     // The surface with the size of an image that has more of its rows and columns. Another size would move swizzled
