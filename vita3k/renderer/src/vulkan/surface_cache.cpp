@@ -743,11 +743,22 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
         std::vector<CastedTexture> &casted_vec = info.casted_textures;
 
+        // find the swizzle we need to apply
+        const std::uint8_t components_in_store = vk::componentCount(info.texture.format);
+        const std::uint8_t components_requested = vk::componentCount(vk_format);
+        vk::ComponentMapping resulting_swizzle;
+        // Only take into consideration the current swizzle when it makes sense
+        // (Not perfect but better than doing this all the time)
+        if (bytes_per_pixel_requested == bytes_per_pixel_in_store && components_in_store == components_requested)
+            resulting_swizzle = vkutil::color_to_texture_swizzle(info.swizzle, swizzle);
+        else
+            resulting_swizzle = swizzle;
+
         CastedTexture *casted = nullptr;
 
         // Look in cast cache and grab one. The cache really does not store immediate grab on now, but rather to reduce the synchronization in the pipeline (use different texture)
         for (size_t i = 0; i < casted_vec.size();) {
-            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format)) {
+            if ((casted_vec[i].cropped_height == height) && (casted_vec[i].cropped_width == width) && (casted_vec[i].cropped_y == start_sourced_line) && (casted_vec[i].cropped_x == start_x) && (casted_vec[i].format == base_format) && (casted_vec[i].texture.format == vk_format) && (casted_vec[i].swizzle == resulting_swizzle)) {
                 casted = &casted_vec[i];
 
                 if (casted->scene_timestamp == scene_timestamp) {
@@ -821,22 +832,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .cropped_y = start_sourced_line,
                 .cropped_width = width,
                 .cropped_height = height,
-                .format = base_format
+                .format = base_format,
+                .swizzle = resulting_swizzle
             };
             casted->texture.width = width;
             casted->texture.height = height;
             casted->texture.format = vk_format;
-
-            // find the swizzle we need to apply
-            const std::uint8_t components_in_store = vk::componentCount(info.texture.format);
-            const std::uint8_t components_requested = vk::componentCount(vk_format);
-            vk::ComponentMapping resulting_swizzle;
-            // Only take into consideration the current swizzle when it makes sense
-            // (Not perfect but better than doing this all the time)
-            if (bytes_per_pixel_requested == bytes_per_pixel_in_store && components_in_store == components_requested)
-                resulting_swizzle = vkutil::color_to_texture_swizzle(info.swizzle, swizzle);
-            else
-                resulting_swizzle = swizzle;
 
             casted->mip_levels = get_surface_mip_levels(vk_format, casted->texture.width, casted->texture.height);
             casted->texture.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, resulting_swizzle, vk::ImageCreateFlags(), nullptr, casted->mip_levels);
