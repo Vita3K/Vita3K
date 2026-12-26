@@ -87,6 +87,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 
     TextureViewport texture_viewport{};
 
+    renderer::texture::remove_unused_filters(texture);
     // linear strided textures use the mag filter as the min filter too
     const bool point_sampled = (texture.mag_filter == SCE_GXM_TEXTURE_FILTER_POINT)
         && ((texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) || (texture.min_filter == SCE_GXM_TEXTURE_FILTER_POINT));
