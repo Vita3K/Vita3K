@@ -248,11 +248,16 @@ COMMAND_SET_STATE(viewport) {
 COMMAND_SET_STATE(depth_bias) {
     TRACY_FUNC_COMMANDS_SET_STATE(depth_bias);
     const bool is_front = helper.pop<bool>();
-    const int factor = helper.pop<int>();
-    const int unit = helper.pop<int>();
+    // a PS Vita only keeps 5 bits of each, as a signed value (16 is -16, 32 is 0)
+    const auto wrap_bias = [](int value) { return static_cast<int>(static_cast<int8_t>(static_cast<uint8_t>(value) << 3)) >> 3; };
+    const int factor = wrap_bias(helper.pop<int>());
+    const int unit = wrap_bias(helper.pop<int>());
 
-    render_context->record.depth_bias_unit = unit;
-    render_context->record.depth_bias_slope = factor;
+    // the host only has the bias of the front faces, which the one of the back faces must not replace
+    if (is_front) {
+        render_context->record.depth_bias_unit = unit;
+        render_context->record.depth_bias_slope = factor;
+    }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
