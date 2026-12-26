@@ -192,8 +192,8 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
 void sync_clipping(const GLState &state, GLContext &context) {
     const GLsizei scissor_x = context.record.region_clip_min.x;
     const GLsizei scissor_y = context.record.region_clip_min.y;
-    const GLsizei scissor_w = context.record.region_clip_max.x - context.record.region_clip_min.x + 1;
-    const GLsizei scissor_h = context.record.region_clip_max.y - context.record.region_clip_min.y + 1;
+    const GLsizei scissor_w = std::max(context.record.region_clip_max.x - context.record.region_clip_min.x + 1, 0);
+    const GLsizei scissor_h = std::max(context.record.region_clip_max.y - context.record.region_clip_min.y + 1, 0);
 
     auto &cache = context.state_cache;
     bool enable = false;
@@ -204,19 +204,15 @@ void sync_clipping(const GLState &state, GLContext &context) {
     case SCE_GXM_REGION_CLIP_NONE:
         enable = false;
         break;
+    // a PS Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
     case SCE_GXM_REGION_CLIP_ALL:
-        enable = true;
-        break;
     case SCE_GXM_REGION_CLIP_OUTSIDE:
+    case SCE_GXM_REGION_CLIP_INSIDE:
         enable = true;
         sx = static_cast<GLint>(scissor_x * state.res_multiplier);
         sy = static_cast<GLint>(scissor_y * state.res_multiplier);
         sw = static_cast<GLsizei>(scissor_w * state.res_multiplier);
         sh = static_cast<GLsizei>(scissor_h * state.res_multiplier);
-        break;
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        enable = false;
-        LOG_WARN("Unimplemented region clip mode used: SCE_GXM_REGION_CLIP_INSIDE");
         break;
     }
 
