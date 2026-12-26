@@ -26,6 +26,7 @@
 #include <SPIRV/GLSL.std.450.h>
 #include <features/state.h>
 
+#include <bit>
 #include <bitset>
 
 namespace shader::usse::utils {
@@ -1010,34 +1011,16 @@ spv::Id load(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunc
                 if (swizz_val >= 4)
                     return handle_unexpect_swizzle(op.swizzle[num]);
 
-                float value = 0.f;
-                switch (swizz_val) {
-                case 1:
-                    value = usse::f16_constant_table_bank1[op.num];
-                    break;
+                // The four halves of the two words
+                const uint32_t word = (swizz_val < 2) ? usse::f32_constant_table_bank_0_raw[op.num] : usse::f32_constant_table_bank_1_raw[op.num];
+                const uint16_t half = static_cast<uint16_t>(word >> (16 * (swizz_val % 2)));
 
-                case 2:
-                    value = usse::f16_constant_table_bank2[op.num];
-                    break;
-
-                case 3:
-                    value = usse::f16_constant_table_bank3[op.num];
-                    break;
-
-                default:
-                    value = usse::f16_constant_table_bank0[op.num];
-                    break;
-                }
-
-                if (integral_unsigned || integral_signed) {
-                    uint16_t value_int = util::encode_flt16(value);
-                    if (integral_unsigned)
-                        return b.makeUintConstant(value_int);
-                    else
-                        return b.makeIntConstant(static_cast<int16_t>(value));
-                } else {
-                    return b.makeFloatConstant(value);
-                }
+                if (integral_unsigned)
+                    return b.makeUintConstant(half);
+                else if (integral_signed)
+                    return b.makeIntConstant(static_cast<int16_t>(half));
+                else
+                    return b.makeFloatConstant(util::decode_flt16(half));
             };
 
             for (int i = 0; i < 4; i++) {

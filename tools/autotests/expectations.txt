@@ -872,7 +872,7 @@ render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be dra
 render_depth_valid_region       pass
 render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
-render_half_constants           fail     # 11 of the half float constants of shaders have the wrong value
+render_half_constants           pass
 render_line_clip                pass
 render_line_coverage            pass
 render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
