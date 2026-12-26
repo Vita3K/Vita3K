@@ -57,7 +57,9 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <set>
@@ -381,15 +383,18 @@ public:
         cluster_count = sb.cluster_count;
         root_cluster = sb.rootdir_cluster;
 
-        const uint64_t fat_size = (static_cast<uint64_t>(cluster_count) + 2) * sizeof(uint32_t);
+        // exFAT has no more clusters than this, and the count of entries then fits in 32 bits
+        constexpr uint32_t max_cluster_count = 0xFFFFFFF5;
+        const uint64_t fat_entries = static_cast<uint64_t>(cluster_count) + 2;
+        const uint64_t fat_size = fat_entries * sizeof(uint32_t);
         const uint64_t fat_offset = sb.fat_sector_start * sector_size;
-        if ((fat_size > sb.fat_sector_count * sector_size) || (fat_offset > volume_size) || (fat_size > volume_size - fat_offset)) {
+        if ((cluster_count > max_cluster_count) || (fat_size > sb.fat_sector_count * sector_size) || (fat_offset > volume_size) || (fat_size > volume_size - fat_offset)) {
             LOG_ERROR("VCI: the exFAT allocation table does not fit in gro0");
             return false;
         }
 
-        fat.resize(cluster_count + 2);
-        return read_at(fat_offset, fat.data(), fat_size);
+        fat.resize(static_cast<size_t>(fat_entries));
+        return read_at(fat_offset, fat.data(), fat.size() * sizeof(uint32_t));
     }
 
     // size is ignored for a chained directory, which ends with its cluster chain
@@ -914,6 +919,11 @@ std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::st
         return nullptr;
     }
     title_id = title_dir->name;
+    // The name becomes a part of host paths
+    if ((title_id.size() != 9) || !std::all_of(title_id.begin(), title_id.end(), [](const unsigned char c) { return std::isalnum(c); })) {
+        LOG_ERROR("VCI: {} is not a title id", title_id);
+        return nullptr;
+    }
 
     // gro0:/license/app/<title_id>/<*.rif>
     SceNpDrmLicense card_license{};

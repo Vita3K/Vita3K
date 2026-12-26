@@ -266,6 +266,10 @@ static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) 
     // Files extracted from another image of this title aren't reused
     std::error_code cache_error;
     fs::remove_all(emuenv.io.app_image_cache_path, cache_error);
+    if (cache_error) {
+        LOG_WARN("Failed to clear {}, nothing is extracted from the image: {}", emuenv.io.app_image_cache_path, cache_error.message());
+        emuenv.io.app_image_cache_path.clear();
+    }
     emuenv.io.app_path = title_id;
     emuenv.io.title_id = info.app_title_id;
     emuenv.io.addcont = info.app_addcont;
