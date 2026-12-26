@@ -29,6 +29,27 @@
 
 namespace renderer::texture {
 
+void remove_unused_filters(SceGxmTexture &texture) {
+    switch (gxm::get_base_format(gxm::get_format(texture))) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
+        texture.mag_filter = SCE_GXM_TEXTURE_FILTER_POINT;
+        // A linear strided texture has a part of its stride there
+        if (texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+            texture.min_filter = SCE_GXM_TEXTURE_FILTER_POINT;
+            texture.mip_filter = SCE_GXM_TEXTURE_MIP_FILTER_DISABLED;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 bool convert_base_texture_format_to_base_color_format(SceGxmTextureBaseFormat format, SceGxmColorBaseFormat &color_format) {
     static const std::map<std::uint32_t, std::uint32_t> TEXTURE_TO_COLOR_FORMAT_MAPPING = {
         { SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 },

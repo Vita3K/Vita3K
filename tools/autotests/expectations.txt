@@ -337,6 +337,7 @@ fpscr_flags_across_calls        fail     # the start handler sees an inexact fla
 get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
+gxm_begin_scene_scale_mode      pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
 gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
@@ -886,8 +887,10 @@ render_partial_depth            skip     # GPU internals, a scene with many draw
 render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
 render_sample_cpu_over_depth    pass
+render_sample_depth_components  fail opengl:pass # Vulkan samples depth images as red with every component order
 render_sample_depth_formats     pass
 render_sample_depth_other_layout pass
+render_sample_depth_over_color  pass
 render_sample_depth_stencil_loaded pass
 render_sample_loaded_depth      pass
 render_sample_many_surfaces     pass
@@ -921,6 +924,8 @@ render_scene_load_store         fail     # a draw with a depth test works withou
 render_scene_replay             pass
 render_scene_state_reset        fail     # back faces are tested with the front depth function
 render_scene_surface_snapshot   fail     # the clip of a color surface is ignored
+render_shader_float_to_int      fail     # packing cuts off the fraction and wraps around
+render_shader_min_max           fail opengl:pass # a NaN stays in some of them
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
 render_stencil_load_other_depth pass
@@ -964,10 +969,13 @@ render_surface_wider            pass
 render_sync_object_reuse        pass
 render_texcoord_precision       skip     # GPU internals
 render_texture_component_count  pass
+render_texture_filter_formats   pass opengl:fail # OpenGL converts SE5M9M9M9 textures to other values
 render_texture_formats          pass
+render_texture_integer_bits     pass
 render_texture_layouts          pass
 render_texture_lod              pass
 render_texture_sampling         pass
+render_texture_strided_filters  pass
 render_tile_edge_snap           skip     # GPU internals
 render_tiled_last_tiles         pass
 render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
