@@ -283,6 +283,15 @@ EXPORT(int32_t, sceAvPlayerAddSource, SceUID player_handle, Ptr<const char> path
         file_path = temp_file_path;
     }
 
+    // A file of an app image that couldn't be extracted has no host path, unlike a missing one
+    if (file_path.empty()) {
+        SceIoStat stat{};
+        if (stat_file(emuenv.io, path.get(emuenv.mem), &stat, emuenv.vita_fs_path, export_name) == 0) {
+            LOG_ERROR("Failed to extract the video {} from the app image", path.get(emuenv.mem));
+            return RET_ERROR(SCE_AVPLAYER_ERROR_INVALID_ARGUMENT);
+        }
+    }
+
     player_info->player.queue(file_path.string());
     run_event_callback(emuenv, *thread, player_info, SCE_AVPLAYER_STATE_BUFFERING, 0, Ptr<void>(0)); // may be important for sound
     run_event_callback(emuenv, *thread, player_info, SCE_AVPLAYER_STATE_READY, 0, Ptr<void>(0));

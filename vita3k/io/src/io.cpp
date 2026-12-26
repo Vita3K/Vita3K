@@ -199,6 +199,9 @@ fs::path AppImage::extract_file(const std::string_view path, const fs::path &cac
     if (relative_path.empty() || relative_path.has_root_path() || (std::find(relative_path.begin(), relative_path.end(), "..") != relative_path.end()))
         return {};
 
+    // One thread at a time writes a file, and the directory is this process's alone
+    static std::mutex extract_mutex;
+    const std::lock_guard lock(extract_mutex);
     const auto dst = cache_dir / relative_path;
     std::error_code ec;
     if (fs::is_regular_file(dst, ec) && (fs::file_size(dst, ec) == file->size()))
@@ -298,6 +301,7 @@ void io_deinit(IOState &io) {
     io.app_path.clear();
     io.app_image.reset();
     io.app_image_cache_path.clear();
+    io.app_image_cache_owner.reset();
 
     io.cachemap.clear();
 

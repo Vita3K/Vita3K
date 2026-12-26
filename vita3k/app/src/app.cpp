@@ -251,24 +251,43 @@ bool switch_emulator_path(EmuEnvState &emuenv, const fs::path &vita_fs_path) {
 }
 
 // The directory the files of an image are extracted to. Each image has its own, so a file left by
-// another image of the title is never taken for one of this image.
-static fs::path get_image_cache_path(const fs::path &cache_path, const std::string &title_id, const fs::path &image_path) {
+// another image of the title is never taken for one of this image, and so has each Vita3K that runs
+// the image. owner keeps the directory until it is released.
+static fs::path get_image_cache_path(const fs::path &cache_path, const std::string &title_id, const fs::path &image_path, std::shared_ptr<void> &owner) {
     std::error_code error;
     const auto identity = fmt::format("{}|{}|{}", fs_utils::path_to_utf8(fs::weakly_canonical(image_path, error)),
         fs::file_size(image_path, error), fs::last_write_time(image_path, error).time_since_epoch().count());
     const auto name = hex_string(sha256(identity.data(), identity.size())).substr(0, 16);
-
-    // What the other images left is removed, as far as it can be
     const auto title_cache = cache_path / "vci" / title_id;
-    std::vector<fs::path> stale;
-    for (fs::directory_iterator entry(title_cache, error), end; !error && (entry != end); entry.increment(error)) {
-        if (entry->path().filename() != name)
-            stale.push_back(entry->path());
-    }
-    for (const auto &path : stale)
-        fs::remove_all(path, error);
+    fs::create_directories(title_cache, error);
+    const auto lock_path = [](const fs::path &dir) {
+        return fs_utils::path_concat(dir, ".lock");
+    };
 
-    return title_cache / name;
+    fs::path cache_dir;
+    for (int n = 0; (n < 16) && !owner; n++) {
+        cache_dir = title_cache / fmt::format("{}-{}", name, n);
+        auto lock = std::make_shared<fs_utils::LockFile>(lock_path(cache_dir));
+        if (lock->locked())
+            owner = std::move(lock);
+    }
+    if (!owner) {
+        LOG_WARN("No directory of {} is free, nothing is extracted from the image", title_cache);
+        return {};
+    }
+
+    // What no running Vita3K holds is removed
+    std::vector<fs::path> others;
+    for (fs::directory_iterator entry(title_cache, error), end; !error && (entry != end); entry.increment(error)) {
+        if (entry->is_directory(error) && (entry->path() != cache_dir))
+            others.push_back(entry->path());
+    }
+    for (const auto &dir : others) {
+        if (const fs_utils::LockFile lock(lock_path(dir)); lock.locked())
+            fs::remove_all(dir, error);
+    }
+
+    return cache_dir;
 }
 
 static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) {
@@ -284,7 +303,7 @@ static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) 
     }
 
     emuenv.io.app_image = std::move(image);
-    emuenv.io.app_image_cache_path = get_image_cache_path(emuenv.cache_path, title_id, image_path);
+    emuenv.io.app_image_cache_path = get_image_cache_path(emuenv.cache_path, title_id, image_path, emuenv.io.app_image_cache_owner);
     emuenv.io.app_path = title_id;
     emuenv.io.title_id = info.app_title_id;
     emuenv.io.addcont = info.app_addcont;
@@ -307,6 +326,7 @@ bool setup_game_launch(EmuEnvState &emuenv, const AppLaunchRequest &launch_reque
         return false;
 
     emuenv.io.app_image.reset();
+    emuenv.io.app_image_cache_owner.reset();
     if (launch_request.image_path.empty() ? !set_app_info(emuenv, launch_request.app_path) : !set_image_app_info(emuenv, launch_request.image_path))
         return false;
 
@@ -410,6 +430,8 @@ void abort_game_launch(EmuEnvState &emuenv) {
     if (emuenv.io.app_image)
         emuenv.license.rif.erase(emuenv.io.title_id);
     emuenv.io.app_image.reset();
+    emuenv.io.app_image_cache_path.clear();
+    emuenv.io.app_image_cache_owner.reset();
     emuenv.io.app_path.clear();
     emuenv.io.title_id.clear();
     emuenv.io.addcont.clear();

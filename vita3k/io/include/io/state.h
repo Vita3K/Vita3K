@@ -168,7 +168,9 @@ struct IOState {
 
     // Set when the running app is read from an image instead of ux0:app
     std::shared_ptr<const AppImage> app_image;
+    // Where its files are extracted to, and what keeps that directory for this process
     fs::path app_image_cache_path;
+    std::shared_ptr<void> app_image_cache_owner;
 
     fs::path running_image_path() const {
         return app_image ? app_image->image_path() : fs::path{};
