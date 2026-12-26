@@ -263,6 +263,9 @@ static bool set_image_app_info(EmuEnvState &emuenv, const fs::path &image_path) 
 
     emuenv.io.app_image = std::move(image);
     emuenv.io.app_image_cache_path = emuenv.cache_path / "vci" / title_id;
+    // Files extracted from another image of this title aren't reused
+    std::error_code cache_error;
+    fs::remove_all(emuenv.io.app_image_cache_path, cache_error);
     emuenv.io.app_path = title_id;
     emuenv.io.title_id = info.app_title_id;
     emuenv.io.addcont = info.app_addcont;

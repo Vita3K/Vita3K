@@ -29,6 +29,8 @@
 #include <io/state.h>
 #include <mem/functions.h>
 
+#include <limits>
+
 static const uint32_t page_size = []() -> uint32_t {
 #ifdef _WIN32
     SYSTEM_INFO system_info = {};
@@ -114,7 +116,7 @@ bool FileStats::seek(const SceOff offset, const SceIoSeekMode seek_mode) const {
         default:
             return false;
         }
-        if (base + offset < 0)
+        if ((offset < 0) ? (base + offset < 0) : (offset > std::numeric_limits<SceOff>::max() - base))
             return false;
         image_pos = base + offset;
         return true;

@@ -60,6 +60,7 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <set>
 #include <vector>
 
 // cart_secret = SHA256(packet20_key || packet18_key)  (0x40 -> 0x20)
@@ -850,15 +851,17 @@ bool load_pfs(VciTree &tree, std::ifstream &img, const ExFatVolume &volume, cons
     return true;
 }
 
-void collect_raw_files(const ExFatVolume &volume, const ExFatEntry &dir, const std::string &prefix, std::map<std::string, ExFatEntry> &raw_files, const int depth = 0) {
-    if (depth > 64)
-        return;
+// Fails on a directory that is reached twice, which a loop in a damaged image gives
+bool collect_raw_files(const ExFatVolume &volume, const ExFatEntry &dir, const std::string &prefix, std::map<std::string, ExFatEntry> &raw_files, std::set<uint32_t> &visited, const int depth = 0) {
+    if ((depth > 64) || !visited.insert(dir.first_cluster).second)
+        return false;
     for (auto &entry : volume.read_directory(dir)) {
         const auto path = prefix + string_utils::tolower(entry.name);
-        if (entry.is_directory)
-            collect_raw_files(volume, entry, path + '/', raw_files, depth + 1);
+        if (entry.is_directory && !collect_raw_files(volume, entry, path + '/', raw_files, visited, depth + 1))
+            return false;
         raw_files.emplace(path, std::move(entry));
     }
+    return true;
 }
 
 } // namespace
@@ -946,7 +949,11 @@ std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::st
     license = make_nonpdrm_license(card_license, klicensee);
 
     std::map<std::string, ExFatEntry> raw_files;
-    collect_raw_files(volume, *title_dir, {}, raw_files);
+    std::set<uint32_t> visited;
+    if (!collect_raw_files(volume, *title_dir, {}, raw_files, visited)) {
+        LOG_ERROR("VCI: the directories of {} are damaged", title_id);
+        return nullptr;
+    }
 
     auto tree = std::make_shared<VciTree>();
     tree->path = vci_path;

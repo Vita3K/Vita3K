@@ -76,15 +76,36 @@ static std::optional<std::string> get_app_image_path(const IOState &io, const Vi
     if (!io.app_image || ((device != VitaIoDevice::ux0) && (device != VitaIoDevice::gro0)))
         return std::nullopt;
 
+    // Dot names are resolved first, so that no other spelling of a path gets past the image
+    std::vector<std::string_view> names;
+    for (size_t start = 0; start <= translated_path.size();) {
+        const size_t end = std::min(translated_path.find_first_of("/\\", start), translated_path.size());
+        const auto name = std::string_view(translated_path).substr(start, end - start);
+        if (name == "..") {
+            if (names.empty())
+                return std::nullopt;
+            names.pop_back();
+        } else if (!name.empty() && name != ".") {
+            names.push_back(name);
+        }
+        start = end + 1;
+    }
+    std::string clean_path;
+    for (const auto name : names) {
+        if (!clean_path.empty())
+            clean_path += '/';
+        clean_path += name;
+    }
+
     const auto &root = io.device_paths.app0;
-    if (root.empty() || !translated_path.starts_with(root))
+    if (root.empty() || !clean_path.starts_with(root))
         return std::nullopt;
-    if (translated_path.size() == root.size())
+    if (clean_path.size() == root.size())
         return std::string{};
-    if (translated_path[root.size()] != '/')
+    if (clean_path[root.size()] != '/')
         return std::nullopt;
 
-    return translated_path.substr(root.size() + 1);
+    return clean_path.substr(root.size() + 1);
 }
 
 constexpr bool log_file_op = true;
@@ -104,6 +125,10 @@ bool read_file(const IOState &io, const VitaIoDevice device, FileBuffer &buf, co
         return io.app_image->read_file(*image_path, buf);
 
     return read_file(device, buf, vita_fs_path, vfs_file_path);
+}
+
+bool is_app_image_path(const IOState &io, const VitaIoDevice device, const fs::path &vfs_file_path) {
+    return get_app_image_path(io, device, vfs_file_path.generic_string()).has_value();
 }
 
 bool read_app_file(FileBuffer &buf, const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_file_path) {
@@ -152,7 +177,12 @@ fs::path AppImage::extract_file(const std::string_view path, const fs::path &cac
     if (!file || cache_dir.empty())
         return {};
 
-    const auto dst = cache_dir / fs_utils::utf8_to_path(std::string(path));
+    // The copy never leaves cache_dir
+    const auto relative_path = fs_utils::utf8_to_path(std::string(path));
+    if (relative_path.empty() || relative_path.has_root_path() || (std::find(relative_path.begin(), relative_path.end(), "..") != relative_path.end()))
+        return {};
+
+    const auto dst = cache_dir / relative_path;
     std::error_code ec;
     if (fs::is_regular_file(dst, ec) && (fs::file_size(dst, ec) == file->size()))
         return dst;
@@ -924,6 +954,8 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         }
         if (image_stat->is_directory)
             return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if (open_access_refused(flags))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
         if (can_write(flags)) {
             LOG_ERROR("Cannot open {} for writing, the app runs from a read-only image", path);
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
@@ -1906,6 +1938,8 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
         LOG_ERROR("Cannot translate path: {}", translated_path);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    if (get_app_image_path(io, device, translated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     // The parent is checked before the name is looked up
@@ -1970,6 +2004,8 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         LOG_ERROR("Cannot translate path: {}", new_name);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    if (get_app_image_path(io, old_device, translated_old_path) || get_app_image_path(io, new_device, translated_new_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     // Each parent is checked before the name in it is looked up
     const auto emulated_old_path = device::construct_emulated_path(old_device, translated_old_path, vita_fs_path, io.redirect_stdio);
@@ -2268,6 +2304,9 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         LOG_ERROR("Cannot translate path: {}", dir);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+
+    if (get_app_image_path(io, device, translated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     LOG_TRACE_IF(log_file_op, "{}: Removing dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 
