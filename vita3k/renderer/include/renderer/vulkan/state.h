@@ -125,6 +125,7 @@ struct VKState : public renderer::State {
     bool support_unclamped_depth = false;
     // support for the VK_KHR_uniform_buffer_standard_layout extension, needed for memory mapping and texture viewport
     bool support_standard_layout = false;
+    bool supports_shader_interlock = false;
     bool support_rasterized_order_access = false;
     bool support_native_rgba4_surface = false;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
@@ -139,7 +140,7 @@ struct VKState : public renderer::State {
     bool init() override;
     bool create(std::unique_ptr<renderer::State> &state, const Config &config);
     void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) override;
-    void cleanup() override;
+    void cleanup(bool preserve_frontend = false) override;
     void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
     bool can_store_samples(bool depth) const override;
     void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;

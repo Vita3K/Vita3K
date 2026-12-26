@@ -56,6 +56,7 @@ struct DisplayState {
 
     std::unique_ptr<std::thread> vblank_thread;
     std::atomic<bool> abort{ false };
+    std::atomic<bool> fullscreen{ false };
     std::atomic<std::uint64_t> vblank_count{ 0 };
     // The UID of the kernel's event pulsed at each vblank, which the display waits wait on and the
     // vblank start callbacks are registered to
