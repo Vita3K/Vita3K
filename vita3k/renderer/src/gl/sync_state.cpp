@@ -648,9 +648,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
         else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
             swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
-        // The image has the depth in red, for both component orders of the texture
-        static constexpr GLint depth_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
-        const GLint *swizzle = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_X8U24 ? depth_swizzle : texture::translate_swizzle(swizzle_format);
+        const GLint *swizzle = texture::translate_swizzle(swizzle_format);
 
         if (swizzle) {
             GLint desired_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };

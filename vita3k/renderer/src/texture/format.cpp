@@ -192,18 +192,6 @@ void decompress_packed_float_e5m9m9m9(SceGxmTextureBaseFormat fmt, void *dest, c
     }
 }
 
-void convert_x8u24_to_u24x8(void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    auto dst = static_cast<uint32_t *>(dest);
-    auto src = static_cast<const uint32_t *>(data);
-
-    for (uint32_t row = 0; row < height; ++row) {
-        for (uint32_t col = 0; col < width; ++col) {
-            uint32_t src_value = src[row * width + col];
-            dst[row * width + col] = (src_value << 8) | (src_value >> 24);
-        }
-    }
-}
-
 void convert_x8u24_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
     const SceGxmTextureSwizzle2ModeAlt swizzle = static_cast<SceGxmTextureSwizzle2ModeAlt>(format & SCE_GXM_TEXTURE_SWIZZLE_MASK);
     // is the depth in the upper or lower 24 bits of the data?
