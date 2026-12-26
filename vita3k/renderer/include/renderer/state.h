@@ -146,6 +146,8 @@ struct State {
 
     std::atomic<bool> async_flip_requested{ false };
     std::atomic<int> pending_vsync{ -1 };
+    std::atomic<bool> screenshot_requested{ false };
+    std::function<void()> screenshot_callback;
 
     std::unique_ptr<std::thread> render_thread;
     // Set by the render loop itself, so that other threads can tell whether they are on it without
