@@ -1320,11 +1320,15 @@ void destroy_all_contexts(EmuEnvState &emuenv, const bool force_backend_destroy)
         // destroy_gxm_context erases this entry on success, so advance the iterator first.
         const auto current_context = immediate_context++;
         const auto [context, context_addr] = *current_context;
+        // A scene that is still open ends with its context
+        context->state.active = false;
         const int result = destroy_gxm_context(emuenv, context, context_addr, force_backend_destroy);
         if (result < 0) {
             LOG_WARN("Failed to destroy immediate GXM context during cleanup: {}", log_hex(result));
         }
     }
+
+    emuenv.gxm.scene_open = false;
 
     while (!emuenv.gxm.deferred_contexts.empty()) {
         const auto [context, context_addr] = *emuenv.gxm.deferred_contexts.begin();
@@ -1462,10 +1466,6 @@ static constexpr SceUInt32 SIZE_ZERO_AT_MAPPING_VERSION = 0x02100000;
 
 // The most mappings an app holds at once, in all its blocks and heaps together
 static constexpr size_t MAX_MAPPINGS = 38380;
-
-// The compatibility bit of the apps whose USSE maps libgxm doesn't check the size of, the ones made
-// for a system software below 3.10
-static constexpr SceUInt32 COMPAT_USSE_ANY_SIZE = 0x20000;
 
 // A USSE heap is a range of the GPU's addresses, which point at the memory an app maps into it. It
 // has four banks, and no mapping crosses from one bank into the next.
@@ -2045,6 +2045,49 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
     return 0;
 }
 
+// Returns the error the surfaces and the valid region of a scene give, or 0
+static int check_scene_surfaces(const EmuEnvState &emuenv, const SceGxmRenderTarget &target, const SceGxmValidRegion &region, const SceGxmColorSurface *color, const SceGxmDepthStencilSurface *depth_stencil) {
+    const bool enabled_by_data = emuenv.gxm.compat_mask & COMPAT_COLOR_ENABLED_BY_DATA;
+    const bool has_color = color && (enabled_by_data ? static_cast<bool>(color->data) : !color->disabled);
+    const bool has_depth_stencil = depth_stencil && !depth_stencil->disabled();
+    if (!has_color && !has_depth_stencil)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+
+    const SceGxmMultisampleMode multisample_mode = target.renderer->multisample_mode;
+    const uint32_t samples_x = multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    const uint32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
+    if (has_color && multisample_mode == SCE_GXM_MULTISAMPLE_2X && !color->downscale)
+        return SCE_GXM_ERROR_UNSUPPORTED;
+    if (region.xMax >= target.width || region.yMax >= target.height)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+
+    if (has_color) {
+        // The size of the surface in pixels of the render target
+        uint32_t width = color->width;
+        uint32_t height = color->height;
+        if (!color->downscale) {
+            width /= samples_x;
+            height /= samples_y;
+        } else if (multisample_mode == SCE_GXM_MULTISAMPLE_NONE) {
+            width *= 2;
+            height *= 2;
+        }
+        if (region.xMax >= width || region.yMax >= height)
+            return SCE_GXM_ERROR_INVALID_VALUE;
+    }
+
+    if (has_depth_stencil) {
+        const bool only_pixels = emuenv.gxm.compat_mask & COMPAT_DEPTH_STRIDE_PIXELS;
+        const uint32_t row = only_pixels ? region.xMax + 1 : align(region.xMax + 1, SCE_GXM_TILE_SIZEX);
+        if (depth_stencil->get_stride() < row * samples_x)
+            return SCE_GXM_ERROR_INVALID_VALUE;
+    }
+
+    if (target.renderer->has_macroblock_sync && (region.xMax != target.width - 1u || region.yMax != target.height - 1u))
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    return 0;
+}
+
 EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *loadDepthStencilSurface, const SceGxmDepthStencilSurface *storeDepthStencilSurface) {
     TRACY_FUNC(sceGxmBeginSceneEx, context, flags, renderTarget, validRegion, vertexSyncObject, fragmentSyncObject, colorSurface, loadDepthStencilSurface, storeDepthStencilSurface);
     if (!context) {
@@ -2082,6 +2125,13 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
     if (context->state.active) {
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
     }
+
+    const SceGxmValidRegion region = validRegion ? *validRegion : SceGxmValidRegion{ renderTarget->width - 1u, renderTarget->height - 1u };
+    if (const int error = check_scene_surfaces(emuenv, *renderTarget, region, colorSurface, loadDepthStencilSurface))
+        return RET_ERROR(error);
+
+    if (emuenv.gxm.scene_open.exchange(true))
+        return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
 
     context->state.fragment_sync_object = fragmentSyncObject;
 
@@ -2122,7 +2172,6 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
         *load_surface_copy = *loadDepthStencilSurface;
     }
 
-    const SceGxmValidRegion region = validRegion ? *validRegion : SceGxmValidRegion{ renderTarget->width - 1u, renderTarget->height - 1u };
     renderer::set_context(*emuenv.renderer, context->renderer.get(), renderTarget->renderer.get(), color_surface_copy,
         depth_stencil_surface_copy, load_surface_copy, region);
 
@@ -2191,11 +2240,6 @@ EXPORT(SceGxmColorSurfaceType, sceGxmColorSurfaceGetType, const SceGxmColorSurfa
     assert(surface);
     return surface->surfaceType;
 }
-
-// Allows the U8S8S8U8 color surface format, set for apps built before 3.10
-static constexpr SceUInt32 COMPAT_OLD_COLOR_FORMATS = 0x10000;
-// Skips the color surface scale mode and type checks, set for apps built before 2.50
-static constexpr SceUInt32 COMPAT_NO_SURFACE_MODE_CHECKS = 0x2000;
 
 struct ColorFormatSupport {
     bool size_32;
@@ -3195,7 +3239,7 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     }
 
     if (!context->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
+        return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
     }
 
     SceGxmNotification empty_notification = { Ptr<uint32_t>(0), 0 };
@@ -3222,6 +3266,7 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
         emuenv.gxm.last_immediate_context = immediate_context->second;
 
     context->state.active = false;
+    emuenv.gxm.scene_open = false;
     return 0;
 }
 

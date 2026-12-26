@@ -335,7 +335,7 @@ forvm_suspend_exact_counts      fail     # thread info's preempt counters stay 0
 forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread info stays 0, a ForVM suspend doesn't grow it
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
-gxm_begin_scene_checks          fail     # sceGxmBeginScene doesn't check the sizes of the surfaces, that one is given or that another context has a scene open
+gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
@@ -383,7 +383,7 @@ gxm_patcher_pairs               pass
 gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
 gxm_render_target_create_checks fail     # sceGxmDestroyRenderTarget(NULL) after sceGxmTerminate gives the error of an invalid pointer
-gxm_render_target_limits        fail     # render targets have no limit, 128 are created and not 47, and macrotile sync isn't checked
+gxm_render_target_limits        fail     # render targets have no limit, 128 are created and not 47
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
 gxm_shader_patcher_memory       pass
