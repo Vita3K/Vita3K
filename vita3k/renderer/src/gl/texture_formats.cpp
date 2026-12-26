@@ -41,8 +41,7 @@ static const GLint swizzle_grgr[4] = { GL_RED, GL_GREEN, GL_RED, GL_GREEN };
 static const GLint swizzle_00rg[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ZERO };
 
 // SceGxmTextureSwizzle2ModeAlt
-static const GLint swizzle_sd[4] = { GL_RED, GL_GREEN, GL_ZERO, GL_ONE };
-static const GLint swizzle_ds[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ONE };
+static const GLint swizzle_depth[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_ONE };
 
 // SceGxmTextureSwizzle3Mode
 static const GLint swizzle_rgb[4] = { GL_BLUE, GL_GREEN, GL_RED, GL_ONE };
@@ -118,17 +117,6 @@ static const GLint *translate_swizzle(SceGxmTextureSwizzle2Mode mode) {
     }
 
     return swizzle_gr;
-}
-
-static const GLint *translate_swizzle(SceGxmTextureSwizzle2ModeAlt mode) {
-    switch (mode) {
-    case SCE_GXM_TEXTURE_SWIZZLE2_SD:
-        return swizzle_sd;
-    case SCE_GXM_TEXTURE_SWIZZLE2_DS:
-        return swizzle_ds;
-    }
-
-    return swizzle_sd;
 }
 
 static const GLint *translate_swizzle(SceGxmTextureSwizzle3Mode mode) {
@@ -278,6 +266,7 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
         return GL_R16F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
     // Shaders sample 32 bit integers as the floats with the same bits
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
@@ -297,10 +286,6 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
         return GL_RG32F;
-
-    // 2 components (depth-stencil.)
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_DEPTH_STENCIL;
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -408,6 +393,7 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_RED;
@@ -421,10 +407,6 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
         return GL_RG;
-
-    // 2 components (depth-stencil.)
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_DEPTH_STENCIL;
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -549,14 +531,13 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         return GL_HALF_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
         LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
         return GL_UNSIGNED_INT_8_8_8_8_REV;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_UNSIGNED_INT_24_8;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
         return GL_HALF_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
@@ -632,9 +613,9 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
         return translate_swizzle(static_cast<SceGxmTextureSwizzle2Mode>(swizzle));
 
-    // 2 components (depth-stencil.)
+    // Images only have the depth, in red
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return translate_swizzle(static_cast<SceGxmTextureSwizzle2ModeAlt>(swizzle));
+        return swizzle_depth;
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
