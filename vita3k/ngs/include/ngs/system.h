@@ -279,7 +279,11 @@ struct VoiceInputManager {
 struct Voice {
     Rack *rack;
 
-    std::vector<ModuleData> datas;
+    // [vita3k-ngs] Voice is placement-new'ed into the guest memspace, so it must not carry host
+    // containers: `datas` (vector<ModuleData>, each ModuleData owning 4 vectors + 2
+    // unique_ptrs), the patch routing table and the per-voice mutex all live host-side, keyed
+    // by this voice's guest address. Guest writes over those members used to leave the host
+    // holding corrupt objects (null derefs / fastfail). Access via datas() / mutex().
     VoiceState state;
     bool is_pending;
     bool is_paused;
@@ -287,12 +291,20 @@ struct Voice {
     uint32_t frame_count;
 
     using Patches = std::vector<Ptr<Patch>>;
+    using ModuleDatas = std::vector<ModuleData>;
 
-    std::array<Patches, MAX_OUTPUT_PORT> patches;
+    /// Shared ownership of this voice's module data. Null when the entry has been released.
+    std::shared_ptr<ModuleDatas> datas();
+    /// Registers the host-side module data for this voice (init only).
+    std::shared_ptr<ModuleDatas> ensure_datas();
+
+    /// Shared ownership of this voice's mutex. Null when the entry has been released.
+    std::shared_ptr<std::mutex> mutex();
+    /// Registers the host-side mutex for this voice (init only).
+    std::shared_ptr<std::mutex> ensure_mutex();
 
     VoiceInputManager inputs;
 
-    std::unique_ptr<std::mutex> voice_mutex;
     VoiceProduct products[MAX_VOICE_OUTPUT];
 
     Ptr<void> finished_callback;
@@ -300,7 +312,6 @@ struct Voice {
 
     void init(Rack *mama);
 
-    ModuleData *module_storage(const uint32_t index);
 
     bool remove_patch(const MemState &mem, const Ptr<Patch> patch);
     Ptr<Patch> patch(const MemState &mem, const int32_t index, int32_t subindex, int32_t dest_index, Ptr<Voice> source, Ptr<Voice> dest);
@@ -313,6 +324,48 @@ struct Voice {
 
     void invoke_callback(KernelState &kernel, const MemState &mem, const SceUID thread_id, Ptr<void> callback, Ptr<void> user_data,
         const uint32_t module_id, const uint32_t reason = 0, const uint32_t reason2 = 0, Address reason_ptr = 0);
+
+    /**
+     * @brief Drop every host-side entry belonging to this voice.
+     *
+     * The side tables (module data, mutex, patch routing) are keyed by the voice's host address,
+     * so they must be erased when the voice is destroyed. Leaving them behind leaks host memory
+     * and hands a recycled voice the previous one's routing table. Takes the host pointer so the
+     * key matches the one the accessors use -- see the definition for why the guest Ptr would
+     * not.
+     */
+    static void release_host_state(const Voice *self);
+};
+
+/**
+ * @brief Locks a voice and keeps the mutex alive for the duration of the lock.
+ *
+ * Voice::mutex() hands back shared ownership so the mutex cannot outlive the map entry that
+ * holds it. This holds the shared_ptr and the lock together, so a caller does not have to
+ * remember to keep the owner alive after locking.
+ */
+class VoiceLock {
+public:
+    explicit VoiceLock(Voice &voice) { open(&voice); }
+    explicit VoiceLock(Voice *voice) { open(voice); }
+
+    VoiceLock(const VoiceLock &) = delete;
+    VoiceLock &operator=(const VoiceLock &) = delete;
+
+    /// True when a mutex was found and locked.
+    bool owns_lock() const { return held.owns_lock(); }
+
+private:
+    void open(Voice *voice) {
+        if (!voice)
+            return;
+        owner = voice->mutex();
+        if (owner)
+            held = std::unique_lock<std::mutex>(*owner);
+    }
+
+    std::shared_ptr<std::mutex> owner; ///< Declared first: must outlive `held`.
+    std::unique_lock<std::mutex> held;
 };
 
 struct System;
@@ -328,21 +381,39 @@ struct Rack : public MempoolObject {
     std::vector<Ptr<Voice>> voices;
     std::vector<std::unique_ptr<Module>> modules;
 
+    using PatchTable = std::array<std::vector<Ptr<Patch>>, MAX_OUTPUT_PORT>;
+
+    // [vita3k-ngs] Per-voice patch routing tables live host-side, keyed by the voice's host address.
+    // Both Rack and Voice sit in guest memory, so these cannot be members there. Entries are
+    // released by Voice::release_host_state(), so no separate drop function is needed.
+    /// Shared ownership of this voice's patch routing table. Null when the entry has been released.
+    std::shared_ptr<PatchTable> patch_table_for(const Ptr<Voice> voice, const MemState &mem);
+    /// Registers the routing table for this voice (init only).
+    std::shared_ptr<PatchTable> ensure_patch_table(const Ptr<Voice> voice, const MemState &mem);
+
     explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
 
     static uint32_t get_required_memspace_size(MemState &mem, SceNgsRackDescription *description);
 };
 
 struct System : public MempoolObject {
-    std::vector<Rack *> racks;
+    // [vita3k-ngs] `racks` and VoiceScheduler (which embeds recursive_mutex and
+    // condition_variable_any) live host-side too -- in a SystemHostState held by shared_ptr,
+    // see host_state() / ensure_host_state().
     int32_t max_voices;
     int32_t granularity;
     int32_t sample_rate;
 
-    VoiceScheduler voice_scheduler;
-
     explicit System(const Ptr<void> memspace, const uint32_t memspace_size);
     static uint32_t get_required_memspace_size(SceNgsSystemInitParams *parameters);
+
+    /// Shared ownership of this system's host-side state (rack list + scheduler).
+    std::shared_ptr<SystemHostState> host_state();
+    /// Registers the host-side state for this system (init only).
+    std::shared_ptr<SystemHostState> ensure_host_state();
+
+    /// Drop the host-side state owned by this system (its rack list and scheduler).
+    void release_host_state();
 };
 
 bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, Voice *source, const uint8_t output_port,

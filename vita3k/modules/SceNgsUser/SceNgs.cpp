@@ -22,6 +22,9 @@
 #include <ngs/state.h>
 #include <ngs/system.h>
 #include <util/log.h>
+
+#include <algorithm>
+#include <atomic>
 #include <util/tracy.h>
 
 TRACY_MODULE_NAME(SceNgs);
@@ -57,13 +60,24 @@ struct SceNgsPatchDeliveryInfo {
 
 static_assert(sizeof(SceNgsPatchDeliveryInfo) == 20);
 
-static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch) {
+static bool remove_patch_from_source(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch) {
+    // ngs.systems is protected by State::systems_mutex; lock order: systems_mutex -> scheduler mutex.
+    std::lock_guard<std::recursive_mutex> systems_lock(ngs.systems_mutex);
     for (ngs::System *system : ngs.systems) {
         if (!system) {
             continue;
         }
 
-        for (ngs::Rack *rack : system->racks) {
+        auto host = system->host_state();
+        if (!host) {
+            continue;
+        }
+        // The rack list is protected by the owning system's scheduler mutex, and so is the Voice
+        // pointer the search finds: both the lookup and remove_patch() happen under this lock, so
+        // the Voice cannot be released between them.
+        std::lock_guard<std::recursive_mutex> host_lock(host->scheduler.mutex);
+
+        for (ngs::Rack *rack : host->racks) {
             if (!rack) {
                 continue;
             }
@@ -74,10 +88,14 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
                     continue;
                 }
 
-                for (const auto &patches : voice->patches) {
+                // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
+                auto table = rack->patch_table_for(voice_handle, mem);
+                if (!table)
+                    continue;
+                for (const auto &patches : *table) {
                     for (const Ptr<ngs::Patch> owned_patch : patches) {
                         if (owned_patch == patch) {
-                            return voice;
+                            return voice->remove_patch(mem, patch);
                         }
                     }
                 }
@@ -85,7 +103,7 @@ static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem,
         }
     }
 
-    return nullptr;
+    return false;
 }
 
 enum SceNgsErrorCode : uint32_t {
@@ -232,7 +250,10 @@ EXPORT(int, sceNgsPatchCreateRouting, SceNgsPatchSetupInfo *patch_info, Ptr<ngs:
     if (!source)
         return RET_ERROR(SCE_NGS_ERROR);
 
-    *handle = source->rack->system->voice_scheduler.patch(emuenv.mem, patch_info);
+    auto host = source->rack->system->host_state();
+    if (!host)
+        return RET_ERROR(SCE_NGS_ERROR);
+    *handle = host->scheduler.patch(emuenv.mem, patch_info);
 
     if (!*handle) {
         return RET_ERROR(SCE_NGS_ERROR);
@@ -283,8 +304,7 @@ EXPORT(int, sceNgsPatchRemoveRouting, Ptr<ngs::Patch> patch) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    ngs::Voice *source = find_patch_source_voice(emuenv.ngs, emuenv.mem, patch);
-    if (!source || !source->remove_patch(emuenv.mem, patch)) {
+    if (!remove_patch_from_source(emuenv.ngs, emuenv.mem, patch)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
@@ -358,8 +378,11 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
     if (!rack)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    std::unique_lock<std::recursive_mutex> lock(rack->system->voice_scheduler.mutex);
-    if (!rack->system->voice_scheduler.is_updating) {
+    auto host = rack->system->host_state();
+    if (!host)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    std::unique_lock<std::recursive_mutex> lock(host->scheduler.mutex);
+    if (!host->scheduler.is_updating) {
         ngs::release_rack(emuenv.ngs, emuenv.mem, rack->system, rack);
     } else if (!callback) {
         // wait for the update to finish
@@ -367,7 +390,9 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         // but I don't think this is allowed (and if it is I don't know how to prevent this)
         LOG_WARN_ONCE("sceNgsRackRelease called in a synchronous way during a ngs update, contact devs if your game softlocks now.");
 
-        rack->system->voice_scheduler.condvar.wait(lock);
+        // Predicate wait: a spurious wakeup must not let the release proceed while an update
+        // is still in progress.
+        host->scheduler.condvar.wait(lock, [&host] { return !host->scheduler.is_updating; });
         ngs::release_rack(emuenv.ngs, emuenv.mem, rack->system, rack);
     } else {
         // destroy rack asynchronously
@@ -377,7 +402,7 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         op.release_data.state = &emuenv.ngs;
         op.release_data.rack = rack;
         op.release_data.callback = callback.address();
-        rack->system->voice_scheduler.operations_pending.push(op);
+        host->scheduler.operations_pending.push(op);
     }
 
     return SCE_NGS_OK;
@@ -429,11 +454,17 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     {
-        std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler.mutex);
-        if (system->voice_scheduler.is_updating) {
+        auto host = system->host_state();
+        if (!host)
+            return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+
+        std::unique_lock<std::recursive_mutex> lock(host->scheduler.mutex);
+        if (host->scheduler.is_updating) {
             LOG_WARN_ONCE("sceNgsSystemRelease called during a ngs update, contact devs if your game softlocks now.");
 
-            system->voice_scheduler.condvar.wait(lock);
+            // Predicate wait: a spurious wakeup must not let the release proceed while an update
+            // is still in progress.
+            host->scheduler.condvar.wait(lock, [&host] { return !host->scheduler.is_updating; });
         }
     }
 
@@ -463,7 +494,11 @@ EXPORT(SceUInt32, sceNgsSystemUpdate, ngs::System *system) {
         return 0;
     }
 
-    system->voice_scheduler.update(emuenv.kernel, emuenv.mem, thread_id);
+
+    auto host = system->host_state();
+    if (!host)
+        return 0;
+    host->scheduler.update(emuenv.kernel, emuenv.mem, thread_id);
 
     return SCE_NGS_OK;
 }
@@ -477,13 +512,12 @@ EXPORT(SceInt32, sceNgsVoiceBypassModule, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     // no need to lock a mutex for this
-    storage->is_bypassed = (bypass_flag & SCE_NGS_MODULE_FLAG_BYPASSED);
+    (*datas)[module].is_bypassed = (bypass_flag & SCE_NGS_MODULE_FLAG_BYPASSED);
 
     return SCE_NGS_OK;
 }
@@ -695,10 +729,14 @@ EXPORT(SceInt32, sceNgsVoiceGetInfo, ngs::Voice *voice, SceNgsVoiceInfo *info) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    const std::lock_guard<std::mutex> guard(*voice->voice_mutex);
+    auto voice_mutex = voice->mutex();
+    if (!voice_mutex)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    const std::lock_guard<std::mutex> guard(*voice_mutex);
 
     info->voice_state = ngsVoiceStateFromHLEState(voice);
-    info->num_modules = static_cast<SceUInt32>(voice->datas.size());
+    auto datas = voice->datas();
+    info->num_modules = static_cast<SceUInt32>(datas ? datas->size() : 0);
     info->num_inputs = static_cast<SceUInt32>(voice->inputs.inputs.size());
     info->num_outputs = voice->rack->vdef->output_count;
     info->num_patches_per_output = static_cast<SceUInt32>(voice->rack->patches_per_output);
@@ -715,12 +753,11 @@ EXPORT(SceInt32, sceNgsVoiceGetModuleBypass, ngs::Voice *voice, const SceUInt32 
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    if (storage->is_bypassed)
+    if ((*datas)[module].is_bypassed)
         *bypass_flag = SCE_NGS_MODULE_FLAG_BYPASSED;
     else
         *bypass_flag = SCE_NGS_MODULE_FLAG_NOT_BYPASSED;
@@ -759,7 +796,12 @@ EXPORT(SceInt32, sceNgsVoiceGetOutputPatch, ngs::Voice *voice, const SceInt32 ou
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    *patch = voice->patches[output_index][output_subindex];
+    // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
+    auto patch_table = voice->rack->patch_table_for(Ptr<ngs::Voice>(voice, emuenv.mem), emuenv.mem);
+    if (!patch_table)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+
+    *patch = (*patch_table)[output_index][output_subindex];
     ngs::Patch *output_patch = nullptr;
     if (*patch) {
         if (!patch->valid(emuenv.mem)) {
@@ -793,13 +835,14 @@ EXPORT(SceInt32, sceNgsVoiceGetStateData, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-    if (!storage)
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size())
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
+    const auto &storage = (*datas)[module];
 
     if (mem) {
         memset(mem, 0, mem_size);
-        memcpy(mem, storage->guest_state_data.data(), std::min<std::size_t>(mem_size, storage->guest_state_data.size()));
+        memcpy(mem, storage.guest_state_data.data(), std::min<std::size_t>(mem_size, storage.guest_state_data.size()));
     }
 
     return SCE_NGS_OK;
@@ -817,7 +860,10 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
     if (voice->state == ngs::VoiceState::VOICE_STATE_ACTIVE)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_STATE);
 
-    std::lock_guard<std::mutex> guard(*voice->voice_mutex);
+    auto voice_mutex = voice->mutex();
+    if (!voice_mutex)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    std::lock_guard<std::mutex> guard(*voice_mutex);
 
     if (init_flags == SCE_NGS_VOICE_INIT_BASE || init_flags == SCE_NGS_VOICE_INIT_ALL) {
         voice->state = ngs::VoiceState::VOICE_STATE_AVAILABLE;
@@ -825,21 +871,26 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
 
     if (init_flags & SCE_NGS_VOICE_INIT_ROUTING) {
         // reset all patches
-        for (auto &patches : voice->patches) {
-            for (auto &patch : patches) {
-                if (patch) {
-                    patch.get(emuenv.mem)->output_sub_index = -1;
+        // [vita3k-ngs] routing table is host-side, keyed by the guest voice address
+        if (auto table = voice->rack->patch_table_for(Ptr<ngs::Voice>(voice, emuenv.mem), emuenv.mem)) {
+            for (auto &patches : *table) {
+                for (auto &patch : patches) {
+                    if (patch) {
+                        patch.get(emuenv.mem)->output_sub_index = -1;
+                    }
                 }
             }
         }
     }
 
+    auto datas = voice->datas();
+
     if (init_flags & SCE_NGS_VOICE_INIT_PRESET) {
         if (!preset) {
             STUBBED("Default preset not implemented");
-            for (size_t i = 0; i < voice->rack->modules.size(); i++) {
+            for (size_t i = 0; datas && i < voice->rack->modules.size(); i++) {
                 if (voice->rack->modules[i])
-                    voice->rack->modules[i]->set_default_preset(emuenv.mem, voice->datas[i]);
+                    voice->rack->modules[i]->set_default_preset(emuenv.mem, (*datas)[i]);
             }
         } else if (!voice->set_preset(emuenv.mem, preset)) {
             return RET_ERROR(SCE_NGS_ERROR);
@@ -847,8 +898,10 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
     }
 
     if (init_flags & SCE_NGS_VOICE_INIT_CALLBACKS) {
-        for (auto &module_data : voice->datas) {
-            module_data.callback = Ptr<void>();
+        if (datas) {
+            for (auto &module_data : *datas) {
+                module_data.callback = Ptr<void>();
+            }
         }
     }
 
@@ -865,9 +918,11 @@ EXPORT(SceInt32, sceNgsVoiceKeyOff, ngs::Voice *voice) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    // The next system update ends the voice and calls its finished callback, as games may hold their own locks here
-    voice->rack->system->voice_scheduler.off(emuenv.mem, voice);
-
+    // A keyed off voice ends on the next system update, which calls its finished callback
+    // outside the game's lock.
+    auto host = voice->rack->system->host_state();
+    if (host)
+        host->scheduler.off(emuenv.mem, voice);
     return SCE_NGS_OK;
 }
 
@@ -881,7 +936,10 @@ EXPORT(int, sceNgsVoiceKill, ngs::Voice *voice) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    voice->rack->system->voice_scheduler.stop(emuenv.mem, voice);
+
+    auto host = voice->rack->system->host_state();
+    if (host)
+        host->scheduler.stop(emuenv.mem, voice);
 
     return 0;
 }
@@ -900,12 +958,12 @@ EXPORT(SceUInt32, sceNgsVoiceLockParams, ngs::Voice *voice, SceUInt32 module, Sc
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    ngs::ModuleData *data = voice->module_storage(module);
-    if (!data) {
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    SceNgsBufferInfo *info = data->lock_params(emuenv.mem);
+    SceNgsBufferInfo *info = (*datas)[module].lock_params(emuenv.mem);
     if (!info) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
@@ -969,7 +1027,8 @@ EXPORT(int, sceNgsVoicePause, ngs::Voice *voice) {
     if (voice->is_paused)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_STATE);
 
-    if (!voice->rack->system->voice_scheduler.pause(emuenv.mem, voice)) {
+    auto host = voice->rack->system->host_state();
+    if (!host || !host->scheduler.pause(emuenv.mem, voice)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
@@ -986,8 +1045,11 @@ EXPORT(SceUInt32, sceNgsVoicePlay, ngs::Voice *voice) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
+    auto host = voice->rack->system->host_state();
+    if (!host)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
     voice->is_pending = true;
-    if (!voice->rack->system->voice_scheduler.play(emuenv.mem, voice)) {
+    if (!host->scheduler.play(emuenv.mem, voice)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
     voice->is_pending = false;
@@ -1008,7 +1070,8 @@ EXPORT(int, sceNgsVoiceResume, ngs::Voice *voice) {
     if (!voice->is_paused)
         return SCE_NGS_OK;
 
-    if (!voice->rack->system->voice_scheduler.resume(emuenv.mem, voice)) {
+    auto host = voice->rack->system->host_state();
+    if (!host || !host->scheduler.resume(emuenv.mem, voice)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
@@ -1039,13 +1102,13 @@ EXPORT(SceInt32, sceNgsVoiceSetModuleCallback, ngs::Voice *voice, const SceUInt3
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *storage = voice->module_storage(module);
-    if (!storage) {
+    auto datas = voice->datas();
+    if (!datas || module >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    storage->callback = callback;
-    storage->user_data = user_data;
+    (*datas)[module].callback = callback;
+    (*datas)[module].user_data = user_data;
 
     return 0;
 }
@@ -1059,7 +1122,10 @@ EXPORT(SceInt32, sceNgsVoiceSetParamsBlock, ngs::Voice *voice, const SceNgsModul
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    const std::lock_guard<std::mutex> guard(*voice->voice_mutex);
+    auto voice_mutex = voice->mutex();
+    if (!voice_mutex)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    const std::lock_guard<std::mutex> guard(*voice_mutex);
 
     const SceInt32 num_errors = voice->parse_params_block(emuenv.mem, header, size);
     if (pNumErrors != nullptr) {
@@ -1080,7 +1146,10 @@ EXPORT(SceInt32, sceNgsVoiceSetPreset, ngs::Voice *voice, const SceNgsVoicePrese
     if (!voice || !preset)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    const std::lock_guard<std::mutex> guard(*voice->voice_mutex);
+    auto voice_mutex = voice->mutex();
+    if (!voice_mutex)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_HANDLE);
+    const std::lock_guard<std::mutex> guard(*voice_mutex);
     if (!voice->set_preset(emuenv.mem, preset))
         return RET_ERROR(SCE_NGS_ERROR);
 
@@ -1096,13 +1165,12 @@ EXPORT(SceInt32, sceNgsVoiceUnlockParams, ngs::Voice *voice, const SceUInt32 mod
     if (!voice)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    ngs::ModuleData *data = voice->module_storage(module_index);
-
-    if (!data) {
+    auto datas = voice->datas();
+    if (!datas || module_index >= datas->size()) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
-    if (!data->unlock_params(emuenv.mem)) {
+    if (!(*datas)[module_index].unlock_params(emuenv.mem)) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 

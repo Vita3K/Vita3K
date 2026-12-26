@@ -19,6 +19,7 @@
 
 #include <mem/ptr.h>
 
+#include <mutex>
 #include <vector>
 
 struct MemState;
@@ -30,6 +31,12 @@ struct System;
 struct State {
     Ptr<VoiceDefinition> definitions;
     std::vector<System *> systems;
+
+    // Protects `systems` and the System create/release sequence: every access to the vector
+    // (iteration, push_back, erase) and every init_rack()/init_system()/release_system() holds it.
+    // Lock order: systems_mutex -> a System's scheduler mutex -> host tables mutex. Recursive so
+    // deinit() can hold it while calling release_system().
+    std::recursive_mutex systems_mutex;
 };
 
 bool init(State &ngs, MemState &mem);

@@ -22,6 +22,7 @@
 #include <mem/ptr.h>
 
 #include <condition_variable>
+#include <memory>
 #include <queue>
 #include <vector>
 
@@ -83,5 +84,13 @@ public:
     void update(KernelState &kern, const MemState &mem, const SceUID thread_id);
 
     Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
+};
+
+// Host-side state that used to live inside the guest-allocated System object: its rack list and
+// VoiceScheduler. Held by a shared_ptr so a caller that is using it keeps it alive across a
+// concurrent System release.
+struct SystemHostState {
+    std::vector<Rack *> racks;
+    VoiceScheduler scheduler;
 };
 } // namespace ngs
