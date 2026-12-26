@@ -101,7 +101,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     if (!lookup_result.has_value() && (source.depth || source.stencil)) {
         // Try to retrieve depth/stencil cache
         is_depth_surface = source.depth != 0;
-        lookup_result = context.state.surface_cache.retrieve_depth_stencil_as_texture(source, gxm::get_width(texture), gxm::get_height(texture), &texture_viewport);
+        lookup_result = context.state.surface_cache.retrieve_depth_stencil_as_texture(source, texture, &texture_viewport);
     }
 
     if (!is_vertex) {
