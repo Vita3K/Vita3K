@@ -925,7 +925,7 @@ render_scene_replay             pass
 render_scene_state_reset        fail     # back faces are tested with the front depth function
 render_scene_surface_snapshot   fail     # the clip of a color surface is ignored
 render_shader_float_to_int      fail     # packing cuts off the fraction and wraps around
-render_shader_min_max           fail opengl:pass # a NaN stays in some of them
+render_shader_min_max           pass
 render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
 render_stencil_load_other_depth pass
