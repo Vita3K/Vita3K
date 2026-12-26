@@ -20,7 +20,7 @@
 #include <dialog/state.h>
 #include <dialog/types.h>
 #include <emuenv/app_util.h>
-#include <ime/state.h>
+#include <ime/functions.h>
 #include <io/device.h>
 #include <io/functions.h>
 #include <io/vfs.h>
@@ -215,7 +215,7 @@ EXPORT(int, sceImeDialogAbort) {
     // The game still gets the text if it was entered before
     update_ime_dialog(emuenv);
 #ifdef __ANDROID__
-    ime::set_keyboard_active(false);
+    ime::set_keyboard_active(is_any_ime_active(emuenv));
 #endif
     return 0;
 }
@@ -265,17 +265,11 @@ EXPORT(int, sceImeDialogInit, const Ptr<SceImeDialogParam> param) {
     emuenv.common_dialog.ime.cancelable = (p.dialogMode == SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL);
     emuenv.common_dialog.ime.result = p.inputTextBuffer.get(emuenv.mem);
 
-    // shared ime struct so ime funcs can work for ime_dialog
-    {
-        std::lock_guard lock2(emuenv.ime.mutex);
-        emuenv.ime.str = text;
-        emuenv.ime.caretIndex = static_cast<uint32_t>(text.size());
-        emuenv.ime.edit_text = {};
-        emuenv.ime.edit_text.caretIndex = emuenv.ime.caretIndex;
-        emuenv.ime.edit_text.preeditIndex = emuenv.ime.caretIndex;
-        emuenv.ime.param.maxTextLength = p.maxTextLength;
-    }
-    emuenv.common_dialog.active_ime = &emuenv.ime;
+    // The dialog edits synchronously, independently of the guest event queue.
+    auto &ime = emuenv.common_dialog.active_ime;
+    ime = std::make_shared<Ime>();
+    ime->param.maxTextLength = p.maxTextLength;
+    ime->replace_text(std::move(text));
 
 #ifdef __ANDROID__
     ime::set_keyboard_active(true);
@@ -299,17 +293,8 @@ EXPORT(int, sceImeDialogTerm) {
     emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_NONE;
     emuenv.common_dialog.type = NO_DIALOG;
 
-    // clear the shared ime state.
-    {
-        std::lock_guard lock2(emuenv.ime.mutex);
-        emuenv.ime.str.clear();
-        emuenv.ime.caretIndex = 0;
-        emuenv.ime.edit_text = {};
-        emuenv.ime.events.clear();
-    }
-
 #ifdef __ANDROID__
-    ime::set_keyboard_active(false);
+    ime::set_keyboard_active(is_any_ime_active(emuenv));
 #endif
 
     return 0;

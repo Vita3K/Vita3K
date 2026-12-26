@@ -55,7 +55,7 @@ enum SceImeType {
     SCE_IME_TYPE_MAIL = 5
 };
 
-enum ImeEvent {
+enum SceImeEvent {
     SCE_IME_EVENT_OPEN = 0,
     SCE_IME_EVENT_UPDATE_TEXT = 1,
     SCE_IME_EVENT_UPDATE_CARET = 2,
@@ -79,7 +79,20 @@ enum SceImeErrorCode : uint32_t {
     SCE_IME_ERROR_NO_MEMORY = 0x80100704,
     SCE_IME_ERROR_CONNECTION_FAILED = 0x80100705,
     SCE_IME_ERROR_INVALID_TEXT = 0x80100706,
-    SCE_IME_ERROR_TOO_MANY_REQUESTS = 0x80100707
+    SCE_IME_ERROR_TOO_MANY_REQUESTS = 0x80100707,
+    SCE_IME_ERROR_INVALID_SIZE = 0x80100710,
+    SCE_IME_ERROR_INVALID_INPUT_METHOD = 0x80100712,
+    SCE_IME_ERROR_INVALID_SUPPORTED_LANGUAGES = 0x80100713,
+    SCE_IME_ERROR_INVALID_TYPE = 0x80100714,
+    SCE_IME_ERROR_INVALID_OPTION = 0x80100715,
+    SCE_IME_ERROR_INVALID_WORK = 0x80100716,
+    SCE_IME_ERROR_INVALID_ARG = 0x80100717,
+    SCE_IME_ERROR_INVALID_HANDLER = 0x80100718,
+    SCE_IME_ERROR_INVALID_MAX_TEXT_LENGTH = 0x80100719,
+    SCE_IME_ERROR_INVALID_INPUT_TEXT_BUFFER = 0x8010071A,
+    SCE_IME_ERROR_INVALID_RESERVED = 0x8010071B,
+    SCE_IME_ERROR_INVALID_ENTER_LABEL = 0x8010071C,
+    SCE_IME_ERROR_INTERNAL = 0x80100750
 };
 
 struct SceImeRect {
@@ -105,10 +118,12 @@ union SceImeEventParam {
     SceUChar8 reserved[40];
 };
 
-struct SceImeEvent {
+struct SceImeEventData {
     SceUInt32 id;
     SceImeEventParam param;
 };
+
+static_assert(sizeof(SceImeEventData) == 0x2C);
 
 struct SceImeCaret {
     SceUInt32 x;
@@ -135,7 +150,7 @@ enum ImeRow {
     IME_ROW_THIRD = 3
 };
 
-typedef void (*SceImeEventHandler)(void *arg, const SceImeEvent *e);
+typedef void (*SceImeEventHandler)(void *arg, const SceImeEventData *e);
 
 typedef SceInt32 (*SceImeTextFilter)(
     SceWChar16 *outText,

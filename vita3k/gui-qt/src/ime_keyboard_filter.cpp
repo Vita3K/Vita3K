@@ -34,10 +34,16 @@ ImeKeyboardFilter::ImeKeyboardFilter(EmuEnvState &emuenv, QObject *parent)
 }
 
 bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
-    auto &ime = m_emuenv.ime;
-
-    if (!is_any_ime_active(m_emuenv))
+    if (event->type() != QEvent::InputMethod && event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease)
         return QObject::eventFilter(watched, event);
+
+    const auto dialog_ime = get_ime_dialog_editor(m_emuenv);
+    auto &ime = dialog_ime ? *dialog_ime : m_emuenv.ime;
+    if (!dialog_ime) {
+        std::lock_guard lock(ime.mutex);
+        if (!ime.state)
+            return QObject::eventFilter(watched, event);
+    }
 
     switch (event->type()) {
     case QEvent::InputMethod: {
@@ -56,7 +62,14 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
         if (!preedit.isEmpty()) {
             const std::u16string pre(reinterpret_cast<const char16_t *>(preedit.utf16()),
                 static_cast<size_t>(preedit.size()));
-            ime_set_preedit(ime, pre);
+            int cursor = -1;
+            for (const auto &attribute : im_event->attributes()) {
+                if (attribute.type == QInputMethodEvent::Cursor) {
+                    cursor = attribute.start;
+                    break;
+                }
+            }
+            ime_set_preedit(ime, pre, cursor);
         } else if (commit.isEmpty()) {
             ime_set_preedit(ime, u"");
         }
@@ -69,6 +82,7 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
 
         if (QGuiApplication::inputMethod()->isVisible()
             && !ke->text().isEmpty()
+            && ke->key() != Qt::Key_Delete
             && ke->key() != Qt::Key_Backspace
             && ke->key() != Qt::Key_Return
             && ke->key() != Qt::Key_Enter
@@ -79,6 +93,11 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
         }
 
         switch (ke->key()) {
+        case Qt::Key_Delete: {
+            std::lock_guard lock(ime.mutex);
+            ime_delete_forward(ime);
+            return true;
+        }
         case Qt::Key_Backspace: {
             std::lock_guard lock(ime.mutex);
             ime_backspace(ime);

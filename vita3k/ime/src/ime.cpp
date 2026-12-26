@@ -18,116 +18,301 @@
 #include <ime/functions.h>
 
 #include <algorithm>
+#include <string_view>
+
+SceInt32 ime_validate_param(const SceImeParam &p) {
+    if (p.inputMethod)
+        return SCE_IME_ERROR_INVALID_INPUT_METHOD;
+    if (p.supportedLanguages & ~0xFFFFFULL)
+        return SCE_IME_ERROR_INVALID_SUPPORTED_LANGUAGES;
+    if (static_cast<uint32_t>(p.languagesForced) > 1)
+        return SCE_IME_ERROR_INVALID_PARAM;
+    if (p.type > (p.sdkVersion <= 0x02100000 ? SCE_IME_TYPE_EXTENDED_NUMBER : SCE_IME_TYPE_MAIL))
+        return SCE_IME_ERROR_INVALID_TYPE;
+    if (p.option & ~0b110u)
+        return SCE_IME_ERROR_INVALID_OPTION;
+    if (!p.work || p.work.address() % 4 != 0)
+        return SCE_IME_ERROR_INVALID_WORK;
+    if (!p.handler)
+        return SCE_IME_ERROR_INVALID_HANDLER;
+    if (!p.maxTextLength || p.maxTextLength > (p.sdkVersion <= 0x02000000 ? 512u : SCE_IME_MAX_TEXT_LENGTH))
+        return SCE_IME_ERROR_INVALID_MAX_TEXT_LENGTH;
+    if (!p.inputTextBuffer)
+        return SCE_IME_ERROR_INVALID_INPUT_TEXT_BUFFER;
+    if (p.enterLabel > SCE_IME_ENTER_LABEL_GO)
+        return SCE_IME_ERROR_INVALID_ENTER_LABEL;
+    for (auto byte : p.reserved)
+        if (byte)
+            return SCE_IME_ERROR_INVALID_RESERVED;
+
+    const uint64_t work = p.work.address();
+    const uint64_t text = p.inputTextBuffer.address();
+    const uint64_t bytes = (p.maxTextLength + SCE_IME_MAX_PREEDIT_LENGTH + 1) * sizeof(SceWChar16);
+    if (text < work + IME_WORK_SIZE && work < text + bytes)
+        return SCE_IME_ERROR_INVALID_PARAM;
+    return 0;
+}
+
+using InputKind = ImeInput::Kind;
+
+// A host paste may be longer than one service record. Keep UTF-16 pairs intact.
+static size_t prefix_length(std::u16string_view text, size_t limit) {
+    auto count = std::min(text.size(), limit);
+    if (count && count < text.size() && text[count - 1] >= 0xD800 && text[count - 1] <= 0xDBFF
+        && text[count] >= 0xDC00 && text[count] <= 0xDFFF)
+        --count;
+    return count;
+}
+
+void Ime::replace_text(std::u16string text) {
+    commit_end.reset();
+    str = std::move(text);
+    edit_text = {};
+    edit_text.str = param.inputTextBuffer;
+    caretIndex = edit_text.caretIndex = edit_text.preeditIndex = static_cast<uint32_t>(str.size());
+}
+
+ImeInput ImeServiceEvent::decode() const {
+    if (kind == InputKind::Preedit)
+        return { kind, preedit.text, static_cast<int32_t>(preedit.caret) };
+    if (kind == InputKind::Commit || kind == InputKind::CommitContinuation)
+        return { kind, text };
+    return { kind };
+}
+
+bool Ime::enqueue(const ImeInput &input) {
+    if (inputs.size() >= queue_capacity)
+        return false;
+
+    ImeServiceEvent event{ input.kind };
+    if (input.kind == InputKind::Preedit) {
+        const auto count = prefix_length(input.text, SCE_IME_MAX_PREEDIT_LENGTH);
+        const auto offset = input.cursor < 0 ? count : std::min<size_t>(input.cursor, count);
+        event.preedit = {};
+        std::copy_n(input.text.data(), count, event.preedit.text);
+        event.preedit.caret = static_cast<uint32_t>(prefix_length(input.text, offset));
+    } else if (input.kind == InputKind::Commit || input.kind == InputKind::CommitContinuation) {
+        const auto count = prefix_length(input.text, ImeServiceEvent::max_commit_units);
+        std::copy_n(input.text.data(), count, event.text);
+    }
+    inputs.push_back(event);
+    return true;
+}
+
+size_t Ime::begin_poll(Batch &batch) {
+    // Model one outstanding IPMI request. Opening the session does not issue it.
+    if (!request_pending) {
+        request_pending = true;
+        return 0;
+    }
+    size_t count = 0;
+    // A host IME has no VSH leave-preedit request. Cancel on the next update
+    // when the guest moves outside the inclusive composition range.
+    if (edit_text.preeditLength && (caretIndex < edit_text.preeditIndex || caretIndex > edit_text.preeditIndex + edit_text.preeditLength)) {
+        ImeServiceEvent cancel{ InputKind::Preedit };
+        cancel.preedit = {};
+        batch[count++] = cancel;
+    }
+    // Free the entire batch before any filter or handler can enqueue more work.
+    while (count < batch.size() && !inputs.empty()) {
+        batch[count++] = inputs.front();
+        inputs.pop_front();
+    }
+    return count;
+}
+
+void Ime::set_caret(uint32_t index) {
+    commit_end.reset();
+    index = static_cast<uint32_t>(prefix_length(str, index));
+    if (!edit_text.preeditLength)
+        edit_text.preeditIndex = index;
+    caretIndex = edit_text.caretIndex = index;
+}
+
+SceImeEventData Ime::text_event() const {
+    SceImeEventData event{};
+    event.id = SCE_IME_EVENT_UPDATE_TEXT;
+    event.param.text = edit_text;
+    if (!edit_text.preeditLength)
+        event.param.text.preeditIndex = 0;
+    return event;
+}
+
+std::optional<SceImeEventData> Ime::apply_input(const ImeInput &input) {
+    if (input.kind != InputKind::CommitContinuation)
+        commit_end.reset();
+    const uint32_t old_caret = edit_text.caretIndex;
+    const bool composing = edit_text.preeditLength != 0;
+    edit_text.editIndex = 0;
+    edit_text.editLengthChange = 0;
+
+    // The plugin edits its preedit in place. Moving inside it produces a
+    // PREEDIT record, not a guest caret event or a cancellation.
+    if (composing && (input.kind == InputKind::Backspace || input.kind == InputKind::Left || input.kind == InputKind::Right)) {
+        const auto start = edit_text.preeditIndex;
+        const auto end = start + edit_text.preeditLength;
+        if (old_caret < start || old_caret > end)
+            return std::nullopt;
+        const bool right = input.kind == InputKind::Right;
+        if (old_caret == (right ? end : start))
+            return std::nullopt;
+        auto target = static_cast<uint32_t>(prefix_length(str, right ? old_caret + 1 : old_caret - 1));
+        if (right && target == old_caret)
+            target += 2;
+        if (input.kind == InputKind::Backspace) {
+            str.erase(target, old_caret - target);
+            edit_text.preeditLength -= old_caret - target;
+        }
+        set_caret(target);
+        return text_event();
+    }
+
+    if (input.kind == InputKind::DeleteForward) {
+        if (old_caret >= str.size())
+            return std::nullopt;
+
+        const auto start = edit_text.preeditIndex;
+        const auto end = start + edit_text.preeditLength;
+        if (composing && old_caret >= start && old_caret < end) {
+            // The plugin updates the preedit itself before resorting to 0x106.
+            const auto count = prefix_length(str, old_caret + 1) == old_caret ? 2u : 1u;
+            str.erase(old_caret, count);
+            edit_text.preeditLength -= count;
+            return text_event();
+        }
+
+        // Service event 0x106 erases after the preedit and reports the old caret.
+        const auto index = composing ? end : old_caret;
+        if (index >= str.size())
+            return std::nullopt;
+        const int count = prefix_length(str, index + 1) == index ? 2 : 1;
+        str.erase(index, count);
+        // A guest callback may have moved the caret past the preedit mid-batch.
+        if (old_caret > index)
+            set_caret(old_caret - count);
+        edit_text.editIndex = old_caret;
+        edit_text.editLengthChange = -count;
+        return text_event();
+    }
+
+    if (composing) {
+        const auto start = edit_text.preeditIndex;
+        const auto end = start + edit_text.preeditLength;
+        // Removing just the composing span recovers the committed text.
+        str.erase(start, edit_text.preeditLength);
+        edit_text.preeditLength = 0;
+        set_caret(old_caret > end ? old_caret - (end - start) : std::min(old_caret, start));
+        if (input.kind == InputKind::Preedit && input.text.empty())
+            return text_event();
+    }
+
+    const auto remaining = param.maxTextLength - std::min<size_t>(param.maxTextLength, str.size());
+    switch (input.kind) {
+    case InputKind::Commit:
+    case InputKind::CommitContinuation: {
+        const auto count = static_cast<uint32_t>(prefix_length(input.text, remaining));
+        const bool preserve_caret = state && (composing || commit_end.has_value());
+        const auto start = commit_end.value_or(caretIndex);
+        str.insert(start, input.text, 0, count);
+        edit_text.editIndex = start;
+        edit_text.editLengthChange = static_cast<int32_t>(count);
+        // A composition commit clamps the existing caret, unlike direct insertion.
+        const auto end = start + count;
+        set_caret(preserve_caret ? std::min(old_caret, end) : end);
+        if (preserve_caret)
+            commit_end = end;
+        break;
+    }
+    case InputKind::Preedit: {
+        const auto excess = std::min<size_t>(SCE_IME_MAX_PREEDIT_LENGTH, str.size() - std::min<size_t>(str.size(), param.maxTextLength));
+        const size_t limit = state ? SCE_IME_MAX_PREEDIT_LENGTH - excess : remaining;
+        const auto count = prefix_length(input.text, limit);
+        if (!count)
+            return std::nullopt;
+        edit_text.preeditIndex = caretIndex;
+        edit_text.preeditLength = static_cast<uint32_t>(count);
+        str.insert(caretIndex, input.text, 0, count);
+        const size_t offset = input.cursor < 0 ? count : std::min<size_t>(input.cursor, count);
+        set_caret(edit_text.preeditIndex + static_cast<uint32_t>(prefix_length(input.text, offset)));
+        break;
+    }
+    case InputKind::Left:
+    case InputKind::Right: {
+        const bool right = input.kind == InputKind::Right;
+        if (right ? caretIndex >= str.size() : caretIndex == 0)
+            return std::nullopt;
+        size_t target = right ? caretIndex + 1 : caretIndex - 1;
+        if (prefix_length(str, target) != target)
+            right ? ++target : --target;
+        set_caret(static_cast<uint32_t>(target));
+        SceImeEventData event{};
+        event.id = SCE_IME_EVENT_UPDATE_CARET;
+        event.param.caretIndex = caretIndex;
+        return event;
+    }
+    case InputKind::Backspace: {
+        if (!caretIndex)
+            return std::nullopt;
+        const auto start = static_cast<uint32_t>(prefix_length(str, caretIndex - 1));
+        const auto removed = caretIndex - start;
+        str.erase(start, removed);
+        edit_text.editIndex = start;
+        edit_text.editLengthChange = -static_cast<int32_t>(removed);
+        set_caret(start);
+        break;
+    }
+    default:
+        return std::nullopt;
+    }
+    return text_event();
+}
+
+static void submit(Ime &ime, ImeInput input) {
+    if (ime.state)
+        ime.enqueue(input);
+    else
+        ime.apply_input(input); // Common dialogs have no sceImeUpdate pump.
+}
 
 void ime_commit_text(Ime &ime, const std::u16string &text) {
     if (text.empty())
         return;
-
-    if (ime.edit_text.preeditLength > 0) {
-        ime.str.erase(ime.edit_text.preeditIndex, ime.edit_text.preeditLength);
-        ime.edit_text.caretIndex = ime.edit_text.preeditIndex;
-        ime.edit_text.preeditLength = 0;
+    if (!ime.state) {
+        ime.apply_input({ InputKind::Commit, text });
+        return;
     }
 
-    const uint32_t remaining = ime.param.maxTextLength - static_cast<uint32_t>(ime.str.length());
-    const uint32_t insert_len = std::min(static_cast<uint32_t>(text.length()), remaining);
-    if (insert_len == 0)
-        return;
-
-    const std::u16string to_insert = text.substr(0, insert_len);
-    ime.edit_text.editIndex = ime.edit_text.caretIndex;
-    ime.str.insert(ime.edit_text.caretIndex, to_insert);
-    ime.edit_text.caretIndex += insert_len;
-    ime.caretIndex = ime.edit_text.caretIndex;
-
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditLength = 0;
-    ime.edit_text.editLengthChange = 0;
-
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
+    std::u16string_view remaining(text);
+    auto kind = InputKind::Commit;
+    while (!remaining.empty()) {
+        // Guest filters receive at most 30 units. Unfiltered commits can carry 90.
+        const auto count = prefix_length(remaining, ime.param.filter ? SCE_IME_MAX_PREEDIT_LENGTH : ImeServiceEvent::max_commit_units);
+        if (!ime.enqueue({ kind, std::u16string(remaining.substr(0, count)) }))
+            break;
+        remaining.remove_prefix(count);
+        kind = InputKind::CommitContinuation;
+    }
 }
 
-void ime_set_preedit(Ime &ime, const std::u16string &preedit) {
-    if (ime.edit_text.preeditLength > 0) {
-        ime.str.erase(ime.edit_text.preeditIndex, ime.edit_text.preeditLength);
-        ime.edit_text.caretIndex = ime.edit_text.preeditIndex;
-        ime.edit_text.preeditLength = 0;
-    }
-
-    if (preedit.empty()) {
-        ime.edit_text.editLengthChange = 0;
-        ime.caretIndex = ime.edit_text.caretIndex;
-        ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
-        return;
-    }
-
-    const uint32_t remaining = ime.param.maxTextLength - static_cast<uint32_t>(ime.str.length());
-    const uint32_t preedit_len = std::min(static_cast<uint32_t>(preedit.length()), remaining);
-    if (preedit_len == 0)
-        return;
-
-    const std::u16string to_insert = preedit.substr(0, preedit_len);
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.str.insert(ime.edit_text.caretIndex, to_insert);
-    ime.edit_text.preeditLength = preedit_len;
-    ime.edit_text.editLengthChange = static_cast<int32_t>(preedit_len);
-    ime.edit_text.caretIndex += preedit_len;
-
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
+void ime_set_preedit(Ime &ime, const std::u16string &preedit, int32_t cursor) {
+    const auto count = ime.state ? prefix_length(preedit, SCE_IME_MAX_PREEDIT_LENGTH) : preedit.size();
+    submit(ime, { InputKind::Preedit, preedit.substr(0, count), cursor });
 }
 
 void ime_cursor_left(Ime &ime) {
-    if (ime.edit_text.preeditLength > 0) {
-        ime.str.erase(ime.edit_text.preeditIndex, ime.edit_text.preeditLength);
-        ime.edit_text.caretIndex = ime.edit_text.preeditIndex;
-        ime.edit_text.preeditLength = 0;
-        ime.edit_text.editLengthChange = 0;
-    }
-
-    ime.edit_text.editIndex = ime.edit_text.caretIndex;
-    if (ime.edit_text.caretIndex > 0)
-        --ime.edit_text.caretIndex;
-    ime.caretIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_CARET);
+    submit(ime, { InputKind::Left });
 }
 
 void ime_cursor_right(Ime &ime) {
-    if (ime.edit_text.preeditLength > 0) {
-        ime.str.erase(ime.edit_text.preeditIndex, ime.edit_text.preeditLength);
-        ime.edit_text.caretIndex = ime.edit_text.preeditIndex;
-        ime.edit_text.preeditLength = 0;
-        ime.edit_text.editLengthChange = 0;
-    }
-
-    ime.edit_text.editIndex = ime.edit_text.caretIndex;
-    if (ime.edit_text.caretIndex < ime.str.length())
-        ++ime.edit_text.caretIndex;
-    ime.caretIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_CARET);
+    submit(ime, { InputKind::Right });
 }
 
 void ime_backspace(Ime &ime) {
-    if (ime.edit_text.preeditLength > 0) {
-        ime.str.erase(ime.edit_text.preeditIndex, ime.edit_text.preeditLength);
-        ime.edit_text.caretIndex = ime.edit_text.preeditIndex;
-        ime.edit_text.preeditLength = 0;
-        ime.edit_text.editLengthChange = 0;
-        ime.caretIndex = ime.edit_text.caretIndex;
-        ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
-        return;
-    }
+    submit(ime, { InputKind::Backspace });
+}
 
-    if (ime.edit_text.caretIndex == 0)
-        return;
-
-    ime.str.erase(ime.edit_text.caretIndex - 1, 1);
-    ime.edit_text.editIndex = ime.edit_text.caretIndex;
-    --ime.edit_text.caretIndex;
-    ime.caretIndex = ime.edit_text.caretIndex;
-    ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
-    ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
+void ime_delete_forward(Ime &ime) {
+    submit(ime, { InputKind::DeleteForward });
 }
 
 std::vector<std::pair<SceImeLanguage, std::string>>::const_iterator
