@@ -59,11 +59,13 @@ public class VitaInputConnection extends SDLInputConnection {
 
     @Override
     public boolean sendKeyEvent(KeyEvent event) {
-        if (isNativeImeActive()
-                && event.getAction() == KeyEvent.ACTION_UP
-                && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-            submitFromKeyboard();
+        int key = event.getKeyCode();
+        if ((key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                && isNativeImeActive()) {
+            // Do not also feed the key-down to SDL as a second Enter.
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                submitFromKeyboard();
+            }
             return true;
         }
 

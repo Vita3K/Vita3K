@@ -19,14 +19,19 @@
 
 #include <ime/state.h>
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 struct EmuEnvState;
 
+inline constexpr uint32_t IME_WORK_SIZE = 0x5000;
+
 // Whether the guest shows an IME dialog
 bool is_ime_dialog_active(const EmuEnvState &emuenv);
+// Keep the dialog editor alive while a frontend handles one input event.
+std::shared_ptr<Ime> get_ime_dialog_editor(const EmuEnvState &emuenv);
 // Whether the guest shows an IME, through sceIme or an IME dialog
 bool is_any_ime_active(const EmuEnvState &emuenv);
 // Closes the IME dialog with its current text
@@ -38,12 +43,14 @@ bool submit_current_ime(EmuEnvState &emuenv);
 // Closes the active IME. Returns false if there is none, or it can't be closed.
 bool dismiss_current_ime(EmuEnvState &emuenv);
 
+SceInt32 ime_validate_param(const SceImeParam &param);
 void ime_commit_text(Ime &ime, const std::u16string &text);
-void ime_set_preedit(Ime &ime, const std::u16string &preedit);
+void ime_set_preedit(Ime &ime, const std::u16string &preedit, int32_t cursor = -1);
 
 void ime_cursor_left(Ime &ime);
 void ime_cursor_right(Ime &ime);
 void ime_backspace(Ime &ime);
+void ime_delete_forward(Ime &ime);
 
 std::vector<std::pair<SceImeLanguage, std::string>>::const_iterator
 get_ime_lang_index(Ime &ime, SceImeLanguage lang);
