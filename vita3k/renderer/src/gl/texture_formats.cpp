@@ -278,11 +278,10 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
         return GL_R16F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        return GL_R32F;
+    // Shaders sample 32 bit integers as the floats with the same bits
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
-        return GL_R32UI;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_R32I;
+        return GL_R32F;
 
     // 2 components (red-green.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
@@ -296,9 +295,8 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
         return GL_RG16F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_RG32F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_RG32UI;
+        return GL_RG32F;
 
     // 2 components (depth-stencil.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
@@ -410,10 +408,9 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        return GL_RED;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_RED_INTEGER;
+        return GL_RED;
 
     // 2 components (red-green.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
@@ -422,9 +419,8 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_RG;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_RG_INTEGER;
+        return GL_RG;
 
     // 2 components (depth-stencil.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
@@ -553,16 +549,14 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         return GL_HALF_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
         LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
         return GL_UNSIGNED_INT_8_8_8_8_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
         return GL_UNSIGNED_INT_24_8;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
-        return GL_UNSIGNED_INT;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_INT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
         return GL_HALF_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
@@ -574,9 +568,8 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
         return GL_SHORT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_UNSIGNED_INT;
+        return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
         return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
