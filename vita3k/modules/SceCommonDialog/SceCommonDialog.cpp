@@ -30,8 +30,11 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
+#include <algorithm>
 #include <mutex>
 #include <span>
+#include <string>
+#include <utility>
 
 #ifdef __ANDROID__
 #include <ime/keyboard.h>
@@ -172,15 +175,45 @@ EXPORT(int, sceCrossControllerDialogTerm) {
     return UNIMPLEMENTED();
 }
 
+// Returns the status of the IME dialog, NONE without one. The first time it is finished, the text goes to the buffer of
+// the game. That is not done where the dialog ends, since a write to guest memory can wait for the render thread, which
+// locks the dialog.
+static SceCommonDialogStatus update_ime_dialog(EmuEnvState &emuenv) {
+    DialogState &dialog = emuenv.common_dialog;
+    const std::lock_guard<std::recursive_mutex> text_lock(dialog.entered_text_mutex);
+    uint16_t *result = nullptr;
+    std::u16string text;
+    {
+        const std::lock_guard<std::recursive_mutex> lock(dialog.mutex);
+        if (dialog.type != IME_DIALOG)
+            return SCE_COMMON_DIALOG_STATUS_NONE;
+        if (dialog.status != SCE_COMMON_DIALOG_STATUS_FINISHED)
+            return dialog.status;
+        if (dialog.ime.status == SCE_IME_DIALOG_BUTTON_ENTER && dialog.ime.result) {
+            result = std::exchange(dialog.ime.result, nullptr);
+            text = std::move(dialog.ime.entered_text);
+        }
+    }
+    if (result)
+        std::ranges::copy_n(text.c_str(), text.size() + 1, result);
+    return SCE_COMMON_DIALOG_STATUS_FINISHED;
+}
+
 EXPORT(int, sceImeDialogAbort) {
     TRACY_FUNC(sceImeDialogAbort);
-    if (emuenv.common_dialog.type != IME_DIALOG) {
-        return RET_ERROR(SCE_COMMON_DIALOG_ERROR_NOT_IN_USE);
+    // The game can free its buffer after this, so no other thread may still copy the text to it
+    const std::lock_guard<std::recursive_mutex> text_lock(emuenv.common_dialog.entered_text_mutex);
+    {
+        const std::lock_guard<std::recursive_mutex> lock(emuenv.common_dialog.mutex);
+        if (emuenv.common_dialog.type != IME_DIALOG)
+            return RET_ERROR(SCE_COMMON_DIALOG_ERROR_NOT_IN_USE);
+
+        emuenv.common_dialog.active_ime = nullptr;
+        emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
+        emuenv.common_dialog.result = SCE_COMMON_DIALOG_RESULT_ABORTED;
     }
-    std::lock_guard<std::recursive_mutex> lock(emuenv.common_dialog.mutex);
-    emuenv.common_dialog.active_ime = nullptr;
-    emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
-    emuenv.common_dialog.result = SCE_COMMON_DIALOG_RESULT_ABORTED;
+    // The game still gets the text if it was entered before
+    update_ime_dialog(emuenv);
 #ifdef __ANDROID__
     ime::set_keyboard_active(false);
 #endif
@@ -189,7 +222,7 @@ EXPORT(int, sceImeDialogAbort) {
 
 EXPORT(int, sceImeDialogGetResult, SceImeDialogResult *result) {
     TRACY_FUNC(sceImeDialogGetResult, result);
-    if (emuenv.common_dialog.type != IME_DIALOG || emuenv.common_dialog.status != SCE_COMMON_DIALOG_STATUS_FINISHED)
+    if (update_ime_dialog(emuenv) != SCE_COMMON_DIALOG_STATUS_FINISHED)
         return RET_ERROR(SCE_COMMON_DIALOG_ERROR_NOT_FINISHED);
 
     result->result = emuenv.common_dialog.result;
@@ -199,25 +232,27 @@ EXPORT(int, sceImeDialogGetResult, SceImeDialogResult *result) {
 
 EXPORT(int, sceImeDialogGetStatus) {
     TRACY_FUNC(sceImeDialogGetStatus);
-    if (emuenv.common_dialog.type != IME_DIALOG)
-        return SCE_COMMON_DIALOG_STATUS_NONE;
-
-    return emuenv.common_dialog.status;
+    return update_ime_dialog(emuenv);
 }
 
 EXPORT(int, sceImeDialogInit, const Ptr<SceImeDialogParam> param) {
     TRACY_FUNC(sceImeDialogInit, param);
+    std::unique_lock lock(emuenv.common_dialog.mutex);
     if (emuenv.common_dialog.type != NO_DIALOG)
         return RET_ERROR(SCE_COMMON_DIALOG_ERROR_BUSY);
 
-    std::lock_guard<std::recursive_mutex> lock(emuenv.common_dialog.mutex);
-
-    SceImeDialogParam *p = param.get(emuenv.mem);
-
-    const auto title_data = p->title.cast<char16_t>().get(emuenv.mem);
+    // Without the lock, a read of guest memory can wait for the render thread too
+    lock.unlock();
+    const SceImeDialogParam p = *param.get(emuenv.mem);
+    const auto title_data = p.title.cast<char16_t>().get(emuenv.mem);
     std::u16string title = title_data ? title_data : u"";
-    const auto text_data = p->initialText.cast<char16_t>().get(emuenv.mem);
+    const auto text_data = p.initialText.cast<char16_t>().get(emuenv.mem);
     std::u16string text = text_data ? text_data : u"";
+
+    lock.lock();
+    // Another thread can have started one meanwhile
+    if (emuenv.common_dialog.type != NO_DIALOG)
+        return RET_ERROR(SCE_COMMON_DIALOG_ERROR_BUSY);
 
     emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_RUNNING;
     emuenv.common_dialog.type = IME_DIALOG;
@@ -225,10 +260,10 @@ EXPORT(int, sceImeDialogInit, const Ptr<SceImeDialogParam> param) {
     emuenv.common_dialog.ime.status = SCE_IME_DIALOG_BUTTON_NONE;
     snprintf(emuenv.common_dialog.ime.title, sizeof(emuenv.common_dialog.ime.title), "%s", string_utils::utf16_to_utf8(title).c_str());
     snprintf(emuenv.common_dialog.ime.text, sizeof(emuenv.common_dialog.ime.text), "%s", string_utils::utf16_to_utf8(text).c_str());
-    emuenv.common_dialog.ime.max_length = p->maxTextLength;
-    emuenv.common_dialog.ime.multiline = (p->option & SCE_IME_OPTION_MULTILINE);
-    emuenv.common_dialog.ime.cancelable = (p->dialogMode == SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL);
-    emuenv.common_dialog.ime.result = p->inputTextBuffer.get(emuenv.mem);
+    emuenv.common_dialog.ime.max_length = p.maxTextLength;
+    emuenv.common_dialog.ime.multiline = (p.option & SCE_IME_OPTION_MULTILINE);
+    emuenv.common_dialog.ime.cancelable = (p.dialogMode == SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL);
+    emuenv.common_dialog.ime.result = p.inputTextBuffer.get(emuenv.mem);
 
     // shared ime struct so ime funcs can work for ime_dialog
     {
@@ -238,7 +273,7 @@ EXPORT(int, sceImeDialogInit, const Ptr<SceImeDialogParam> param) {
         emuenv.ime.edit_text = {};
         emuenv.ime.edit_text.caretIndex = emuenv.ime.caretIndex;
         emuenv.ime.edit_text.preeditIndex = emuenv.ime.caretIndex;
-        emuenv.ime.param.maxTextLength = p->maxTextLength;
+        emuenv.ime.param.maxTextLength = p.maxTextLength;
     }
     emuenv.common_dialog.active_ime = &emuenv.ime;
 
@@ -251,10 +286,12 @@ EXPORT(int, sceImeDialogInit, const Ptr<SceImeDialogParam> param) {
 
 EXPORT(int, sceImeDialogTerm) {
     TRACY_FUNC(sceImeDialogTerm);
-    if (emuenv.common_dialog.type != IME_DIALOG)
+    // For the same reason as in sceImeDialogAbort
+    const std::lock_guard<std::recursive_mutex> text_lock(emuenv.common_dialog.entered_text_mutex);
+    const SceCommonDialogStatus status = update_ime_dialog(emuenv);
+    if (status == SCE_COMMON_DIALOG_STATUS_NONE)
         return RET_ERROR(SCE_COMMON_DIALOG_ERROR_NOT_IN_USE);
-
-    if (emuenv.common_dialog.status != SCE_COMMON_DIALOG_STATUS_FINISHED)
+    if (status != SCE_COMMON_DIALOG_STATUS_FINISHED)
         return RET_ERROR(SCE_COMMON_DIALOG_ERROR_NOT_FINISHED);
 
     std::lock_guard<std::recursive_mutex> lock(emuenv.common_dialog.mutex);

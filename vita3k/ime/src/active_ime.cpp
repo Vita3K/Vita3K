@@ -21,9 +21,7 @@
 #include <emuenv/state.h>
 #include <util/string_utils.h>
 
-#include <algorithm>
 #include <cstdio>
-#include <cstring>
 
 bool is_ime_dialog_active(const EmuEnvState &emuenv) {
     return emuenv.common_dialog.type == IME_DIALOG
@@ -39,17 +37,16 @@ void finish_ime_dialog(EmuEnvState &emuenv) {
     auto &ime = emuenv.ime;
 
     std::lock_guard<std::recursive_mutex> dialog_lock(dialog.mutex);
+    // The game can have aborted it since the caller looked
+    if (!is_ime_dialog_active(emuenv))
+        return;
+
     std::lock_guard<std::mutex> ime_lock(ime.mutex);
-
-    const size_t copy_len = std::min(static_cast<size_t>(ime.str.length()),
-        static_cast<size_t>(dialog.ime.max_length));
-    if (dialog.ime.result) {
-        std::memcpy(dialog.ime.result, ime.str.c_str(), copy_len * sizeof(uint16_t));
-        dialog.ime.result[copy_len] = 0;
-    }
-
+    dialog.ime.entered_text = ime.str.substr(0, dialog.ime.max_length);
     const std::string utf8 = string_utils::utf16_to_utf8(ime.str);
     std::snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", utf8.c_str());
+    // For the game too, if it also has the keyboard of sceImeOpen
+    ime.events.push_back(SCE_IME_EVENT_PRESS_ENTER);
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_ENTER;
     dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
     dialog.result = SCE_COMMON_DIALOG_RESULT_OK;
@@ -57,10 +54,12 @@ void finish_ime_dialog(EmuEnvState &emuenv) {
 
 void cancel_ime_dialog(EmuEnvState &emuenv) {
     auto &dialog = emuenv.common_dialog;
-    if (!dialog.ime.cancelable)
+    std::lock_guard<std::recursive_mutex> dialog_lock(dialog.mutex);
+    if (!is_ime_dialog_active(emuenv) || !dialog.ime.cancelable)
         return;
 
-    std::lock_guard<std::recursive_mutex> dialog_lock(dialog.mutex);
+    std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+    emuenv.ime.events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_CLOSE;
     dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
     dialog.result = SCE_COMMON_DIALOG_RESULT_USER_CANCELED;
