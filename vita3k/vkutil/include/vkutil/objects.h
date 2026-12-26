@@ -114,7 +114,7 @@ protected:
     std::vector<std::pair<vkutil::Buffer, uint64_t>> retired;
 
     // Replace the buffer with a larger empty one (data in flight stays in the retired buffer).
-    virtual bool grow(const uint64_t needed) {
+    virtual bool grow(const uint32_t needed) {
         return false;
     }
 
@@ -150,17 +150,17 @@ public:
     // Allocate new data from ring buffer
     // When the work not yet submitted alone fills the ring and it cannot grow, nothing can be waited for:
     // the allocation then fails if overwrite_when_full is false, and overwrites the oldest data otherwise.
-    bool allocate(uint64_t data_size, bool overwrite_when_full = true);
+    bool allocate(uint32_t data_size, bool overwrite_when_full = true);
     // copy the content to the framebuffer
     // cmd_buffer may not be used
     virtual void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) = 0;
 
     // allocate then copy
-    bool allocate(vk::CommandBuffer cmd_buffer, const uint64_t data_size, const void *data, bool overwrite_when_full = true) {
+    bool allocate(vk::CommandBuffer cmd_buffer, const uint32_t data_size, const void *data, bool overwrite_when_full = true) {
         if (!allocate(data_size, overwrite_when_full))
             return false;
         // allocate() cuts what the ring cannot hold
-        copy(cmd_buffer, static_cast<uint32_t>(std::min<uint64_t>(data_size, capacity)), data);
+        copy(cmd_buffer, std::min(data_size, capacity), data);
         return true;
     }
 
@@ -194,7 +194,7 @@ public:
         : RingBuffer(usage, capacity) {
     }
     void create() override;
-    bool grow(const uint64_t needed) override;
+    bool grow(const uint32_t needed) override;
 
     void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) override;
 };
