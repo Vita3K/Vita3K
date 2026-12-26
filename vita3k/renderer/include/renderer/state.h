@@ -79,6 +79,13 @@ struct PerformanceOverlayState {
 
 class TextureCache;
 
+// What the overlay shows over a paused app
+enum class PauseScreen : uint8_t {
+    None,
+    Menu,
+    Indicator
+};
+
 enum struct Filter : int {
     NEAREST = 1 << 0,
     BILINEAR = 1 << 1,
@@ -195,6 +202,7 @@ struct State {
     std::chrono::steady_clock::time_point m_shaders_compiled_time{};
 
     std::atomic<bool> paused{ false };
+    std::atomic<PauseScreen> pause_screen{ PauseScreen::None };
     std::optional<std::reference_wrapper<app::AppSessionController>> app_session_controller;
 
     // Non-owning pointer to dialog state for native common dialog overlays.
