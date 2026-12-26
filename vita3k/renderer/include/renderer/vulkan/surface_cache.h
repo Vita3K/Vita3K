@@ -126,10 +126,16 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     std::unique_ptr<vkutil::Image> blit_image;
 };
 
+// The depth or the stencil of an image, with the component order of a texture
+struct DepthStencilView {
+    vk::ImageView view;
+    vk::ImageAspectFlags aspect;
+    vk::ComponentMapping mapping;
+};
+
 struct DepthSurfaceView {
-    vkutil::Image depth_view;
-    // only contains an image view with the stencil aspect
-    vkutil::Image stencil_view;
+    vkutil::Image image;
+    std::vector<DepthStencilView> views;
     // used so that we copy the depth stencil at most once per scene
     uint64_t scene_timestamp;
     uint32_t delta_col;
@@ -142,8 +148,7 @@ struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
     uint32_t stride_samples;
 
     // used when reading from this depth stencil in a shader with texture viewport enabled
-    vk::ImageView depth_view = nullptr;
-    vk::ImageView stencil_view = nullptr;
+    std::vector<DepthStencilView> views;
 
     // used when texture viewport is not enabled
     std::vector<DepthSurfaceView> read_surfaces;
@@ -220,6 +225,7 @@ private:
     std::map<vk::Format, bool> mipmappable_formats;
     uint32_t get_surface_mip_levels(vk::Format format, uint32_t width, uint32_t height);
     void generate_mipmaps(vkutil::Image &image, uint32_t mip_levels);
+    vk::ImageView retrieve_depth_stencil_view(vk::Image image, std::vector<DepthStencilView> &views, vk::ImageAspectFlags aspect, vk::ComponentMapping mapping);
     vk::ImageView retrieve_alternate_view(ColorSurfaceCacheInfo &info, vk::Format format, vk::ComponentMapping mapping, uint32_t levels, bool sampled_only);
 
 public:
@@ -249,7 +255,7 @@ public:
     std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
-    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, uint32_t memory_width, uint32_t memory_height, TextureViewport *texture_viewport);
+    std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, const SceGxmTexture &texture, TextureViewport *texture_viewport);
 
     Framebuffer &retrieve_framebuffer_handle(MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         vk::RenderPass standard_render_pass, vk::RenderPass interlock_render_pass, vk::ImageView &color_view, vk::ImageView &ds_view);

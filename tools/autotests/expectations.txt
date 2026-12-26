@@ -887,7 +887,7 @@ render_partial_depth            skip     # GPU internals, a scene with many draw
 render_rasterization            pass
 render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
 render_sample_cpu_over_depth    pass
-render_sample_depth_components  fail opengl:pass # Vulkan samples depth images as red with every component order
+render_sample_depth_components  pass
 render_sample_depth_formats     pass
 render_sample_depth_other_layout pass
 render_sample_depth_over_color  pass
