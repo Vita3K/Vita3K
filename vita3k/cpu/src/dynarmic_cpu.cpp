@@ -101,6 +101,7 @@ static constexpr Dynarmic::HaltReason HALT_STOP = Dynarmic::HaltReason::UserDefi
 static constexpr Dynarmic::HaltReason HALT_RETURN = Dynarmic::HaltReason::UserDefined2;
 static constexpr Dynarmic::HaltReason HALT_BREAKPOINT = Dynarmic::HaltReason::UserDefined3;
 static constexpr Dynarmic::HaltReason HALT_FAULT = Dynarmic::HaltReason::UserDefined4;
+static constexpr Dynarmic::HaltReason HALT_WATCHPOINT = Dynarmic::HaltReason::UserDefined5;
 static constexpr Dynarmic::HaltReason HALT_IMPORT = Dynarmic::HaltReason::UserDefined8;
 
 class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {
@@ -111,13 +112,20 @@ public:
         : cpu(cpu) {}
 
     std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A32::VAddr addr) override {
-        if (cpu.log_mem)
+        if (cpu.log_code)
             LOG_TRACE("Instruction fetch at address 0x{:X}", addr);
         // Code can't run from a page that isn't mapped, like the null pages or a block that was
         // freed, and the fetch ends the app
         if (!is_valid_addr_len(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
-        return MemoryRead32(addr);
+        // Not MemoryRead32, an instruction fetch isn't a read for the watchpoints
+        uint32_t code = *Ptr<uint32_t>(addr).get(cpu.mem);
+        for (size_t i = 0; i < cpu.original_code_size; i++) {
+            const Address byte_addr = cpu.original_code_addr + i;
+            if (byte_addr - addr < sizeof(code))
+                reinterpret_cast<uint8_t *>(&code)[byte_addr - addr] = cpu.original_code[i];
+        }
+        return code;
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {
@@ -160,7 +168,11 @@ public:
         }
         const T ret = *Ptr<T>(addr).get(cpu.mem);
         if (cpu.log_mem) {
-            LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
+            if (cpu.log_code)
+                LOG_TRACE("Read uint{}_t at address: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, ret);
+            if (cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), false)) {
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
+            }
         }
         return ret;
     }
@@ -189,7 +201,11 @@ public:
         }
         *Ptr<T>(addr).get(cpu.mem) = value;
         if (cpu.log_mem) {
-            LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
+            if (cpu.log_code)
+                LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}", sizeof(T) * 8, addr, value);
+            if (cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), true)) {
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
+            }
         }
     }
 
@@ -219,6 +235,9 @@ public:
         const bool result = Ptr<T>(addr).atomic_compare_and_swap(cpu.mem, value, expected);
         if (cpu.log_mem) {
             LOG_TRACE("Write uint{}_t at addr: 0x{:x}, val = 0x{:x}, expected = 0x{:x}", sizeof(T) * 8, addr, value, expected);
+            // A failed exclusive store writes nothing
+            if (result && cpu.check_watchpoint && cpu.check_watchpoint(addr, sizeof(T), true))
+                cpu.jit->HaltExecution(HALT_WATCHPOINT);
         }
         return result;
     }
@@ -295,14 +314,14 @@ public:
 
 static Dynarmic::ExclusiveMonitor shared_monitor(MAX_CORE_COUNT);
 
-std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit(bool check_memory) {
     Dynarmic::A32::UserConfig config{};
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
     config.callbacks = cb.get();
     if (mem.use_page_table) {
-        config.page_table = (log_mem || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
+        config.page_table = (check_memory || !cpu_opt) ? nullptr : reinterpret_cast<decltype(config.page_table)>(mem.page_table.get());
         config.absolute_offset_page_table = true;
-    } else if (!log_mem && cpu_opt) {
+    } else if (!check_memory && cpu_opt) {
         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());
     }
     config.hook_hint_instructions = true;
@@ -320,12 +339,29 @@ DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_
     , cb(std::make_unique<ArmDynarmicCallback>(*this))
     , cp15(std::make_shared<ArmDynarmicCP15>())
     , cpu_opt(cpu_opt) {
-    jit = make_jit();
+    direct_jit = make_jit(false);
+    jit = direct_jit.get();
 }
 
 DynarmicCPU::~DynarmicCPU() = default;
 
+void DynarmicCPU::switch_jit(bool check_memory) {
+    if (check_memory && !checked_jit) {
+        checked_jit = make_jit(true);
+        // A stop requested before the other threads see this JIT only halted the other one, so end
+        // the first run at once, and the executor looks at what it has to stop for
+        checked_jit->HaltExecution(HALT_STOP);
+        shared_checked_jit = checked_jit.get();
+    }
+    const CPUContext ctx = get_context();
+    jit = check_memory ? checked_jit.get() : direct_jit.get();
+    log_mem = check_memory;
+    set_context(ctx);
+}
+
 GuestExit DynarmicCPU::run(RunMode mode) {
+    if (const bool check_memory = log_mem_requested; check_memory != log_mem)
+        switch_jit(check_memory);
     const bool step = mode == RunMode::single_step;
     Dynarmic::HaltReason reason;
     if (step) {
@@ -336,18 +372,25 @@ GuestExit DynarmicCPU::run(RunMode mode) {
             reason = jit->Run();
         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
     }
-    // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
+    // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it, and so
+    // does a watchpoint an access in the same block hit.
     // A fault comes first, since the code up to an import ran on with the access left out
+    const bool watchpoint = Dynarmic::Has(reason, HALT_WATCHPOINT);
     if (Dynarmic::Has(reason, HALT_FAULT))
         return { GuestExit::Kind::fault };
     if (Dynarmic::Has(reason, HALT_IMPORT))
-        return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+        return { .kind = GuestExit::Kind::import, .value = *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), .debugger_stop = step || watchpoint, .watchpoint = watchpoint };
     // A run that halted stopped at the return address, and a step never returns
     if (!step && Dynarmic::Has(reason, HALT_RETURN))
         return { GuestExit::Kind::returned, get_reg(0) };
-    // A breakpoint, or a step that ran its instruction. A step that a pending stop request ended
-    // before its instruction has neither.
-    return { GuestExit::Kind::stopped, 0, Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT) };
+    // A breakpoint, a watchpoint, or a step that ran its instruction. A step that a pending stop
+    // request ended before its instruction has none.
+    return {
+        .kind = GuestExit::Kind::stopped,
+        .debugger_stop = Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT | HALT_WATCHPOINT),
+        .breakpoint = Dynarmic::Has(reason, HALT_BREAKPOINT),
+        .watchpoint = watchpoint,
+    };
 }
 
 void DynarmicCPU::clear_exclusive() {
@@ -359,23 +402,27 @@ void DynarmicCPU::set_log_code(bool log) {
         return;
 
     log_code = log;
-    jit = make_jit();
+    // The code is compiled with or without the logging
+    direct_jit->ClearCache();
+    if (auto *const checked = shared_checked_jit.load())
+        checked->ClearCache();
 }
 
 void DynarmicCPU::set_log_mem(bool log) {
-    if (log_mem == log)
-        return;
-
-    log_mem = log;
-    jit = make_jit();
+    // The thread may be in a kernel call, which uses the registers, so the executor switches
+    if (log_mem_requested.exchange(log) != log)
+        request_stop();
 }
 
 bool DynarmicCPU::get_log_mem() {
-    return log_mem;
+    return log_mem_requested;
 }
 
 void DynarmicCPU::request_stop() {
-    jit->HaltExecution(HALT_STOP);
+    // Both, since the executor may be switching between them
+    direct_jit->HaltExecution(HALT_STOP);
+    if (auto *const checked = shared_checked_jit.load())
+        checked->HaltExecution(HALT_STOP);
 }
 
 uint32_t DynarmicCPU::get_reg(uint8_t idx) {
@@ -445,5 +492,7 @@ void DynarmicCPU::set_float_reg(uint8_t idx, float val) {
 }
 
 void DynarmicCPU::invalidate_jit_cache(Address start, size_t length) {
-    jit->InvalidateCacheRange(start, length);
+    direct_jit->InvalidateCacheRange(start, length);
+    if (auto *const checked = shared_checked_jit.load())
+        checked->InvalidateCacheRange(start, length);
 }

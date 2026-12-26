@@ -897,6 +897,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
         segment.vaddr = it->second.addr;
         segment.memsz = segments[segment_index].p_memsz;
         segment.filesz = segments[segment_index].p_filesz;
+        kernelModuleInfo->segment_p_vaddr[segment_index] = it->second.p_vaddr;
     }
 
     LOG_INFO("Linking {} {}...", is_self ? "SELF" : "ELF", self_path);
@@ -911,6 +912,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
     }
     const SceUID uid = kernel.get_next_uid();
     sceKernelModuleInfo->modid = uid;
+    kernelModuleInfo->vita_path = self_path;
     {
         const std::lock_guard<std::mutex> lock(kernel.mutex);
         kernel.loaded_modules[uid] = kernelModuleInfo;

@@ -24,6 +24,7 @@
 #include <util/types.h>
 
 #include <atomic>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -39,6 +40,16 @@ struct CPUState {
 
     // The return address a guest call gets in LR. Execution stops there.
     Address return_pc = 0;
+
+    // GDB data-watchpoint hook, set by the kernel to forward into Debugger::check_watchpoint from
+    // the Dynarmic memory callbacks. Returns whether the access hits a watchpoint.
+    std::function<bool(Address addr, size_t size, bool is_write)> check_watchpoint;
+
+    // Code this CPU runs in place of what guest memory has, so a thread can step over a
+    // breakpoint while the other threads still stop at it. Set by the executor.
+    Address original_code_addr = 0;
+    std::array<uint8_t, 4> original_code{};
+    size_t original_code_size = 0;
 
     // Set by the kubridge fault handler from a signal, read by the CPU after it halts
     std::atomic<bool> abort_pending{ false };
@@ -115,6 +126,7 @@ struct CPUState {
 
     // Debugging helpers
     virtual void set_log_code(bool log) = 0;
+    // Called by any thread. Guest code runs with it from the next run on, which this asks for.
     virtual void set_log_mem(bool log) = 0;
     virtual bool get_log_mem() = 0;
     std::string disassemble(uint64_t at, bool thumb, uint16_t *insn_size = nullptr);
