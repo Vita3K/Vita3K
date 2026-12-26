@@ -192,8 +192,8 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
 void sync_clipping(const GLState &state, GLContext &context) {
     const GLsizei scissor_x = context.record.region_clip_min.x;
     const GLsizei scissor_y = context.record.region_clip_min.y;
-    const GLsizei scissor_w = context.record.region_clip_max.x - context.record.region_clip_min.x + 1;
-    const GLsizei scissor_h = context.record.region_clip_max.y - context.record.region_clip_min.y + 1;
+    const GLsizei scissor_w = std::max(context.record.region_clip_max.x - context.record.region_clip_min.x + 1, 0);
+    const GLsizei scissor_h = std::max(context.record.region_clip_max.y - context.record.region_clip_min.y + 1, 0);
 
     auto &cache = context.state_cache;
     bool enable = false;

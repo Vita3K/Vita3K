@@ -36,6 +36,8 @@
 
 #include <config/state.h>
 
+#include <algorithm>
+
 namespace renderer {
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
@@ -50,16 +52,18 @@ COMMAND_SET_STATE(region_clip) {
     else if (!has_msaa && has_downscale)
         factor = 1;
 
-    const uint32_t xMin = helper.pop<uint32_t>() * factor;
-    const uint32_t xMax = helper.pop<uint32_t>() * factor;
-    const uint32_t yMin = helper.pop<uint32_t>() * factor;
-    const uint32_t yMax = helper.pop<uint32_t>() * factor;
+    // no surface is larger
+    constexpr uint32_t max_size = 4096;
+    const uint32_t xMin = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t xMax = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t yMin = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t yMax = std::min(helper.pop<uint32_t>(), max_size);
 
-    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX));
-    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY));
-    // borders are inclusive
-    render_context->record.region_clip_max.x = static_cast<SceInt>(align(xMax, SCE_GXM_TILE_SIZEX)) - 1;
-    render_context->record.region_clip_max.y = static_cast<SceInt>(align(yMax, SCE_GXM_TILE_SIZEY)) - 1;
+    // both borders are inclusive, and the region is made of whole tiles, of pixels rather than samples
+    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX) * factor);
+    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY) * factor);
+    render_context->record.region_clip_max.x = static_cast<SceInt>((align_down(xMax, SCE_GXM_TILE_SIZEX) + SCE_GXM_TILE_SIZEX) * factor) - 1;
+    render_context->record.region_clip_max.y = static_cast<SceInt>((align_down(yMax, SCE_GXM_TILE_SIZEY) + SCE_GXM_TILE_SIZEY) * factor) - 1;
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
