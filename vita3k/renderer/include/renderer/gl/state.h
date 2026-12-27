@@ -96,7 +96,8 @@ struct GLState : public renderer::State {
 #endif
 
     uint32_t get_features_mask() override {
-        return (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u) | (features.use_f16_conversion ? 4u : 0u) | (features.emulate_vita_precision ? 8u : 0u)
+        // the first is always set: the shaders made before a negated 0 kept its sign have no such bit
+        return 128u | (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u) | (features.use_f16_conversion ? 4u : 0u) | (features.emulate_vita_precision ? 8u : 0u)
             // always set: the shaders made before the viewport grew by the guard band (renderer::HOST_GUARD_BAND)
             // have no such bit, and are not for it
             | 16u;

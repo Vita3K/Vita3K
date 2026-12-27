@@ -1395,7 +1395,8 @@ uint32_t VKState::get_features_mask() {
     // those made before, which have no such bit, would draw that much larger
     features_mask.host_guard_band = true;
 
-    return features_mask.value;
+    // always set: the shaders made before a negated 0 kept its sign have no such bit
+    return features_mask.value | (1u << 31);
 }
 
 int VKState::get_supported_filters() {
