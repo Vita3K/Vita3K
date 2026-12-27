@@ -897,6 +897,10 @@ spv::Id USSERecompiler::get_condition_value(const std::uint8_t pred, const bool 
 
     bool do_neg = neg;
 
+    // PN has no scalar predicate register in the current translator, lower it as unpredicated.
+    if (predicator == ExtPredicate::PN)
+        return b.makeBoolConstant(!do_neg);
+
     if (predicator >= ExtPredicate::P0 && predicator <= ExtPredicate::P3) {
         pred_opr.num = static_cast<int>(predicator) - static_cast<int>(ExtPredicate::P0);
     } else if (predicator >= ExtPredicate::NEGP0 && predicator <= ExtPredicate::NEGP1) {
