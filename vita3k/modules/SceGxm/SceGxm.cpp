@@ -6247,13 +6247,8 @@ EXPORT(int, sceGxmTextureSetPalette, SceGxmTexture *texture, Ptr<const void> pal
     const SceGxmTextureFormat fmt = gxm::get_format(*texture);
     const bool needs_palette = gxm::get_base_format(fmt) == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::get_base_format(fmt) == SCE_GXM_TEXTURE_BASE_FORMAT_P8;
 
-    if (needs_palette) {
-        if (paletteData.address() == 0)
-            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    } else {
-        if (paletteData.address() != 0)
-            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+    if ((needs_palette && paletteData.address() == 0) || (!needs_palette && paletteData.address() != 0))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     texture->palette_addr = (paletteData.address() >> 6);
     return 0;
