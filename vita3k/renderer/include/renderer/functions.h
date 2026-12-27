@@ -20,6 +20,7 @@
 #include <renderer/commands.h>
 #include <renderer/types.h>
 
+#include <array>
 #include <string>
 
 struct MemState;
@@ -195,6 +196,23 @@ struct VulkanDeviceInfo {
 };
 
 VulkanDeviceInfo enumerate_vulkan_devices(const std::string &custom_driver_name = {});
+
+// A PS Vita draws what is up to half a viewport past each side of its viewport: its guard band reaches 1.5 w in clip
+// space, where a host clips at w. With a viewport, a draw is given one this many times as large around the same
+// center, and the vertex shader shrinks x and y by as much (see RenderVertUniformBlock::viewport_flip).
+constexpr float HOST_GUARD_BAND = 1.5f;
+
+// How many times larger the viewport of a draw is. A host may end its viewport at a whole pixel, which loses the last
+// row of a band that ends between two pixels: the viewport is larger by one more pixel, for the size of surface the band
+// was measured for (960x544). It never gets larger than max_size, the limit of the host, in pixels of a surface scale times the size
+// of that of the Vita. units_per_pixel is how many units of the viewport a pixel takes, 2 with MSAA and no downscale.
+float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const std::array<float, 2> &max_size);
+
+// The pixels of the guard band, for the scissor of a draw: the first column and row, then those after the last, in the
+// coordinates of the viewport given to the host. A Vita snaps the corners it makes at the band to a sixteenth of a
+// pixel and draws a pixel whose center is on the first edge, not one whose center is on the last. False without a
+// viewport, where there is no band.
+bool get_guard_band_pixels(const GxmRecordState &record, float units_per_pixel, float scale, std::array<int32_t, 4> &pixels);
 
 namespace texture {
 

@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/functions.h>
 #include <renderer/profile.h>
 #include <renderer/shaders.h>
 
@@ -247,8 +248,29 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         }
     }
 
+    // The games set the viewport again only when it changes, but what draws in between (a scene that begins, the mask, the
+    // overlay) leaves the viewport of the host unknown, which may be the larger one of the last draw
+    if (!context.state_cache.viewport_valid) {
+        const auto &xy = context.record.viewport_xy;
+        if (context.record.viewport_flat)
+            sync_viewport_flat(renderer, context);
+        else
+            sync_viewport_real(renderer, context, xy[0], xy[1], context.record.z_offset, xy[2], xy[3], context.record.z_scale);
+    }
+
     shader::RenderVertUniformBlock &vert_ublock = context.current_vert_render_info;
     vert_ublock.viewport_flip = context.record.viewport_flip;
+    // the surface is twice as large with MSAA and no downscale
+    const bool has_msaa = context.render_target->multisample_mode;
+    const bool has_downscale = context.record.color_surface.downscale;
+    const float units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
+    // OpenGL ES only has a viewport of whole pixels, which is not where that of a Vita is: its draws keep it
+    const bool float_viewport = !context.record.viewport_flat && context.state_cache.viewport_is_float;
+    const float guard_band = float_viewport
+        ? get_host_guard_band(context.record, units_per_pixel, renderer.res_multiplier, static_cast<float>(context.record.color_surface.width), static_cast<float>(context.record.color_surface.height), renderer.max_viewport_size)
+        : 1.0f;
+    vert_ublock.viewport_flip[0] /= guard_band;
+    vert_ublock.viewport_flip[1] /= guard_band;
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
@@ -304,8 +326,6 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         context.cached_surface_lod = std::log2(renderer.res_multiplier);
     }
     frag_ublock.surface_lod = context.cached_surface_lod;
-    const bool has_msaa = context.render_target->multisample_mode;
-    const bool has_downscale = context.record.color_surface.downscale;
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)
@@ -462,6 +482,18 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         context.visibility_queries.push_back({ context.visibility_buffer + context.visibility_index, context.visibility_increment, visibility_query });
         glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
     }
+
+#ifndef __ANDROID__
+    if (auto &cache = context.state_cache; float_viewport && guard_band != cache.viewport_growth) {
+        const GLfloat *const viewport = cache.viewport_float;
+        glViewportIndexedf(0, viewport[0] - viewport[2] * (guard_band - 1.0f) * 0.5f, viewport[1] - viewport[3] * (guard_band - 1.0f) * 0.5f, viewport[2] * guard_band, viewport[3] * guard_band);
+        cache.viewport_growth = guard_band;
+    }
+#endif
+    // the viewport may reach past the band, the scissor ends the draw at its pixels
+    std::array<int32_t, 4> band;
+    const bool has_band = float_viewport && get_guard_band_pixels(context.record, units_per_pixel, renderer.res_multiplier, band);
+    sync_scissor(context, has_band ? &band : nullptr);
 
     // Draw.
     if (order_primitives) {

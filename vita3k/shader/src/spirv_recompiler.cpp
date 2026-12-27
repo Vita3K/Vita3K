@@ -1991,8 +1991,8 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
                 cond_builder.makeBeginElse();
 
-                // Apply the viewport flip if opengl
-                if (!translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult) {
+                // shrink to the viewport of the host, which is larger by the guard band, and flip on OpenGL
+                if (translation_state.render_info_id != spv::NoResult) {
                     spv::Id flip_vec_id = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flip) });
                     flip_vec_id = b.createLoad(flip_vec_id, spv::NoPrecision);
                     o_val = b.createBinOp(spv::OpFMul, out_type, o_val, flip_vec_id);

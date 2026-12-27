@@ -11,6 +11,9 @@
 namespace shader {
 
 struct RenderVertUniformBlock {
+    // What the position of a vertex is multiplied by for the host, with a viewport: x and y shrink to the viewport of
+    // the host, which is larger by the guard band of a PS Vita (renderer::get_host_guard_band), x is mirrored for a
+    // viewport of a negative width, and on OpenGL y also takes the flip. Without a viewport, the flip of OpenGL only.
     std::array<float, 4> viewport_flip;
     float viewport_flag;
     float screen_width;

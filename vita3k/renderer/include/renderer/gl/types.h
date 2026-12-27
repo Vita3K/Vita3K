@@ -211,10 +211,15 @@ struct GLStateCache {
 
     bool scissor_enabled = false;
     GLint scissor[4] = { 0, 0, 0, 0 };
+    // The region clip, which the scissor set is, or what the guard band leaves of it (see sync_scissor)
+    bool region_enabled = false;
+    GLint region[4] = { 0, 0, 0, 0 };
     GLint viewport[4] = { 0, 0, 0, 0 };
     GLfloat viewport_float[4] = { 0, 0, 0, 0 };
     // which of the two the viewport was last set from
     bool viewport_is_float = false;
+    // How many times larger than viewport_float, around its center, the viewport set is (see get_host_guard_band)
+    GLfloat viewport_growth = 1.0f;
 
     GLenum polygon_mode = GL_FILL;
     GLfloat line_width = 1.0f;

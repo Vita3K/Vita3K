@@ -312,7 +312,11 @@ struct VKContext : public renderer::Context {
 
     VKRenderTarget *render_target = nullptr;
     vk::Viewport viewport;
+    // How many times larger than viewport, around its center, the viewport set is (see get_host_guard_band)
+    float viewport_growth = 1.0f;
     vk::Rect2D scissor;
+    // The scissor set, which is scissor or what the guard band leaves of it (see get_guard_band_pixels)
+    vk::Rect2D scissor_set;
     SceGxmPrimitiveType last_primitive;
 
     vk::RenderPass current_render_pass;

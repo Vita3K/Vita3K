@@ -356,6 +356,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     GLint max_fragment_units = 0;
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_combined_units);
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_fragment_units);
+    GLint max_viewport_size[2] = {};
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, max_viewport_size);
+    gl_state.max_viewport_size = { static_cast<float>(max_viewport_size[0]), static_cast<float>(max_viewport_size[1]) };
     gl_state.support_mask_sampler = max_combined_units > shader::MASK_TEXTURE_SLOT_SAMPLER && max_fragment_units > SCE_GXM_MAX_TEXTURE_UNITS;
     if (gl_state.features.use_mask_bit && gl_state.features.spirv_shader && !gl_state.support_mask_sampler) {
         LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");

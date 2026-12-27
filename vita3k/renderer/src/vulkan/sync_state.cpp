@@ -69,6 +69,7 @@ void sync_clipping(VKContext &context) {
         return;
 
     context.render_cmd.setScissor(0, context.scissor);
+    context.scissor_set = context.scissor;
 }
 
 void sync_stencil_func(VKContext &context, const bool is_back) {
@@ -170,13 +171,11 @@ void sync_viewport_flat(VKContext &context) {
     if (!context.is_recording)
         return;
     context.render_cmd.setViewport(0, context.viewport);
+    context.viewport_growth = 1.0f;
 }
 
 void sync_viewport_real(VKContext &context, const float xOffset, const float yOffset, const float zOffset,
     const float xScale, const float yScale, const float zScale) {
-    if (xScale < 0)
-        LOG_ERROR("Game is using a viewport with negative width!");
-
     const float w = std::abs(2 * xScale);
     const float h = 2 * yScale;
     const float x = xOffset - std::abs(xScale);
@@ -201,6 +200,7 @@ void sync_viewport_real(VKContext &context, const float xOffset, const float yOf
     if (!context.is_recording)
         return;
     context.render_cmd.setViewport(0, context.viewport);
+    context.viewport_growth = 1.0f;
 }
 
 void sync_visibility_buffer(VKContext &context, Ptr<uint32_t> buffer, uint32_t stride) {

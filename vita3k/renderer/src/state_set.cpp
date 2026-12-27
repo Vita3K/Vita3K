@@ -185,12 +185,14 @@ COMMAND_SET_STATE(viewport) {
         const float yScale = helper.pop<float>() * factor;
         const float zScale = helper.pop<float>();
 
-        render_context->record.viewport_flip[0] = 1.0f;
+        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
+        render_context->record.viewport_flip[0] = xScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[2] = 1.0f;
         render_context->record.viewport_flip[3] = 1.0f;
         render_context->record.z_offset = zOffset;
         render_context->record.z_scale = zScale;
+        render_context->record.viewport_xy = { xOffset, yOffset, xScale, yScale };
 
         switch (renderer.current_backend) {
         case Backend::OpenGL:
