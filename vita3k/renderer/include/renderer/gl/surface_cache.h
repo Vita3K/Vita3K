@@ -41,12 +41,6 @@ namespace gl {
 
 struct GLRenderTarget;
 
-enum SurfaceTextureRetrievePurpose {
-    READING,
-    WRITING,
-    SAMPLING,
-};
-
 struct GLSurfaceCacheInfo {
     enum {
         FLAG_FREE = 1 << 0
@@ -65,7 +59,7 @@ struct GLCastedTexture {
     SceGxmColorBaseFormat format;
 };
 
-struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
+struct GLColorSurfaceCacheInfo {
     std::uint16_t width;
     std::uint16_t height;
     uint16_t original_width;
@@ -77,12 +71,11 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     std::uint32_t swizzle;
     bool linear = true;
 
-    Ptr<void> data;
-    bool is_ping_pong_dirty;
+    bool is_ping_pong_dirty = true;
     // written with gamma correction, stored as sRGB
     bool srgb = false;
     bool is_ping_pong_mipmapped = false;
-    bool is_mipmap_dirty;
+    bool is_mipmap_dirty = true;
     // sRGB decode mode the mips were generated with
     bool mipmap_decode = true;
     GLObjectArray<1> gl_texture;
@@ -90,7 +83,6 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     // sRGB view of the RGBA8 storage, attached and sampled when gamma corrected
     GLObjectArray<1> gl_srgb_view;
     GLObjectArray<1> gl_ping_pong_texture;
-    GLObjectArray<1> gl_expected_read_texture_view;
     // what the surface had at the start of the scene, read in its place while it is rendered to
     GLObjectArray<1> scene_start_texture;
 
@@ -151,6 +143,7 @@ private:
 
     const GLRenderTarget *target = nullptr;
     std::uint64_t scene_color_address = 0;
+    bool scene_written_per_macroblock = false;
 
     struct SrgbCopy {
         GLObjectArray<1> texture;
@@ -176,7 +169,18 @@ private:
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
     void set_stencil_address(State &state, MemState &mem, GLDepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
     bool can_view_as_srgb(GLenum internal_format) const;
-    void allocate_color_storage(GLColorSurfaceCacheInfo &info, bool store_rawly, GLenum internal_format, GLenum upload_format, GLenum data_type, float res_multiplier);
+    // Makes the texture of a surface and fills it with zeros
+    bool create_color_image(const State &state, GLColorSurfaceCacheInfo &info);
+    // Makes this surface the last one to remove
+    void use_color_surface(Address address);
+    // The texture units that sample the old image of a surface get the new one
+    void rebind_color_surface(const GLColorSurfaceCacheInfo &from, const GLColorSurfaceCacheInfo &to, float res_multiplier);
+    void remove_color_surface(State &state, Address address);
+    // Makes an image for the surface in place of the one at this address, whose pixels it can keep. Null if it can't.
+    GLColorSurfaceCacheInfo *replace_color_surface(const State &state, Address address, std::unique_ptr<GLColorSurfaceCacheInfo> info, bool keeps_pixels);
+    // A texture with a part of a surface, which source has the pixels of, as another format
+    GLuint copy_color_region(const State &state, GLColorSurfaceCacheInfo &info, GLuint source, SceGxmColorBaseFormat format,
+        std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height);
 
 public:
     bool support_srgb_decode = false;
@@ -186,9 +190,11 @@ public:
 
     void cleanup();
 
-    GLuint retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
-        const SceGxmColorBaseFormat color_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
-        bool srgb = false, Address surface = 0);
+    // The texture that a scene on this surface draws to
+    GLuint retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface);
+    // The pixels of a color surface for a texture and their component order, 0 if they have to be read from memory.
+    // surface is the address of the one to sample, if it is known.
+    GLuint retrieve_color_surface_as_texture(State &state, const SurfaceDesc &texture, SceGxmColorBaseFormat format, bool srgb, Address surface, std::uint32_t &swizzle);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
     // created is set when the copy was (re)made and still has the default sampling parameters
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
@@ -217,7 +223,8 @@ public:
     void set_render_target(const GLRenderTarget *new_target) {
         target = new_target;
     }
-    void begin_scene(Ptr<void> color_address);
+    // With macroblock sync, each macroblock is written to memory before the next one is rendered
+    void begin_scene(Ptr<void> color_address, bool written_per_macroblock);
     void end_scene() {
         scene_color_address = 0;
     }
