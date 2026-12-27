@@ -121,6 +121,17 @@ int SDLAudioAdapter::get_rest_sample(AudioOutPort &out_port) {
     return bytes_available / SDL_AUDIO_FRAMESIZE(dst_spec);
 }
 
+void SDLAudioAdapter::wait(AudioOutPort &out_port, uint64_t duration) {
+    // On a busy CPU, a thread waiting for a timer can be woken up several device buffers too late. The audio callback isn't
+    // subject to this, so let it wake this thread up too: this way the wait is never much longer than one device buffer
+    auto &port = static_cast<SDLAudioOutPort &>(out_port);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(duration);
+    std::unique_lock<std::mutex> lock(port.mutex);
+    while (!out_port.stopping && std::chrono::steady_clock::now() < end) {
+        port.cond_var.wait_until(lock, end);
+    }
+}
+
 void SDLAudioAdapter::wake_all_ports() {
     for (auto &[_, port_ptr] : state.out_ports) {
         auto &port = static_cast<SDLAudioOutPort &>(*port_ptr);

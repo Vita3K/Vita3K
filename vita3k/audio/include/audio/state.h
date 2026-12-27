@@ -45,6 +45,8 @@ struct AudioOutPort {
     uint64_t len_microseconds = 0;
     // last time sceAudioOutOutput was called with this port (timestamp in microseconds)
     uint64_t last_output = 0;
+    // how long the last wait went on after the end of the buffer, still to be taken off the next ones (in microseconds)
+    uint64_t overslept = 0;
 
     // current config
     int type = 0;
@@ -80,6 +82,8 @@ public:
     virtual void set_volume(AudioOutPort &out_port, float volume) {}
     virtual void switch_state(const bool pause) {}
     virtual int get_rest_sample(AudioOutPort &out_port) { return 0; };
+    // make the thread that gave audio to this port wait (duration in microseconds)
+    virtual void wait(AudioOutPort &out_port, uint64_t duration);
     virtual void wake_all_ports() {}
     friend struct AudioState;
 };
