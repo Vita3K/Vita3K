@@ -658,6 +658,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         vk::PhysicalDeviceFeatures enabled_features{
             .fillModeNonSolid = physical_device_features.fillModeNonSolid,
             .wideLines = physical_device_features.wideLines,
+            .largePoints = physical_device_features.largePoints,
             .samplerAnisotropy = physical_device_features.samplerAnisotropy,
             .occlusionQueryPrecise = physical_device_features.occlusionQueryPrecise,
             .fragmentStoresAndAtomics = physical_device_features.fragmentStoresAndAtomics,
@@ -1377,6 +1378,7 @@ uint32_t VKState::get_features_mask() {
             bool emulate_vita_precision : 1;
             bool host_guard_band : 1;
             bool vertex_snap : 1;
+            bool corner_size : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1398,6 +1400,8 @@ uint32_t VKState::get_features_mask() {
     // always set too: the vertex shaders read where to snap the vertices from the uniform block, which moves what
     // follows in it
     features_mask.vertex_snap = true;
+    // and the size of the corners of TRIANGLE_POINT triangles
+    features_mask.corner_size = true;
 
     return features_mask.value;
 }

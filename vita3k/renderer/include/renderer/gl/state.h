@@ -101,7 +101,9 @@ struct GLState : public renderer::State {
             // have no such bit, and are not for it
             | 16u
             // always set too: the vertex shaders read where to snap the vertices from the uniform block
-            | 32u;
+            | 32u
+            // and the size of the corners of TRIANGLE_POINT triangles
+            | 64u;
     }
 
     // the limits of the viewports of the context

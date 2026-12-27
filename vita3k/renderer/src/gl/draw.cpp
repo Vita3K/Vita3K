@@ -279,6 +279,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
     vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
     vert_ublock.units_per_pixel = units_per_pixel;
+    vert_ublock.corner_size = context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_POINT ? static_cast<float>(context.record.line_width) * renderer.res_multiplier : 0.0f;
     vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
     vert_ublock.screen_width = static_cast<float>(context.record.color_surface.width);
     vert_ublock.screen_height = static_cast<float>(context.record.color_surface.height);

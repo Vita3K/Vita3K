@@ -29,6 +29,9 @@ struct RenderVertUniformBlock {
     float viewport_y_scale = 1.0f;
     // How many units of screen_width a pixel takes: 2 with MSAA and no downscale, where the surface is twice as large
     float units_per_pixel = 1.0f;
+    // Not 0 when triangles are drawn as the points of their corners (SCE_GXM_POLYGON_MODE_TRIANGLE_POINT): the side of
+    // the square a Vita draws for each corner, which is the width of the points and lines, in pixels of the host
+    float corner_size = 0.0f;
 };
 
 // used internally to identify the field by the shader recompiler
@@ -45,7 +48,8 @@ enum VertUniformFieldId : uint32_t {
     VERT_UNIFORM_viewport_y_offset,
     VERT_UNIFORM_viewport_x_scale,
     VERT_UNIFORM_viewport_y_scale,
-    VERT_UNIFORM_units_per_pixel
+    VERT_UNIFORM_units_per_pixel,
+    VERT_UNIFORM_corner_size
 };
 
 struct RenderFragUniformBlock {
