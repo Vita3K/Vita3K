@@ -18,6 +18,7 @@
 #include <renderer/vulkan/gxm_to_vulkan.h>
 
 #include <gxm/functions.h>
+#include <renderer/color_store.h>
 #include <util/log.h>
 
 namespace renderer::vulkan {
@@ -381,6 +382,18 @@ static vk::ComponentMapping translate_swizzle4_a1r5g5b5(SceGxmColorSwizzle4Mode 
 }
 
 vk::ComponentMapping translate_swizzle(SceGxmColorFormat format) {
+    // The image has four components, see get_image_format()
+    switch (format) {
+    case SCE_GXM_COLOR_FORMAT_U8_A:
+        return swizzle_000r;
+    case SCE_GXM_COLOR_FORMAT_U8U8_RA:
+        return { Swizzle::eG, Swizzle::eZero, Swizzle::eZero, Swizzle::eR };
+    case SCE_GXM_COLOR_FORMAT_U8U8_AR:
+        return { Swizzle::eR, Swizzle::eZero, Swizzle::eZero, Swizzle::eG };
+    default:
+        break;
+    }
+
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
     const uint32_t swizzle = format & SCE_GXM_COLOR_SWIZZLE_MASK;
     switch (base_format) {
@@ -499,7 +512,8 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     }
 }
 
-vk::Format translate_surface_format(SceGxmColorBaseFormat base_format, bool support_native_rgba4, bool use_shader_interlock) {
+vk::Format translate_surface_format(SceGxmColorFormat format, bool support_native_rgba4, bool use_shader_interlock) {
+    const SceGxmColorBaseFormat base_format = get_image_format(format);
     // Interlock uses a typed rgba8 storage image; SPIR-V has no rgba4 image format.
     if (base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && (!support_native_rgba4 || use_shader_interlock))
         return vk::Format::eR8G8B8A8Unorm;

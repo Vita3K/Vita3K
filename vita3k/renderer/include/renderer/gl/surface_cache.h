@@ -95,6 +95,10 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     GLObjectArray<1> scene_start_texture;
 
     std::vector<std::unique_ptr<GLCastedTexture>> casted_textures;
+
+    SceGxmColorBaseFormat image_format() const {
+        return get_image_format(static_cast<SceGxmColorFormat>(format | swizzle));
+    }
 };
 
 // GL_NV_depth_buffer_float format; unlike the ARB format, it retains unnormalized depth.

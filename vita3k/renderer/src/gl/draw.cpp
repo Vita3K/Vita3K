@@ -201,8 +201,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     const bool use_raw_image = renderer.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(gxm::get_base_format(context.record.color_surface.colorFormat));
 
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(context.record.color_surface.colorFormat);
-    const GLenum surface_format = color::translate_internal_format(base_format);
+    const GLenum surface_format = color::translate_internal_format(get_image_format(context.record.color_surface.colorFormat));
 
     const bool both_side_fragment_program_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED)
         && ((context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) || (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED));

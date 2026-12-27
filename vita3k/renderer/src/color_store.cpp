@@ -292,6 +292,17 @@ SurfaceDesc describe_texture(const SceGxmTexture &texture) {
     return desc;
 }
 
+SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format) {
+    switch (format) {
+    case SCE_GXM_COLOR_FORMAT_U8_A:
+    case SCE_GXM_COLOR_FORMAT_U8U8_RA:
+    case SCE_GXM_COLOR_FORMAT_U8U8_AR:
+        return SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
+    default:
+        return gxm::get_base_format(format);
+    }
+}
+
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels) {
     switch (pixels) {
     case HostPixels::Rgba8:
@@ -347,9 +358,14 @@ using ComponentOrder = std::array<uint8_t, 4>;
 
 static ComponentOrder get_component_order(SceGxmColorFormat format, uint32_t count) {
     const uint32_t swizzle = format & SCE_GXM_COLOR_SWIZZLE_MASK;
+    if (format == SCE_GXM_COLOR_FORMAT_U8_A)
+        return { 3 };
+    if (format == SCE_GXM_COLOR_FORMAT_U8U8_RA)
+        return { 3, 0 };
+    if (format == SCE_GXM_COLOR_FORMAT_U8U8_AR)
+        return { 0, 3 };
     switch (count) {
     case 2:
-        // The host image has the two components the shader writes, whatever they are
         if (swizzle == SCE_GXM_COLOR_SWIZZLE2_RG || swizzle == SCE_GXM_COLOR_SWIZZLE2_RA)
             return { 1, 0 };
         break;
@@ -497,19 +513,20 @@ static void order_row(uint8_t *dst, const uint8_t *src, uint32_t width, const Co
     }
 }
 
-// The host pixels of U8U8U8 have an alpha component that isn't stored
-static void order_u8u8u8_row(uint8_t *dst, const uint8_t *src, uint32_t width, const ComponentOrder &order) {
+// For the formats that store count of the four components of a host pixel
+static void order_rgba8_row(uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t count, const ComponentOrder &order) {
     for (uint32_t x = 0; x < width; x++) {
-        for (uint32_t i = 0; i < 3; i++)
-            dst[x * 3 + i] = src[x * 4 + order[i]];
+        for (uint32_t i = 0; i < count; i++)
+            dst[x * count + i] = src[x * 4 + order[i]];
     }
 }
 
-static void load_u8u8u8_row(uint8_t *dst, const uint8_t *src, uint32_t width, const ComponentOrder &order) {
+static void load_rgba8_row(uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t count, const ComponentOrder &order) {
     for (uint32_t x = 0; x < width; x++) {
-        for (uint32_t i = 0; i < 3; i++)
-            dst[x * 4 + order[i]] = src[x * 3 + i];
-        dst[x * 4 + 3] = 0xFF;
+        const std::array<uint8_t, 4> missing{ 0, 0, 0, 0xFF };
+        std::ranges::copy(missing, dst + x * 4);
+        for (uint32_t i = 0; i < count; i++)
+            dst[x * 4 + order[i]] = src[x * count + i];
     }
 }
 
@@ -727,6 +744,8 @@ bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels) {
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return pixels == HostPixels::Guest;
     default:
+        if (get_image_format(format) != base_format)
+            return pixels == HostPixels::Rgba8;
         return pixels == HostPixels::Guest && get_components(base_format).count != 0;
     }
 }
@@ -777,8 +796,8 @@ void store_color_surface(const SurfaceDesc &surface, uint8_t *guest, HostPixels 
     for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
         const uint8_t *src = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;
         uint8_t *dst = row.data() + rect.x * guest_bytes;
-        if (components.count == 3)
-            order_u8u8u8_row(dst, src, x_end - rect.x, order);
+        if (components.count && pixels == HostPixels::Rgba8)
+            order_rgba8_row(dst, src, x_end - rect.x, components.count, order);
         else if (components.count)
             order_row(dst, src, x_end - rect.x, components, order);
         else
@@ -826,8 +845,8 @@ void load_color_surface(const SurfaceDesc &surface, const uint8_t *guest, HostPi
 
         const uint8_t *src = row.data() + rect.x * guest_bytes;
         uint8_t *dst = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;
-        if (components.count == 3)
-            load_u8u8u8_row(dst, src, x_end - rect.x, order);
+        if (components.count && pixels == HostPixels::Rgba8)
+            load_rgba8_row(dst, src, x_end - rect.x, components.count, order);
         else if (components.count)
             order_row(dst, src, x_end - rect.x, components, guest_order);
         else

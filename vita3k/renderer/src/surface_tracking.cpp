@@ -711,7 +711,10 @@ std::vector<SurfaceDesc> CpuReadWatch::take_overwritten(MemState &mem, const Sur
     for (auto &[address, watched] : surfaces) {
         if (address >= surface.end())
             break;
-        if (surface.address < watched.desc.end() && !surface.covers(watched.desc) && take_locked(mem, watched))
+        // The image of a color surface can't stay when its components change their order, so its pixels have to be in memory
+        const bool other_order = address == surface.address && !surface.samples && !watched.desc.samples && surface.format != watched.desc.format
+            && gxm::get_base_format(surface.format) == gxm::get_base_format(watched.desc.format);
+        if (surface.address < watched.desc.end() && (other_order || !surface.covers(watched.desc)) && take_locked(mem, watched))
             taken.push_back(watched.desc);
     }
     // Their stores end the protection of others

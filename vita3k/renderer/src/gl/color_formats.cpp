@@ -38,9 +38,10 @@ static const GLint swizzle_bgr[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ONE };
 static const GLint swizzle_gr[4] = { GL_RED, GL_GREEN, GL_ZERO, GL_ONE };
 static const GLint swizzle_rg[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ONE };
 static const GLint swizzle_ar[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_GREEN };
-static const GLint swizzle_ra[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_GREEN };
+static const GLint swizzle_ra[4] = { GL_GREEN, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint swizzle_r[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_ONE };
+static const GLint swizzle_a[4] = { GL_ZERO, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint *translate_swizzle(SceGxmColorSwizzle4Mode mode) {
     switch (mode) {
@@ -242,6 +243,10 @@ const GLint *translate_swizzle(SceGxmColorFormat fmt) {
         return translate_swizzle(static_cast<SceGxmColorSwizzle2Mode>(swizzle));
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
+        if (fmt == SCE_GXM_COLOR_FORMAT_U8_A)
+            return swizzle_a;
+        return swizzle_r;
+
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32:
         return translate_swizzle(static_cast<SceGxmColorSwizzle1Mode>(swizzle));

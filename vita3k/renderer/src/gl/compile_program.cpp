@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/color_store.h>
 #include <renderer/functions.h>
 #include <renderer/profile.h>
 #include <renderer/shaders.h>
@@ -917,7 +918,7 @@ SharedGLObject compile_program(GLState &renderer, GLContext &context, const GxmR
     // of compile it again.
 
     // update the hints
-    context.shader_hints.color_format = state.color_surface.colorFormat;
+    context.shader_hints.color_format = static_cast<SceGxmColorFormat>(get_image_format(state.color_surface.colorFormat));
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
     // the fragment shaders skip the per-pixel tests that may discard until the game needs them
