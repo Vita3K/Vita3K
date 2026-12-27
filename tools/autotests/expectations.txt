@@ -884,6 +884,7 @@ render_msaa_touched_tiles       skip     # GPU internals, the samples of a multi
 render_near_far_planes          fail     # the near and far planes don't cut at z = -w and w, and z below 0 is clamped at each vertex
 render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
+render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
 render_sample_alpha_surfaces    pass
 render_sample_component_order   pass
@@ -933,7 +934,8 @@ render_split_notify             skip     # GPU internals, a scene with many draw
 render_stencil                  pass
 render_stencil_load_other_depth pass
 render_stencil_load_packed      pass
-render_store_encodings          crash opengl:fail # SE5M9M9M9 can't be drawn to on lavapipe, which crashes, and with OpenGL nothing is drawn to a surface of one row
+render_store_encodings          fail     # U10U10U10U2 and U4U4U4U4 are rounded and not cut, U6S5S5 isn't stored, and with OpenGL nothing is drawn to a surface of one row
+render_store_shared_exponent    pass
 render_surface_alpha_formats    pass
 render_surface_cached           pass
 render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
@@ -981,6 +983,7 @@ render_texture_formats          pass
 render_texture_integer_bits     pass
 render_texture_layouts          pass
 render_texture_lod              pass
+render_texture_overlapping_rows pass
 render_texture_packed_floats    pass
 render_texture_sampling         pass
 render_texture_strided_filters  pass
