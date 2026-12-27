@@ -145,6 +145,8 @@ COMMAND(handle_set_context) {
     } else {
         renderer.surface_writes.next_scene(std::nullopt);
         render_context->record.color_surface.data = nullptr;
+        // The one of the image that is drawn to instead
+        render_context->record.color_surface.colorFormat = SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR;
         render_context->record.color_surface.downscale = false;
     }
 

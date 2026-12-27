@@ -68,6 +68,10 @@ TEST(color_store, component_formats) {
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8_A, HostPixels::Rgba8, RGBA8), 0xFE);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_RA, HostPixels::Rgba8, RGBA8), 0x01FE);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_AR, HostPixels::Rgba8, RGBA8), 0xFE01);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_S8_A, HostPixels::Rgba8, RGBA8), 0xFE);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_S8S8_RA, HostPixels::Rgba8, RGBA8), 0x01FE);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_S8S8_AR, HostPixels::Rgba8, RGBA8), 0xFE01);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F16_G, HostPixels::Rg16, std::array<uint16_t, 2>{ 0x1C04, 0x3404 }), 0x3404);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_GR, HostPixels::Guest, std::array<uint8_t, 2>{ 0x01, 0x40 }), 0x4001);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8_RG, HostPixels::Guest, std::array<uint8_t, 2>{ 0x01, 0x40 }), 0x0140);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_F16F16_GR, HostPixels::Guest, std::array<uint16_t, 2>{ 0x1C04, 0x3404 }), 0x34041C04);
@@ -148,6 +152,8 @@ TEST(color_store, load_and_store_keep_the_pixels) {
         SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ARGB, SCE_GXM_COLOR_FORMAT_U8U8U8U8_RGBA, SCE_GXM_COLOR_FORMAT_U8U8U8U8_BGRA,
         SCE_GXM_COLOR_FORMAT_U8U8U8_BGR, SCE_GXM_COLOR_FORMAT_U8U8U8_RGB, SCE_GXM_COLOR_FORMAT_U8U8_RG, SCE_GXM_COLOR_FORMAT_F16F16_RG,
         SCE_GXM_COLOR_FORMAT_U8_A, SCE_GXM_COLOR_FORMAT_U8U8_RA, SCE_GXM_COLOR_FORMAT_U8U8_AR,
+        SCE_GXM_COLOR_FORMAT_S8_A, SCE_GXM_COLOR_FORMAT_S8S8_RA, SCE_GXM_COLOR_FORMAT_S8S8_AR,
+        SCE_GXM_COLOR_FORMAT_U16_G, SCE_GXM_COLOR_FORMAT_S16_G, SCE_GXM_COLOR_FORMAT_F16_G,
         SCE_GXM_COLOR_FORMAT_F16F16F16F16_ARGB, SCE_GXM_COLOR_FORMAT_F16F16F16F16_RGBA, SCE_GXM_COLOR_FORMAT_F16F16F16F16_BGRA, SCE_GXM_COLOR_FORMAT_F32F32_RG,
         SCE_GXM_COLOR_FORMAT_U4U4U4U4_ABGR, SCE_GXM_COLOR_FORMAT_U4U4U4U4_ARGB, SCE_GXM_COLOR_FORMAT_U4U4U4U4_RGBA, SCE_GXM_COLOR_FORMAT_U4U4U4U4_BGRA,
         SCE_GXM_COLOR_FORMAT_U5U6U5_BGR, SCE_GXM_COLOR_FORMAT_U5U6U5_RGB, SCE_GXM_COLOR_FORMAT_U1U5U5U5_ABGR, SCE_GXM_COLOR_FORMAT_U1U5U5U5_ARGB,
@@ -178,7 +184,7 @@ TEST(color_store, load_and_store_keep_the_pixels) {
             std::memcpy(guest.data() + i * sizeof(value), &value, sizeof(value));
         }
 
-        for (const HostPixels pixels : { HostPixels::Guest, HostPixels::Rgba8, HostPixels::Rgba16f }) {
+        for (const HostPixels pixels : { HostPixels::Guest, HostPixels::Rgba8, HostPixels::Rg16, HostPixels::Rgba16f }) {
             if (!can_store_color_surface(format, pixels))
                 continue;
             const uint32_t row_bytes = size * host_bytes_per_pixel(base_format, pixels);

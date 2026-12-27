@@ -41,6 +41,7 @@ static const GLint swizzle_ar[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_GREEN };
 static const GLint swizzle_ra[4] = { GL_GREEN, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint swizzle_r[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_ONE };
+static const GLint swizzle_g[4] = { GL_ZERO, GL_RED, GL_ZERO, GL_ONE };
 static const GLint swizzle_a[4] = { GL_ZERO, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint *translate_swizzle(SceGxmColorSwizzle4Mode mode) {
@@ -91,8 +92,7 @@ static const GLint *translate_swizzle(SceGxmColorSwizzle1Mode mode) {
     case SCE_GXM_COLOR_SWIZZLE1_R:
         return swizzle_r;
     case SCE_GXM_COLOR_SWIZZLE1_G:
-        LOG_ERROR("unimplemented swizzle1 mode {}", log_hex(mode));
-        break;
+        return swizzle_g;
     }
 
     return swizzle_r;
@@ -132,6 +132,9 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
         return GL_R16F;
 
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
+        return GL_RG16F;
+
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
         return GL_R8;
 
@@ -160,6 +163,7 @@ GLenum translate_format(SceGxmColorBaseFormat base_format) {
         return GL_RGBA;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
         return GL_RG;
 
@@ -201,6 +205,7 @@ GLenum translate_type(SceGxmColorBaseFormat base_format) {
         return GL_FLOAT;
 
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         return GL_HALF_FLOAT;
 
@@ -238,17 +243,24 @@ const GLint *translate_swizzle(SceGxmColorFormat fmt) {
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return translate_swizzle(static_cast<SceGxmColorSwizzle3Mode>(swizzle));
 
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_S8S8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16U16:
+    case SCE_GXM_COLOR_BASE_FORMAT_S16S16:
         return translate_swizzle(static_cast<SceGxmColorSwizzle2Mode>(swizzle));
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
-        if (fmt == SCE_GXM_COLOR_FORMAT_U8_A)
+    case SCE_GXM_COLOR_BASE_FORMAT_S8:
+        if (swizzle == SCE_GXM_COLOR_SWIZZLE1_A)
             return swizzle_a;
         return swizzle_r;
 
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16:
+    case SCE_GXM_COLOR_BASE_FORMAT_S16:
         return translate_swizzle(static_cast<SceGxmColorSwizzle1Mode>(swizzle));
 
     default:

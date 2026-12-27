@@ -298,6 +298,16 @@ SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format) {
     case SCE_GXM_COLOR_FORMAT_U8U8_RA:
     case SCE_GXM_COLOR_FORMAT_U8U8_AR:
         return SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
+    case SCE_GXM_COLOR_FORMAT_S8_A:
+    case SCE_GXM_COLOR_FORMAT_S8S8_RA:
+    case SCE_GXM_COLOR_FORMAT_S8S8_AR:
+        return SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8;
+    case SCE_GXM_COLOR_FORMAT_U16_G:
+        return SCE_GXM_COLOR_BASE_FORMAT_U16U16;
+    case SCE_GXM_COLOR_FORMAT_S16_G:
+        return SCE_GXM_COLOR_BASE_FORMAT_S16S16;
+    case SCE_GXM_COLOR_FORMAT_F16_G:
+        return SCE_GXM_COLOR_BASE_FORMAT_F16F16;
     default:
         return gxm::get_base_format(format);
     }
@@ -306,6 +316,7 @@ SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format) {
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels) {
     switch (pixels) {
     case HostPixels::Rgba8:
+    case HostPixels::Rg16:
         return 4;
     case HostPixels::Rgba16f:
         return 8;
@@ -358,15 +369,26 @@ using ComponentOrder = std::array<uint8_t, 4>;
 
 static ComponentOrder get_component_order(SceGxmColorFormat format, uint32_t count) {
     const uint32_t swizzle = format & SCE_GXM_COLOR_SWIZZLE_MASK;
-    if (format == SCE_GXM_COLOR_FORMAT_U8_A)
+    switch (format) {
+    case SCE_GXM_COLOR_FORMAT_U8_A:
+    case SCE_GXM_COLOR_FORMAT_S8_A:
         return { 3 };
-    if (format == SCE_GXM_COLOR_FORMAT_U8U8_RA)
+    case SCE_GXM_COLOR_FORMAT_U8U8_RA:
+    case SCE_GXM_COLOR_FORMAT_S8S8_RA:
         return { 3, 0 };
-    if (format == SCE_GXM_COLOR_FORMAT_U8U8_AR)
+    case SCE_GXM_COLOR_FORMAT_U8U8_AR:
+    case SCE_GXM_COLOR_FORMAT_S8S8_AR:
         return { 0, 3 };
+    case SCE_GXM_COLOR_FORMAT_U16_G:
+    case SCE_GXM_COLOR_FORMAT_S16_G:
+    case SCE_GXM_COLOR_FORMAT_F16_G:
+        return { 1 };
+    default:
+        break;
+    }
     switch (count) {
     case 2:
-        if (swizzle == SCE_GXM_COLOR_SWIZZLE2_RG || swizzle == SCE_GXM_COLOR_SWIZZLE2_RA)
+        if (swizzle == SCE_GXM_COLOR_SWIZZLE2_RG)
             return { 1, 0 };
         break;
     case 3:
@@ -735,17 +757,17 @@ bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
-        return pixels != HostPixels::Rgba16f;
+        return pixels == HostPixels::Guest || pixels == HostPixels::Rgba8;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         return pixels == HostPixels::Rgba16f;
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
-        return pixels != HostPixels::Rgba8;
+        return pixels == HostPixels::Guest || pixels == HostPixels::Rgba16f;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return pixels == HostPixels::Guest;
     default:
         if (get_image_format(format) != base_format)
-            return pixels == HostPixels::Rgba8;
+            return pixels == (get_components(base_format).bytes == 1 ? HostPixels::Rgba8 : HostPixels::Rg16);
         return pixels == HostPixels::Guest && get_components(base_format).count != 0;
     }
 }
@@ -798,6 +820,8 @@ void store_color_surface(const SurfaceDesc &surface, uint8_t *guest, HostPixels 
         uint8_t *dst = row.data() + rect.x * guest_bytes;
         if (components.count && pixels == HostPixels::Rgba8)
             order_rgba8_row(dst, src, x_end - rect.x, components.count, order);
+        else if (pixels == HostPixels::Rg16)
+            convert_row<uint16_t, uint32_t>(dst, src, x_end - rect.x, [](uint32_t c) { return c >> 16; });
         else if (components.count)
             order_row(dst, src, x_end - rect.x, components, order);
         else
@@ -847,6 +871,8 @@ void load_color_surface(const SurfaceDesc &surface, const uint8_t *guest, HostPi
         uint8_t *dst = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;
         if (components.count && pixels == HostPixels::Rgba8)
             load_rgba8_row(dst, src, x_end - rect.x, components.count, order);
+        else if (pixels == HostPixels::Rg16)
+            convert_row<uint32_t, uint16_t>(dst, src, x_end - rect.x, [](uint16_t green) { return static_cast<uint32_t>(green) << 16; });
         else if (components.count)
             order_row(dst, src, x_end - rect.x, components, guest_order);
         else

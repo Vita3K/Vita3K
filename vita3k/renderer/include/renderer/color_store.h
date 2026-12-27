@@ -91,14 +91,17 @@ enum class HostPixels {
     // The components of the guest format, with the same sizes. The packed ones have these layouts, from the top bit:
     // R4G4B4A4, R5G6B5, A1R5G5B5, A2R10G10B10, B10G11R11 and E5B9G9R9.
     Guest,
-    // 8 bits a component, for U8U8U8, U4U4U4U4, U5U6U5, U1U5U5U5, U8U3U3U2, and U8 and U8U8 with alpha
+    // 8 bits a component, for U8U8U8, U4U4U4U4, U5U6U5, U1U5U5U5, U8U3U3U2, and 8 bit formats with alpha but not all colors
     Rgba8,
+    // 16 bits for red and for green, for the formats with only green
+    Rg16,
     // Half floats, for U2F10F10F10 and SE5M9M9M9
     Rgba16f,
 };
 
-// The format to use for the host image of a surface. It is U8U8U8U8 for U8 and U8U8 with alpha, whose pixels have all
-// four components until they are stored. Blending and the color mask then treat alpha as alpha.
+// The format to use for the host image of a surface. The pixels of a scene have all four components until they are
+// stored, so a format that doesn't store the first ones has an image with more components than it stores. Blending and
+// the color mask then treat alpha as alpha.
 SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format);
 
 // The bytes of a pixel the backend reads back

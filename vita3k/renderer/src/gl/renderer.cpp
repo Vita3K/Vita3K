@@ -585,8 +585,12 @@ struct ReadbackFormat {
 
 static std::optional<ReadbackFormat> get_readback_format(SceGxmColorFormat format) {
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
-    if (get_image_format(format) != base_format)
-        return ReadbackFormat{ GL_RGBA, GL_UNSIGNED_BYTE, HostPixels::Rgba8 };
+    if (const SceGxmColorBaseFormat image_format = get_image_format(format); image_format != base_format) {
+        std::optional<ReadbackFormat> readback = get_readback_format(static_cast<SceGxmColorFormat>(image_format));
+        if (readback)
+            readback->pixels = can_store_color_surface(format, HostPixels::Rgba8) ? HostPixels::Rgba8 : HostPixels::Rg16;
+        return readback;
+    }
 
     switch (base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
