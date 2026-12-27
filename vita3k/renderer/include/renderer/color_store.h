@@ -106,6 +106,9 @@ SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format);
 
 // The order after the alpha of the lowest bits has moved to the highest ones. Another order stays as it is.
 SceGxmColorSwizzle4Mode with_high_alpha(SceGxmColorSwizzle4Mode order);
+// Whether a texture has its smallest component, alpha or a blue of 10 bits, at the other end of the pixel than the image
+// of a surface has it, so that its components have bits of two components of the image
+bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat sampled);
 
 // The bytes of a pixel the backend reads back
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels);
