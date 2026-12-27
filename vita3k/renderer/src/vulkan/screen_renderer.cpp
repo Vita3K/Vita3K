@@ -230,6 +230,9 @@ bool ScreenRenderer::setup() {
 
     create_render_pass();
 
+    // The swapchain can only be created later if the window can't show anything yet. The filter needs a size until then,
+    // it is created again if the swapchain ends up with more images.
+    swapchain_size = 2;
     create_swapchain();
 
     // these functions do not need to be called when the swapchain is resized
@@ -242,7 +245,16 @@ bool ScreenRenderer::setup() {
 }
 
 void ScreenRenderer::create_swapchain() {
-    surface_capabilities = state.physical_device.getSurfaceCapabilitiesKHR(surface);
+    const vk::Result capabilities_result = state.physical_device.getSurfaceCapabilitiesKHR(surface, &surface_capabilities);
+    if (capabilities_result != vk::Result::eSuccess) {
+        // It can work again later, try with the next frame
+        LOG_WARN("Failed to get the surface capabilities. Error: {}", vk::to_string(capabilities_result));
+        need_rebuild = true;
+        need_surface_recreate |= capabilities_result == vk::Result::eErrorSurfaceLostKHR;
+        return;
+    }
+
+    surface_supports_storage = static_cast<bool>(surface_capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage);
 
     if (surface_capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
         extent = surface_capabilities.currentExtent;
@@ -325,6 +337,10 @@ void ScreenRenderer::create_swapchain() {
         swapchain_framebuffers[i] = state.device.createFramebuffer(fb_info);
     }
 
+    // there is one for each swapchain image, create_surface_image creates the first ones
+    if (!vita_surface.empty() && vita_surface.size() < swapchain_size)
+        vita_surface.resize(swapchain_size);
+
     if (filter) {
         if (command_buffers.size() < swapchain_size) {
             // if the swapchain size increased, we need to reset the filter
@@ -389,13 +405,13 @@ void ScreenRenderer::cleanup() {
     state.device.destroy(swapchain);
     swapchain = nullptr;
 
-    for (uint32_t i = 0; i <= swapchain_size; i++) {
-        if (i != swapchain_size)
-            state.device.destroy(fences[i]);
-
-        state.device.destroy(image_acquired_semaphores[i]);
-        state.device.destroy(image_ready_semaphores[i]);
-    }
+    // there are none if the swapchain was never created
+    for (vk::Fence fence : fences)
+        state.device.destroy(fence);
+    for (vk::Semaphore semaphore : image_acquired_semaphores)
+        state.device.destroy(semaphore);
+    for (vk::Semaphore semaphore : image_ready_semaphores)
+        state.device.destroy(semaphore);
     fences.clear();
     image_acquired_semaphores.clear();
     image_ready_semaphores.clear();
@@ -426,15 +442,16 @@ bool ScreenRenderer::acquire_swapchain_image() {
 
     vk::Result acquire_result = vk::Result::eErrorOutOfDateKHR;
 
-    current_frame++;
-    if (current_frame == swapchain_size + 1)
-        current_frame = 0;
-
     if (!ensure_swapchain()) {
         current_cmd_buffer = nullptr;
         swapchain_image_idx = 0xDEADBEAF;
         return false;
     }
+
+    // the swapchain can have fewer images than with the last frame
+    current_frame++;
+    if (current_frame > static_cast<int>(swapchain_size))
+        current_frame = 0;
 
     if (swapchain)
         acquire_result = state.device.acquireNextImageKHR(swapchain,
@@ -597,6 +614,9 @@ void ScreenRenderer::set_filter(const std::string_view &filter) {
         if (surface_format.format != vk::Format::eR8G8B8A8Unorm) {
             // The FSR shaders write to an rgba8 storage image, which must match the swapchain format.
             LOG_WARN("FSR requires an RGBA8 swapchain format, falling back to bilinear filtering.");
+            this->filter = std::make_unique<BilinearScreenFilter>(*this);
+        } else if (!state.support_fsr || !surface_supports_storage) {
+            LOG_WARN("FSR is not supported by the window surface, falling back to bilinear filtering.");
             this->filter = std::make_unique<BilinearScreenFilter>(*this);
         } else
             this->filter = std::make_unique<FSRScreenFilter>(*this);

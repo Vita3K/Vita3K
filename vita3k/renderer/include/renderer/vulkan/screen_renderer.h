@@ -48,6 +48,8 @@ public:
     // aspect ratio of the frame being presented, the surface cache can clamp the viewport it is sourced from
     float frame_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
     uint32_t swapchain_size{};
+    // Can the swapchain images be storage images, as FSR needs? The render thread can learn it later than other threads ask
+    std::atomic<bool> surface_supports_storage = true;
     std::vector<vk::Image> swapchain_images;
     std::vector<vk::ImageView> swapchain_views;
     std::vector<vk::Framebuffer> swapchain_framebuffers;
@@ -78,7 +80,7 @@ public:
 
     // these are used by the gui
     uint32_t swapchain_image_idx = ~0;
-    // between 0 and swapchain_size - 1, used as the index for semaphores
+    // between 0 and swapchain_size, used as the index for semaphores
     int current_frame = 0;
     // set when the swapchain needs to be rebuilt before the next acquire
     bool need_rebuild = false;

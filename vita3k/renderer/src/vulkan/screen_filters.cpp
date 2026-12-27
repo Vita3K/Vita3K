@@ -1067,6 +1067,10 @@ void FSRScreenFilter::compute_output_rect() {
 }
 
 void FSRScreenFilter::on_resize() {
+    // Called again once the swapchain is created
+    if (!screen.swapchain)
+        return;
+
     compute_output_rect();
 
     // recreate the intermediate images
