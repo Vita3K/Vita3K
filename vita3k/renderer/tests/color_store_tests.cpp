@@ -101,9 +101,9 @@ TEST(color_store, packed_formats) {
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U3U3U2_ARGB, HostPixels::Rgba8, std::array<uint8_t, 4>{ 0x40, 0x81, 0xFE, 0x01 }), 0x0153);
 
     // Red 0, green 0x1C, blue 0x202 and alpha 3
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0x0001C80B);
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0xC0007202);
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR, HostPixels::Guest, uint32_t{ 0xC0007202 }), 0xE0207000);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, HostPixels::Guest, uint32_t{ 0xE0207000 }), 0x0001C80B);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, HostPixels::Guest, uint32_t{ 0xE0207000 }), 0xC0007202);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR, HostPixels::Guest, uint32_t{ 0xE0207000 }), 0xE0207000);
 }
 
 TEST(color_store, packed_float_formats) {

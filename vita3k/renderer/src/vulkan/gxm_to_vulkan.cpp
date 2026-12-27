@@ -19,6 +19,7 @@
 
 #include <gxm/functions.h>
 #include <renderer/color_store.h>
+#include <renderer/functions.h>
 #include <util/log.h>
 
 namespace renderer::vulkan {
@@ -432,10 +433,12 @@ vk::ComponentMapping translate_swizzle(SceGxmColorFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
-    // TODO: the swizzle for the following format is not fully supported
-    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         return translate_swizzle4(static_cast<SceGxmColorSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle4(with_high_alpha(static_cast<SceGxmColorSwizzle4Mode>(swizzle)));
 
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
         return translate_swizzle4_abgr(static_cast<SceGxmColorSwizzle4Mode>(swizzle));
@@ -507,8 +510,7 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
         return vk::Format::eR4G4B4A4UnormPack16;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
-        // TODO: only ABGR or ARGB swizzle is supported with this format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         // This format is not supported on modern GPUs, give something bigger
         return vk::Format::eR16G16B16A16Sfloat;
@@ -772,13 +774,15 @@ vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
-    // TODO: the following is not fully supported
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC3:
         return translate_swizzle4(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle4(renderer::texture::with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle)));
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
         return translate_swizzle4_abgr(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
@@ -877,8 +881,7 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
         // U5U5U5U1 variants are converted on upload, see translate_swizzle4_a1r5g5b5
         return vk::Format::eA1R5G5B5UnormPack16;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
-        // TODO: same as for the color format
-        return vk::Format::eA2R10G10B10UnormPack32;
+        return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
         // not supported by modern GPUs
         return vk::Format::eR16G16B16A16Sfloat;

@@ -608,7 +608,7 @@ static std::optional<ReadbackFormat> get_readback_format(SceGxmColorFormat forma
     case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
         return ReadbackFormat{ GL_RGBA, GL_UNSIGNED_BYTE, HostPixels::Rgba8 };
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
-        return ReadbackFormat{ GL_BGRA, GL_UNSIGNED_INT_2_10_10_10_REV, HostPixels::Guest };
+        return ReadbackFormat{ GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, HostPixels::Guest };
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return ReadbackFormat{ GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV, HostPixels::Guest };
     case SCE_GXM_COLOR_BASE_FORMAT_F16:

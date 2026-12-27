@@ -313,6 +313,17 @@ SceGxmColorBaseFormat get_image_format(SceGxmColorFormat format) {
     }
 }
 
+SceGxmColorSwizzle4Mode with_high_alpha(SceGxmColorSwizzle4Mode order) {
+    switch (order) {
+    case SCE_GXM_COLOR_SWIZZLE4_RGBA:
+        return SCE_GXM_COLOR_SWIZZLE4_ARGB;
+    case SCE_GXM_COLOR_SWIZZLE4_BGRA:
+        return SCE_GXM_COLOR_SWIZZLE4_ABGR;
+    default:
+        return order;
+    }
+}
+
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels) {
     switch (pixels) {
     case HostPixels::Rgba8:
@@ -605,7 +616,7 @@ static void pack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmCol
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10: {
         const FieldShifts shifts = get_field_shifts(swizzle, 10, 2);
         convert_row<uint32_t, uint32_t>(dst, src, width, [shifts](uint32_t c) {
-            return shifts.pack((c >> 20) & 0x3FF, (c >> 10) & 0x3FF, c & 0x3FF, c >> 30);
+            return shifts.pack(c & 0x3FF, (c >> 10) & 0x3FF, (c >> 20) & 0x3FF, c >> 30);
         });
         break;
     }
@@ -708,7 +719,7 @@ static void unpack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmC
         const FieldShifts shifts = get_field_shifts(swizzle, 10, 2);
         convert_row<uint32_t, uint32_t>(dst, src, width, [shifts](uint32_t pixel) {
             const auto [r, g, b, a] = shifts.unpack(pixel, 10, 2);
-            return (a << 30) | (r << 20) | (g << 10) | b;
+            return (a << 30) | (b << 20) | (g << 10) | r;
         });
         break;
     }
@@ -784,8 +795,9 @@ bool holds_guest_bits(SceGxmColorFormat format, HostPixels pixels) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
         return swizzle == SCE_GXM_COLOR_SWIZZLE4_RGBA;
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
-    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
         return swizzle == SCE_GXM_COLOR_SWIZZLE4_ARGB;
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+        return swizzle == SCE_GXM_COLOR_SWIZZLE4_ABGR;
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return swizzle == SCE_GXM_COLOR_SWIZZLE3_BGR;
