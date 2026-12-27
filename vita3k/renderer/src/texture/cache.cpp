@@ -567,16 +567,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             bpp = 32;
             break;
-        case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-            // this format is supported on all GPUs with vulkan
-            if (is_vulkan && support_e5rgb9) {
-                LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9");
-                break;
-            }
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 6);
-            decompress_packed_float_e5m9m9m9(base_format, texture_data_decompressed.data(), pixels, width, memory_height);
-            pixels = texture_data_decompressed.data();
-            break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
             convert_u2f10f10f10_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);

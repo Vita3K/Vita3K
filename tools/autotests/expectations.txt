@@ -969,11 +969,12 @@ render_surface_wider            pass
 render_sync_object_reuse        pass
 render_texcoord_precision       skip     # GPU internals
 render_texture_component_count  pass
-render_texture_filter_formats   pass opengl:fail # OpenGL converts SE5M9M9M9 textures to other values
+render_texture_filter_formats   pass
 render_texture_formats          pass
 render_texture_integer_bits     pass
 render_texture_layouts          pass
 render_texture_lod              pass
+render_texture_packed_floats    pass
 render_texture_sampling         pass
 render_texture_strided_filters  pass
 render_tile_edge_snap           skip     # GPU internals

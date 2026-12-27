@@ -302,7 +302,7 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
         return GL_R11F_G11F_B10F;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-        return GL_RGB16F;
+        return GL_RGB9_E5;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
@@ -539,7 +539,7 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
         return GL_UNSIGNED_INT_8_8_8_8_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-        return GL_HALF_FLOAT;
+        return GL_UNSIGNED_INT_5_9_9_9_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
         return GL_UNSIGNED_INT_10F_11F_11F_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
