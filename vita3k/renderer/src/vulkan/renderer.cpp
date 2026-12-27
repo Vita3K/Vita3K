@@ -687,6 +687,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             { vk::KHRImageFormatListExtensionName, &surface_cache.support_image_format_specifier },
             // allows sRGB views to exclude storage usage inherited from UNORM images
             { vk::KHRMaintenance2ExtensionName, &support_image_view_usage },
+            // textures that are mirrored once and then clamped
+            { vk::KHRSamplerMirrorClampToEdgeExtensionName, &temp_bool },
             { vk::KHRExternalMemoryExtensionName, &temp_bool },
             { vk::KHRDeviceGroupExtensionName, &temp_bool },
             // can host memory directly be used for gxm memory
