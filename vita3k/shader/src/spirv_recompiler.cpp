@@ -382,6 +382,18 @@ static spv::Id create_builtin_sampler(spv::Builder &b, const FeatureState &featu
         // f_mask is always rgba8
         format = spv::ImageFormat::ImageFormatRgba8;
 
+    switch (format) {
+    case spv::ImageFormat::ImageFormatRgba8:
+    case spv::ImageFormat::ImageFormatRgba8Snorm:
+    case spv::ImageFormat::ImageFormatRgba16f:
+    case spv::ImageFormat::ImageFormatR32f:
+    case spv::ImageFormat::ImageFormatUnknown:
+        break;
+    default:
+        b.addCapability(spv::CapabilityStorageImageExtendedFormats);
+        break;
+    }
+
     spv::Id image_type = b.makeImageType(sampled_type, spv::Dim2D, false, false, false, sampled, format);
     spv::Id sampler = b.createVariable(spv::NoPrecision, spv::StorageClassUniformConstant, image_type, name.c_str());
     if (name == "f_mask")
@@ -2351,11 +2363,8 @@ void spirv_disasm_print(const usse::SpirvCode &spirv_binary, std::string *spirv_
     LOG_DEBUG("SPIR-V Disassembly:\n{}", spirv_dump ? *spirv_dump : spirv_disasm.str());
 }
 
-static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat format) {
+static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat format, const bool is_vulkan) {
     switch (format) {
-    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
-        return spv::ImageFormat::ImageFormatRgba8;
-
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
         return spv::ImageFormat::ImageFormatRgba8Snorm;
 
@@ -2369,8 +2378,42 @@ static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat forma
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return spv::ImageFormat::ImageFormatR11fG11fB10f;
 
+    case SCE_GXM_COLOR_BASE_FORMAT_U8:
+        return spv::ImageFormat::ImageFormatR8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+        return spv::ImageFormat::ImageFormatRg8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F16:
+        return spv::ImageFormat::ImageFormatR16f;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
+        return spv::ImageFormat::ImageFormatRg16f;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F32:
+        return spv::ImageFormat::ImageFormatR32f;
+
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
         return spv::ImageFormat::ImageFormatRg32f;
+
+    // The images of the next ones are RGBA8 on OpenGL
+    case SCE_GXM_COLOR_BASE_FORMAT_S8:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR8Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S8S8:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg8Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR16 : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U16U16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg16 : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR16Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S16S16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg16Snorm : spv::ImageFormat::ImageFormatRgba8;
 
     default:
         return spv::ImageFormat::ImageFormatRgba8;
@@ -2391,8 +2434,8 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     translation_state.hints = &hints;
 
     if (!features.support_unknown_format) {
-        // take the color format of the current surface, hoping the shader is not used on two surfaces with different formats (this should be the case)
-        translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format));
+        // The format is part of the shader hash, see renderer::update_shader_hashes
+        translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format), translation_state.is_vulkan);
     }
 
     // OpenGL SPIR-V has no Float16 capability: pack halves with packHalf2x16 there, also when the renderer turned the

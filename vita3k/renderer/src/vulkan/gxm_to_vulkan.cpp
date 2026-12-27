@@ -382,13 +382,20 @@ static vk::ComponentMapping translate_swizzle4_a1r5g5b5(SceGxmColorSwizzle4Mode 
 }
 
 vk::ComponentMapping translate_swizzle(SceGxmColorFormat format) {
-    // The image has four components, see get_image_format()
+    // The image has more components than the format, see get_image_format()
     switch (format) {
     case SCE_GXM_COLOR_FORMAT_U8_A:
+    case SCE_GXM_COLOR_FORMAT_S8_A:
         return swizzle_000r;
+    case SCE_GXM_COLOR_FORMAT_U16_G:
+    case SCE_GXM_COLOR_FORMAT_S16_G:
+    case SCE_GXM_COLOR_FORMAT_F16_G:
+        return { Swizzle::eZero, Swizzle::eR, Swizzle::eZero, Swizzle::eOne };
     case SCE_GXM_COLOR_FORMAT_U8U8_RA:
+    case SCE_GXM_COLOR_FORMAT_S8S8_RA:
         return { Swizzle::eG, Swizzle::eZero, Swizzle::eZero, Swizzle::eR };
     case SCE_GXM_COLOR_FORMAT_U8U8_AR:
+    case SCE_GXM_COLOR_FORMAT_S8S8_AR:
         return { Swizzle::eR, Swizzle::eZero, Swizzle::eZero, Swizzle::eG };
     default:
         break;

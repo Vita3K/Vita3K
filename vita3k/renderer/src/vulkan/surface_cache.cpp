@@ -39,6 +39,8 @@ namespace renderer::vulkan {
 
 // What a copy of the image of a surface holds
 static HostPixels get_host_pixels(const ColorSurfaceCacheInfo &surface) {
+    if (get_image_format(surface.guest_format) != surface.format)
+        return can_store_color_surface(surface.guest_format, HostPixels::Rgba8) ? HostPixels::Rgba8 : HostPixels::Rg16;
     const bool is_rgba8 = surface.texture.format == vk::Format::eR8G8B8A8Unorm || surface.texture.format == vk::Format::eR8G8B8A8Srgb;
     if (is_rgba8 && surface.format != SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8)
         return HostPixels::Rgba8;

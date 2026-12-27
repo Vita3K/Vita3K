@@ -21,6 +21,7 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <renderer/color_store.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
 #include <shader/gxp_parser.h>
@@ -55,20 +56,34 @@ static Sha256Hash get_shader_hash(const Sha256Hash &program_hash, const SceGxmTe
     return hash;
 }
 
+// The shader of a program that reads its surface declares the format of the image. The key of U8U8U8U8 is 0.
+static uint8_t get_surface_key(const SceGxmProgram &program, SceGxmColorFormat format) {
+    if (!program.is_frag_color_used())
+        return 0;
+    const uint32_t base_format = gxm::get_base_format(format);
+    return static_cast<uint8_t>((base_format >> 28) | ((base_format >> 23) & 3) << 4);
+}
+
 static Sha256Hash get_shader_hash(const SceGxmProgram &program, const shader::Hints &hints, const TextureInfo &textures_used) {
-    return get_shader_hash(sha256(&program, program.size), program.is_vertex() ? hints.vertex_textures : hints.fragment_textures, textures_used);
+    Sha256Hash hash = get_shader_hash(sha256(&program, program.size), program.is_vertex() ? hints.vertex_textures : hints.fragment_textures, textures_used);
+    if (program.is_fragment())
+        hash[SCE_GXM_MAX_TEXTURE_UNITS + 1] ^= get_surface_key(program, hints.color_format);
+    return hash;
 }
 
 void update_shader_hashes(Context &context, const MemState &mem) {
     const ShaderProgram &vertex = *context.record.vertex_program.get(mem)->renderer_data;
-    const ShaderProgram &fragment = *context.record.fragment_program.get(mem)->renderer_data;
+    const SceGxmFragmentProgram &fragment_program = *context.record.fragment_program.get(mem);
+    const ShaderProgram &fragment = *fragment_program.renderer_data;
+    context.shader_hints.color_format = static_cast<SceGxmColorFormat>(get_image_format(context.record.color_surface.colorFormat));
     context.record.vertex_program_hash = get_shader_hash(vertex.hash, context.shader_hints.vertex_textures, vertex.textures_used);
     context.record.fragment_program_hash = get_shader_hash(fragment.hash, context.shader_hints.fragment_textures, fragment.textures_used);
+    context.record.fragment_program_hash[SCE_GXM_MAX_TEXTURE_UNITS + 1] ^= get_surface_key(*fragment_program.program.get(mem), context.shader_hints.color_format);
 }
 
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
     Sha256Hash variant = hash;
-    // get_shader_hash changes the bytes before this one
+    // The textures change the bytes before this one, and the format of the surface the next one
     variant[SCE_GXM_MAX_TEXTURE_UNITS] ^= replacement ? 1 : 0;
     return variant;
 }
@@ -80,7 +95,7 @@ Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
 // Only the generated shaders depend on the backend, its features and the translator version.
 static constexpr const char *MANIFEST_NAME = "hashs.dat";
 static constexpr uint32_t MANIFEST_MAGIC = 0x4D435356; // VSCM
-static constexpr uint32_t MANIFEST_VERSION = 2;
+static constexpr uint32_t MANIFEST_VERSION = 3;
 static constexpr uint32_t RECORD_MAGIC = 0x52435356; // VSCR
 static constexpr uint32_t RECORD_VERSION = 1;
 // no generated shader of this backend is in the cache

@@ -886,7 +886,7 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_rasterization            pass
 render_sample_alpha_surfaces    pass
-render_sample_component_order   pass opengl:fail # an A8B8G8R8 surface as a G16R16F texture gives its colors as halves, not its bits
+render_sample_component_order   pass
 render_sample_cpu_over_depth    pass
 render_sample_depth_components  pass
 render_sample_depth_formats     pass
@@ -900,6 +900,7 @@ render_sample_moved_stencil     pass
 render_sample_multisampled_depth pass
 render_sample_multisampled_parts fail  # a texture of multisampled stencil reads guest memory, which never gets it
 render_sample_newest_kind       pass
+render_sample_other_channels    pass opengl:fail # copies of S8, S8S8, U16 and S16 surfaces, which aren't stored
 render_sample_other_format      pass
 render_sample_overlapping_depths pass
 render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
@@ -951,7 +952,7 @@ render_surface_narrower         pass
 render_surface_neighbor         pass
 render_surface_notification     pass
 render_surface_old_alpha        fail     # the old alpha is 1 in color formats that don't keep alpha
-render_surface_other_channels   fail     # S8, S8S8, U16, S16 and F16 surfaces store their first channels, whatever the format says
+render_surface_other_channels   pass opengl:fail # S8, S8S8, U16 and S16 surfaces aren't stored
 render_surface_other_format     fail     # a scene that changes the color format of a surface and draws to a part of it loses the rest
 render_surface_other_order      pass
 render_surface_other_stride     fail     # the same with another stride or layout
