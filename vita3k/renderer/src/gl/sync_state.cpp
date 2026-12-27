@@ -654,18 +654,15 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         if (swizzle) {
             GLint desired_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
             if (swizzle_surface) {
-                if (std::memcmp(swizzle_surface, swizzle, 16) != 0) {
-                    for (int i = 0; i < 4; i++) {
-                        if ((swizzle[i] < GL_RED) || (swizzle[i] > GL_ALPHA)) {
-                            desired_swizzle[i] = swizzle[i];
-                        } else {
-                            desired_swizzle[i] = GL_RED + i;
-                            for (int j = 0; j < 4; j++) {
-                                if (swizzle[i] == swizzle_surface[j]) {
-                                    desired_swizzle[i] = GL_RED + j;
-                                    break;
-                                }
-                            }
+                for (int i = 0; i < 4; i++) {
+                    if ((swizzle[i] < GL_RED) || (swizzle[i] > GL_ALPHA)) {
+                        desired_swizzle[i] = swizzle[i];
+                        continue;
+                    }
+                    for (int j = 0; j < 4; j++) {
+                        if (swizzle[i] == swizzle_surface[j]) {
+                            desired_swizzle[i] = GL_RED + j;
+                            break;
                         }
                     }
                 }

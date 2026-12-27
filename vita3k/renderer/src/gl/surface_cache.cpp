@@ -206,9 +206,12 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
         return 0;
     }
 
-    GLenum surface_internal_format = color::translate_internal_format(base_format);
-    GLenum surface_upload_format = color::translate_format(base_format);
-    GLenum surface_data_type = color::translate_type(base_format);
+    // A surface sampled with its own format has the components of its image
+    const bool samples_own_format = overlap && purpose != SurfaceTextureRetrievePurpose::WRITING && base_format == ite->second->format;
+    const SceGxmColorBaseFormat image_format = get_image_format(static_cast<SceGxmColorFormat>(base_format | (samples_own_format ? ite->second->swizzle : swizzle)));
+    GLenum surface_internal_format = color::translate_internal_format(image_format);
+    GLenum surface_upload_format = color::translate_format(image_format);
+    GLenum surface_data_type = color::translate_type(image_format);
 
     // gamma corrected writes are encoded by the hardware into an sRGB surface
     const bool write_srgb = purpose == SurfaceTextureRetrievePurpose::WRITING && srgb && support_srgb_decode && surface_internal_format == GL_RGBA8;
@@ -221,10 +224,12 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
     if (overlap) {
         GLColorSurfaceCacheInfo &info = *ite->second;
         auto used_iterator = std::ranges::find(last_use_color_surface_index, ite->first);
+        const SceGxmColorBaseFormat stored_format = info.image_format();
 
         if (purpose != SurfaceTextureRetrievePurpose::WRITING
             && (base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || info.format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8
-                || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2 || info.format == SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2)
+                || base_format == SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2 || info.format == SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2
+                || stored_format != info.format)
             && base_format != info.format)
             // the texture has 8 bits for each component, unlike guest memory
             return 0;
@@ -256,7 +261,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
 
         if (ite->first == key) {
             if (purpose == SurfaceTextureRetrievePurpose::WRITING) {
-                surface_stat_changed = surface_extent_changed || (base_format != info.format) || ((write_srgb != info.srgb) && !info.gl_srgb_view[0]);
+                surface_stat_changed = surface_extent_changed || (base_format != info.format) || (image_format != stored_format) || ((write_srgb != info.srgb) && !info.gl_srgb_view[0]);
                 if (!surface_stat_changed && (write_srgb != info.srgb)) {
                     // the sRGB view takes the new encoding, the ping-pong copy must decode like it
                     info.srgb = write_srgb;
@@ -282,10 +287,10 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
             uint16_t prev_width = info.width;
             uint16_t prev_height = info.height;
             // only the sRGB encoding changed, the stored bytes stay valid
-            const bool keep_content = !surface_extent_changed && (base_format == info.format) && (purpose == SurfaceTextureRetrievePurpose::WRITING);
+            const bool keep_content = !surface_extent_changed && (base_format == info.format) && (image_format == stored_format) && (purpose == SurfaceTextureRetrievePurpose::WRITING);
             const bool switched_to_srgb = keep_content && write_srgb && !info.srgb;
             // pixels of another size can't be copied
-            const bool same_pixel_size = color::bytes_per_pixel_in_gl_storage(base_format) == color::bytes_per_pixel_in_gl_storage(info.format);
+            const bool same_pixel_size = color::bytes_per_pixel_in_gl_storage(image_format) == color::bytes_per_pixel_in_gl_storage(stored_format);
             info.width = width;
             info.height = height;
             info.original_width = original_width;
@@ -565,8 +570,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(State &state, MemSt
                         source_format = color::get_raw_store_upload_format_type(info.format);
                         source_data_type = color::get_raw_store_upload_data_type(info.format);
                     } else {
-                        source_format = color::translate_format(info.format);
-                        source_data_type = color::translate_type(info.format);
+                        source_format = color::translate_format(stored_format);
+                        source_data_type = color::translate_type(stored_format);
                     }
 
                     if ((base_format != info.format) || (info.height != height) || (info.width != width) || (ite->first != address.address())) {
@@ -941,7 +946,7 @@ void GLSurfaceCache::set_color_surface_srgb(Ptr<void> address, bool srgb) {
 
     GLColorSurfaceCacheInfo &info = *ite->second;
     // same check as for gamma writes: every format stored as RGBA8 can be sRGB
-    if (info.srgb == srgb || info.gl_srgb_view[0] || color::translate_internal_format(info.format) != GL_RGBA8)
+    if (info.srgb == srgb || info.gl_srgb_view[0] || color::translate_internal_format(info.image_format()) != GL_RGBA8)
         return;
 
     info.srgb = srgb;
@@ -1059,9 +1064,9 @@ GLuint GLSurfaceCache::retrieve_ping_pong_color_surface_texture_handle(Ptr<void>
     GLColorSurfaceCacheInfo &info = *ite->second;
 
     if (info.is_ping_pong_dirty) {
-        GLenum surface_internal_format = info.srgb ? GL_SRGB8_ALPHA8 : color::translate_internal_format(info.format);
-        GLenum surface_upload_format = color::translate_format(info.format);
-        GLenum surface_data_type = color::translate_type(info.format);
+        GLenum surface_internal_format = info.srgb ? GL_SRGB8_ALPHA8 : color::translate_internal_format(info.image_format());
+        GLenum surface_upload_format = color::translate_format(info.image_format());
+        GLenum surface_data_type = color::translate_type(info.image_format());
 
         if (!info.gl_ping_pong_texture[0]) {
             if (!info.gl_ping_pong_texture.init(glGenTextures, glDeleteTextures)) {
@@ -1732,8 +1737,8 @@ Address GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferIm
         return 0;
 
     const bool store_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.format);
-    const GLenum upload_format = store_rawly ? color::get_raw_store_upload_format_type(info.format) : color::translate_format(info.format);
-    const GLenum data_type = store_rawly ? color::get_raw_store_upload_data_type(info.format) : color::translate_type(info.format);
+    const GLenum upload_format = store_rawly ? color::get_raw_store_upload_format_type(info.format) : color::translate_format(info.image_format());
+    const GLenum data_type = store_rawly ? color::get_raw_store_upload_data_type(info.format) : color::translate_type(info.image_format());
 
     // the interlocked draws write the surface as an image
     glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);

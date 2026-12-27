@@ -449,7 +449,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     overlap = (overlap && (ite->first + ite->second->total_bytes) > address);
 
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(color->colorFormat);
-    vk::Format vk_format = color::translate_surface_format(base_format,
+    vk::Format vk_format = color::translate_surface_format(color->colorFormat,
         state.support_native_rgba4_surface, state.features.support_shader_interlock);
 
     SurfaceTiling tiling;
@@ -493,7 +493,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         bool surface_stat_changed = false;
 
         if (ite->first == address)
-            surface_stat_changed = surface_extent_changed || info.original_width < original_width || base_format != info.format;
+            surface_stat_changed = surface_extent_changed || info.original_width < original_width || base_format != info.format
+                || get_image_format(color->colorFormat) != get_image_format(info.guest_format);
 
         const bool invalidated = cache_probably_freed || surface_stat_changed || !addr_in_range_of_cache;
         if (invalidated) {
@@ -504,6 +505,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             color_surface_queue.set_as_mru(&info);
 
             info.guest_format = color->colorFormat;
+            // The draws of the scene and a load both use the component order of the scene
+            info.swizzle = color::translate_swizzle(color->colorFormat);
             // A smaller scene leaves the rest of the image as it is
             const SurfaceDesc whole = surface.widened(mem, info.original_width, info.original_height);
             if (state.surface_writes.begin_scene(state, mem, whole, false) && load_color_surface(mem, info, whole))
@@ -612,7 +615,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         return std::nullopt;
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(texture));
-    vk::Format vk_format = color::translate_surface_format(base_format,
+    ColorSurfaceCacheInfo &info = *ite->second;
+    vk::Format vk_format = color::translate_surface_format(base_format == info.format ? info.guest_format : static_cast<SceGxmColorFormat>(base_format),
         state.support_native_rgba4_surface, state.features.support_shader_interlock);
 
     const bool is_srgb = texture.gamma_mode != 0;
@@ -654,8 +658,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     // A part of a surface ends before the end of its last row
     if (tiling == SurfaceTiling::Linear)
         total_surface_size -= stride_bytes - std::min<uint32_t>(stride_bytes, original_width * gxm::bits_per_pixel(base_format) / 8);
-
-    ColorSurfaceCacheInfo &info = *ite->second;
 
     if (base_format != info.format) {
         // the pixels of the images can't be copied to each other
@@ -710,6 +712,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     // the interlock storage image is UNORM, its sRGB views can only be sampled
     const bool sampled_only = state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb;
 
+    // An image with more components than the format has ones that the texture must not show
+    const bool other_components = swizzle != info.swizzle || get_image_format(info.guest_format) != info.format;
     const auto sample_whole_surface = [&](bool use_alternate, vk::ComponentMapping mapping) -> TextureLookupResult {
         // blits average in the storage format, which only matches the read when it uses the same format
         if ((info.mip_levels == 1) || base_level_only || (use_alternate && (vk_format != info.texture.format))) {
@@ -751,7 +755,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         };
 
         // use the other view with the correct swizzle / gamma correction if anything differs
-        const bool use_alternate = vk_format != info.texture.format || swizzle != info.swizzle;
+        const bool use_alternate = vk_format != info.texture.format || other_components;
         TextureLookupResult result = sample_whole_surface(use_alternate, vkutil::color_to_texture_swizzle(info.swizzle, swizzle));
         result.format = info.texture.format;
         return result;
@@ -967,7 +971,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         };
     } else {
         // the renderpass external dependencies should take care of the barrier
-        const bool use_alternate = swizzle != info.swizzle || vk_format != info.texture.format;
+        const bool use_alternate = other_components || vk_format != info.texture.format;
         TextureLookupResult result = sample_whole_surface(use_alternate, vkutil::color_to_texture_swizzle(info.swizzle, swizzle));
         if (use_alternate)
             result.layout = vkutil::ImageLayout::ColorAttachmentReadWrite;
@@ -1381,8 +1385,7 @@ bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &in
     };
     cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, loaded, {}, {});
 
-    // The pixels have the component order of this scene now. The textures cast from the image have the old pixels and order.
-    info.swizzle = color::translate_swizzle(surface.format);
+    // The textures cast from the image have the old pixels
     info.mipmap_scene = 0;
     destroy_casted_textures(info);
     return true;
