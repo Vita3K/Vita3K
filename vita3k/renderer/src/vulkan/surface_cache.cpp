@@ -715,7 +715,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const bool sampled_only = state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb;
 
     // An image with more components than the format has ones that the texture must not show
-    const bool other_components = swizzle != info.swizzle || get_image_format(info.guest_format) != info.format;
+    const bool other_components = swizzle != info.swizzle || get_image_format(info.guest_format) != info.format
+        || (swizzle.a == vk::ComponentSwizzle::eOne && vk::componentCount(info.texture.format) == 4);
     const auto sample_whole_surface = [&](bool use_alternate, vk::ComponentMapping mapping) -> TextureLookupResult {
         // blits average in the storage format, which only matches the read when it uses the same format
         if ((info.mip_levels == 1) || base_level_only || (use_alternate && (vk_format != info.texture.format))) {
