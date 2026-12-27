@@ -417,7 +417,8 @@ TextureSource SurfaceWrites::find_source(const State &state, const SceGxmTexture
     // Guest memory has the pixels of all the surfaces, the image doesn't have the ones drawn to another surface since
     const bool in_image = newest->has_image && !newest->is_written() && newest->image.contains(used)
         && (newest->loaded_scene >= other_scene || newest->drawn.contains_since(used, std::max(other_scene, newest->image_scene)));
-    if (in_image)
+    // Only guest memory has the bits where such a texture reads them
+    if (in_image && !has_components_at_other_bits(newest->image.format, gxm::get_format(gxm_texture)))
         source.color = newest->image.address;
     return source;
 }

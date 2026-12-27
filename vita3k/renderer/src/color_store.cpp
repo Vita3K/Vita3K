@@ -325,6 +325,33 @@ SceGxmColorSwizzle4Mode with_high_alpha(SceGxmColorSwizzle4Mode order) {
     }
 }
 
+bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat sampled) {
+    const uint32_t surface_order = surface & SCE_GXM_COLOR_SWIZZLE_MASK;
+    // Whether the smallest component is in the lowest bits
+    bool surface_low, sampled_low;
+    SceGxmColorBaseFormat base_format;
+    switch (gxm::get_base_format(sampled)) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10: {
+        const auto order = static_cast<SceGxmColorSwizzle4Mode>(surface_order);
+        surface_low = with_high_alpha(order) != order;
+        sampled_low = texture::has_low_alpha(sampled);
+        break;
+    }
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
+        surface_low = surface_order == SCE_GXM_COLOR_SWIZZLE3_RGB;
+        sampled_low = (sampled & SCE_GXM_TEXTURE_SWIZZLE_MASK) == SCE_GXM_TEXTURE_SWIZZLE3_RGB;
+        break;
+    default:
+        return false;
+    }
+    // The bits of other component sizes are read with the smallest one in the highest bits
+    if (!texture::convert_base_texture_format_to_base_color_format(gxm::get_base_format(sampled), base_format) || base_format != gxm::get_base_format(surface))
+        return sampled_low;
+    return surface_low != sampled_low;
+}
+
 uint32_t host_bytes_per_pixel(SceGxmColorBaseFormat format, HostPixels pixels) {
     switch (pixels) {
     case HostPixels::Rgba8:

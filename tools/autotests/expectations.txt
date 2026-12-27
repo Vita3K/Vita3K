@@ -916,7 +916,7 @@ render_sample_surface_other_stride pass
 render_sample_surface_partly_redrawn pass
 render_sample_surface_resized   pass
 render_sample_surface_smaller_redraw pass
-render_sample_surface_swizzles  fail     # textures of a U1U5U5U5 or U2U10U10U10 surface with alpha at the other end take its image, and Vulkan has no U4U4U4U4 swizzles without alpha and swaps red and blue of U2U10U10U10 in memory
+render_sample_surface_swizzles  pass
 render_sample_surfaces_partly_over pass
 render_sample_surfaces_side_by_side pass
 render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
