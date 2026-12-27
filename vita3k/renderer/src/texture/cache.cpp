@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstring>
 #include <numeric>
+#include <span>
 #if defined(__x86_64__) && !defined(__APPLE__)
 #include <xxh_x86dispatch.h>
 #else
@@ -522,6 +523,17 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
         pixels_per_stride = align(pixels_per_stride, align_width);
         memory_height = align(memory_height, align_height);
+
+        // The rows of a texture that is wider than its stride overlap, which no host API can read
+        if (texture_type == SCE_GXM_TEXTURE_LINEAR_STRIDED && pixels_per_stride < width && block_width == 1 && !gxm::is_yuv_format(base_format)) {
+            const uint32_t stride = gxm::get_stride_in_bytes(gxm_texture);
+            const uint32_t row_size = width * bytes_per_pixel;
+            texture_pixels_lineared.resize(row_size * height);
+            for (uint32_t row = 0; row < height; row++)
+                std::ranges::copy(std::span(static_cast<const uint8_t *>(pixels) + row * stride, row_size), texture_pixels_lineared.begin() + row * row_size);
+            pixels = texture_pixels_lineared.data();
+            pixels_per_stride = width;
+        }
 
         // perform all needed conversions (formats not supported by modern GPUs)
         switch (base_format) {

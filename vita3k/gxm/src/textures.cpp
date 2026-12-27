@@ -18,6 +18,7 @@
 #include <gxm/types.h>
 #include <util/align.h>
 
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <map>
@@ -292,7 +293,11 @@ uint32_t texture_size_first_mip(const SceGxmTexture &texture) {
         // block compressed formats are read by whole block rows
         const uint32_t block_height = get_block_size(format).second;
         const uint32_t height = (get_height(texture) + block_height - 1) / block_height * block_height;
-        return get_stride_in_bytes(texture) * height;
+        const uint32_t stride = get_stride_in_bytes(texture);
+        if (block_height > 1)
+            return stride * height;
+        // The last row ends past the stride if the texture is wider than it
+        return stride * (height - 1) + std::max(stride, get_width(texture) * bits_per_pixel(format) / 8);
     }
 
     uint32_t width = get_width(texture);
