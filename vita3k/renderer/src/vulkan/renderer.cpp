@@ -1375,6 +1375,7 @@ uint32_t VKState::get_features_mask() {
             bool use_unclamped_depth : 1;
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
+            bool low_byte_textures : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1390,6 +1391,9 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_unclamped_depth = support_unclamped_depth;
     features_mask.f16_float_controls = features.f16_float_controls;
     features_mask.emulate_vita_precision = features.emulate_vita_precision;
+    // always set: the shaders made before RenderFragUniformBlock had low_byte_mask have no such bit, and read the
+    // uniforms after it at other offsets
+    features_mask.low_byte_textures = true;
 
     return features_mask.value;
 }

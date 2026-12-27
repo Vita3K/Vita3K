@@ -623,6 +623,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             context.current_frag_render_info.surface_mask |= bit;
         else
             context.current_frag_render_info.surface_mask &= ~bit;
+        renderer::texture::set_low_byte_bits(context.current_frag_render_info.low_byte_mask, index, base_format);
     }
 
     // point-sampled reads of a color surface must use nearest filtering and stay on the base level

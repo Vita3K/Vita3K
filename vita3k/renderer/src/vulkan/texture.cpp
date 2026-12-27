@@ -110,6 +110,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             context.curr_frag_ublock.base_block.surface_mask |= bit;
         else
             context.curr_frag_ublock.base_block.surface_mask &= ~bit;
+        renderer::texture::set_low_byte_bits(context.curr_frag_ublock.base_block.low_byte_mask, index, base_format);
     }
 
     if (lookup_result.has_value()) {

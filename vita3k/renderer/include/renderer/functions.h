@@ -209,6 +209,8 @@ const uint32_t *get_texture_palette(const SceGxmTexture &texture, const MemState
 SceGxmTextureBaseFormat get_matching_decompressed_format(SceGxmTextureBaseFormat fmt);
 
 bool is_astc_format(SceGxmTextureBaseFormat base_format);
+// Set or clear the fragment uniform bits saying that texture unit index holds a U16 or S16 texture
+void set_low_byte_bits(uint32_t &low_byte_mask, const size_t index, const SceGxmTextureBaseFormat base_format);
 
 /**
  * \brief Try to resolve Z-order of block compressed texture

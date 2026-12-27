@@ -263,13 +263,71 @@ spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex,
         image_sample = m_b.createOp(op, type_f32_v[4], params);
     }
 
-    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16)
+    // the halves of a fragment shader are relaxed after the low byte of a 16 bit texel is taken (to_low_byte_if_16bit),
+    // which needs all the bits the host samples
+    const bool low_byte_follows = m_program.is_fragment() && dest_type == DataType::F16;
+    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16 && !low_byte_follows)
         m_b.setPrecision(image_sample, spv::DecorationRelaxedPrecision);
 
     if (is_integer_data_type(dest_type))
         image_sample = utils::convert_to_int(m_b, m_util_funcs, image_sample, dest_type, true);
 
     return image_sample;
+}
+
+spv::Id shader::usse::USSETranslatorVisitor::to_low_byte_if_16bit(spv::Id sample, const int texture_index) {
+    // A Vita samples a U16 or S16 texture into halves as the low byte of the texel, read as a U8 or S8.
+    // The format is only known at draw time, so the fragment uniforms say which units hold one.
+    // the vertex uniforms have no such mask
+    if (!m_program.is_fragment())
+        return sample;
+
+    const spv::Id u32 = m_b.makeUintType(32);
+    const spv::Id i32 = m_b.makeIntType(32);
+    const spv::Id i32_v4 = m_b.makeVectorType(i32, 4);
+    const spv::Id bool_type = m_b.makeBoolType();
+
+    const spv::Id mask = m_b.createLoad(utils::create_access_chain(m_b, spv::StorageClassUniform, m_spirv_params.render_info_id, { m_b.makeIntConstant(FRAG_UNIFORM_low_byte_mask) }), spv::NoPrecision);
+    const auto has_bit = [&](uint32_t bit) {
+        return m_b.createBinOp(spv::OpINotEqual, bool_type, m_b.createBinOp(spv::OpBitwiseAnd, u32, mask, m_b.makeUintConstant(bit)), m_b.makeUintConstant(0));
+    };
+    const auto splat = [&](spv::Id type, spv::Id value) {
+        return m_b.makeCompositeConstant(type, { value, value, value, value });
+    };
+
+    const spv::Id result = m_b.createVariable(spv::NoPrecision, spv::StorageClassFunction, type_f32_v[4], "low_byte_sample");
+    m_b.createStore(sample, result);
+
+    spv::Builder::If is_16bit(has_bit(1U << texture_index), spv::SelectionControlMaskNone, m_b);
+    {
+        spv::Builder::If is_signed(has_bit(0x10000U << texture_index), spv::SelectionControlMaskNone, m_b);
+        {
+            // a constant 1 of the swizzle stays 1
+            spv::Id value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], sample, splat(type_f32_v[4], m_b.makeFloatConstant(32767.0f)));
+            value = m_b.createUnaryOp(spv::OpConvertFToS, i32_v4, m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450Round, { value }));
+            value = m_b.createTriOp(spv::OpBitFieldSExtract, i32_v4, value, m_b.makeIntConstant(0), m_b.makeIntConstant(8));
+            value = m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value);
+            value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], value, splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 127.0f)));
+            value = m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450FMax, { value, splat(type_f32_v[4], m_b.makeFloatConstant(-1.0f)) });
+            const spv::Id one = splat(type_f32_v[4], m_b.makeFloatConstant(1.0f));
+            const spv::Id is_one = m_b.createBinOp(spv::OpFOrdEqual, m_b.makeVectorType(bool_type, 4), sample, one);
+            m_b.createStore(m_b.createTriOp(spv::OpSelect, type_f32_v[4], is_one, one, value), result);
+        }
+        is_signed.makeBeginElse();
+        {
+            // 0 and a constant 1 of the swizzle map to themselves
+            spv::Id value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], sample, splat(type_f32_v[4], m_b.makeFloatConstant(65535.0f)));
+            value = m_b.createUnaryOp(spv::OpConvertFToS, i32_v4, m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450Round, { value }));
+            value = m_b.createBinOp(spv::OpBitwiseAnd, i32_v4, value, splat(i32_v4, m_b.makeIntConstant(0xFF)));
+            value = m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value);
+            value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], value, splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 255.0f)));
+            m_b.createStore(value, result);
+        }
+        is_signed.makeEndIf();
+    }
+    is_16bit.makeEndIf();
+
+    return m_b.setPrecision(m_b.createLoad(result, spv::NoPrecision), spv::DecorationRelaxedPrecision);
 }
 
 void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentTextureQueryCallInfos &texture_queries) {
@@ -294,6 +352,9 @@ void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentT
         }
 
         spv::Id fetch_result = do_fetch_texture(m_b.createLoad(texture_query.sampler, spv::NoPrecision), texture_query.sampler_index, texture_query.dim, coord_inst, store_op.type, proj ? 4 : 0, 0);
+        if (store_op.type == DataType::F16)
+            fetch_result = to_low_byte_if_16bit(fetch_result, texture_query.sampler_index);
+
         store_op.num = texture_query.dest_offset;
 
         const Imm4 mask = (1U << texture_query.component_count) - 1;
@@ -527,6 +588,8 @@ bool USSETranslatorVisitor::smp(
                     inst.opr.dest.type = smp->component_type;
 
                 spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1);
+                if (inst.opr.dest.type == DataType::F16)
+                    result = to_low_byte_if_16bit(result, smp->index);
                 const Imm4 dest_mask = (1U << smp->component_count) - 1;
                 store(inst.opr.dest, result, dest_mask);
 
@@ -535,6 +598,8 @@ bool USSETranslatorVisitor::smp(
             m_b.endSwitch(segment_blocks);
         } else if (sb_mode == 0) {
             spv::Id result = do_fetch_texture(image_sampler, sampler.index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2);
+            if (inst.opr.dest.type == DataType::F16)
+                result = to_low_byte_if_16bit(result, sampler.index);
             const Imm4 dest_mask = (1U << sampler.component_count) - 1;
             store(inst.opr.dest, result, dest_mask);
         } else {
