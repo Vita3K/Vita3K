@@ -269,10 +269,13 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
-// U1U5U5U5 textures keep their 1-bit field in bit 15 (ABGR, ARGB, 1BGR, 1RGB) or in
-// bit 0 (U5U5U5U1_RGBA/BGRA, U5U5U5X1_RGB1/BGR1, for which this returns true).
-// Uploads rotate the texels so that each backend sees a single layout.
-bool is_u5u5u5u1(const SceGxmTextureFormat format);
+// The alpha of U1U5U5U5, U2U10U10U10 and U2F10F10F10 is in the highest bits (ABGR, ARGB, 1BGR, 1RGB) or in the lowest
+// ones (RGBA, BGRA, RGB1, BGR1, for which this returns true).
+// Uploads of the first two rotate the texels so that each backend sees a single layout.
+bool has_low_alpha(SceGxmTextureFormat format);
+// The order after the alpha of the lowest bits has moved to the highest ones. Another order stays as it is.
+SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order);
+void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height);
 void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
 

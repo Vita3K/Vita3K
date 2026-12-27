@@ -19,6 +19,7 @@
 #include <gxm/types.h>
 
 #include <gxm/functions.h>
+#include <renderer/color_store.h>
 #include <util/log.h>
 
 namespace renderer::color {
@@ -234,9 +235,12 @@ const GLint *translate_swizzle(SceGxmColorFormat fmt) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
-    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         return translate_swizzle(static_cast<SceGxmColorSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle(with_high_alpha(static_cast<SceGxmColorSwizzle4Mode>(swizzle)));
 
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:

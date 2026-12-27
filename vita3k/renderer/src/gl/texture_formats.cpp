@@ -18,6 +18,7 @@
 #include <renderer/gl/functions.h>
 
 #include <gxm/functions.h>
+#include <renderer/functions.h>
 #include <util/log.h>
 
 namespace renderer::gl::texture {
@@ -640,7 +641,6 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16U16U16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
@@ -655,6 +655,10 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
         return translate_swizzle(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle(renderer::texture::with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle)));
 
     // YUV420.
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:

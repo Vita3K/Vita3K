@@ -16,9 +16,12 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
@@ -235,19 +238,37 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
     }
 }
 
-bool is_u5u5u5u1(const SceGxmTextureFormat format) {
-    if (gxm::get_base_format(format) != SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5)
-        return false;
-
-    switch (format & SCE_GXM_TEXTURE_SWIZZLE_MASK) {
+SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order) {
+    switch (order) {
     case SCE_GXM_TEXTURE_SWIZZLE4_RGBA:
+        return SCE_GXM_TEXTURE_SWIZZLE4_ARGB;
     case SCE_GXM_TEXTURE_SWIZZLE4_BGRA:
+        return SCE_GXM_TEXTURE_SWIZZLE4_ABGR;
     case SCE_GXM_TEXTURE_SWIZZLE4_RGB1:
+        return SCE_GXM_TEXTURE_SWIZZLE4_1RGB;
     case SCE_GXM_TEXTURE_SWIZZLE4_BGR1:
-        return true;
+        return SCE_GXM_TEXTURE_SWIZZLE4_1BGR;
+    default:
+        return order;
+    }
+}
+
+bool has_low_alpha(SceGxmTextureFormat format) {
+    switch (gxm::get_base_format(format)) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10: {
+        const auto order = static_cast<SceGxmTextureSwizzle4Mode>(format & SCE_GXM_TEXTURE_SWIZZLE_MASK);
+        return with_high_alpha(order) != order;
+    }
     default:
         return false;
     }
+}
+
+void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height) {
+    const std::span texels(static_cast<const uint32_t *>(data), width * height);
+    std::ranges::transform(texels, static_cast<uint32_t *>(dest), [](uint32_t texel) { return std::rotr(texel, 2); });
 }
 
 void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height) {
@@ -297,10 +318,7 @@ void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uin
     auto src = static_cast<const uint32_t *>(data);
 
     // are the 2 alpha bits in the upper or lower bits of the pixel ?
-    bool is_alpha_upper = (format == SCE_GXM_TEXTURE_FORMAT_U2F10F10F10_ABGR
-        || format == SCE_GXM_TEXTURE_FORMAT_U2F10F10F10_ARGB
-        || format == SCE_GXM_TEXTURE_FORMAT_X2F10F10F10_1BGR
-        || format == SCE_GXM_TEXTURE_FORMAT_X2F10F10F10_1RGB);
+    const bool is_alpha_upper = !has_low_alpha(format);
 
     // f16 values for u2 channel
     constexpr uint16_t u2_to_f16[4] = { 0, 0x3555, 0x3955, 0x3c00 }; /*{0,1/3,2/3,1}*/
