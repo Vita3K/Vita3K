@@ -249,6 +249,8 @@ void SinglePassScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_im
             vertex_buffer_data[3].uv[1] = uvs[3];
 
             screen.current_cmd_buffer.updateBuffer(vao.buffer, screen.swapchain_image_idx * sizeof(screen_vertices_t), sizeof(screen_vertices_t), &vertex_buffer_data);
+            const vk::MemoryBarrier vertices_written{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eVertexAttributeRead };
+            screen.current_cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eVertexInput, {}, vertices_written, {}, {});
             last_uvs[screen.swapchain_image_idx] = uvs;
         }
 
