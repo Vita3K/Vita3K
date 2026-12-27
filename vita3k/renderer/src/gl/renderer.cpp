@@ -533,9 +533,8 @@ void set_context(GLState &state, GLContext &context, MemState &mem, const GLRend
         state, mem, color_surface_fin, ds_surface_fin, &current_color_attachment_handle, &current_ds_attachment_handle);
     context.current_color_attachment = current_color_attachment_handle;
     context.current_ds_attachment = current_ds_attachment_handle;
-    // with macroblock sync, each macroblock is written to memory before the next one is rendered
     const bool macroblock_sync = context.render_target && context.render_target->has_macroblock_sync;
-    state.surface_cache.begin_scene(macroblock_sync ? Ptr<void>() : context.record.color_surface.data);
+    state.surface_cache.begin_scene(context.record.color_surface.data, macroblock_sync);
     context.self_sampling_indices.clear();
     context.self_sampling_mipmap_units = 0;
 

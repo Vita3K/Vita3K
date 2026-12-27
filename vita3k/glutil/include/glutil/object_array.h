@@ -22,6 +22,7 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <utility>
 
 namespace renderer {
 typedef void Generator(GLsizei, GLuint *);
@@ -75,6 +76,11 @@ public:
             names.fill(0);
             deleter = nullptr;
         }
+    }
+
+    void swap(GLObjectArray &other) {
+        std::swap(names, other.names);
+        std::swap(deleter, other.deleter);
     }
 
 private:

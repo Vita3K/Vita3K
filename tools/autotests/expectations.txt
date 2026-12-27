@@ -991,6 +991,7 @@ render_tile_edge_snap           skip     # GPU internals
 render_tiled_last_tiles         pass
 render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
 render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
+render_transfer_fill_surface    pass
 render_transfer_from_surface    pass
 render_transfer_layouts         fail     # sceGxmTransferCopy doesn't check the stride and offset of tiled and swizzled images
 render_transfer_next_to_surface pass
