@@ -525,9 +525,20 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
 
 vk::Format translate_surface_format(SceGxmColorFormat format, bool support_native_rgba4, bool use_shader_interlock) {
     const SceGxmColorBaseFormat base_format = get_image_format(format);
-    // Interlock uses a typed rgba8 storage image; SPIR-V has no rgba4 image format.
-    if (base_format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4 && (!support_native_rgba4 || use_shader_interlock))
-        return vk::Format::eR8G8B8A8Unorm;
+    switch (base_format) {
+    case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+        if (!support_native_rgba4)
+            return vk::Format::eR8G8B8A8Unorm;
+        [[fallthrough]];
+    case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
+    case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
+        // Interlock uses a typed storage image, and SPIR-V has no image format for these
+        if (use_shader_interlock)
+            return vk::Format::eR8G8B8A8Unorm;
+        break;
+    default:
+        break;
+    }
 
     return translate_format(base_format);
 }
