@@ -491,29 +491,28 @@ static int32_t half_to_u2(int32_t half) {
     return half > 0x7C00 ? 0 : steps;
 }
 
-// Cuts three halves to 9 bit mantissas with the exponent of the largest one. Negative numbers and NaNs become 0.
+// Cuts three halves to 9 bit mantissas with the exponent of the largest one. NaNs become 0. Negative numbers do too,
+// but their exponent counts.
 static uint32_t pack_shared_exponent(uint16_t low, uint16_t middle, uint16_t high) {
     std::array<uint32_t, 3> halves{ low, middle, high };
+    uint32_t largest_exponent = 0;
     for (uint32_t &half : halves) {
-        if (half > 0x7C00)
+        if ((half & 0x7FFF) > 0x7C00)
             half = 0;
-        // Infinity becomes the largest number
-        half = std::min<uint32_t>(half, 0x7BFF);
+        largest_exponent = std::max(largest_exponent, (half >> 10) & 0x1F);
     }
 
-    // A mantissa m stands for m / 512 * 2^(exponent - 15). A half is mantissa / 1024 * 2^(its exponent - 15).
-    const uint32_t largest = std::max({ halves[0], halves[1], halves[2] });
-    // The smallest halves are the mantissas of exponent 0
-    if (largest < 0x200)
-        return halves[0] | (halves[1] << 9) | (halves[2] << 18);
-
-    const uint32_t exponent = (largest >> 10) + 1;
-    uint32_t packed = exponent << 27;
+    // A mantissa m stands for m / 512 * 2^(exponent - 15)
+    uint32_t packed = (largest_exponent == 0 ? 0 : std::min(largest_exponent + 1, 31u)) << 27;
     for (uint32_t i = 0; i < 3; i++) {
-        const uint32_t half_exponent = halves[i] >> 10;
-        // The leading 1 of the mantissa is only implied when the exponent is not 0
-        const uint32_t mantissa = (halves[i] & 0x3FF) | (half_exponent ? 0x400 : 0);
-        packed |= (mantissa >> (exponent - std::max(half_exponent, 1u) + 1)) << (9 * i);
+        if (halves[i] & 0x8000)
+            continue;
+        const uint32_t exponent = halves[i] >> 10;
+        // The mantissa gets a leading 1 even if the number is 0 or too small to have one. So 0 is not stored as 0 when
+        // the other two are small as well.
+        const uint32_t mantissa = (0x400 | (halves[i] & 0x3FF)) >> std::min(largest_exponent + 2 - exponent, 31u);
+        // Infinity becomes the largest number
+        packed |= (exponent == 31 ? 0x1FF : mantissa) << (9 * i);
     }
     return packed;
 }

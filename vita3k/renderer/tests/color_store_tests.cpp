@@ -120,9 +120,15 @@ TEST(color_store, packed_float_formats) {
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x0000, 0x2707, 0x3804, 0x3A06 }), 0x7C041C00);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, RGBA16F), 0x7C0D0002);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x1C04, 0x380C, 0x3C00, 0 }), 0x84010201);
-    // The same number on both sides of exponent 0
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x01FE, 0 }), 0x1FEu << 18);
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x03FC, 0 }), (1u << 27) | (0x1FEu << 18));
+    // From render_store_shared_exponent: zero, small and negative numbers, and infinity
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0, 0 }), 0x04020100);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x0080, 0x0100, 0x0200, 0 }), 0x06028120);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x0080, 0x0100, 0x0400, 0 }), 0x14014090);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x3C00, 0, 0, 0 }), 0x80000100);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0xBC00, 0x3C00, 0xFBFF, 0 }), 0xF8000000);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x7C00, 0x3C00, 0x7BFF, 0 }), 0xFBFC01FF);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x7BFF, 0, 0, 0 }), 0xF80001FF);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0x7E00, 0x3C00, 0, 0 }), 0x80020000);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, HostPixels::Rgba16f, RGBA16F), 0x78090103);
 }
 
@@ -144,7 +150,7 @@ TEST(color_store, loads_shared_exponents) {
     EXPECT_EQ(load_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, 0xFFFFFFFF), (Rgba16f{ 0x7BFC, 0x7BFC, 0x7BFC, 0x3C00 }));
 }
 
-// Every guest pixel is stored again as it was loaded
+// Every guest pixel is stored again as it was loaded. SE5M9M9M9 isn't here, small numbers change with each store.
 TEST(color_store, load_and_store_keep_the_pixels) {
     // The formats that lose bits when they are stored, or that have another order on the host
     constexpr std::array formats{
@@ -159,8 +165,7 @@ TEST(color_store, load_and_store_keep_the_pixels) {
         SCE_GXM_COLOR_FORMAT_U5U5U5U1_RGBA, SCE_GXM_COLOR_FORMAT_U5U5U5U1_BGRA, SCE_GXM_COLOR_FORMAT_U8U3U3U2_ARGB, SCE_GXM_COLOR_FORMAT_U2U10U10U10_ABGR,
         SCE_GXM_COLOR_FORMAT_U2U10U10U10_ARGB, SCE_GXM_COLOR_FORMAT_U10U10U10U2_RGBA, SCE_GXM_COLOR_FORMAT_U10U10U10U2_BGRA, SCE_GXM_COLOR_FORMAT_F11F11F10_RGB,
         SCE_GXM_COLOR_FORMAT_F10F11F11_BGR, SCE_GXM_COLOR_FORMAT_U2F10F10F10_ABGR, SCE_GXM_COLOR_FORMAT_U2F10F10F10_ARGB, SCE_GXM_COLOR_FORMAT_F10F10F10U2_RGBA,
-        SCE_GXM_COLOR_FORMAT_F10F10F10U2_BGRA, SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR,
-        SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB
+        SCE_GXM_COLOR_FORMAT_F10F10F10U2_BGRA
     };
     constexpr uint32_t size = 256;
     for (const SceGxmColorFormat format : formats) {
@@ -192,12 +197,7 @@ TEST(color_store, load_and_store_keep_the_pixels) {
             load_color_surface(surface, guest.data(), pixels, host.data(), row_bytes, { 0, 0, size, size });
             store_color_surface(surface, stored.data(), pixels, host.data(), row_bytes, { 0, 0, size, size });
 
-            // SE5M9M9M9 is stored with the smallest exponent that fits, which is the same color
-            std::vector<uint8_t> loaded(host.size());
-            load_color_surface(surface, stored.data(), pixels, loaded.data(), row_bytes, { 0, 0, size, size });
-            EXPECT_EQ(loaded, host) << std::hex << format;
-            if (base_format != SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9)
-                EXPECT_EQ(stored, guest) << std::hex << format;
+            EXPECT_EQ(stored, guest) << std::hex << format;
         }
     }
 }
