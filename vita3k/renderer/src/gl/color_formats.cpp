@@ -143,7 +143,8 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
         return GL_RG8;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
-        // Not supported on modern GPUs, give something bigger
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
+        // Modern GPUs don't have the first one and can't draw to the second one, give something bigger
         return GL_RGBA16F;
 
     default:
@@ -208,6 +209,7 @@ GLenum translate_type(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return GL_HALF_FLOAT;
 
     default:
@@ -299,6 +301,7 @@ size_t bytes_per_pixel_in_gl_storage(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return 8;
     default:
         break;

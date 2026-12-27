@@ -664,16 +664,9 @@ static void pack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmCol
         break;
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9: {
         const bool rgb = swizzle == SCE_GXM_COLOR_SWIZZLE3_RGB;
-        if (pixels == HostPixels::Rgba16f) {
-            convert_row<uint32_t, Rgba16f>(dst, src, width, [rgb](const Rgba16f &c) {
-                return rgb ? pack_shared_exponent(c[2], c[1], c[0]) : pack_shared_exponent(c[0], c[1], c[2]);
-            });
-        } else {
-            // Only RGB gets here, BGR is stored as it is
-            convert_row<uint32_t, uint32_t>(dst, src, width, [](uint32_t c) {
-                return (c & 0xF803FE00) | ((c & 0x1FF) << 18) | ((c >> 18) & 0x1FF);
-            });
-        }
+        convert_row<uint32_t, Rgba16f>(dst, src, width, [rgb](const Rgba16f &c) {
+            return rgb ? pack_shared_exponent(c[2], c[1], c[0]) : pack_shared_exponent(c[0], c[1], c[2]);
+        });
         break;
     }
     default:
@@ -765,21 +758,17 @@ static void unpack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmC
         // Only RGB gets here, BGR is loaded as it is
         texture::convert_f11f11f10_to_f10f11f11(dst, src, width, 1);
         break;
-    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
-        if (pixels == HostPixels::Rgba16f) {
-            const bool rgb = swizzle == SCE_GXM_COLOR_SWIZZLE3_RGB;
-            convert_row<Rgba16f, uint32_t>(dst, src, width, [rgb](uint32_t pixel) {
-                const uint32_t exponent = pixel >> 27;
-                const uint16_t low = shared_exponent_to_half(pixel & 0x1FF, exponent);
-                const uint16_t middle = shared_exponent_to_half((pixel >> 9) & 0x1FF, exponent);
-                const uint16_t high = shared_exponent_to_half((pixel >> 18) & 0x1FF, exponent);
-                return Rgba16f{ rgb ? high : low, middle, rgb ? low : high, 0x3C00 };
-            });
-        } else {
-            // Swapping red and blue twice gives the same pixel
-            pack_row(dst, src, width, format, swizzle, pixels);
-        }
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9: {
+        const bool rgb = swizzle == SCE_GXM_COLOR_SWIZZLE3_RGB;
+        convert_row<Rgba16f, uint32_t>(dst, src, width, [rgb](uint32_t pixel) {
+            const uint32_t exponent = pixel >> 27;
+            const uint16_t low = shared_exponent_to_half(pixel & 0x1FF, exponent);
+            const uint16_t middle = shared_exponent_to_half((pixel >> 9) & 0x1FF, exponent);
+            const uint16_t high = shared_exponent_to_half((pixel >> 18) & 0x1FF, exponent);
+            return Rgba16f{ rgb ? high : low, middle, rgb ? low : high, 0x3C00 };
+        });
         break;
+    }
     default:
         break;
     }
@@ -796,9 +785,8 @@ bool can_store_color_surface(SceGxmColorFormat format, HostPixels pixels) {
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
         return pixels == HostPixels::Guest || pixels == HostPixels::Rgba8;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
-        return pixels == HostPixels::Rgba16f;
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
-        return pixels == HostPixels::Guest || pixels == HostPixels::Rgba16f;
+        return pixels == HostPixels::Rgba16f;
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return pixels == HostPixels::Guest;
@@ -825,10 +813,11 @@ bool holds_guest_bits(SceGxmColorFormat format, HostPixels pixels) {
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
         return swizzle == SCE_GXM_COLOR_SWIZZLE4_ABGR;
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
-    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return swizzle == SCE_GXM_COLOR_SWIZZLE3_BGR;
-    default:
-        return get_component_order(format, get_components(base_format).count) == ComponentOrder{ 0, 1, 2, 3 };
+    default: {
+        const uint32_t count = get_components(base_format).count;
+        return count != 0 && get_component_order(format, count) == ComponentOrder{ 0, 1, 2, 3 };
+    }
     }
 }
 
