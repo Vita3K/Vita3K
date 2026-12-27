@@ -123,8 +123,7 @@ TEST(color_store, packed_float_formats) {
     // The same number on both sides of exponent 0
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x01FE, 0 }), 0x1FEu << 18);
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Rgba16f, std::array<uint16_t, 4>{ 0, 0, 0x03FC, 0 }), (1u << 27) | (0x1FEu << 18));
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_BGR, HostPixels::Guest, uint32_t{ 0x7C0D0002 }), 0x7C0D0002);
-    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, HostPixels::Guest, uint32_t{ 0x7C0D0002 }), 0x78090103);
+    EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_SE5M9M9M9_RGB, HostPixels::Rgba16f, RGBA16F), 0x78090103);
 }
 
 // The numbers are mantissa * 2^(exponent - 24)

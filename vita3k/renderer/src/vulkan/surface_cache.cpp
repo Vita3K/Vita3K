@@ -1730,7 +1730,7 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
 
     const uint32_t data_delta = address.address() - ite->first;
     const uint32_t pitch_byte = pitch * 4;
-    if (info.stride_bytes != pitch_byte || data_delta % pitch_byte != 0)
+    if (info.stride_bytes != pitch_byte || data_delta % pitch_byte != 0 || vk::blockSize(info.texture.format) != 4)
         return {};
 
     const uint32_t line_delta = static_cast<uint32_t>((data_delta / pitch_byte) * state.res_multiplier);

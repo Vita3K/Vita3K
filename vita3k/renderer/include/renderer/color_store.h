@@ -89,7 +89,7 @@ SurfaceDesc describe_texture(const SceGxmTexture &texture);
 // The pixels a backend reads back from its image of a surface, one component after the other in R, G, B, A order
 enum class HostPixels {
     // The components of the guest format, with the same sizes. The packed ones have these layouts, from the top bit:
-    // R4G4B4A4, R5G6B5, A1R5G5B5, A2B10G10R10, B10G11R11 and E5B9G9R9.
+    // R4G4B4A4, R5G6B5, A1R5G5B5, A2B10G10R10 and B10G11R11.
     Guest,
     // 8 bits a component, for U8U8U8, U4U4U4U4, U5U6U5, U1U5U5U5, U8U3U3U2, and 8 bit formats with alpha but not all colors
     Rgba8,

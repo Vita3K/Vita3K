@@ -497,8 +497,6 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
         return vk::Format::eR5G6B5UnormPack16;
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return vk::Format::eB10G11R11UfloatPack32;
-    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
-        return vk::Format::eE5B9G9R9UfloatPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
         // 24 bit packed RGB is not supported (on many GPUs), use rgba8 instead
         return vk::Format::eR8G8B8A8Unorm;
@@ -515,7 +513,8 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
         return vk::Format::eA2B10G10R10UnormPack32;
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
-        // This format is not supported on modern GPUs, give something bigger
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
+        // Modern GPUs don't have the first one and can't draw to the second one, give something bigger
         return vk::Format::eR16G16B16A16Sfloat;
 
     default:
