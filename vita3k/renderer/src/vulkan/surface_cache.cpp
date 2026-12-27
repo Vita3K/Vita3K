@@ -1207,6 +1207,15 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
 
     read_only.image.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, vkutil::ds_subresource_range);
 
+    const uint32_t copy_width = std::min(width, cached_info.texture.width - column);
+    const uint32_t copy_height = std::min(height, cached_info.texture.height - row);
+    if (copy_width < width || copy_height < height) {
+        // Without surface sync, the texture can go past the image
+        cmd_buffer.clearDepthStencilImage(read_only.image.image, vk::ImageLayout::eTransferDstOptimal, vk::ClearDepthStencilValue{ 1.0f, 0 }, vkutil::ds_subresource_range);
+        const vk::MemoryBarrier cleared{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eTransferWrite };
+        cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, cleared, {}, {});
+    }
+
     cached_info.texture.transition_to(cmd_buffer, vkutil::ImageLayout::TransferSrc, vkutil::ds_subresource_range);
     vk::ImageSubresourceLayers layers = vkutil::color_subresource_layer;
     layers.aspectMask = vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil;
@@ -1215,7 +1224,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         .srcOffset = { static_cast<int>(column), static_cast<int>(row), 0 },
         .dstSubresource = layers,
         .dstOffset = { 0, 0, 0 },
-        .extent = { std::min(width, cached_info.texture.width - column), std::min(height, cached_info.texture.height - row), 1U }
+        .extent = { copy_width, copy_height, 1U }
     };
     cmd_buffer.copyImage(cached_info.texture.image, vk::ImageLayout::eTransferSrcOptimal, read_only.image.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
 
