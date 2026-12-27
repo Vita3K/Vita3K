@@ -274,6 +274,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.viewport_x_offset = context.record.viewport_xy[0];
+    vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
+    vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
+    vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
+    vert_ublock.units_per_pixel = units_per_pixel;
     vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
     vert_ublock.screen_width = static_cast<float>(context.record.color_surface.width);
     vert_ublock.screen_height = static_cast<float>(context.record.color_surface.height);

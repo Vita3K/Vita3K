@@ -1376,6 +1376,7 @@ uint32_t VKState::get_features_mask() {
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
             bool host_guard_band : 1;
+            bool vertex_snap : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1394,6 +1395,9 @@ uint32_t VKState::get_features_mask() {
     // always set: the vertex shaders shrink to a viewport larger by the guard band (renderer::HOST_GUARD_BAND), and
     // those made before, which have no such bit, would draw that much larger
     features_mask.host_guard_band = true;
+    // always set too: the vertex shaders read where to snap the vertices from the uniform block, which moves what
+    // follows in it
+    features_mask.vertex_snap = true;
 
     return features_mask.value;
 }

@@ -21,6 +21,14 @@ struct RenderVertUniformBlock {
     float z_offset;
     float z_scale;
     float unclamped_depth = 0.0f;
+    // The x and y of the viewport of the Vita (a negative scale mirrors), in the units of screen_width, where a Vita
+    // snaps vertices
+    float viewport_x_offset = 0.0f;
+    float viewport_y_offset = 0.0f;
+    float viewport_x_scale = 1.0f;
+    float viewport_y_scale = 1.0f;
+    // How many units of screen_width a pixel takes: 2 with MSAA and no downscale, where the surface is twice as large
+    float units_per_pixel = 1.0f;
 };
 
 // used internally to identify the field by the shader recompiler
@@ -32,7 +40,12 @@ enum VertUniformFieldId : uint32_t {
     VERT_UNIFORM_screen_height,
     VERT_UNIFORM_z_offset,
     VERT_UNIFORM_z_scale,
-    VERT_UNIFORM_unclamped_depth
+    VERT_UNIFORM_unclamped_depth,
+    VERT_UNIFORM_viewport_x_offset,
+    VERT_UNIFORM_viewport_y_offset,
+    VERT_UNIFORM_viewport_x_scale,
+    VERT_UNIFORM_viewport_y_scale,
+    VERT_UNIFORM_units_per_pixel
 };
 
 struct RenderFragUniformBlock {
