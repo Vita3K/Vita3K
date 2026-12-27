@@ -67,6 +67,10 @@ void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp);
 int wait_for_status(State &state, int *status, int signal, bool wake_on_equal);
 void reset_command_list(CommandList &command_list);
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list);
+// Counts a frame the game ended, its NewFrame command must follow
+void end_frame(State &state);
+// Waits until the vertices of all frames but the last one were read
+void wait_for_vertices(State &state);
 bool is_cmd_ready(MemState &mem, CommandList &command_list);
 void process_batch(State &state, MemState &mem, Config &config, CommandList &command_list);
 size_t process_batches(State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms = 500);

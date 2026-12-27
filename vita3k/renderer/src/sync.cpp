@@ -89,8 +89,22 @@ COMMAND(handle_set_screen_filter) {
     }
 }
 
+static void frame_vertices_read(State &state) {
+    {
+        const std::lock_guard<std::mutex> lock(state.notification_mutex);
+        state.frames_read++;
+    }
+    state.notification_ready.notify_all();
+}
+
 COMMAND(new_frame) {
     TRACY_FUNC_COMMANDS(new_frame);
+    // With memory mapping the GPU reads the vertices itself, otherwise the draws already copied them
+    if (features.enable_memory_mapping)
+        renderer.completions.push(HostWork{ [&renderer]() { frame_vertices_read(renderer); } });
+    else
+        frame_vertices_read(renderer);
+
     if (renderer.current_backend == Backend::Vulkan) {
         renderer::Context *active_context = helper.pop<renderer::Context *>();
         if (active_context) {
@@ -153,6 +167,19 @@ void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp) {
     }
     // maybe notify_one is enough
     sync_object->cond.notify_all();
+}
+
+void end_frame(State &state) {
+    const std::lock_guard<std::mutex> lock(state.notification_mutex);
+    state.frames_ended++;
+}
+
+void wait_for_vertices(State &state) {
+    std::unique_lock<std::mutex> lock(state.notification_mutex);
+    const uint32_t frame = state.frames_ended - 1;
+    state.notification_ready.wait(lock, [&]() {
+        return static_cast<int32_t>(state.frames_read - frame) >= 0 || state.render_abort.load(std::memory_order_relaxed);
+    });
 }
 
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list) {
