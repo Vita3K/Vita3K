@@ -19,6 +19,7 @@
 
 #include <gxm/functions.h>
 #include <mem/functions.h>
+#include <renderer/functions.h>
 #include <util/align.h>
 
 #include <algorithm>
@@ -735,9 +736,7 @@ static void unpack_row(uint8_t *dst, const uint8_t *src, uint32_t width, SceGxmC
     }
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         // Only RGB gets here, BGR is loaded as it is
-        convert_row<uint32_t, uint32_t>(dst, src, width, [](uint32_t pixel) {
-            return (pixel >> 21) | (((pixel >> 10) & 0x7FF) << 11) | ((pixel & 0x3FF) << 22);
-        });
+        texture::convert_f11f11f10_to_f10f11f11(dst, src, width, 1);
         break;
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         if (pixels == HostPixels::Rgba16f) {

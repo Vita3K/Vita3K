@@ -266,6 +266,13 @@ bool has_low_alpha(SceGxmTextureFormat format) {
     }
 }
 
+void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width, uint32_t height) {
+    const std::span texels(static_cast<const uint32_t *>(data), width * height);
+    std::ranges::transform(texels, static_cast<uint32_t *>(dest), [](uint32_t texel) {
+        return (texel >> 21) | (((texel >> 10) & 0x7FF) << 11) | ((texel & 0x3FF) << 22);
+    });
+}
+
 void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height) {
     const std::span texels(static_cast<const uint32_t *>(data), width * height);
     std::ranges::transform(texels, static_cast<uint32_t *>(dest), [](uint32_t texel) { return std::rotr(texel, 2); });

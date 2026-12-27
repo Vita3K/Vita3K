@@ -422,9 +422,12 @@ vk::ComponentMapping translate_swizzle(SceGxmColorFormat format) {
         return translate_swizzle2(static_cast<SceGxmColorSwizzle2Mode>(swizzle));
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
-    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return translate_swizzle3(static_cast<SceGxmColorSwizzle3Mode>(swizzle));
+
+    // Red is always in the lowest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
+        return translate_swizzle3(SCE_GXM_COLOR_SWIZZLE3_BGR);
 
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
         return translate_swizzle3_bgr(static_cast<SceGxmColorSwizzle3Mode>(swizzle));
@@ -753,10 +756,13 @@ vk::ComponentMapping translate_swizzle(SceGxmTextureFormat format) {
     // 3 components
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
         return translate_swizzle3(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
+
+    // Red is always in the lowest bits of the image
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
+        return translate_swizzle3(SCE_GXM_TEXTURE_SWIZZLE3_BGR);
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
         return translate_swizzle3_bgr(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));

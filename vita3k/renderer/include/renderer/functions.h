@@ -275,6 +275,7 @@ void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uin
 bool has_low_alpha(SceGxmTextureFormat format);
 // The order after the alpha of the lowest bits has moved to the highest ones. Another order stays as it is.
 SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order);
+void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width, uint32_t height);
 void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height);
 void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
