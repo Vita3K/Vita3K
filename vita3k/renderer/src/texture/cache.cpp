@@ -670,6 +670,10 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
             convert_u10u10u10u2_to_u2u10u10u10(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             upload_pixels = texture_data_decompressed.data();
+        } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10 && (fmt & SCE_GXM_TEXTURE_SWIZZLE_MASK) == SCE_GXM_TEXTURE_SWIZZLE3_RGB) {
+            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
+            convert_f11f11f10_to_f10f11f11(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
+            upload_pixels = texture_data_decompressed.data();
         }
 
         upload_texture_impl(upload_format, width, height, mip_index, upload_pixels, upload_type, pixels_per_stride);

@@ -245,8 +245,11 @@ const GLint *translate_swizzle(SceGxmColorFormat fmt) {
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
-    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return translate_swizzle(static_cast<SceGxmColorSwizzle3Mode>(swizzle));
+
+    // Red is always in the lowest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
+        return translate_swizzle(SCE_GXM_COLOR_SWIZZLE3_BGR);
 
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
