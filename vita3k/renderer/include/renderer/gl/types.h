@@ -212,6 +212,9 @@ struct GLStateCache {
     bool scissor_enabled = false;
     GLint scissor[4] = { 0, 0, 0, 0 };
     GLint viewport[4] = { 0, 0, 0, 0 };
+    GLfloat viewport_float[4] = { 0, 0, 0, 0 };
+    // which of the two the viewport was last set from
+    bool viewport_is_float = false;
 
     GLenum polygon_mode = GL_FILL;
     GLfloat line_width = 1.0f;
