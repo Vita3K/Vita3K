@@ -226,7 +226,9 @@ void GLSurfaceCache::rebind_color_surface(const GLColorSurfaceCacheInfo &from, c
     }
 }
 
-void GLSurfaceCache::remove_color_surface(State &state, Address address) {
+void GLSurfaceCache::remove_color_surface(State &state, MemState &mem, Address address) {
+    // Its texture may be the only copy of its last scene
+    store_skipped_surfaces(state, mem, address, address + 1);
     const auto ite = color_surface_textures.find(address);
     erase_framebuffers_for_color(*ite->second);
     release_srgb_copies(*ite->second);
@@ -306,7 +308,7 @@ GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const
             }
         } else if (end <= old.surface.end()) {
             // The memory of the old one was probably freed
-            remove_color_surface(state, static_cast<Address>(closest->first));
+            remove_color_surface(state, mem, static_cast<Address>(closest->first));
         }
     }
 
@@ -317,12 +319,8 @@ GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const
         pending_srgb_flush.insert(added->gl_texture[0]);
 
     use_color_surface(address);
-    if (last_use_color_surface_index.size() > MAX_CACHE_SIZE_PER_CONTAINER) {
-        const Address oldest = static_cast<Address>(last_use_color_surface_index.front());
-        // Its texture may be the only copy of its last scene
-        store_skipped_surfaces(state, mem, oldest, oldest + 1);
-        remove_color_surface(state, oldest);
-    }
+    if (last_use_color_surface_index.size() > MAX_CACHE_SIZE_PER_CONTAINER)
+        remove_color_surface(state, mem, static_cast<Address>(last_use_color_surface_index.front()));
     return added->gl_texture[0];
 }
 

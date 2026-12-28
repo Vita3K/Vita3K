@@ -170,7 +170,7 @@ private:
     void use_color_surface(Address address);
     // The texture units that sample the old image of a surface get the new one
     void rebind_color_surface(const GLColorSurfaceCacheInfo &from, const GLColorSurfaceCacheInfo &to, float res_multiplier);
-    void remove_color_surface(State &state, Address address);
+    void remove_color_surface(State &state, MemState &mem, Address address);
     // Makes an image for the surface in place of the one at this address, whose pixels it can keep. Null if it can't.
     GLColorSurfaceCacheInfo *replace_color_surface(const State &state, Address address, std::unique_ptr<GLColorSurfaceCacheInfo> info, bool keeps_pixels);
     // A texture with a part of a surface, which source has the pixels of, as another format
