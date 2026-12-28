@@ -360,6 +360,25 @@ void VKSurfaceCache::flush_scene_writes() {
     written_x1 = written_y1 = 0;
 }
 
+// Copies the first columns and rows of an image that scenes drew to
+static void copy_to_replacement(vk::CommandBuffer cmd_buffer, vk::Image old_image, vkutil::ImageLayout old_layout, vkutil::Image &image, uint32_t width, uint32_t height) {
+    const vk::ImageCopy image_copy{
+        .srcSubresource = vkutil::color_subresource_layer,
+        .dstSubresource = vkutil::color_subresource_layer,
+        .extent = { width, height, 1 }
+    };
+    // the draws before the copy wrote the surface as a color attachment, which the render pass does not make visible
+    const vk::MemoryBarrier source_barrier{
+        .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite,
+        .dstAccessMask = vk::AccessFlagBits::eTransferRead
+    };
+    cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer,
+        vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlags(), source_barrier, {}, {});
+    image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
+    cmd_buffer.copyImage(old_image, vkutil::get_underlying_layout(old_layout), image.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
+    image.transition_to(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
+}
+
 bool VKSurfaceCache::add_storage_to_rendered_surface() {
     if (!rendered_surface || rendered_surface->texture.has_storage)
         return false;
@@ -375,27 +394,9 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
     vkutil::Image image(old_image.width, old_image.height, old_image.format);
     init_color_surface_image(image, true, info.mip_levels);
 
-    const vk::ImageCopy image_copy{
-        .srcSubresource = vkutil::color_subresource_layer,
-        .dstSubresource = vkutil::color_subresource_layer,
-        .extent = { old_image.width, old_image.height, 1 }
-    };
-    // the draws before the copy wrote the surface as a color attachment, which the render pass does not make visible
-    const vk::MemoryBarrier source_barrier{
-        .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite,
-        .dstAccessMask = vk::AccessFlagBits::eTransferRead
-    };
-    const auto copy_to_replacement = [&](vk::CommandBuffer cmd_buffer) {
-        cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlags(), source_barrier, {}, {});
-        image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
-        cmd_buffer.copyImage(old_image.image, vkutil::get_underlying_layout(old_image.layout), image.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
-        image.transition_to(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
-    };
-
     // The prerender buffer is submitted before the render buffer, and the copies of this surface it holds (for
     // the textures cast from it) now read the replacement: fill it with the surface as the scene found it
-    copy_to_replacement(context.prerender_cmd);
+    copy_to_replacement(context.prerender_cmd, old_image.image, old_image.layout, image, old_image.width, old_image.height);
     if (info.mip_levels > 1) {
         vkutil::transition_image_layout_discard(context.prerender_cmd, image.image, vkutil::ImageLayout::Undefined, vkutil::ImageLayout::ColorAttachmentReadWrite,
             { vk::ImageAspectFlagBits::eColor, 1, info.mip_levels - 1, 0, 1 });
@@ -403,7 +404,7 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
         info.mipmap_scene = 0;
     }
     // then with what the draws of the scene so far made of it
-    copy_to_replacement(context.render_cmd);
+    copy_to_replacement(context.render_cmd, old_image.image, old_image.layout, image, old_image.width, old_image.height);
 
     // the views and framebuffers of the old image can still be used by the scenes in flight
     destroy_framebuffers(old_image.view);
@@ -440,16 +441,16 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
+    bool same_format = false;
     // The closest surface that starts at or below this one and has some of its memory
     auto ite = color_address_lookup.upper_bound(surface.address);
     if (ite != color_address_lookup.begin() && (--ite)->second->surface.end() > surface.address) {
         ColorSurfaceCacheInfo &info = *ite->second;
         const SurfaceDesc &cached = info.surface;
+        same_format = cached.base_format() == surface.base_format() && get_image_format(cached.format) == get_image_format(surface.format);
         // Below 1x two sizes in guest memory can have the same host size
-        if (!cached.has_places_of(surface) || cached.base_format() != surface.base_format() || get_image_format(cached.format) != get_image_format(surface.format)) {
+        if (!same_format || !cached.has_places_of(surface)) {
             // The image doesn't have all the pixels of the surface, or has them in another format
-            destroy_surface(info);
-            color_address_lookup.erase(ite);
             color_surface_queue.set_as_lru(&info);
         } else {
             color_surface_queue.set_as_mru(&info);
@@ -483,15 +484,17 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
 
     // get the least recently used (probably unused) color surface
     ColorSurfaceCacheInfo &info_added = *color_surface_queue.get_lru();
-    if (info_added.texture.image) {
-        // the image may be the only copy of its last scene
-        const Address evicted = info_added.surface.address;
-        store_skipped_surfaces(state, mem, evicted, evicted + 1);
+    const SurfaceDesc old = info_added.surface;
+    const vk::Image old_image = info_added.texture.image;
+    const vkutil::ImageLayout old_layout = info_added.texture.layout;
+    if (old_image) {
+        // It may be the only copy of its last scene. One at the same address is stored already or gets overwritten.
+        if (old.address != surface.address)
+            store_skipped_surfaces(state, mem, old.address, old.address + 1);
         // deferred destruction of the existing surface
         destroy_surface(info_added);
+        color_address_lookup.erase(old.address);
     }
-    if (info_added.surface.address)
-        color_address_lookup.erase(info_added.surface.address);
 
     color_surface_queue.set_as_mru(&info_added);
     info_added.last_frame_rendered = state.frame_timestamp;
@@ -523,10 +526,15 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     if (info_added.mip_levels > 1)
         vkutil::transition_image_layout_discard(cmd_buffer, image.image, vkutil::ImageLayout::Undefined, vkutil::ImageLayout::ColorAttachmentReadWrite,
             { vk::ImageAspectFlagBits::eColor, 1, info_added.mip_levels - 1, 0, 1 });
+    // The first columns and rows can be at the same places in the image that it replaces
+    const auto [columns, rows] = old.get_common_size(surface);
+    const bool keeps_pixels = same_format && columns > 0;
+    if (keeps_pixels)
+        copy_to_replacement(cmd_buffer, old_image, old_layout, image, static_cast<uint32_t>(columns * state.res_multiplier), static_cast<uint32_t>(rows * state.res_multiplier));
 
     last_written_surface = &info_added;
     rendered_surface = &info_added;
-    if (state.surface_writes.begin_scene(state, mem, surface, true) && load_color_surface(mem, info_added, surface))
+    if (state.surface_writes.begin_scene(state, mem, surface, !keeps_pixels) && load_color_surface(mem, info_added, surface))
         state.surface_writes.mark_loaded(surface.address);
 
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
