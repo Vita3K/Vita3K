@@ -139,6 +139,10 @@ COMMAND(handle_set_context) {
 
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;
+        const SurfaceDesc surface = describe_color_surface(*color_surface);
+        // A new image is loaded from memory, so the last scenes there have to be stored first
+        if (renderer.surface_writes.loads_new_image(surface))
+            store_skipped_surfaces(renderer, mem, surface.address, surface.end());
         const SurfaceDesc drawn = describe_drawn_surface(*color_surface, *render_context);
         store_overwritten_surfaces(renderer, mem, drawn);
         renderer.surface_writes.next_scene(drawn);

@@ -957,10 +957,10 @@ render_surface_old_alpha        fail     # the old alpha is 1 in color formats t
 render_surface_other_channels   pass opengl:fail # S8, S8S8, U16 and S16 surfaces aren't stored
 render_surface_other_format     fail     # a scene that changes the color format of a surface and draws to a part of it loses the rest
 render_surface_other_order      pass
-render_surface_other_stride     fail     # the same with another stride or layout
+render_surface_other_stride     pass
 render_surface_partial          fail     # the clip of a color surface and the region clip mode that keeps what is outside are ignored
 render_surface_partial_cpu_write pass
-render_surface_parts            fail     # a scene on a larger or moved surface loses what was drawn to the rest of its memory
+render_surface_parts            pass
 render_surface_reload           pass
 render_surface_reload_formats   skip     # GPU internals
 render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
