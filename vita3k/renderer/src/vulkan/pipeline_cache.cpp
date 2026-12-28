@@ -692,6 +692,9 @@ vk::RenderPass PipelineCache::retrieve_render_pass(vk::Format format, bool force
     if (state.features.support_shader_interlock) {
         // Interlock writes must precede both attachment access and subsequent interlock draws.
         dependencies[1].srcAccessMask |= vk::AccessFlagBits::eShaderWrite;
+        // which includes the load of the attachment, and the interlock writes of the previous pass
+        dependencies[0].srcStageMask |= vk::PipelineStageFlagBits::eFragmentShader;
+        dependencies[0].srcAccessMask |= vk::AccessFlagBits::eShaderWrite;
         if (no_color) {
             dependencies[0].dstStageMask |= vk::PipelineStageFlagBits::eFragmentShader;
             dependencies[0].dstAccessMask |= vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;

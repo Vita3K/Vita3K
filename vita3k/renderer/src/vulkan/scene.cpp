@@ -663,6 +663,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         // restart the render pass to act as a barrier
         context.end_visibility_query();
         context.render_cmd.endRenderPass();
+        // the interlock writes of the shader and the attachment accesses of the other kind of pass are not ordered by the render pass dependencies
+        const vk::MemoryBarrier pass_barrier{
+            .srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite
+                | vk::AccessFlagBits::eInputAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite
+        };
+        const auto fragment_stages = vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader
+            | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+        context.render_cmd.pipelineBarrier(fragment_stages, fragment_stages, vk::DependencyFlags(), pass_barrier, {}, {});
 
         if (uses_interlock && !context.current_color_base_image->has_storage && context.state.surface_cache.add_storage_to_rendered_surface()) {
             context.refresh_scene_framebuffers();
