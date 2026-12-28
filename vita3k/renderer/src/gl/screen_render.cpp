@@ -460,8 +460,8 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
     GLint last_polygon_mode[2];
     glGetIntegerv(GL_POLYGON_MODE, last_polygon_mode);
 #endif
-    GLint last_viewport[4];
-    glGetIntegerv(GL_VIEWPORT, last_viewport);
+    GLfloat last_viewport[4];
+    glGetFloatv(GL_VIEWPORT, last_viewport);
     GLboolean last_enable_blend = glIsEnabled(GL_BLEND);
     GLboolean last_enable_cull_face = glIsEnabled(GL_CULL_FACE);
     GLboolean last_enable_depth_test = glIsEnabled(GL_DEPTH_TEST);
@@ -647,8 +647,12 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         glDisable(GL_STENCIL_TEST);
 #ifndef __ANDROID__
     glPolygonMode(GL_FRONT_AND_BACK, (GLenum)last_polygon_mode[0]);
+    // the viewport of the game can be between two pixels
+    glViewportIndexedf(0, last_viewport[0], last_viewport[1], last_viewport[2], last_viewport[3]);
+#else
+    glViewport(static_cast<GLint>(last_viewport[0]), static_cast<GLint>(last_viewport[1]),
+        static_cast<GLsizei>(last_viewport[2]), static_cast<GLsizei>(last_viewport[3]));
 #endif
-    glViewport(last_viewport[0], last_viewport[1], (GLsizei)last_viewport[2], (GLsizei)last_viewport[3]);
     glColorMask(last_color_mask[0], last_color_mask[1], last_color_mask[2], last_color_mask[3]);
 }
 

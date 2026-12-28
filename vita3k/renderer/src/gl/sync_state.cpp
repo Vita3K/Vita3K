@@ -148,12 +148,13 @@ void sync_viewport_flat(const GLState &state, GLContext &context) {
     const GLsizei vh = static_cast<GLsizei>(display_h * state.res_multiplier);
 
     auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
+    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
         cache.viewport[0] = vx;
         cache.viewport[1] = vy;
         cache.viewport[2] = vw;
         cache.viewport[3] = vh;
+        cache.viewport_is_float = false;
         cache.viewport_valid = true;
     }
     if (!cache.depth_range_valid) {
@@ -169,20 +170,37 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
     const GLfloat x = xOffset - std::abs(xScale);
     const GLfloat y = yOffset - std::abs(yScale);
 
+    auto &cache = context.state_cache;
+#ifndef __ANDROID__
+    // a PS Vita puts the viewport between pixels too, which the integer viewport cannot
+    const GLfloat fx = x * state.res_multiplier, fy = y * state.res_multiplier;
+    const GLfloat fw = w * state.res_multiplier, fh = h * state.res_multiplier;
+    if (!cache.viewport_valid || !cache.viewport_is_float || cache.viewport_float[0] != fx || cache.viewport_float[1] != fy
+        || cache.viewport_float[2] != fw || cache.viewport_float[3] != fh) {
+        glViewportIndexedf(0, fx, fy, fw, fh);
+        cache.viewport_float[0] = fx;
+        cache.viewport_float[1] = fy;
+        cache.viewport_float[2] = fw;
+        cache.viewport_float[3] = fh;
+        cache.viewport_is_float = true;
+        cache.viewport_valid = true;
+    }
+#else
     const GLint vx = static_cast<GLint>(x * state.res_multiplier);
     const GLint vy = static_cast<GLint>(y * state.res_multiplier);
     const GLsizei vw = static_cast<GLsizei>(w * state.res_multiplier);
     const GLsizei vh = static_cast<GLsizei>(h * state.res_multiplier);
 
-    auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
+    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
         cache.viewport[0] = vx;
         cache.viewport[1] = vy;
         cache.viewport[2] = vw;
         cache.viewport[3] = vh;
+        cache.viewport_is_float = false;
         cache.viewport_valid = true;
     }
+#endif
     if (!cache.depth_range_valid) {
         glDepthRangef(0.0f, 1.0f);
         cache.depth_range_valid = true;
