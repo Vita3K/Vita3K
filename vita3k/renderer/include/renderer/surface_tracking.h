@@ -171,6 +171,8 @@ private:
         std::shared_ptr<SurfaceTracking> tracking;
         // By a transfer, or by the store of a surface that covers this one
         bool overwritten = false;
+        // By scenes on other surfaces, at least a part of it since its last scene
+        bool drawn_over = false;
         // Guest memory has all the pixels of the image
         bool stored = false;
         // It has all that was drawn up to this scene, 0 if nothing was stored
