@@ -20,6 +20,8 @@
 #include <gtest/gtest.h>
 
 #include <gxm/functions.h>
+#include <mem/functions.h>
+#include <mem/state.h>
 
 #include <algorithm>
 #include <array>
@@ -426,16 +428,6 @@ TEST(color_store, contains_the_pixels_of_a_texture) {
     past_end.width = 3;
     EXPECT_FALSE(surface.contains(past_end));
 
-    // A smaller square is the start of a bigger one, another shape is not
-    SurfaceDesc swizzled = surface;
-    swizzled.layout = layout::Type::Swizzled;
-    swizzled.stride = 64;
-    SurfaceDesc square = swizzled;
-    square.width = square.height = square.stride = 32;
-    EXPECT_TRUE(swizzled.contains(square));
-    square.width = square.stride = 64;
-    EXPECT_FALSE(swizzled.contains(square));
-
     // The rows of a tile are shorter with smaller pixels, so its pixels are at other places
     SurfaceDesc tiled = surface;
     tiled.layout = layout::Type::Tiled;
@@ -457,6 +449,178 @@ TEST(color_store, contains_the_pixels_of_a_texture) {
     EXPECT_TRUE(part_of_tiles.contains(second_row));
     second_row.height = 9;
     EXPECT_FALSE(part_of_tiles.contains(second_row));
+}
+
+TEST(color_store, common_size_of_two_surfaces) {
+    using Size = std::pair<uint32_t, uint32_t>;
+    const SurfaceDesc surface{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    SurfaceDesc other = surface;
+    other.width = 96;
+    other.height = 32;
+    EXPECT_EQ(surface.get_common_size(other), Size(64, 32));
+    EXPECT_EQ(other.get_common_size(surface), Size(64, 32));
+    other.stride = 96;
+    EXPECT_EQ(surface.get_common_size(other), Size(0, 0));
+    other.stride = 128;
+    other.format = SCE_GXM_COLOR_FORMAT_U16_R;
+    EXPECT_EQ(surface.get_common_size(other), Size(0, 0));
+    other.format = surface.format;
+    other.layout = layout::Type::Tiled;
+    EXPECT_EQ(surface.get_common_size(other), Size(0, 0));
+    other.layout = surface.layout;
+    other.address += 4;
+    EXPECT_EQ(surface.get_common_size(other), Size(0, 0));
+
+    // Every pair of swizzled surfaces with sides of 8 to 64 pixels
+    const auto describe = [](uint32_t width, uint32_t height) {
+        return SurfaceDesc{ 0x10000, width, height, width, layout::Type::Swizzled, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    };
+    for (uint32_t sizes = 0; sizes < 256; sizes++) {
+        const SurfaceDesc first = describe(8 << (sizes & 3), 8 << (sizes >> 2 & 3));
+        const SurfaceDesc second = describe(8 << (sizes >> 4 & 3), 8 << (sizes >> 6));
+        const auto is_same_place = [&](uint32_t x, uint32_t y) {
+            return layout::swizzled_index(x, y, first.width, first.height) == layout::swizzled_index(x, y, second.width, second.height);
+        };
+        const auto [width, height] = first.get_common_size(second);
+        ASSERT_TRUE(width <= first.width && width <= second.width && height <= first.height && height <= second.height);
+        EXPECT_EQ(first.contains(second), width == second.width && height == second.height);
+        for (uint32_t y = 0; y < height; y++) {
+            for (uint32_t x = 0; x < width; x++)
+                ASSERT_TRUE(is_same_place(x, y));
+        }
+        // The pixels after them are at other places
+        EXPECT_FALSE(width < std::min(first.width, second.width) && is_same_place(width, 0));
+        EXPECT_FALSE(height < std::min(first.height, second.height) && is_same_place(0, height));
+    }
+    // The first square of a row or a column, and smaller ones in it
+    EXPECT_EQ(describe(64, 128).get_common_size(describe(64, 64)), Size(64, 64));
+    EXPECT_EQ(describe(128, 64).get_common_size(describe(64, 64)), Size(64, 64));
+    EXPECT_EQ(describe(128, 64).get_common_size(describe(64, 128)), Size(64, 64));
+    EXPECT_EQ(describe(64, 128).get_common_size(describe(64, 256)), Size(64, 128));
+    EXPECT_EQ(describe(64, 64).get_common_size(describe(32, 32)), Size(32, 32));
+    EXPECT_EQ(describe(64, 64).get_common_size(describe(64, 32)), Size(32, 32));
+    EXPECT_EQ(describe(64, 64).get_common_size(describe(32, 64)), Size(32, 64));
+    EXPECT_EQ(describe(128, 64).get_common_size(describe(32, 128)), Size(32, 64));
+}
+
+TEST(color_store, finds_the_start_of_a_texture) {
+    using Start = std::optional<std::pair<uint32_t, uint32_t>>;
+    const SurfaceDesc surface{ 0x10000, 64, 64, 128, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    SurfaceDesc part = surface;
+    part.address += (16 * 128 + 32) * 4;
+    EXPECT_EQ(surface.find_start(part), Start({ 32, 16 }));
+    EXPECT_EQ(part.find_start(surface), std::nullopt);
+    // The rest of longer rows is in the next rows
+    part.width = 96;
+    EXPECT_EQ(surface.find_start(part), Start({ 32, 16 }));
+    part.width = 97;
+    EXPECT_EQ(surface.find_start(part), std::nullopt);
+    part.width = 64;
+    part.stride = 64;
+    EXPECT_EQ(surface.find_start(part), std::nullopt);
+    part.stride = 128;
+    part.layout = layout::Type::Tiled;
+    EXPECT_EQ(surface.find_start(part), std::nullopt);
+
+    // Uncharted has normals in the second half of each pixel, and reads them as every other texel of a texture
+    const SurfaceDesc halves{ 0x10000, 720, 408, 720, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_F32F32_GR };
+    SurfaceDesc normals{ 0x10004, 1440, 408, 1440, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_EQ(halves.find_start(normals), Start({ 1, 0 }));
+    normals.address += (3 * 720 + 10) * 8;
+    EXPECT_EQ(halves.find_start(normals), std::nullopt);
+    normals.width -= 20;
+    EXPECT_EQ(halves.find_start(normals), Start({ 21, 3 }));
+    // Larger pixels start at a multiple of their size
+    SurfaceDesc pairs{ 0x10008, 32, 64, 64, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_F32F32_GR };
+    EXPECT_EQ(surface.find_start(pairs), Start({ 1, 0 }));
+    pairs.address -= 4;
+    EXPECT_EQ(surface.find_start(pairs), std::nullopt);
+
+    // The third tile of the second row of tiles, and a pixel in it
+    SurfaceDesc tiled = surface;
+    tiled.layout = layout::Type::Tiled;
+    SurfaceDesc tile = tiled;
+    tile.address += (4 + 2) * 32 * 32 * 4;
+    EXPECT_EQ(tiled.find_start(tile), Start({ 64, 32 }));
+    tile.address += 4;
+    EXPECT_EQ(tiled.find_start(tile), std::nullopt);
+    // Smaller pixels are at other places in a tile
+    SurfaceDesc tiled_16 = tiled;
+    tiled_16.stride *= 2;
+    tiled_16.format = SCE_GXM_COLOR_FORMAT_U16_R;
+    EXPECT_EQ(tiled.find_start(tiled_16), std::nullopt);
+
+    // The second square of a tall swizzled surface
+    const SurfaceDesc swizzled{ 0x10000, 64, 128, 64, layout::Type::Swizzled, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    SurfaceDesc square = swizzled;
+    square.height = 64;
+    EXPECT_EQ(swizzled.find_start(square), Start({ 0, 0 }));
+    square.address += 64 * 64 * 4;
+    EXPECT_EQ(swizzled.find_start(square), Start({ 0, 64 }));
+    square.address -= 32 * 32 * 4;
+    EXPECT_EQ(swizzled.find_start(square), std::nullopt);
+    // A larger stride doesn't put the second square to the right of the first one
+    SceGxmColorSurface strided{};
+    strided.width = 64;
+    strided.height = 128;
+    strided.strideInPixels = 128;
+    strided.data = Ptr<void>(0x10000);
+    strided.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+    strided.surfaceType = SCE_GXM_COLOR_SURFACE_SWIZZLED;
+    EXPECT_EQ(describe_color_surface(strided), swizzled);
+    const SurfaceDesc beside{ 0x10000, 128, 64, 128, layout::Type::Swizzled, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_EQ(swizzled.find_start(beside), std::nullopt);
+    // The squares are smaller in a wide one, so other pixels come after the first ones
+    SurfaceDesc wide = swizzled;
+    wide.height = 32;
+    EXPECT_EQ(wide.find_start(wide), Start({ 0, 0 }));
+    EXPECT_EQ(wide.find_start(swizzled), std::nullopt);
+}
+
+TEST(color_store, moves_swizzled_pixels_with_the_size) {
+    const SurfaceDesc square{ 0x10000, 128, 128, 128, layout::Type::Swizzled, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    SurfaceDesc wide = square;
+    wide.height = 64;
+    SurfaceDesc tall = square;
+    tall.height = 256;
+    EXPECT_FALSE(square.has_places_of(wide));
+    EXPECT_FALSE(wide.has_places_of(square));
+    // The first square of a tall surface has the pixels of a surface with only that one
+    EXPECT_TRUE(tall.has_places_of(square));
+    EXPECT_FALSE(square.has_places_of(tall));
+
+    for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled }) {
+        SurfaceDesc large = square;
+        large.layout = type;
+        SurfaceDesc small = wide;
+        small.layout = type;
+        EXPECT_TRUE(large.has_places_of(small));
+        EXPECT_FALSE(small.has_places_of(large));
+        EXPECT_FALSE(large.has_places_of(square));
+        small.format = SCE_GXM_COLOR_FORMAT_A8R8G8B8;
+        EXPECT_TRUE(large.has_places_of(small));
+        EXPECT_FALSE(large.has_pixels_of(small));
+        small.stride *= 2;
+        EXPECT_FALSE(large.has_places_of(small));
+    }
+}
+
+// A scene on the first rows of an image leaves the others in it, so writes to their memory count too
+TEST(color_store, widens_a_surface_to_its_image) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, false));
+    const Address memory = alloc(mem, 128 * 256 * 4, "surface");
+    for (const layout::Type type : { layout::Type::Linear, layout::Type::Tiled, layout::Type::Swizzled }) {
+        const SurfaceDesc part{ memory, 128, 128, 128, type, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+        SurfaceDesc image = part;
+        image.height = 256;
+        EXPECT_EQ(part.widened(mem, 128, 256), image);
+        EXPECT_EQ(part.widened(mem, 128, 512), part);
+    }
+    // Its squares are smaller than those of the image
+    const SurfaceDesc low{ memory, 128, 64, 128, layout::Type::Swizzled, SCE_GXM_COLOR_FORMAT_A8B8G8R8 };
+    EXPECT_EQ(low.widened(mem, 128, 256), low);
+    deinit_mem(mem);
 }
 
 namespace {

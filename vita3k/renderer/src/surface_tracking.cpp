@@ -288,7 +288,7 @@ bool SurfaceWrites::loads_new_image(const SurfaceDesc &surface) const {
     if (it == surfaces.end() || !it->second.has_image)
         return true;
     const SurfaceDesc &image = it->second.image;
-    return gxm::get_base_format(image.format) == gxm::get_base_format(surface.format) && !image.has_pixels_of(surface);
+    return image.base_format() == surface.base_format() && !image.has_pixels_of(surface);
 }
 
 // The samples that a texture of this format can read from an image, no value for none
@@ -310,7 +310,7 @@ static std::optional<SamplesKind> get_samples_kind(SceGxmTextureBaseFormat forma
 // Reads the texture from the image of this depth or stencil, if its texels are at the places of the samples
 static void set_samples(TextureSource &source, const SurfaceDesc &surface, const SurfaceDesc &texture) {
     const auto start = surface.find_start(texture);
-    if (!start)
+    if (!start || texture.format != surface.format)
         return;
     (surface.has_depth() ? source.depth : source.stencil) = surface.address;
     std::tie(source.column, source.row) = *start;
@@ -326,7 +326,9 @@ TextureSource SurfaceWrites::find_source(const State &state, const SceGxmTexture
             if (texture.address - address >= largest)
                 break;
             if (surface.has_image) {
-                if (texture.address < surface.end && !surface.is_written())
+                // The image has to have all the rows, but for the ones that Persona 4 doesn't use of a texture that starts with it
+                const auto start = surface.image.find_start(texture);
+                if (start && !surface.is_written() && (address == texture.address || start->second + texture.height <= surface.image.height))
                     source.color = address;
                 break;
             }
