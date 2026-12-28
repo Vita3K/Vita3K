@@ -57,6 +57,9 @@ struct GLCastedTexture {
     std::uint32_t cropped_width = 0;
     std::uint32_t cropped_height = 0;
     SceGxmColorBaseFormat format;
+    bool srgb = false;
+    // The surface has other pixels than this copy of them
+    bool is_dirty = true;
 };
 
 struct GLColorSurfaceCacheInfo {
@@ -81,6 +84,14 @@ struct GLColorSurfaceCacheInfo {
     GLObjectArray<1> scene_start_texture;
 
     std::vector<std::unique_ptr<GLCastedTexture>> casted_textures;
+
+    // A scene or a transfer changes the texture
+    void mark_changed() {
+        is_ping_pong_dirty = true;
+        is_mipmap_dirty = true;
+        for (const auto &casted : casted_textures)
+            casted->is_dirty = true;
+    }
 
     // The format of the texture, which can have more components than the surface
     SceGxmColorBaseFormat image_format() const {
@@ -159,7 +170,8 @@ private:
 private:
     // Reads pixels of the texture of a surface to memory, or to the bound buffer. Returns false if that isn't possible.
     bool read_pixels(GLuint texture, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);
-    bool do_typeless_copy(const GLuint dest_texture, const GLuint source_texture, const GLenum dest_internal,
+    // Copies to the bound texture. Returns false if that isn't possible.
+    bool do_typeless_copy(const GLuint source_texture,
         const GLenum dest_upload_format, const GLenum dest_type, const int dest_bpp, const GLenum source_format, const GLenum source_type,
         const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int source_texture_height, const int dest_width, const int height);
     void save_scene_start(GLColorSurfaceCacheInfo &info);
@@ -178,7 +190,9 @@ private:
     GLColorSurfaceCacheInfo *replace_color_surface(const State &state, Address address, std::unique_ptr<GLColorSurfaceCacheInfo> info, bool keeps_pixels);
     // A texture with a part of a surface, which source has the pixels of, as another format
     GLuint copy_color_region(const State &state, GLColorSurfaceCacheInfo &info, GLuint source, SceGxmColorBaseFormat format,
-        std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height);
+        std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height, bool srgb);
+    // Above 1x a texture of this format is filtered with its mipmaps
+    void prepare_mipmaps(const State &state, GLuint texture, SceGxmColorBaseFormat format, bool srgb);
 
 public:
     bool support_srgb_decode = false;
@@ -222,9 +236,7 @@ public:
     }
     // With macroblock sync, each macroblock is written to memory before the next one is rendered
     void begin_scene(Ptr<void> color_address, bool written_per_macroblock);
-    void end_scene() {
-        scene_color_address = 0;
-    }
+    void end_scene();
 
     GLuint sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t width, uint32_t height, const std::uint32_t pitch, float *uvs, const float res_multiplier, SceFVector2 &texture_size, SceGxmColorFormat &color_format);
     std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier);
