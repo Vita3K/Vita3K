@@ -245,9 +245,10 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
 
     std::unique_ptr<GLColorSurfaceCacheInfo> &entry = color_surface_textures[address];
     if (entry) {
-        if (keeps_pixels) {
+        const auto [columns, rows] = entry->surface.get_common_size(info->surface);
+        if (keeps_pixels && columns > 0) {
             glCopyImageSubData(entry->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0, info->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0,
-                std::min(entry->width, info->width), std::min(entry->height, info->height), 1);
+                static_cast<GLsizei>(columns * state.res_multiplier), static_cast<GLsizei>(rows * state.res_multiplier), 1);
             uncleared_color_textures.erase(info->gl_texture[0]);
         }
         info->scene_start_texture.swap(entry->scene_start_texture);
@@ -255,7 +256,7 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
         rebind_color_surface(*entry, *info, state.res_multiplier);
         erase_framebuffers_for_color(*entry);
         // Texture units can still sample the copies of its parts
-        if (entry->format == info->format && entry->image_format() == info->image_format())
+        if (entry->surface.base_format() == info->surface.base_format() && entry->image_format() == info->image_format())
             info->casted_textures = std::move(entry->casted_textures);
         release_srgb_copies(*entry);
     }
@@ -264,57 +265,46 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
 }
 
 GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface) {
-    const Address address = surface.data.address();
     auto info = std::make_unique<GLColorSurfaceCacheInfo>();
+    info->surface = describe_color_surface(surface);
     info->width = static_cast<uint16_t>(surface.width * state.res_multiplier);
     info->height = static_cast<uint16_t>(surface.height * state.res_multiplier);
-    info->original_width = surface.width;
-    info->original_height = surface.height;
-    info->pixel_stride = surface.strideInPixels;
-    info->format = gxm::get_base_format(surface.colorFormat);
-    info->swizzle = surface.colorFormat & SCE_GXM_COLOR_SWIZZLE_MASK;
-    info->linear = surface.surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
     // Gamma corrected writes are encoded by the GPU into an sRGB surface
     info->srgb = surface.gamma != 0 && support_srgb_decode && color::translate_internal_format(info->image_format()) == GL_RGBA8;
 
-    const std::size_t bytes_per_pixel = color::bytes_per_pixel(info->format);
-    const std::size_t bytes_per_stride = info->pixel_stride * bytes_per_pixel;
-    info->total_bytes = bytes_per_stride * surface.height;
-
     // The closest surface that starts at or below the address
+    const Address address = info->surface.address;
     bool keeps_pixels = false;
     bool switches_to_srgb = false;
     if (const auto closest = color_surface_textures.lower_bound(address); closest != color_surface_textures.end()) {
         GLColorSurfaceCacheInfo &old = *closest->second;
         // The last row ends at its width, not a whole stride later
-        const std::size_t end = address + bytes_per_stride * (surface.height - 1) + surface.width * bytes_per_pixel;
+        const Address end = address + (info->surface.stride * (surface.height - 1) + surface.width) * info->surface.bytes_per_pixel();
         if (closest->first == address) {
-            const bool same_places = info->linear == old.linear && info->pixel_stride == old.pixel_stride;
-            const bool same_format = info->format == old.format && info->image_format() == old.image_format();
             // Below 1x two sizes in guest memory can have the same host size
-            const bool grows = old.original_width < surface.width || old.original_height < surface.height;
+            const bool has_all_places = old.surface.has_places_of(info->surface);
+            const bool same_format = info->surface.base_format() == old.surface.base_format() && info->image_format() == old.image_format();
             const bool other_encoding = info->srgb != old.srgb && !old.gl_srgb_view[0];
-            if (same_places && same_format && !grows && !other_encoding) {
+            if (has_all_places && same_format && !other_encoding) {
                 if (info->srgb != old.srgb) {
                     // The sRGB view takes the new encoding, the ping-pong copy must decode like it
                     old.srgb = info->srgb;
                     old.gl_ping_pong_texture.cleanup();
                 }
-                old.swizzle = info->swizzle;
+                old.surface.format = info->surface.format;
                 old.is_ping_pong_dirty = true;
                 old.is_mipmap_dirty = true;
                 use_color_surface(address);
                 return old.gl_texture[0];
             }
-            if (grows) {
-                // Pixels of another size can't be copied
-                keeps_pixels = same_places && color::bytes_per_pixel_in_gl_storage(info->image_format()) == color::bytes_per_pixel_in_gl_storage(old.image_format())
-                    && old.width <= info->width && old.height <= info->height;
+            if (has_all_places) {
+                keeps_pixels = same_format;
+                switches_to_srgb = same_format && info->srgb;
             } else {
-                keeps_pixels = same_places && same_format;
-                switches_to_srgb = keeps_pixels && info->srgb;
+                // Pixels of another size can't be copied
+                keeps_pixels = color::bytes_per_pixel_in_gl_storage(info->image_format()) == color::bytes_per_pixel_in_gl_storage(old.image_format());
             }
-        } else if (end <= closest->first + old.total_bytes) {
+        } else if (end <= old.surface.end()) {
             // The memory of the old one was probably freed
             remove_color_surface(state, static_cast<Address>(closest->first));
         }
@@ -370,11 +360,11 @@ GLuint GLSurfaceCache::copy_color_region(const State &state, GLColorSurfaceCache
 
     const GLuint texture = copy->texture[0];
     const SceGxmColorBaseFormat stored_format = info.image_format();
-    const SceGxmColorBaseFormat image_format = format == info.format ? stored_format : format;
+    const SceGxmColorBaseFormat image_format = format == info.surface.base_format() ? stored_format : format;
     const GLenum internal_format = color::translate_internal_format(image_format);
     const GLenum upload_format = color::translate_format(image_format);
     const GLenum data_type = color::translate_type(image_format);
-    const bool stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.format);
+    const bool stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.surface.base_format());
 
     glBindTexture(GL_TEXTURE_2D, texture);
     if (is_new) {
@@ -382,7 +372,7 @@ GLuint GLSurfaceCache::copy_color_region(const State &state, GLColorSurfaceCache
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
-    if ((!stored_rawly || !glGetTextureSubImage) && color::bytes_per_pixel_in_gl_storage(format) == color::bytes_per_pixel_in_gl_storage(info.format)) {
+    if ((!stored_rawly || !glGetTextureSubImage) && color::bytes_per_pixel_in_gl_storage(format) == color::bytes_per_pixel_in_gl_storage(info.surface.base_format())) {
         if (is_new)
             glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, upload_format, data_type, nullptr);
         // What is right of the surface isn't copied
@@ -390,95 +380,70 @@ GLuint GLSurfaceCache::copy_color_region(const State &state, GLColorSurfaceCache
     } else {
         // We must do a typeless copy (RPCS3)
         do_typeless_copy(texture, source, internal_format, upload_format, data_type, static_cast<int>(color::bytes_per_pixel(format)),
-            stored_rawly ? color::get_raw_store_upload_format_type(info.format) : color::translate_format(stored_format),
-            stored_rawly ? color::get_raw_store_upload_data_type(info.format) : color::translate_type(stored_format),
-            static_cast<int>(color::bytes_per_pixel(info.format)), x, y, info.width, width, height);
+            stored_rawly ? color::get_raw_store_upload_format_type(info.surface.base_format()) : color::translate_format(stored_format),
+            stored_rawly ? color::get_raw_store_upload_data_type(info.surface.base_format()) : color::translate_type(stored_format),
+            static_cast<int>(color::bytes_per_pixel(info.surface.base_format())), x, y, info.width, width, height);
     }
     return texture;
 }
 
-GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const SurfaceDesc &texture, SceGxmColorBaseFormat format, bool srgb, Address surface, std::uint32_t &swizzle) {
+GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, Address surface, const SceGxmTexture &gxm_texture, SceGxmColorBaseFormat format, std::uint32_t &swizzle) {
     const auto ite = color_surface_textures.find(surface);
     if (ite == color_surface_textures.end())
         return 0;
 
     GLColorSurfaceCacheInfo *info = ite->second.get();
-    if (format != info->format) {
+    const SceGxmColorBaseFormat stored_format = info->surface.base_format();
+    if (format != stored_format) {
+        // The pixels of the texture can be other ones than in guest memory, which can't be copied as another format
         const auto has_other_pixels = [](SceGxmColorBaseFormat format) {
-            return format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || format == SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2;
+            return format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8 || color::bytes_per_pixel(format) != color::bytes_per_pixel_in_gl_storage(format);
         };
-        if (has_other_pixels(format) || has_other_pixels(info->format) || info->image_format() != info->format)
-            // the texture has 8 bits for each component, unlike guest memory
+        if (has_other_pixels(format) || has_other_pixels(stored_format) || info->image_format() != stored_format)
             return 0;
-
         // A copy would keep the component order of the texture. With surface sync guest memory has the right one.
-        if (!state.disable_surface_sync
-            && !holds_guest_bits(static_cast<SceGxmColorFormat>(info->format | info->swizzle), HostPixels::Guest))
+        if (!state.disable_surface_sync && !holds_guest_bits(info->surface.format, HostPixels::Guest))
             return 0;
     }
 
-    // The texels have to be whole parts of a pixel of the surface or the other way around, in rows of the same size
-    const std::uint32_t bytes_per_pixel = static_cast<std::uint32_t>(color::bytes_per_pixel(format));
-    const std::uint32_t stored_bytes_per_pixel = static_cast<std::uint32_t>(color::bytes_per_pixel(info->format));
-    const std::uint32_t row_bytes = texture.stride * bytes_per_pixel;
-    if (row_bytes != info->pixel_stride * stored_bytes_per_pixel || std::max(bytes_per_pixel, stored_bytes_per_pixel) % std::min(bytes_per_pixel, stored_bytes_per_pixel) != 0) {
-        LOG_ERROR_ONCE("Two surface formats requested=0x{:X} and inStore=0x{:X} are not castable!", fmt::underlying(format), fmt::underlying(info->format));
+    const SurfaceDesc texture = describe_texture(gxm_texture);
+    const auto start = info->surface.find_start(texture);
+    if (!start)
         return 0;
-    }
-    if (format != info->format && (bytes_per_pixel != color::bytes_per_pixel_in_gl_storage(format) || stored_bytes_per_pixel != color::bytes_per_pixel_in_gl_storage(info->format))) {
-        LOG_ERROR("One or both two surface formats requested=0x{:X} and inStore=0x{:X} does not support bit-casting. Please report to developers!",
-            fmt::underlying(format), fmt::underlying(info->format));
-        return 0;
-    }
+    const std::uint32_t x = static_cast<std::uint32_t>(start->first * state.res_multiplier);
+    const std::uint32_t y = static_cast<std::uint32_t>(start->second * state.res_multiplier);
+    // Without the rows and columns that only the memory of some swizzled textures has
+    const std::uint32_t original_width = gxm::get_width(gxm_texture);
+    const std::uint32_t original_height = gxm::get_height(gxm_texture);
+    const std::uint32_t width = static_cast<std::uint32_t>(original_width * state.res_multiplier);
+    const std::uint32_t height = static_cast<std::uint32_t>(original_height * state.res_multiplier);
 
-    const std::uint32_t width = static_cast<std::uint32_t>(texture.width * state.res_multiplier);
-    const std::uint32_t height = static_cast<std::uint32_t>(texture.height * state.res_multiplier);
-
-    // The last row ends at its width, not a whole stride later. A texture of the second half of the pixels (Uncharted's
-    // normals in its G-buffer) goes past the surface by less than a pixel there.
-    const std::uint32_t offset = texture.address - surface;
-    const std::size_t end = offset + static_cast<std::size_t>(row_bytes) * (texture.height - 1) + texture.width * bytes_per_pixel;
-    const bool is_inside = end <= info->total_bytes + (stored_bytes_per_pixel > bytes_per_pixel ? stored_bytes_per_pixel - 1 : 0);
+    // Below 1x the image can have as many rows as a texture with more rows than the surface
+    const bool has_rows = start->second + original_height <= info->surface.height;
+    const bool is_inside = has_rows && x * texture.bytes_per_pixel() < info->width * info->surface.bytes_per_pixel();
 
     // The framebuffer of the scene that draws to it still uses its image
-    if (surface == texture.address && format == info->format && surface != scene_color_address
-        && (info->original_width < texture.width || info->original_height < texture.height)) {
+    if (surface == texture.address && format == stored_format && surface != scene_color_address
+        && (info->surface.width < texture.width || info->surface.height < texture.height)) {
         auto larger = std::make_unique<GLColorSurfaceCacheInfo>();
-        larger->original_width = std::max<uint16_t>(info->original_width, texture.width);
-        larger->original_height = std::max<uint16_t>(info->original_height, texture.height);
-        larger->width = std::max<uint16_t>(info->width, width);
-        larger->height = std::max<uint16_t>(info->height, height);
-        larger->pixel_stride = info->pixel_stride;
-        larger->total_bytes = static_cast<std::size_t>(row_bytes) * larger->original_height;
-        larger->format = info->format;
-        larger->swizzle = info->swizzle;
-        larger->linear = info->linear;
+        larger->surface = info->surface;
+        larger->surface.width = std::max(info->surface.width, texture.width);
+        larger->surface.height = std::max(info->surface.height, texture.height);
+        larger->width = static_cast<uint16_t>(larger->surface.width * state.res_multiplier);
+        larger->height = static_cast<uint16_t>(larger->surface.height * state.res_multiplier);
         larger->srgb = info->srgb;
         info = replace_color_surface(state, surface, std::move(larger), true);
         if (!info)
             return 0;
     }
-
     // Memory has the rest of a larger texture, which the image only covers from the next time on
     if (!is_inside)
         return 0;
 
-    const std::uint32_t y = static_cast<std::uint32_t>(offset / row_bytes * state.res_multiplier);
-    const std::uint32_t row_offset = offset % row_bytes;
-    std::uint32_t x;
-    if (stored_bytes_per_pixel > bytes_per_pixel)
-        x = static_cast<std::uint32_t>(row_offset / stored_bytes_per_pixel * state.res_multiplier) * (stored_bytes_per_pixel / bytes_per_pixel)
-            + row_offset % stored_bytes_per_pixel / bytes_per_pixel;
-    else
-        x = static_cast<std::uint32_t>(row_offset / bytes_per_pixel * state.res_multiplier);
-    if (y + height > info->height || x * bytes_per_pixel >= info->width * stored_bytes_per_pixel) {
-        LOG_ERROR("Trying to sample a part outside of the cached color surface!");
-        return 0;
-    }
-
     use_color_surface(surface);
-    swizzle = info->swizzle;
+    swizzle = info->surface.format & SCE_GXM_COLOR_SWIZZLE_MASK;
 
+    const bool srgb = gxm_texture.gamma_mode != 0;
     const auto prepare_mipmaps = [&](GLuint sampled) {
         if (state.res_multiplier <= 1.0f || color::is_write_surface_non_linearity_filtering(format))
             return;
@@ -493,8 +458,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
         generate_surface_mipmaps(sampled, state.res_multiplier);
     };
 
-    const bool is_whole = x == 0 && y == 0 && width == info->width && height == info->height && format == info->format;
-    const bool stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info->format);
+    const bool is_whole = x == 0 && y == 0 && width == info->width && height == info->height && format == stored_format;
+    const bool stored_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(stored_format);
     if (!is_whole || stored_rawly) {
         // The scene is written to memory at its end, so a part of the surface it draws to has what was there at the start
         GLuint source = info->gl_texture[0];
@@ -665,7 +630,7 @@ GLuint GLSurfaceCache::find_color_surface(const SurfaceDesc &surface) const {
         return 0;
 
     const GLColorSurfaceCacheInfo &info = *ite->second;
-    if (info.format != gxm::get_base_format(surface.format) || info.original_width < surface.width || info.original_height < surface.height)
+    if (info.surface.base_format() != surface.base_format() || info.surface.width < surface.width || info.surface.height < surface.height)
         return 0;
     return info.gl_texture[0];
 }
@@ -1164,7 +1129,7 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         SurfaceDesc image = describe_color_surface(*color);
         if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end()) {
             // A smaller scene leaves the rest of the image as it is
-            image = image.widened(mem, ite->second->original_width, ite->second->original_height);
+            image = image.widened(mem, ite->second->surface.width, ite->second->surface.height);
         }
         if (state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
             && static_cast<GLState &>(state).load_color_surface(mem, color_handle, image)) {
@@ -1266,14 +1231,14 @@ bool GLSurfaceCache::create_color_image(const State &state, GLColorSurfaceCacheI
     glBindTexture(GL_TEXTURE_2D, texture);
     uncleared_color_textures.insert(texture);
 
-    const bool store_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.format);
+    const bool store_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.surface.base_format());
     GLenum internal_format = info.srgb ? GL_SRGB8_ALPHA8 : color::translate_internal_format(info.image_format());
     GLenum upload_format = color::translate_format(info.image_format());
     GLenum data_type = color::translate_type(info.image_format());
     if (store_rawly) {
-        internal_format = color::get_raw_store_internal_type(info.format);
-        upload_format = color::get_raw_store_upload_format_type(info.format);
-        data_type = color::get_raw_store_upload_data_type(info.format);
+        internal_format = color::get_raw_store_internal_type(info.surface.base_format());
+        upload_format = color::get_raw_store_upload_format_type(info.surface.base_format());
+        data_type = color::get_raw_store_upload_data_type(info.surface.base_format());
     }
 
     // raw surfaces keep the F16 bit patterns in an integer texture, blending goes through a float view of it
@@ -1368,7 +1333,7 @@ GLuint GLSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> a
 
     const GLColorSurfaceCacheInfo &info = *ite->second;
 
-    if (info.pixel_stride == pitch) {
+    if (info.surface.stride == pitch) {
         // In assumption the format is RGBA8
         const std::size_t data_delta = address.address() - ite->first;
         std::uint32_t limited_height = height;
@@ -1394,7 +1359,7 @@ GLuint GLSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> a
 
             texture_size.x = info.width;
             texture_size.y = info.height;
-            color_format = static_cast<SceGxmColorFormat>(info.format | info.swizzle);
+            color_format = info.surface.format;
 
             return info.gl_texture[0];
         }
@@ -1405,15 +1370,14 @@ GLuint GLSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> a
 
 std::vector<uint32_t> GLSurfaceCache::dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier, bool support_get_texture_sub_image) {
     auto ite = color_surface_textures.lower_bound(address.address());
-    if (ite == color_surface_textures.end() || ite->second->pixel_stride != pitch) {
+    if (ite == color_surface_textures.end() || ite->second->surface.stride != pitch)
         return {};
-    }
 
     const GLColorSurfaceCacheInfo &info = *ite->second;
 
     const uint32_t data_delta = address.address() - ite->first;
     const uint32_t pitch_byte = pitch * 4;
-    if (info.pixel_stride != pitch || data_delta % pitch_byte != 0)
+    if (data_delta % pitch_byte != 0)
         return {};
 
     const uint32_t line_delta = static_cast<uint32_t>((data_delta / pitch_byte) * res_multiplier);
@@ -1456,21 +1420,21 @@ Address GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferIm
 
     GLColorSurfaceCacheInfo &info = *ite->second;
     // the texture of a tiled surface is linear, the fill offsets are not
-    if (!info.linear)
+    if (info.surface.layout != layout::Type::Linear)
         return 0;
     const std::uint32_t fill_bpp = (gxm::get_bits_per_pixel(dest.format) + 7) >> 3;
-    const std::uint32_t surface_bpp = color::bytes_per_pixel(info.format);
-    if (fill_bpp == 0 || surface_bpp == 0)
+    const std::uint32_t surface_bpp = info.surface.bytes_per_pixel();
+    if (fill_bpp == 0)
         return 0;
 
     const std::int64_t byte_offset = static_cast<std::int64_t>(dest.address.address() - ite->first)
         + static_cast<std::int64_t>(dest.y) * dest.stride
         + static_cast<std::int64_t>(dest.x) * fill_bpp;
-    if (byte_offset < 0 || static_cast<std::size_t>(byte_offset) >= info.total_bytes)
+    if (byte_offset < 0 || byte_offset >= info.surface.end() - info.surface.address)
         return 0;
 
-    const std::int64_t surface_row_bytes = static_cast<std::int64_t>(info.pixel_stride) * surface_bpp;
-    if (surface_row_bytes <= 0 || dest.stride != surface_row_bytes)
+    const std::int64_t surface_row_bytes = static_cast<std::int64_t>(info.surface.stride) * surface_bpp;
+    if (dest.stride != surface_row_bytes)
         return 0;
     // a fill covering part of a pixel would have to keep the rest of its bytes
     if ((byte_offset % surface_bpp) != 0 || ((static_cast<std::uint64_t>(dest.width) * fill_bpp) % surface_bpp) != 0)
@@ -1481,13 +1445,13 @@ Address GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferIm
     const std::int32_t width_px = static_cast<std::int32_t>(static_cast<std::uint64_t>(dest.width) * fill_bpp / surface_bpp);
     const std::int32_t height_px = static_cast<std::int32_t>(dest.height);
     // a fill running into the next line would only be applied in part
-    if (static_cast<std::int64_t>(start_x) + width_px > static_cast<std::int64_t>(info.pixel_stride))
+    if (static_cast<std::int64_t>(start_x) + width_px > info.surface.stride)
         return 0;
 
     // the upscaled pixels whose centers fall in the filled pixels, as rasterization and readback pick them
     // the allocated size is truncated, so its ratio to the native size can differ from the multiplier
-    const float scale_x = info.original_width ? static_cast<float>(info.width) / info.original_width : state.res_multiplier;
-    const float scale_y = info.original_height ? static_cast<float>(info.height) / info.original_height : state.res_multiplier;
+    const float scale_x = static_cast<float>(info.width) / info.surface.width;
+    const float scale_y = static_cast<float>(info.height) / info.surface.height;
     const auto scale = [](std::int32_t v, float ratio) { return static_cast<GLint>(std::ceil(v * ratio - 0.5f)); };
     const GLint x = std::clamp<GLint>(scale(start_x, scale_x), 0, info.width);
     const GLint y = std::clamp<GLint>(scale(start_y, scale_y), 0, info.height);
@@ -1496,9 +1460,9 @@ Address GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferIm
     if (w <= 0 || h <= 0)
         return 0;
 
-    const bool store_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.format);
-    const GLenum upload_format = store_rawly ? color::get_raw_store_upload_format_type(info.format) : color::translate_format(info.image_format());
-    const GLenum data_type = store_rawly ? color::get_raw_store_upload_data_type(info.format) : color::translate_type(info.image_format());
+    const bool store_rawly = state.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(info.surface.base_format());
+    const GLenum upload_format = store_rawly ? color::get_raw_store_upload_format_type(info.surface.base_format()) : color::translate_format(info.image_format());
+    const GLenum data_type = store_rawly ? color::get_raw_store_upload_data_type(info.surface.base_format()) : color::translate_type(info.image_format());
 
     // the interlocked draws write the surface as an image
     glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
@@ -1519,7 +1483,7 @@ Address GLSurfaceCache::transfer_fill(const State &state, const SceGxmTransferIm
         return 0;
 #else
         // the fill value is in the guest layout, which the upload format must share
-        if (fill_bpp != surface_bpp || fill_bpp > 4 || info.swizzle != 0 || color::bytes_per_pixel_in_gl_storage(info.format) != surface_bpp)
+        if (fill_bpp != surface_bpp || fill_bpp > 4 || (info.surface.format & SCE_GXM_COLOR_SWIZZLE_MASK) != 0 || color::bytes_per_pixel_in_gl_storage(info.surface.base_format()) != surface_bpp)
             return 0;
         glClearTexSubImage(info.gl_texture[0], 0, x, y, 0, w, h, 1, upload_format, data_type, &fill_color);
 #endif

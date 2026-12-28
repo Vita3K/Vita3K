@@ -589,11 +589,8 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
 
             if (source.color && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
-                SurfaceDesc desc = describe_texture(texture);
-                desc.width = width;
-                desc.height = height;
                 std::uint32_t swizz_raw = 0;
-                texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, desc, format_target_of_texture, texture.gamma_mode != 0, source.color, swizz_raw);
+                texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, source.color, texture, format_target_of_texture, swizz_raw);
 
                 swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(format_target_of_texture | swizz_raw));
                 only_nearest = color::is_write_surface_non_linearity_filtering(format_target_of_texture);
