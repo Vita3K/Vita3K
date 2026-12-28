@@ -244,6 +244,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     glGetIntegerv(GL_NUM_EXTENSIONS, &total_extensions);
 
     bool support_amd_half_float = false;
+    bool support_buffer_storage_es = false;
     std::unordered_map<std::string, bool *> check_extensions = {
         { "GL_ARB_fragment_shader_interlock", &gl_state.features.support_shader_interlock },
         { "GL_ARB_texture_barrier", &gl_state.features.support_texture_barrier },
@@ -263,6 +264,7 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         { "GL_ARB_clip_control", &gl_state.features.support_zero_to_one_depth },
 #endif
         { "GL_AMD_gpu_shader_half_float", &support_amd_half_float },
+        { "GL_EXT_buffer_storage", &support_buffer_storage_es },
     };
 
     for (int i = 0; i < total_extensions; i++) {
@@ -274,6 +276,10 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
             check_extensions.erase(find_result);
         }
     }
+
+    // glad doesn't load the function of the extension for OpenGL ES
+    if (!glBufferStorage && support_buffer_storage_es)
+        glad_glBufferStorage = reinterpret_cast<PFNGLBUFFERSTORAGEPROC>(s_frame->get_proc_address("glBufferStorageEXT"));
 
     if (gl_state.surface_cache.support_unclamped_depth) {
         gl_state.clear_depth_unclamped = reinterpret_cast<decltype(gl_state.clear_depth_unclamped)>(s_frame->get_proc_address("glClearDepthdNV"));
