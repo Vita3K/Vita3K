@@ -63,7 +63,7 @@ struct DownscaleTarget {
 };
 
 struct GLState : public renderer::State {
-    // OpenGL ES can't read most of the formats back, so guest memory never holds the pixels of a surface
+    // OpenGL ES can't read most of the formats back, so guest memory never holds the pixels of a surface and there is no surface sync
 #ifdef __ANDROID__
     static constexpr bool can_store_surfaces = false;
 #else
@@ -209,6 +209,9 @@ struct GLState : public renderer::State {
     void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
     bool can_store_samples(bool) const override {
         return can_store_surfaces;
+    }
+    void set_surface_sync_state(bool disable) override {
+        disable_surface_sync = disable || !can_store_surfaces;
     }
     void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
     void store_surface(const SurfaceDesc &surface) override;

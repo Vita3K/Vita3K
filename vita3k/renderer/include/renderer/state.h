@@ -231,7 +231,7 @@ struct State {
     virtual void set_anisotropic_filtering(int anisotropic_filtering) = 0;
     virtual int get_max_2d_texture_width() = 0;
     virtual void set_async_compilation(bool enable) {}
-    void set_surface_sync_state(bool disable) {
+    virtual void set_surface_sync_state(bool disable) {
         disable_surface_sync = disable;
     }
     void set_vsync_state(bool enable) {
