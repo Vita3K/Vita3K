@@ -65,6 +65,7 @@ public:
 
 protected:
     bool filterAcceptsRow(int src_row, const QModelIndex &) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 };
 
 class AppSortProxy : public QSortFilterProxyModel {
@@ -94,6 +95,17 @@ public:
         AC_Progress,
         AC_Trophies,
         AC_Count
+    };
+
+    enum TrophyCol {
+        TC_Icon = 0,
+        TC_Name,
+        TC_Detail,
+        TC_Grade,
+        TC_Status,
+        TC_Id,
+        TC_Time,
+        TC_Count
     };
 
 public Q_SLOTS:
@@ -163,15 +175,4 @@ private:
     int m_selected_app_idx = -1;
     bool m_has_saved_app_header_state = false;
     bool m_has_saved_trophy_header_state = false;
-
-    enum TrophyCol {
-        TC_Icon = 0,
-        TC_Name,
-        TC_Detail,
-        TC_Grade,
-        TC_Status,
-        TC_Id,
-        TC_Time,
-        TC_Count
-    };
 };
