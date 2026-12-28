@@ -277,6 +277,14 @@ void SurfaceWrites::remove_image(Address address) {
         it->second.has_image = false;
 }
 
+bool SurfaceWrites::loads_new_image(const SurfaceDesc &surface) const {
+    const auto it = surfaces.find(surface.address);
+    if (it == surfaces.end() || !it->second.has_image)
+        return true;
+    const SurfaceDesc &image = it->second.image;
+    return gxm::get_base_format(image.format) == gxm::get_base_format(surface.format) && !image.has_pixels_of(surface);
+}
+
 // The samples that a texture of this format can read from an image, no value for none
 static std::optional<SamplesKind> get_samples_kind(SceGxmTextureBaseFormat format) {
     switch (format) {
@@ -712,10 +720,7 @@ std::vector<SurfaceDesc> CpuReadWatch::take_overwritten(MemState &mem, const Sur
     for (auto &[address, watched] : surfaces) {
         if (address >= surface.end())
             break;
-        // The image of a color surface can't stay when its components change their order, so its pixels have to be in memory
-        const bool other_order = address == surface.address && !surface.samples && !watched.desc.samples && surface.format != watched.desc.format
-            && gxm::get_base_format(surface.format) == gxm::get_base_format(watched.desc.format);
-        if (surface.address < watched.desc.end() && (other_order || !surface.covers(watched.desc)) && take_locked(mem, watched))
+        if (surface.address < watched.desc.end() && !surface.covers(watched.desc) && take_locked(mem, watched))
             taken.push_back(watched.desc);
     }
     // Their stores end the protection of others

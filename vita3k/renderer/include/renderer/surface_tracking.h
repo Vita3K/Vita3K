@@ -139,6 +139,9 @@ public:
     void remove_samples(Address address, SamplesKind kind);
     // The image of the surface at address is gone
     void remove_image(Address address);
+    // Whether a scene on this color surface gets a new image that is loaded from memory. False for an image of another format,
+    // since a game can switch between two of them in each frame, which would be slow with a store for each.
+    bool loads_new_image(const SurfaceDesc &surface) const;
     // Which image has the pixels that a texture reads. With surface sync it must have the last ones drawn of all of them.
     // Without it guest memory doesn't have the pixels of the scenes, so it is the closest color surface that starts at or
     // below the texture, and the last drawn depth or stencil of those that do.
