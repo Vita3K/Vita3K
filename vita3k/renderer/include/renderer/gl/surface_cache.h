@@ -60,16 +60,10 @@ struct GLCastedTexture {
 };
 
 struct GLColorSurfaceCacheInfo {
+    // The pixels in guest memory that the texture has, with the component order of the last scene
+    SurfaceDesc surface{};
     std::uint16_t width;
     std::uint16_t height;
-    uint16_t original_width;
-    uint16_t original_height;
-    std::uint32_t pixel_stride;
-    std::size_t total_bytes;
-
-    SceGxmColorBaseFormat format;
-    std::uint32_t swizzle;
-    bool linear = true;
 
     bool is_ping_pong_dirty = true;
     // written with gamma correction, stored as sRGB
@@ -88,8 +82,9 @@ struct GLColorSurfaceCacheInfo {
 
     std::vector<std::unique_ptr<GLCastedTexture>> casted_textures;
 
+    // The format of the texture, which can have more components than the surface
     SceGxmColorBaseFormat image_format() const {
-        return get_image_format(static_cast<SceGxmColorFormat>(format | swizzle));
+        return get_image_format(surface.format);
     }
 };
 
@@ -193,7 +188,7 @@ public:
     // The texture that a scene on this surface draws to
     GLuint retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface);
     // The pixels of the color surface at an address for a texture and their component order, 0 if they have to be read from memory
-    GLuint retrieve_color_surface_as_texture(State &state, const SurfaceDesc &texture, SceGxmColorBaseFormat format, bool srgb, Address surface, std::uint32_t &swizzle);
+    GLuint retrieve_color_surface_as_texture(State &state, Address surface, const SceGxmTexture &gxm_texture, SceGxmColorBaseFormat format, std::uint32_t &swizzle);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
     // created is set when the copy was (re)made and still has the default sampling parameters
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
