@@ -183,11 +183,8 @@ struct GLState : public renderer::State {
     void done_current() override;
     std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) override;
 
-    int get_supported_filters() override;
     void set_screen_filter(const std::string_view &filter) override;
-    int get_max_anisotropic_filtering() override;
     void set_anisotropic_filtering(int anisotropic_filtering) override;
-    int get_max_2d_texture_width() override;
     void set_async_compilation(bool enable) override;
     // Render thread only: applies what set_async_compilation recorded
     void apply_async_compilation();
@@ -207,7 +204,6 @@ struct GLState : public renderer::State {
 
     std::string_view get_gpu_name() override;
 
-    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
     void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 

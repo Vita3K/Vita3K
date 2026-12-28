@@ -66,19 +66,6 @@ vk::ShaderModule load_shader(vk::Device device, const void *data, const uint32_t
     return device.createShaderModule(shader_info);
 }
 
-void copy_buffer(vk::Device device, vk::CommandPool cmd_pool, vk::Queue queue, vk::Buffer src, vk::Buffer dst, vk::DeviceSize size) {
-    vk::CommandBuffer cmd_buffer = create_single_time_command(device, cmd_pool);
-
-    vk::BufferCopy copy_region{
-        .srcOffset = 0,
-        .dstOffset = 0,
-        .size = size
-    };
-    cmd_buffer.copyBuffer(src, dst, copy_region);
-
-    end_single_time_command(device, queue, cmd_pool, cmd_buffer);
-}
-
 struct ImageLayoutTransition {
     vk::ImageLayout layout;
     vk::PipelineStageFlags stages;

@@ -20,7 +20,6 @@
 #include <SPIRV/SpvBuilder.h>
 
 #include <shader/usse_types.h>
-#include <util/log.h>
 
 #include <bitset>
 
@@ -33,27 +32,6 @@ spv::Id USSETranslatorVisitor::load(Operand op, const Imm4 dest_mask, const int 
 
 void USSETranslatorVisitor::store(Operand dest, spv::Id source, std::uint8_t dest_mask, int shift_offset) {
     utils::store(m_b, m_spirv_params, m_util_funcs, m_features, dest, source, dest_mask, shift_offset);
-}
-
-spv::Id USSETranslatorVisitor::swizzle_to_spv_comp(spv::Id composite, spv::Id type, SwizzleChannel swizzle) {
-    switch (swizzle) {
-    case SwizzleChannel::C_X:
-    case SwizzleChannel::C_Y:
-    case SwizzleChannel::C_Z:
-    case SwizzleChannel::C_W:
-        return m_b.createCompositeExtract(composite, type, static_cast<Imm4>(swizzle));
-
-    // TODO: Implement these with OpCompositeExtract
-    case SwizzleChannel::C_0: break;
-    case SwizzleChannel::C_1: break;
-    case SwizzleChannel::C_2: break;
-
-    case SwizzleChannel::C_H: break;
-    default: break;
-    }
-
-    LOG_WARN("Swizzle channel {} unsupported", static_cast<Imm4>(swizzle));
-    return spv::NoResult;
 }
 
 size_t USSETranslatorVisitor::dest_mask_to_comp_count(Imm4 dest_mask) {

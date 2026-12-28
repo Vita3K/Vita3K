@@ -150,7 +150,6 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     if (renderer.defer_gl_status_checks || renderer.compile_worker || !renderer.pending_programs.empty())
         renderer.poll_pending_programs();
 
-    const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
     update_shader_hashes(context, mem);
     const auto &vert_hash = context.record.vertex_program_hash;
     const auto &frag_hash = context.record.fragment_program_hash;

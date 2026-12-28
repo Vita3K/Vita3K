@@ -35,10 +35,6 @@ struct FeatureState {
     bool discard_disabled_side = true; ///< OpenGL only: discard the fragments of a side whose fragment program is disabled
     bool support_zero_to_one_depth = false; ///< Is the OpenGL clip space depth [0,1] like GXM (glClipControl)?
 
-    bool is_programmable_blending_supported() const {
-        return support_shader_interlock || support_texture_barrier || direct_fragcolor;
-    }
-
     bool is_programmable_blending_need_to_bind_color_attachment() const {
         return (support_texture_barrier || support_shader_interlock) && !direct_fragcolor;
     }

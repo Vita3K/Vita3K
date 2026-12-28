@@ -27,7 +27,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -78,15 +77,6 @@ struct PerformanceOverlayState {
 };
 
 class TextureCache;
-
-enum struct Filter : int {
-    NEAREST = 1 << 0,
-    BILINEAR = 1 << 1,
-    BICUBIC = 1 << 2,
-    FXAA = 1 << 3,
-    SMAA = 1 << 4,
-    FSR = 1 << 5,
-};
 
 struct State {
     fs::path cache_path;
@@ -140,11 +130,8 @@ struct State {
     bool generated_shaders_stale = false;
     std::string shader_version;
 
-    int last_scene_id = 0;
-
     // on Vulkan, this is actually the number of pipelines compiled
     uint32_t shaders_count_compiled = 0;
-    uint32_t programs_count_pre_compiled = 0;
 
     bool should_display;
 
@@ -172,7 +159,6 @@ struct State {
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
     int precompile_progress = 0;
-    int precompile_total = 0;
     std::string precompile_bg_path;
 
     // only support disabled by default
@@ -196,7 +182,6 @@ struct State {
     std::atomic<float> stick_cursor_y{ 0.5f };
 
     uint32_t m_shaders_compiled_count = 0;
-    std::chrono::steady_clock::time_point m_shaders_compiled_time{};
 
     std::atomic<bool> paused{ false };
     std::optional<std::reference_wrapper<app::AppSessionController>> app_session_controller;
@@ -228,12 +213,8 @@ struct State {
     virtual uint32_t get_features_mask() {
         return 0;
     }
-    // return a bitmask with the Filter enum values of the supported enum filters
-    virtual int get_supported_filters() = 0;
     virtual void set_screen_filter(const std::string_view &filter) = 0;
-    virtual int get_max_anisotropic_filtering() = 0;
     virtual void set_anisotropic_filtering(int anisotropic_filtering) = 0;
-    virtual int get_max_2d_texture_width() = 0;
     virtual void set_async_compilation(bool enable) {}
     virtual void set_surface_sync_state(bool disable) {
         disable_surface_sync = disable;
@@ -272,24 +253,9 @@ struct State {
     // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
     virtual bool wait_fence(uint64_t fence, bool wait) = 0;
 
-    virtual uint32_t get_gpu_version() {
-        return 0;
-    }
-
     virtual std::string_view get_gpu_name() = 0;
 
-    virtual void precompile_shader(const ShadersHash &hash, const Config &cfg) = 0;
-    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
-        const int total = static_cast<int>(hashes.size());
-        int done = 0;
-        for (const ShadersHash &hash : hashes) {
-            if (render_abort.load(std::memory_order_relaxed))
-                break;
-            precompile_shader(hash, cfg);
-            if (on_progress)
-                on_progress(PrecompileStage::Compiling, ++done, total);
-        }
-    }
+    virtual void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) = 0;
     virtual void preclose_action() = 0;
 
     virtual ~State() = default;

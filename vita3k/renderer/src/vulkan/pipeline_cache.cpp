@@ -532,7 +532,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     const bool listed = manifest_lists(state, shaders_mutex, hash);
 
     if (*shader_module == shader_compiling && !masked_fetch && !mask_test && listed) {
-        precompile_shader(hash, false, false);
+        create_precompiled_module(hash, load_precompiled_source(hash, false));
     }
 
     if (*shader_module != shader_compiling) {
@@ -1138,7 +1138,6 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     // update the shader hints
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
 
-    // note: the flag can_use_deferred_compilation is not considered here because it causes way too many false positives
     const bool compile_pipeline_async = !maskupdate && !context.shader_hints.masked_framebuffer_fetch && !context.shader_hints.mask_test && !already_in_cache && consider_for_async && use_async_compilation;
 
     if (compile_pipeline_async) {
@@ -1176,17 +1175,6 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 
         return result;
     }
-}
-
-vk::ShaderModule PipelineCache::precompile_shader(const Sha256Hash &hash, bool search_first, bool translate) {
-    if (search_first) {
-        // happens while loading the thread, no parallel access so no need for a mutex
-        auto it = shaders.find(hash);
-        if (it != shaders.end())
-            return it->second;
-    }
-
-    return create_precompiled_module(hash, load_precompiled_source(hash, translate));
 }
 
 bool PipelineCache::has_shader(const Sha256Hash &hash) {

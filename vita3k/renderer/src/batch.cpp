@@ -292,7 +292,6 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         }
 
         const int total = static_cast<int>(state.precompile_queue.size());
-        state.precompile_total = total;
         const auto precompile_start = std::chrono::steady_clock::now();
         auto stage_start = precompile_start;
         auto last_overlay_update = precompile_start;

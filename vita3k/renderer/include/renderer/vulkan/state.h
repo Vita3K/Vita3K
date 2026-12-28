@@ -80,23 +80,11 @@ struct VKState : public renderer::State {
     vma::Allocator allocator;
 
     uint32_t general_family_index = 0;
-    uint32_t transfer_family_index = 0;
-    uint32_t general_queue_last = 0;
-    uint32_t transfer_queue_last = 0;
     vk::Queue general_queue;
-    vk::Queue transfer_queue;
-
-    // general_queue and transfer_queue currently resolve to the same VkQueue.
-    // Vulkan requires external synchronization for host access to that queue.
+    // Vulkan requires external synchronization for host access to the queue
     std::mutex queue_mutex;
 
-    // These might be merged into one queue, but for now they are different.
     vk::CommandPool general_command_pool;
-    // Transfer pool has transient bit set.
-    vk::CommandPool transfer_command_pool;
-    // command pool which can be used from multiple thread
-    vk::CommandPool multithread_command_pool;
-    std::mutex multithread_pool_mutex;
 
     // objects for which one copy is needed for every frame being rendered at the same time
     std::array<FrameObject, MAX_FRAMES_RENDERING> frames;
@@ -155,11 +143,8 @@ struct VKState : public renderer::State {
     std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) override;
 
     uint32_t get_features_mask() override;
-    int get_supported_filters() override;
     void set_screen_filter(const std::string_view &filter) override;
-    int get_max_anisotropic_filtering() override;
     void set_anisotropic_filtering(int anisotropic_filtering) override;
-    int get_max_2d_texture_width() override;
     void set_async_compilation(bool enable) override;
 
     bool map_memory(MemState &mem, Ptr<void> address, uint32_t size) override;
@@ -171,9 +156,7 @@ struct VKState : public renderer::State {
     // return the GPU buffer device address matching this one
     uintptr_t get_matching_device_address(const Address address);
     std::string_view get_gpu_name() override;
-    uint32_t get_gpu_version() override;
 
-    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
     void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 

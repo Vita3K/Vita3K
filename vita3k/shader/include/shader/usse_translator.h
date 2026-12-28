@@ -40,9 +40,6 @@ public:
     spv::Id type_f32;
     spv::Id type_ui32;
     spv::Id type_f32_v[5]; // Starts from 1 ([1] is vec 1)
-    spv::Id const_f32[4];
-
-    spv::Id const_f32_v0[5];
 
     utils::SpirvUtilFunctions &m_util_funcs;
 
@@ -92,23 +89,9 @@ public:
         type_f32 = m_b.makeFloatType(32);
         type_ui32 = m_b.makeUintType(32);
 
-        const_f32[3] = m_b.makeFloatConstant(0.5f);
-        const_f32[0] = m_b.makeFloatConstant(0.0f);
-        const_f32[1] = m_b.makeFloatConstant(1.0f);
-        const_f32[2] = m_b.makeFloatConstant(2.0f);
-
         type_f32_v[1] = type_f32;
-        const_f32_v0[1] = const_f32[0];
         for (std::uint8_t i = 2; i < 5; i++) {
             type_f32_v[i] = m_b.makeVectorType(type_f32, i);
-
-            std::vector<spv::Id> consts;
-
-            for (std::uint8_t j = 1; j < i + 1; j++) {
-                consts.push_back(const_f32[0]);
-            }
-
-            const_f32_v0[i] = m_b.makeCompositeConstant(type_f32_v[i], consts);
         }
 
         if (m_spirv_params.use_surface_lod) {
@@ -210,7 +193,6 @@ private:
     }
 
     void store(Operand dest, spv::Id source, std::uint8_t dest_mask = 0xFF, int shift_offset = 0);
-    spv::Id swizzle_to_spv_comp(spv::Id composite, spv::Id type, SwizzleChannel swizzle);
 
     // TODO: Separate file for translator helpers?
     static size_t dest_mask_to_comp_count(Imm4 dest_mask);
@@ -860,8 +842,6 @@ private:
 
     const FeatureState &m_features;
 };
-
-constexpr int sgx543_pc_bits = 20;
 
 struct USSERecompiler final {
     const std::uint64_t *inst;

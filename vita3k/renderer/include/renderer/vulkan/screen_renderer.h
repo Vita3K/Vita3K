@@ -102,9 +102,6 @@ private:
     void create_render_pass();
     void create_layout_sync();
     void create_swapchain();
-    vk::Pipeline create_graphics_pipeline_impl(std::array<vk::PipelineShaderStageCreateInfo, 2> &shader_stages);
-    bool create_graphics_pipelines();
-    void copy_to_vao(const void *data);
     void create_surface_image();
     void destroy_swapchain();
     // Destroys the surface through whatever made it

@@ -78,7 +78,6 @@ struct ColorSurfaceCacheInfo {
     vkutil::Image texture;
     // The pixels in guest memory that the image has, with the component order of the last scene
     SurfaceDesc surface{};
-    uint64_t last_frame_rendered;
 
     std::vector<CastedTexture> casted_textures;
     // use a unique_ptr for the following objects as they may not be used

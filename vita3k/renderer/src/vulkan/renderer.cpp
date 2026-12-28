@@ -297,16 +297,13 @@ static bool select_queues(VKState &vk_state,
      * The current algorithm only picks the first one it finds, a new algorithm should be made that takes everything into account.
      */
 
-    bool found_graphics = false, found_transfer = false;
-
     for (uint32_t i = 0; i < vk_state.physical_device_queue_families.size(); i++) {
         const auto &queue_family = vk_state.physical_device_queue_families[i];
 
         // MoltenVK does not accept nullptr a pPriorities for some reason.
         std::vector<float> &priorities = queue_priorities.emplace_back(queue_family.queueCount, 1.0f);
 
-        // Only one DeviceQueueCreateInfo should be created per family.
-        if (!found_graphics && (queue_family.queueFlags & vk::QueueFlagBits::eGraphics)
+        if ((queue_family.queueFlags & vk::QueueFlagBits::eGraphics)
 #ifndef __ANDROID__
             && (queue_family.queueFlags & vk::QueueFlagBits::eTransfer)
 #endif
@@ -318,28 +315,11 @@ static bool select_queues(VKState &vk_state,
             };
             queue_infos.emplace_back(std::move(queue_create_info));
             vk_state.general_family_index = i;
-            vk_state.transfer_family_index = i;
-            found_graphics = true;
-            found_transfer = true;
+            return true;
         }
-        // for now use the same queue for graphics and transfer, to be improved on later
-        /* else if (!found_transfer && queue_family.queueFlags&vk::QueueFlagBits::eTransfer) {
-            vk::DeviceQueueCreateInfo queue_create_info{
-                .queueFamilyIndex = i,
-                .queueCount = queue_family.queueCount,
-                .pQueuePriorities = priorities.data()
-            };
-            queue_infos.emplace_back(std::move(queue_create_info));
-            vk_state.transfer_family_index = i;
-            found_transfer = true;
-        }
-        */
-
-        if (found_graphics && found_transfer)
-            break;
     }
 
-    return found_graphics && found_transfer;
+    return false;
 }
 
 // Adapted from https://github.com/SaschaWillems/vulkan.gpuinfo.org/blob/master/includes/functions.php
@@ -918,7 +898,6 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
     // Get Queues
     general_queue = device.getQueue(general_family_index, 0);
-    transfer_queue = device.getQueue(transfer_family_index, 0);
 
     // Create Command Pools
     {
@@ -927,16 +906,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             .queueFamilyIndex = general_family_index // Queue Family Index
         };
 
-        vk::CommandPoolCreateInfo transfer_pool_info{
-            .flags = vk::CommandPoolCreateFlagBits::eTransient, // Flags
-            .queueFamilyIndex = transfer_family_index // Queue Family Index
-        };
-
         general_command_pool = device.createCommandPool(general_pool_info);
-        transfer_command_pool = device.createCommandPool(transfer_pool_info);
-
-        general_pool_info.flags |= vk::CommandPoolCreateFlagBits::eTransient;
-        multithread_command_pool = device.createCommandPool(general_pool_info);
     }
 
     // Allocate Memory for Images and Buffers
@@ -1187,10 +1157,6 @@ void VKState::cleanup() {
 
     device.destroy(general_command_pool);
     general_command_pool = nullptr;
-    device.destroy(transfer_command_pool);
-    transfer_command_pool = nullptr;
-    device.destroy(multithread_command_pool);
-    multithread_command_pool = nullptr;
 
     allocator.destroy();
 
@@ -1213,9 +1179,7 @@ void VKState::cleanup() {
     shaders_cache_hashs.clear();
     frame_timestamp = 1;
     current_frame_idx = 1;
-    last_scene_id = 0;
     shaders_count_compiled = 0;
-    programs_count_pre_compiled = 0;
     should_display = false;
     render_abort = false;
 }
@@ -1405,13 +1369,6 @@ uint32_t VKState::get_features_mask() {
 
     // always set: the shaders made before a negated 0 kept its sign have no such bit
     return features_mask.value | (1u << 31);
-}
-
-int VKState::get_supported_filters() {
-    int filters = static_cast<int>(Filter::NEAREST) | static_cast<int>(Filter::BILINEAR) | static_cast<int>(Filter::BICUBIC) | static_cast<int>(Filter::FXAA) | static_cast<int>(Filter::SMAA);
-    if (support_fsr)
-        filters |= static_cast<int>(Filter::FSR);
-    return filters;
 }
 
 void VKState::set_screen_filter(const std::string_view &filter) {
@@ -1744,24 +1701,12 @@ uintptr_t VKState::get_matching_device_address(const Address address) {
     return mapped_memory->second.buffer_address + address - mapped_memory->first;
 }
 
-int VKState::get_max_anisotropic_filtering() {
-    return static_cast<int>(physical_device_properties.limits.maxSamplerAnisotropy);
-}
-
 void VKState::set_anisotropic_filtering(int anisotropic_filtering) {
     texture_cache.anisotropic_filtering = anisotropic_filtering;
 }
 
-int VKState::get_max_2d_texture_width() {
-    return static_cast<int>(physical_device_properties.limits.maxImageDimension2D);
-}
-
 void VKState::set_async_compilation(bool enable) {
     pipeline_cache.set_async_compilation(enable);
-}
-
-uint32_t VKState::get_gpu_version() {
-    return physical_device_properties.driverVersion;
 }
 
 std::string_view VKState::get_gpu_name() {
@@ -1916,19 +1861,6 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
 
 namespace renderer::vulkan {
 
-void VKState::precompile_shader(const ShadersHash &hash, const Config &) {
-    Sha256Hash empty_hash{};
-    if (hash.vert != empty_hash) {
-        pipeline_cache.precompile_shader(hash.vert);
-    }
-    if (hash.frag != empty_hash) {
-        pipeline_cache.precompile_shader(hash.frag);
-    }
-
-    programs_count_pre_compiled++;
-    LOG_INFO("Program Compiled {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
-}
-
 void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &, const PrecompileProgress &on_progress) {
     const auto report = [&](PrecompileStage stage, int done, int total) {
         if (on_progress)
@@ -1969,8 +1901,7 @@ void VKState::precompile_shaders(const std::vector<ShadersHash> &hashes, const C
         report(PrecompileStage::Compiling, i + 1, total);
     }
 
-    programs_count_pre_compiled += static_cast<uint32_t>(hashes.size());
-    LOG_INFO("Programs compiled: {}/{}", programs_count_pre_compiled, shaders_cache_hashs.size());
+    LOG_INFO("Programs compiled: {}/{}", hashes.size(), shaders_cache_hashs.size());
 }
 
 void VKState::preclose_action() {

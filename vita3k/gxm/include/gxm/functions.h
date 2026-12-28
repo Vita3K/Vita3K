@@ -36,7 +36,6 @@ inline bool is_float_depth_format(SceGxmDepthStencilFormat format) {
 // Color.
 SceGxmColorBaseFormat get_base_format(SceGxmColorFormat src);
 size_t bits_per_pixel(SceGxmColorBaseFormat base_format);
-size_t get_stride_in_bytes(const SceGxmColorFormat src, const std::size_t stride_in_pixels);
 
 // Textures.
 uint32_t get_width(const SceGxmTexture &texture);
@@ -80,17 +79,11 @@ enum class GenericParameterType {
 
 using GxmVertexOutputTexCoordInfos = std::array<uint8_t, 10>;
 
-void log_parameter(const SceGxmProgramParameter &parameter);
-
 /**
  * \brief If parameter belongs in a struct, returns the struct field name only
  */
 std::string parameter_name(const SceGxmProgramParameter &parameter);
 
-/**
- * \brief If parameter belongs in a struct, returns the struct name only
- */
-std::string parameter_struct_name(const SceGxmProgramParameter &parameter);
 GenericParameterType parameter_generic_type(const SceGxmProgramParameter &parameter);
 /**
  * \return SceGxmVertexProgramOutput (bitfield)
@@ -99,12 +92,9 @@ SceGxmVertexProgramOutputs get_vertex_outputs(const SceGxmProgram &program, GxmV
 SceGxmFragmentProgramInputs get_fragment_inputs(const SceGxmProgram &program);
 
 int get_parameter_type_size(const SceGxmParameterType type);
-int get_num_32_bit_components(const SceGxmParameterType type, const uint16_t num_comp);
 
 const SceGxmProgramParameterContainer *get_container_by_index(const SceGxmProgram &program, const std::uint16_t idx);
 const char *get_container_name(const std::uint16_t idx);
-
-int get_uniform_buffer_base(const SceGxmProgram &program, const SceGxmProgramParameter &parameter);
 
 using TextureInfo = std::bitset<SCE_GXM_MAX_TEXTURE_UNITS>;
 TextureInfo get_textures_used(const SceGxmProgram &program_gxp);

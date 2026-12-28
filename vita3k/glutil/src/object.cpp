@@ -20,35 +20,19 @@
 #include <cassert>
 
 GLObject::~GLObject() {
-    if (aggregate_deleter != nullptr) {
-        aggregate_deleter(1, &name);
-    }
     if (singular_deleter != nullptr) {
         singular_deleter(name);
     }
     name = 0;
 }
 
-bool GLObject::init(GLuint name) {
+bool GLObject::init(GLuint name, const SingularDeleter &singular_deleter) {
     assert(name != 0);
     assert(this->name == 0);
     this->name = name;
+    this->singular_deleter = singular_deleter;
 
     return name != 0;
-}
-
-bool GLObject::init(GLuint name, const AggregateDeleter &aggregate_deleter) {
-    if (aggregate_deleter)
-        this->aggregate_deleter = aggregate_deleter;
-
-    return init(name);
-}
-
-bool GLObject::init(GLuint name, const SingularDeleter &singular_deleter) {
-    if (singular_deleter)
-        this->singular_deleter = singular_deleter;
-
-    return init(name);
 }
 
 GLuint GLObject::get() const {

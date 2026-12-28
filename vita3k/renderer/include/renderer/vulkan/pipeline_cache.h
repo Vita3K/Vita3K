@@ -113,10 +113,6 @@ public:
     // if not 0, next time the pipeline cache should be saved (in seconds since epoch)
     uint64_t next_pipeline_cache_save = std::numeric_limits<uint64_t>::max();
 
-    // modified by the surface cache, estimates if it is safe to use async pipeline compilation
-    // (i.e that it does not causes permanent graphical issues)
-    bool can_use_deferred_compilation;
-
     vk::DescriptorSetLayout uniforms_layout;
     // used for the mask, color attachment
     vk::DescriptorSetLayout attachments_layout;
@@ -138,9 +134,7 @@ public:
     vk::RenderPass retrieve_mask_render_pass();
     vk::Pipeline retrieve_pipeline(VKContext &context, SceGxmPrimitiveType &type, bool consider_for_async, MemState &mem);
 
-    // translate: generate the shader from its record when it is not in the cache
-    vk::ShaderModule precompile_shader(const Sha256Hash &hash, bool search_first = true, bool translate = true);
-    // the two steps of precompile_shader: get the SPIR-V of a listed shader, then make its module
+    // Gets the SPIR-V of a listed shader. translate: generate it from its record when it is not in the cache
     std::vector<uint32_t> load_precompiled_source(const Sha256Hash &hash, bool translate);
     vk::ShaderModule create_precompiled_module(const Sha256Hash &hash, const std::vector<uint32_t> &source);
     bool has_shader(const Sha256Hash &hash);

@@ -18,62 +18,11 @@
 #include <gxm/functions.h>
 
 #include <gxm/types.h>
-#include <util/log.h>
 
 #include <algorithm>
 #include <string>
 
 namespace gxp {
-
-const static char *log_parameter_semantic(const SceGxmProgramParameter &parameter) {
-    // clang-format off
-    switch (parameter.semantic) {
-    case SCE_GXM_PARAMETER_SEMANTIC_NONE: return "NONE";
-    case SCE_GXM_PARAMETER_SEMANTIC_ATTR: return "ATTR";
-    case SCE_GXM_PARAMETER_SEMANTIC_BCOL: return "BCOL";
-    case SCE_GXM_PARAMETER_SEMANTIC_BINORMAL: return "BINORMAL";
-    case SCE_GXM_PARAMETER_SEMANTIC_BLENDINDICES: return "BLENDINDICES";
-    case SCE_GXM_PARAMETER_SEMANTIC_BLENDWEIGHT: return "BLENDWEIGHT";
-    case SCE_GXM_PARAMETER_SEMANTIC_COLOR: return "COLOR";
-    case SCE_GXM_PARAMETER_SEMANTIC_DIFFUSE: return "DIFFUSE";
-    case SCE_GXM_PARAMETER_SEMANTIC_FOGCOORD: return "FOGCOORD";
-    case SCE_GXM_PARAMETER_SEMANTIC_NORMAL: return "NORMAL";
-    case SCE_GXM_PARAMETER_SEMANTIC_POINTSIZE: return "POINTSIZE";
-    case SCE_GXM_PARAMETER_SEMANTIC_POSITION: return "POSITION";
-    case SCE_GXM_PARAMETER_SEMANTIC_SPECULAR: return "SPECULAR";
-    case SCE_GXM_PARAMETER_SEMANTIC_TANGENT: return "TANGENT";
-    case SCE_GXM_PARAMETER_SEMANTIC_TEXCOORD: return "TEXCOORD";
-    default: return "UNKNOWN";
-    }
-    // clang-format on
-}
-
-void log_parameter(const SceGxmProgramParameter &parameter) {
-    std::string_view category;
-    switch (parameter.category) {
-    case SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE:
-        category = "Vertex attribute";
-        break;
-    case SCE_GXM_PARAMETER_CATEGORY_UNIFORM:
-        category = "Uniform";
-        break;
-    case SCE_GXM_PARAMETER_CATEGORY_SAMPLER:
-        category = "Sampler";
-        break;
-    case SCE_GXM_PARAMETER_CATEGORY_AUXILIARY_SURFACE:
-        category = "Auxiliary surface";
-        break;
-    case SCE_GXM_PARAMETER_CATEGORY_UNIFORM_BUFFER:
-        category = "Uniform buffer";
-        break;
-    default:
-        category = "Unknown type";
-        break;
-    }
-    LOG_DEBUG("{}: name:{:s} semantic:{} type:{:d} component_count:{} container_index:0x{:0X} semantic_index:{} array_size:{} resource_index:{}",
-        category, parameter.name(), log_parameter_semantic(parameter), uint8_t(parameter.type), uint8_t(parameter.component_count), uint8_t(parameter.container_index),
-        parameter.semantic_index, parameter.array_size, parameter.resource_index);
-}
 
 int get_parameter_type_size(const SceGxmParameterType type) {
     switch (type) {
@@ -98,11 +47,6 @@ int get_parameter_type_size(const SceGxmParameterType type) {
     return 4;
 }
 
-int get_num_32_bit_components(const SceGxmParameterType type, const uint16_t num_comp) {
-    const int param_size = get_parameter_type_size(type);
-    return (num_comp + (4 / param_size - 1)) * param_size / 4;
-}
-
 GenericParameterType parameter_generic_type(const SceGxmProgramParameter &parameter) {
     if (parameter.array_size > 1) {
         return GenericParameterType::Array;
@@ -115,8 +59,6 @@ GenericParameterType parameter_generic_type(const SceGxmProgramParameter &parame
 
 std::string parameter_name(const SceGxmProgramParameter &parameter) {
     std::string full_name = parameter.name();
-    const std::size_t dot_pos = full_name.find_first_of('.');
-    const bool is_struct_type = dot_pos != std::string::npos;
     std::ranges::replace(full_name, '.', '_');
 
     // replace brackets by underscores as on some drivers (Adreno) they cause the shader to crash
@@ -124,17 +66,6 @@ std::string parameter_name(const SceGxmProgramParameter &parameter) {
     std::ranges::replace(full_name, ']', '_');
 
     return full_name;
-}
-
-std::string parameter_struct_name(const SceGxmProgramParameter &parameter) {
-    std::string full_name = parameter.name();
-    auto struct_idx = full_name.find('.');
-    bool is_struct_field = struct_idx != std::string::npos;
-
-    if (is_struct_field)
-        return full_name.substr(0, struct_idx);
-    else
-        return "";
 }
 
 SceGxmVertexProgramOutputs get_vertex_outputs(const SceGxmProgram &program, GxmVertexOutputTexCoordInfos *coord_infos) {
@@ -271,27 +202,6 @@ const SceGxmProgramParameterContainer *get_container_by_index(const SceGxmProgra
     }
 
     return nullptr;
-}
-
-int get_uniform_buffer_base(const SceGxmProgram &program, const SceGxmProgramParameter &parameter) {
-    assert(parameter.category == SCE_GXM_PARAMETER_CATEGORY_UNIFORM_BUFFER);
-
-    auto container = get_container_by_index(program, 19);
-    int base = (container ? container->base_sa_offset : 0);
-
-    const SceGxmUniformBufferInfo *info = program.uniform_buffer();
-
-    if (program.uniform_buffer_count == 1) {
-        base += info->ldst_base_offset;
-    } else {
-        for (uint32_t i = 0; i < program.uniform_buffer_count; i++) {
-            if (info[i].reside_buffer == parameter.resource_index) {
-                base += info[i].ldst_base_offset;
-            }
-        }
-    }
-
-    return base;
 }
 
 const char *get_container_name(const uint16_t idx) {

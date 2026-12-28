@@ -42,18 +42,7 @@
 #define GL_COMPLETION_STATUS_ARB 0x91B1
 #endif
 
-struct SceGxmProgramParameter;
-
 namespace renderer::gl {
-struct ExcludedUniform {
-    std::string name;
-    GLuint program;
-};
-
-inline bool operator==(const ExcludedUniform &lhs, const ExcludedUniform &rhs) {
-    return (lhs.name == rhs.name) && (lhs.program == rhs.program);
-}
-
 using ShaderCache = std::map<Sha256Hash, SharedGLObject>;
 using ProgramHashes = std::tuple<Sha256Hash, Sha256Hash>;
 
@@ -137,9 +126,6 @@ struct ShaderTranslateRequest {
     // read from a worker thread.
     std::vector<SceGxmVertexAttribute> attributes;
 };
-
-typedef std::vector<ExcludedUniform> ExcludedUniforms; // vector instead of unordered_set since it's much faster for few elements
-using UniformTypes = std::map<GLuint, GLenum>;
 
 class GLTextureCache : public TextureCache {
 public:
@@ -267,7 +253,6 @@ struct GLContext : public renderer::Context {
 
     const GLRenderTarget *render_target{};
 
-    GLObjectArray<SCE_GXM_MAX_VERTEX_STREAMS> stream_vertex_buffers;
     GLuint last_draw_program{ 0 };
     bool last_depth_replacement = false;
     GLuint current_framebuffer{ 0 };
@@ -337,13 +322,7 @@ struct GLContext : public renderer::Context {
     ~GLContext() override;
 };
 
-struct GLShaderStatics {
-    ExcludedUniforms excluded_uniforms;
-    UniformTypes uniform_types;
-};
-
 struct GLFragmentProgram : public renderer::FragmentProgram {
-    GLShaderStatics statics;
     GLboolean color_mask_red = GL_TRUE;
     GLboolean color_mask_green = GL_TRUE;
     GLboolean color_mask_blue = GL_TRUE;
@@ -358,7 +337,6 @@ struct GLFragmentProgram : public renderer::FragmentProgram {
 };
 
 struct GLVertexProgram : public renderer::VertexProgram {
-    GLShaderStatics statics;
     uint64_t id = 0;
     std::vector<GLVertexAttribDesc> cached_attribs;
     std::array<GLsizei, SCE_GXM_MAX_VERTEX_STREAMS> stream_strides{};

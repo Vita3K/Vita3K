@@ -62,8 +62,4 @@ size_t bits_per_pixel(SceGxmColorBaseFormat base_format) {
     return 0;
 }
 
-size_t get_stride_in_bytes(const SceGxmColorFormat src, const std::size_t stride_in_pixels) {
-    return (bits_per_pixel(get_base_format(src)) >> 3) * stride_in_pixels;
-}
-
 } // namespace gxm

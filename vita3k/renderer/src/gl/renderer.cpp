@@ -134,12 +134,6 @@ void bind_fundamental(GLContext &context) {
     glBindVertexArray(context.vertex_array[0]);
 }
 
-static void after_callback(const char *name, void *funcptr, int len_args, ...) {
-    for (GLenum error = glad_glGetError(); error != GL_NO_ERROR; error = glad_glGetError()) {
-        LOG_ERROR("OpenGL: {} set error {}.", name, error);
-    }
-}
-
 #ifndef NDEBUG
 static void debug_output_callback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
     const GLchar *message, const void *userParam) {
@@ -223,7 +217,6 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         return s_frame->get_proc_address(name);
     });
 
-    // glad_set_post_callback(after_callback);
     // Detect GPU and features
 
     const char *gl_version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
@@ -1111,8 +1104,6 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         float uvs[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         bool need_uv = true;
 
-        const std::size_t texture_data_size = static_cast<size_t>(display_frame.pitch) * static_cast<size_t>(display_frame.image_size.y) * sizeof(uint32_t);
-
         SceFVector2 texture_size;
         SceGxmColorFormat surface_format;
 
@@ -1258,11 +1249,6 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
     return surface_cache.dump_frame(frame.base, width, height, frame.pitch, res_multiplier);
 }
 
-int GLState::get_supported_filters() {
-    return static_cast<int>(Filter::NEAREST) | static_cast<int>(Filter::BILINEAR)
-        | static_cast<int>(Filter::BICUBIC) | static_cast<int>(Filter::FXAA) | static_cast<int>(Filter::SMAA) | static_cast<int>(Filter::FSR);
-}
-
 void GLState::set_screen_filter(const std::string_view &filter) {
     if (filter == "Nearest")
         screen_renderer.set_filter(ScreenFilter::NEAREST);
@@ -1276,12 +1262,6 @@ void GLState::set_screen_filter(const std::string_view &filter) {
         screen_renderer.set_filter(ScreenFilter::BICUBIC);
     else
         screen_renderer.set_filter(ScreenFilter::BILINEAR);
-}
-
-int GLState::get_max_anisotropic_filtering() {
-    float max_aniso;
-    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
-    return static_cast<int>(max_aniso);
 }
 
 void GLState::set_async_compilation(bool enable) {
@@ -1412,20 +1392,10 @@ void GLState::set_anisotropic_filtering(int anisotropic_filtering) {
     texture_cache.anisotropic_filtering = anisotropic_filtering;
 }
 
-int GLState::get_max_2d_texture_width() {
-    GLint max_texture_size;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
-    return static_cast<int>(max_texture_size);
-}
-
 std::string_view GLState::get_gpu_name() {
     const char *gl_renderer = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
     gl_renderer = gl_renderer ? gl_renderer : "Unknown";
     return gl_renderer;
-}
-
-void GLState::precompile_shader(const ShadersHash &hash, const Config &cfg) {
-    pre_compile_programs(*this, { hash }, cfg.spirv_shader, nullptr);
 }
 
 void GLState::precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) {
@@ -1502,9 +1472,7 @@ void GLState::cleanup() {
     gxp_ptr_map.clear();
     shaders_cache_hashs.clear();
     command_buffer_queue.reset();
-    last_scene_id = 0;
     shaders_count_compiled = 0;
-    programs_count_pre_compiled = 0;
     should_display = false;
     render_abort = false;
     use_async_compilation = false;

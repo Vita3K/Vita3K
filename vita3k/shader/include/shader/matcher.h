@@ -40,16 +40,6 @@ public:
         return name;
     }
 
-    /// Gets the mask for this instruction.
-    opcode_type GetMask() const {
-        return mask;
-    }
-
-    /// Gets the expected value after masking for this instruction.
-    opcode_type GetExpected() const {
-        return expected;
-    }
-
     /**
      * Tests to see if the given instruction is the instruction this matcher represents.
      * @param instruction The instruction to test

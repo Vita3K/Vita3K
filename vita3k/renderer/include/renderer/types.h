@@ -56,11 +56,6 @@ namespace renderer {
 // State types
 typedef std::map<Sha256Hash, const SceGxmProgram *> GXPPtrMap;
 
-struct UniformSetRequest {
-    const SceGxmProgramParameter *parameter;
-    const void *data;
-};
-
 enum class Backend : uint32_t {
     OpenGL,
     Vulkan
@@ -223,9 +218,6 @@ struct Context {
     CommandList command_list;
     CommandAllocFunc alloc_func;
     CommandFreeFunc free_func;
-
-    int render_finish_status = 0;
-    int notification_finish_status = 0;
 
     Sha256Hash last_draw_fragment_program_hash;
     Sha256Hash last_draw_vertex_program_hash;

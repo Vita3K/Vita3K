@@ -1491,9 +1491,6 @@ struct SceGxmProgram {
     uint8_t get_fragment_output_component_count() const {
         return vertex_varyings()->output_comp_count;
     }
-    bool is_secondary_program_available() const {
-        return secondary_program_offset < secondary_program_offset_end + 4;
-    }
     OFFSET_FUNCTION(uint8_t, literal_buffer_data, literal_buffer_data_offset)
     OFFSET_FUNCTION(SceGxmProgramLiteral, literals, literals_offset)
     OFFSET_FUNCTION(SceGxmUniformBufferInfo, uniform_buffer, uniform_buffer_offset)

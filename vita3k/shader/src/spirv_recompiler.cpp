@@ -72,22 +72,6 @@ static spv::Id get_type_fallback(spv::Builder &b);
 // * Helper structs *
 // ******************
 
-// Keeps track of current struct declaration
-// TODO: Handle struct arrays and multiple struct instances.
-//       The current (and the former) approach is quite naive, in that it assumes:
-//           1) there is only one struct instance per declared struct
-//           2) there are no struct array instances
-struct StructDeclContext {
-    std::string name;
-    usse::RegisterBank reg_type = usse::RegisterBank::INVALID;
-    std::vector<spv::Id> field_ids;
-    std::vector<std::string> field_names; // count must be equal to `field_ids`
-    bool is_interface_block{ false };
-
-    bool empty() const { return name.empty(); }
-    void clear() { *this = {}; }
-};
-
 // TODO do we need this? This is made to avoid spir-v validation error regarding interface variables
 struct VarToReg {
     spv::Id var;
@@ -164,18 +148,6 @@ static spv::Id linear_to_srgb(spv::Builder &b, const spv::Id std_builtins, const
     return b.createTriOp(spv::OpSelect, v3, is_linear, linear_part, curve_part);
 }
 
-static spv::Id create_array_if_needed(spv::Builder &b, const spv::Id param_id, const Input &input, const uint32_t explicit_array_size = 0) {
-    // disabled
-    return param_id;
-
-    const auto array_size = explicit_array_size == 0 ? input.array_size : explicit_array_size;
-    if (array_size > 1) {
-        const auto array_size_id = b.makeUintConstant(array_size);
-        return b.makeArrayType(param_id, array_size_id, 0);
-    }
-    return param_id;
-}
-
 static spv::Id get_type_basic(spv::Builder &b, const Input &input) {
     switch (input.type) {
         // clang-format off
@@ -206,15 +178,9 @@ static spv::Id get_type_fallback(spv::Builder &b) {
     return b.makeFloatType(32);
 }
 
-static spv::Id get_type_scalar(spv::Builder &b, const Input &input) {
-    spv::Id param_id = get_type_basic(b, input);
-    param_id = create_array_if_needed(b, param_id, input);
-    return param_id;
-}
-
 static spv::Id get_type_vector(spv::Builder &b, const Input &input) {
     if (input.component_count == 1) {
-        return get_type_scalar(b, input);
+        return get_type_basic(b, input);
     }
     spv::Id param_id = get_type_basic(b, input);
     param_id = b.makeVectorType(param_id, input.component_count);
@@ -237,7 +203,7 @@ static spv::Id get_type_array(spv::Builder &b, const Input &input) {
 static spv::Id get_param_type(spv::Builder &b, const Input &input) {
     switch (input.generic_type) {
     case GenericType::SCALER:
-        return get_type_scalar(b, input);
+        return get_type_basic(b, input);
     case GenericType::VECTOR:
         return get_type_vector(b, input);
     case GenericType::ARRAY:
@@ -2262,8 +2228,6 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
     spv::Function *spv_func_main = b.makeEntryPoint(entry_point_name.c_str());
     spv::Function *end_hook_func = nullptr;
     spv::Function *begin_hook_func = nullptr;
-
-    std::vector<spv::Id> empty_args;
 
     if (translation_state.is_vulkan && !features.enable_memory_mapping)
         // core in spv 1.3

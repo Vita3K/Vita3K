@@ -188,19 +188,11 @@ static constexpr vma::AllocationCreateInfo vma_readback_alloc = {
     .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent
 };
 
-static constexpr vma::AllocationCreateInfo vma_host_visible = {
-    .flags = vma::AllocationCreateFlagBits::eHostAccessSequentialWrite,
-    .usage = vma::MemoryUsage::eAuto,
-    .requiredFlags = vk::MemoryPropertyFlagBits::eHostVisible,
-};
-
 vk::CommandBuffer create_single_time_command(vk::Device device, vk::CommandPool cmd_pool);
 void end_single_time_command(vk::Device device, vk::Queue queue, vk::CommandPool cmd_pool, vk::CommandBuffer cmd_buffer);
 
 vk::ShaderModule load_shader(vk::Device device, const fs::path &shader_path);
 vk::ShaderModule load_shader(vk::Device device, const void *data, const uint32_t size);
-
-void copy_buffer(vk::Device device, vk::CommandPool cmd_pool, vk::Queue queue, vk::Buffer src, vk::Buffer dst, vk::DeviceSize size);
 
 enum struct ImageLayout {
     Undefined,

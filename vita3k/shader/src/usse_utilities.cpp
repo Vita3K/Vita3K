@@ -1403,8 +1403,6 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
         off <<= 2;
     }
 
-    const std::size_t size_comp = get_data_type_size(dest.type);
-
     spv::Id bank_base = *get_reg_bank(params, dest.bank);
 
     // Element inside an array inside a pointer.

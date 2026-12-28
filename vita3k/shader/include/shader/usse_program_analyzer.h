@@ -44,9 +44,7 @@ namespace shader::usse {
  *
  * \returns True on instruction being a branch.
  */
-bool is_kill(const std::uint64_t inst);
 bool is_branch(const std::uint64_t inst, std::uint8_t &pred, std::int32_t &br_off);
-bool is_buffer_fetch_or_store(const std::uint64_t inst, int &base, int &cursor, int &offset, int &size);
 bool does_write_to_predicate(const std::uint64_t inst, std::uint8_t &pred);
 std::uint8_t get_predicate(const std::uint64_t inst);
 
@@ -145,10 +143,6 @@ public:
     void set_negif_condition(const std::uint8_t condition) {
         neg_condition = condition;
     }
-
-    std::uint32_t get_merge_point() const {
-        return merge_point;
-    }
 };
 
 class USSELoopNode : public USSEBaseNode {
@@ -227,7 +221,6 @@ struct AttributeInformation {
 
 using USSEOffset = uint32_t;
 
-using UniformBufferMap = std::map<int, UniformBuffer>;
 using AttributeInformationMap = std::map<int, AttributeInformation>;
 using AnalyzeReadFunction = std::function<std::uint64_t(USSEOffset)>;
 

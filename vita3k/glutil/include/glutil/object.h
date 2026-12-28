@@ -25,24 +25,18 @@
 class GLObject {
 public:
     using SingularDeleter = std::function<void(GLuint)>;
-    using AggregateDeleter = std::function<void(int, const GLuint *)>;
 
     GLObject() = default;
     ~GLObject();
     const GLObject &operator=(const GLObject &) = delete;
 
-    bool init(GLuint name, const AggregateDeleter &aggregate_deleter);
     bool init(GLuint name, const SingularDeleter &singular_deleter);
-    GLuint get_name() const { return name; }
     GLuint get() const;
     operator GLuint() const;
     operator bool() const;
 
 private:
-    bool init(GLuint name);
-
     GLuint name = 0;
-    AggregateDeleter aggregate_deleter = nullptr;
     SingularDeleter singular_deleter = nullptr;
 };
 

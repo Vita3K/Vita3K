@@ -466,11 +466,6 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             rendered_surface = &info;
             info.written_scene = context->scene_timestamp;
 
-            // if this surface has not been rendered to for the last 60 frames, consider it is not safe not to render all shaders to it
-            constexpr uint64_t big_delay_between_frames = 60;
-            state.pipeline_cache.can_use_deferred_compilation = state.frame_timestamp - info.last_frame_rendered < big_delay_between_frames;
-            info.last_frame_rendered = state.frame_timestamp;
-
             if (state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb) {
                 return { retrieve_surface_gamma_view(state.device, info), &info.texture };
             } else if (vk_format == info.texture.format) {
@@ -497,7 +492,6 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     }
 
     color_surface_queue.set_as_mru(&info_added);
-    info_added.last_frame_rendered = state.frame_timestamp;
 
     color_address_lookup[surface.address] = &info_added;
     info_added.surface = surface;
@@ -536,9 +530,6 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     rendered_surface = &info_added;
     if (state.surface_writes.begin_scene(state, mem, surface, !keeps_pixels) && load_color_surface(mem, info_added, surface))
         state.surface_writes.mark_loaded(surface.address);
-
-    // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
-    state.pipeline_cache.can_use_deferred_compilation = false;
 
     if (state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb)
         return { retrieve_surface_gamma_view(state.device, info_added), &info_added.texture };
@@ -1141,9 +1132,6 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
 
     if (!color && !depth_stencil)
         LOG_ERROR_ONCE("Depth stencil and color surface are both null!");
-
-    // might get modified by retrieve_color_surface_for_framebuffer
-    state.pipeline_cache.can_use_deferred_compilation = true;
 
     // First retrieve separately the color surface and ds surface
     SurfaceRetrieveResult color_result;

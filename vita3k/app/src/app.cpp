@@ -271,7 +271,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     auto &renderer = *emuenv.renderer;
     renderer.precompile_bg_path.clear();
     renderer.precompile_queue.clear();
-    renderer.precompile_total = 0;
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
 

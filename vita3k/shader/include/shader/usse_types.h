@@ -319,10 +319,6 @@ inline bool is_float_data_type(const DataType dtype) {
     return (dtype == DataType::C10) || (dtype == DataType::F16) || (dtype == DataType::F32);
 }
 
-// TODO: Make this a std::set?
-enum InstructionFlags {
-};
-
 using OperandNum = std::uint16_t;
 
 struct Operand {

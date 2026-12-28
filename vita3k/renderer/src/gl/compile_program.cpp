@@ -787,7 +787,6 @@ void pre_compile_programs(GLState &renderer, const std::vector<ShadersHash> &has
             glDetachShader(pending.program->get(), pending.frag->get());
             glDetachShader(pending.program->get(), pending.vert->get());
             renderer.program_cache[get_program_hashes(pending.hash)] = { std::move(pending.program), ProgramStatus::Ready };
-            renderer.programs_count_pre_compiled++;
         } else {
             GLint log_length = 0;
             glGetProgramiv(pending.program->get(), GL_INFO_LOG_LENGTH, &log_length);
