@@ -172,8 +172,11 @@ bool get_shaders_cache_hashs(State &renderer) {
     }
 
     std::ifstream manifest(renderer.shaders_path / MANIFEST_NAME, std::ios::in | std::ios::binary);
-    if (!manifest.is_open())
+    if (!manifest.is_open()) {
+        // A session that ended before writing it can have left shaders, made with features that are not known
+        renderer.generated_shaders_stale = !remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
         return false;
+    }
 
     ManifestHeader header{};
     manifest.read(reinterpret_cast<char *>(&header), sizeof(header));

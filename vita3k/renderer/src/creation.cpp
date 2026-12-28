@@ -217,7 +217,7 @@ bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProg
     return true;
 }
 
-float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const std::array<float, 2> &max_size) {
+float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const HostViewportLimits &limits) {
     if (record.viewport_flat)
         return 1.0f;
 
@@ -229,9 +229,12 @@ float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, f
         guard_band += 1.0f / smaller;
 
     for (int axis = 0; axis < 2; axis++) {
-        const float size = 2.0f * std::abs(record.viewport_xy[2 + axis]) * scale;
-        if (size * guard_band > max_size[axis])
-            guard_band = std::max(max_size[axis] / size, 1.0f);
+        const float half = std::abs(record.viewport_xy[2 + axis]) * scale;
+        const float center = record.viewport_xy[axis] * scale;
+        // from the center to the closest limit
+        const float room = std::min({ limits.max_size[axis] / 2.0f, limits.bounds[1] - center, center - limits.bounds[0] });
+        if (half * guard_band > room)
+            guard_band = std::max(room / half, 1.0f);
     }
     return guard_band;
 }

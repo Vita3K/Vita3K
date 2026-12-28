@@ -110,6 +110,12 @@ struct GxmStencilStateValues {
     uint8_t ref = 0; // TODO What's the default value?
 };
 
+// The largest size of a viewport of the host, and the range its edges must be in
+struct HostViewportLimits {
+    std::array<float, 2> max_size{};
+    std::array<float, 2> bounds{};
+};
+
 // we hash the first part of this state as a key for the pipeline cache in vulkan
 struct GxmRecordState {
     // The shaders translated for the programs and textures, see update_shader_hashes

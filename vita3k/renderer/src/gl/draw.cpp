@@ -267,7 +267,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // OpenGL ES only has a viewport of whole pixels, which is not where that of a Vita is: its draws keep it
     const bool float_viewport = !context.record.viewport_flat && context.state_cache.viewport_is_float;
     const float guard_band = float_viewport
-        ? get_host_guard_band(context.record, units_per_pixel, renderer.res_multiplier, static_cast<float>(context.record.color_surface.width), static_cast<float>(context.record.color_surface.height), renderer.max_viewport_size)
+        ? get_host_guard_band(context.record, units_per_pixel, renderer.res_multiplier, static_cast<float>(context.record.color_surface.width), static_cast<float>(context.record.color_surface.height), renderer.viewport_limits)
         : 1.0f;
     vert_ublock.viewport_flip[0] /= guard_band;
     vert_ublock.viewport_flip[1] /= guard_band;

@@ -102,8 +102,8 @@ struct GLState : public renderer::State {
             | 16u;
     }
 
-    // the largest viewport of the context
-    std::array<float, 2> max_viewport_size{};
+    // the limits of the viewports of the context
+    HostViewportLimits viewport_limits;
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?
     bool support_mask_sampler = false;

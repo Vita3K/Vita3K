@@ -764,9 +764,12 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
     // the viewport of Vulkan flips: the shader only shrinks to it, as it is larger by the guard band, and mirrors
-    const auto &max_viewport = context.state.physical_device_properties.limits.maxViewportDimensions;
-    const float guard_band = renderer::get_host_guard_band(context.record, units_per_pixel, context.state.res_multiplier, vert_ublock.screen_width, vert_ublock.screen_height,
-        { static_cast<float>(max_viewport[0]), static_cast<float>(max_viewport[1]) });
+    const vk::PhysicalDeviceLimits &limits = context.state.physical_device_properties.limits;
+    const renderer::HostViewportLimits viewport_limits{
+        .max_size = { static_cast<float>(limits.maxViewportDimensions[0]), static_cast<float>(limits.maxViewportDimensions[1]) },
+        .bounds = { limits.viewportBoundsRange[0], limits.viewportBoundsRange[1] }
+    };
+    const float guard_band = renderer::get_host_guard_band(context.record, units_per_pixel, context.state.res_multiplier, vert_ublock.screen_width, vert_ublock.screen_height, viewport_limits);
     vert_ublock.viewport_flip = { (context.record.viewport_flat ? 1.0f : context.record.viewport_flip[0]) / guard_band, 1.0f / guard_band, 1.0f, 1.0f };
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
