@@ -179,6 +179,8 @@ public:
     virtual void import_configure_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, bool is_srgb, uint16_t nb_components, uint16_t mipcount, bool swap_rb) = 0;
     void import_upload_texture();
     void import_done();
+    // whether the image bound last is a replacement in another format than the texture
+    bool is_other_format_bound() const;
 
     virtual ~TextureCache();
 };

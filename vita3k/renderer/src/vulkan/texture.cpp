@@ -24,6 +24,7 @@
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/functions.h>
+#include <shader/gxp_parser.h>
 #include <util/align.h>
 #include <vkutil/vkutil.h>
 
@@ -74,13 +75,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         return;
     }
 
-    SceGxmTextureFormat &hint = is_vertex ? context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] : context.shader_hints.fragment_textures[index];
-    if (hint != format) {
-        // the shaders may differ
-        hint = format;
-        context.refresh_pipeline = true;
-    }
-
+    SceGxmTextureFormat new_hint = format;
     std::optional<TextureLookupResult> lookup_result = std::nullopt;
 
     SceGxmColorBaseFormat format_target_of_texture;
@@ -110,7 +105,6 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             context.curr_frag_ublock.base_block.surface_mask |= bit;
         else
             context.curr_frag_ublock.base_block.surface_mask &= ~bit;
-        renderer::texture::set_low_byte_bits(context.curr_frag_ublock.base_block.low_byte_mask, index, base_format);
     }
 
     if (lookup_result.has_value()) {
@@ -120,12 +114,21 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     } else {
         renderer::texture::finish_writes_to_texture(context.state, mem, texture);
         context.state.texture_cache.cache_and_bind_texture(texture, mem);
+        if (context.state.texture_cache.is_other_format_bound())
+            new_hint = static_cast<SceGxmTextureFormat>(format | shader::REPLACED_TEXTURE);
         auto &image = context.state.texture_cache.current_texture->texture;
         lookup_result = TextureLookupResult{
             image.view,
             image.layout,
             image.format
         };
+    }
+
+    SceGxmTextureFormat &hint = is_vertex ? context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] : context.shader_hints.fragment_textures[index];
+    if (hint != new_hint) {
+        // the shaders may differ
+        hint = new_hint;
+        context.refresh_pipeline = true;
     }
 
     const vk::ImageLayout layout = vkutil::get_underlying_layout(lookup_result->layout);

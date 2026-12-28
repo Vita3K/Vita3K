@@ -41,9 +41,6 @@ struct RenderFragUniformBlock {
     float is_srgb;
     float surface_lod;
     uint32_t surface_mask;
-    // A Vita samples a U16 or S16 texture into halves as its low byte, read as U8 or S8: bit i is set for
-    // such a texture in unit i, and bit 16 + i when it is S16
-    uint32_t low_byte_mask = 0;
 };
 
 enum FragUniformFieldId : uint32_t {
@@ -54,8 +51,7 @@ enum FragUniformFieldId : uint32_t {
     FRAG_UNIFORM_res_multiplier,
     FRAG_UNIFORM_is_srgb,
     FRAG_UNIFORM_surface_lod,
-    FRAG_UNIFORM_surface_mask,
-    FRAG_UNIFORM_low_byte_mask
+    FRAG_UNIFORM_surface_mask
 };
 
 template <typename T>

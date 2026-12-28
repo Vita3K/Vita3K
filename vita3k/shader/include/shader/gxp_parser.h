@@ -25,10 +25,16 @@
 
 namespace shader {
 
+// Set in the format of a texture in the hints when the image bound for it has another one, as a replacement can.
+// No format has this bit.
+constexpr uint32_t REPLACED_TEXTURE = 1;
+
 usse::GenericType translate_generic_type(const gxp::GenericParameterType &type);
 std::tuple<usse::DataType, std::string> get_parameter_type_store_and_name(const SceGxmParameterType &type);
 usse::ProgramInput get_program_input(const SceGxmProgram &program);
 usse::DataType get_texture_component_type(SceGxmTextureFormat format);
 uint8_t get_texture_component_count(SceGxmTextureFormat format);
+// Whether a Vita samples the texture into halves as the low byte of its texels, read as U8 or S8
+bool has_low_byte_halves(SceGxmTextureFormat format);
 
 } // namespace shader

@@ -685,6 +685,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             const SceGxmTextureFormat texture_format = translation_state.is_fragment ? translation_state.hints->fragment_textures[sampler_resource_index] : translation_state.hints->vertex_textures[sampler_resource_index];
             tex_query_info.component_type = get_texture_component_type(texture_format);
             tex_query_info.component_count = get_texture_component_count(texture_format);
+            tex_query_info.format = texture_format;
 
             // Size of this extra pa occupied
             // Force this to be PRIVATE
@@ -702,12 +703,13 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 b.addDecoration(tex_query_info.sampler, spv::DecorationBinding, sampler_resource_index);
                 if (translation_state.is_vulkan)
                     b.addDecoration(tex_query_info.sampler, spv::DecorationDescriptorSet, program.is_vertex() ? 2 : 3);
-                samplers[sampler_resource_index] = { tex_query_info.sampler, sampler_resource_index, tex_query_info.component_type, tex_query_info.component_count, (dim_type == spv::DimCube) };
+                samplers[sampler_resource_index] = { tex_query_info.sampler, sampler_resource_index, tex_query_info.component_type, tex_query_info.component_count, (dim_type == spv::DimCube), texture_format };
             } else {
                 tex_query_info.sampler = samplers[sampler_resource_index].id;
             }
 
-            if (store_type == DataType::F16)
+            // the low byte needs all the bits of the texel
+            if (store_type == DataType::F16 && !(program.is_fragment() && has_low_byte_halves(texture_format)))
                 b.setPrecision(tex_query_info.sampler, spv::DecorationRelaxedPrecision);
             tex_query_infos.push_back(tex_query_info);
 
@@ -1156,7 +1158,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32), b.makeUintType(32) };
+        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1183,7 +1185,6 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(is_srgb);
         ADD_FRAG_UNIFORM_MEMBER(surface_lod);
         ADD_FRAG_UNIFORM_MEMBER(surface_mask);
-        ADD_FRAG_UNIFORM_MEMBER(low_byte_mask);
 
 #undef ADD_FRAG_UNIFORM_MEMBER
         // the resolution multiplier does not require a high precision
@@ -1361,7 +1362,8 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             sampler.index,
             get_texture_component_type(texture_format),
             get_texture_component_count(texture_format),
-            sampler.is_cube
+            sampler.is_cube,
+            texture_format
         };
 
         if (translation_state.is_vulkan) {

@@ -114,15 +114,6 @@ bool is_astc_format(SceGxmTextureBaseFormat base_format) {
         && fmt <= static_cast<uint32_t>(SCE_GXM_TEXTURE_BASE_FORMAT_ASTC12x12);
 }
 
-void set_low_byte_bits(uint32_t &low_byte_mask, const size_t index, const SceGxmTextureBaseFormat base_format) {
-    const uint32_t bit = 1U << index;
-    low_byte_mask &= ~(bit | (bit << 16));
-    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U16)
-        low_byte_mask |= bit;
-    else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S16)
-        low_byte_mask |= bit | (bit << 16);
-}
-
 void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height) {
     uint32_t block_size = 0;
 
