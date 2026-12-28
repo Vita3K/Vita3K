@@ -273,6 +273,7 @@ GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const
     info->pixel_stride = surface.strideInPixels;
     info->format = gxm::get_base_format(surface.colorFormat);
     info->swizzle = surface.colorFormat & SCE_GXM_COLOR_SWIZZLE_MASK;
+    info->linear = surface.surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
     // Gamma corrected writes are encoded by the GPU into an sRGB surface
     info->srgb = surface.gamma != 0 && support_srgb_decode && color::translate_internal_format(info->image_format()) == GL_RGBA8;
 
@@ -287,13 +288,13 @@ GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const
         GLColorSurfaceCacheInfo &old = *closest->second;
         // The last row ends at its width, not a whole stride later
         const std::size_t end = address + bytes_per_stride * (surface.height - 1) + surface.width * bytes_per_pixel;
-        const bool is_inside = end <= closest->first + old.total_bytes;
         if (closest->first == address) {
+            const bool same_places = info->linear == old.linear && info->pixel_stride == old.pixel_stride;
             const bool same_format = info->format == old.format && info->image_format() == old.image_format();
             // Below 1x two sizes in guest memory can have the same host size
             const bool grows = old.original_width < surface.width || old.original_height < surface.height;
             const bool other_encoding = info->srgb != old.srgb && !old.gl_srgb_view[0];
-            if (is_inside && same_format && !grows && !other_encoding) {
+            if (same_places && same_format && !grows && !other_encoding) {
                 if (info->srgb != old.srgb) {
                     // The sRGB view takes the new encoding, the ping-pong copy must decode like it
                     old.srgb = info->srgb;
@@ -307,13 +308,13 @@ GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const
             }
             if (grows) {
                 // Pixels of another size can't be copied
-                keeps_pixels = color::bytes_per_pixel_in_gl_storage(info->image_format()) == color::bytes_per_pixel_in_gl_storage(old.image_format())
+                keeps_pixels = same_places && color::bytes_per_pixel_in_gl_storage(info->image_format()) == color::bytes_per_pixel_in_gl_storage(old.image_format())
                     && old.width <= info->width && old.height <= info->height;
             } else {
-                keeps_pixels = same_format && other_encoding;
+                keeps_pixels = same_places && same_format;
                 switches_to_srgb = keeps_pixels && info->srgb;
             }
-        } else if (is_inside) {
+        } else if (end <= closest->first + old.total_bytes) {
             // The memory of the old one was probably freed
             remove_color_surface(state, static_cast<Address>(closest->first));
         }
@@ -1165,12 +1166,8 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
         color_handle = retrieve_color_surface(state, mem, *color);
         SurfaceDesc image = describe_color_surface(*color);
         if (const auto ite = color_surface_textures.find(color->data.address()); ite != color_surface_textures.end()) {
-            GLColorSurfaceCacheInfo &info = *ite->second;
-            const bool linear = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
             // A smaller scene leaves the rest of the image as it is
-            if (info.pixel_stride == image.stride && info.linear == linear)
-                image = image.widened(mem, info.original_width, info.original_height);
-            info.linear = linear;
+            image = image.widened(mem, ite->second->original_width, ite->second->original_height);
         }
         if (GLState::can_store_surfaces
             && state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
