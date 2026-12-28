@@ -43,19 +43,6 @@ struct TextureViewport {
     std::pair<float, float> offset = { 0.0f, 0.0f };
 };
 
-enum struct SurfaceTiling {
-    Linear,
-    Swizzled,
-    Tiled
-};
-
-struct SurfaceCacheInfo {
-    vkutil::Image texture;
-    SurfaceTiling tiling;
-    // for d32s8 surfaces, this is the size of the depth part
-    uint32_t total_bytes;
-};
-
 struct Framebuffer {
     // standard framebuffer, used most of the time
     vk::Framebuffer standard;
@@ -87,20 +74,12 @@ struct CastedTexture {
     int32_t dirty_y1 = 0;
 };
 
-struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
-    uint16_t width;
-    uint16_t height;
-    uint16_t original_width;
-    uint16_t original_height;
-    uint32_t stride_bytes;
+struct ColorSurfaceCacheInfo {
+    vkutil::Image texture;
+    // The pixels in guest memory that the image has, with the component order of the last scene
+    SurfaceDesc surface{};
     uint64_t last_frame_rendered;
 
-    SceGxmColorBaseFormat format;
-    vk::ComponentMapping swizzle;
-    // The format with the component order of the last scene
-    SceGxmColorFormat guest_format;
-
-    Ptr<void> data;
     std::vector<CastedTexture> casted_textures;
     // use a unique_ptr for the following objects as they may not be used
 
@@ -142,10 +121,9 @@ struct DepthSurfaceView {
     uint32_t delta_row;
 };
 
-struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
+struct DepthStencilSurfaceCacheInfo {
+    vkutil::Image texture;
     SceGxmDepthStencilSurface surface;
-    // stride in samples
-    uint32_t stride_samples;
 
     // used when reading from this depth stencil in a shader with texture viewport enabled
     std::vector<DepthStencilView> views;
@@ -252,7 +230,7 @@ public:
     void cleanup();
 
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
-    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
+    std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &gxm_texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
     SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
     std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, const SceGxmTexture &texture, TextureViewport *texture_viewport);
