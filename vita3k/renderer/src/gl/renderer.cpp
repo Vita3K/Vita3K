@@ -679,7 +679,7 @@ std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const Sur
     if (!can_store_surfaces)
         return std::nullopt;
 
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
+    const SceGxmColorBaseFormat base_format = surface.base_format();
     const std::optional<ReadbackFormat> readback_format = get_readback_format(surface.format);
     if (!readback_format) {
         LOG_ERROR_ONCE("Color format not implemented: {}, report this to developer", fmt::underlying(surface.format));
@@ -869,7 +869,7 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
 bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(surface.format);
+    const SceGxmColorBaseFormat base_format = surface.base_format();
     const std::optional<ReadbackFormat> readback_format = get_readback_format(surface.format);
     if (!can_store_surfaces || !readback_format)
         return false;

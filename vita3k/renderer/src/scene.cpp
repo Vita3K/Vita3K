@@ -17,7 +17,6 @@
 
 #include <memory>
 
-#include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/color_store.h>
 #include <renderer/commands.h>
@@ -279,7 +278,7 @@ COMMAND(handle_sync_surface_data) {
 
 #if DEBUG_FRAMEBUFFER
     // Before the notification, the game can use the memory for something else after it
-    if (store && config.color_surface_debug && gxm::bits_per_pixel(gxm::get_base_format(surface.format)) == 32) {
+    if (store && config.color_surface_debug && surface.bytes_per_pixel() == 4) {
         renderer.completions.push(HostWork{ [&mem, surface]() {
             const std::string filename = fmt::format("color_surface_0x{:X}.png", surface.address);
 
