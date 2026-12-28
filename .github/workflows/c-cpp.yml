@@ -10,10 +10,10 @@ on:
 
 env:
   BUILD_CONFIG: Release
-  QT_VERSION: '6.11.0'
+  QT_VERSION: '6.11.2'
   SCCACHE_GHA_ENABLED: "true"
   # The VitaAutotests commit to test with. Bump it to pick up new tests.
-  AUTOTESTS_REF: cdb07ed7e7f698dfa88328a06f2277a0a7c93b42
+  AUTOTESTS_REF: f07a03b3fcc2f58c3dcc8dbce8ca3f6983aaaf09
 
 jobs:
   desktop-build:
@@ -136,7 +136,7 @@ jobs:
         run: ccache -z
         if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'macos-')
 
-      - name: Install Qt 6.11.0 (Windows MSVC)
+      - name: Install Qt 6.11.2 (Windows MSVC)
         uses: jurplel/install-qt-action@v4
         if: matrix.platform == 'windows-x64'
         with:
@@ -149,7 +149,7 @@ jobs:
           install-deps: ${{ matrix.qt_install_deps }}
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@f383b3c7d9658e881bd8ce8810057393bd934ee1
 
-      - name: Install Qt 6.11.0
+      - name: Install Qt 6.11.2
         uses: jurplel/install-qt-action@v4
         if: matrix.platform != 'windows-arm64' && matrix.platform != 'windows-x64'
         with:
@@ -232,16 +232,26 @@ jobs:
     steps: *desktop-build-steps
 
   autotests:
-    name: VitaAutotests (linux-x64, ${{ matrix.shard }})
+    name: VitaAutotests (linux-x64, ${{ matrix.part }})
     # Its own job, so a runner lost during the tests doesn't fail the build, and a rerun of the tests
-    # doesn't build again. Two jobs, each with half of the tests, since the tests are the longest part.
+    # doesn't build again. Two jobs, each with half of the tests, since the tests are the longest part,
+    # and one that runs the tests that draw with OpenGL too.
     needs: linux-x64-build
     runs-on: ubuntu-26.04
 
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/2', '2/2']
+        include:
+          - part: '1/2'
+            renderer: Vulkan
+            shard: '1/2'
+          - part: '2/2'
+            renderer: Vulkan
+            shard: '2/2'
+          - part: OpenGL
+            renderer: OpenGL
+            tests: render gxm
 
     steps:
       - uses: actions/checkout@v7
@@ -249,11 +259,11 @@ jobs:
       - name: Set up the Linux environment
         run: bash ./.ci/setup-linux.sh
 
-      # lavapipe, Mesa's CPU Vulkan driver, and pytest with pytest-xdist for run.py
+      # Mesa's CPU renderers for Vulkan and OpenGL, and pytest with pytest-xdist for run.py
       - name: Install the autotests' dependencies
-        run: sudo apt-get -y install mesa-vulkan-drivers python3-pytest python3-pytest-xdist
+        run: sudo apt-get -y install mesa-vulkan-drivers libegl1 libgl1-mesa-dri python3-pytest python3-pytest-xdist
 
-      - name: Install Qt 6.11.0
+      - name: Install Qt 6.11.2
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -282,10 +292,11 @@ jobs:
       # An artifact doesn't keep the executable bit
       - name: Run the autotests
         env:
+          RENDERER: ${{ matrix.renderer }}
           SHARD: ${{ matrix.shard }}
         run: |
           chmod +x vita3k/bin/Vita3K
-          bash ./.ci/run-autotests.sh vita3k/bin/Vita3K autotests
+          bash ./.ci/run-autotests.sh vita3k/bin/Vita3K autotests ${{ matrix.tests }}
 
   android-build:
     name: Android

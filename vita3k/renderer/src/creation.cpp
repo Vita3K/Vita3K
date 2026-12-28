@@ -122,6 +122,8 @@ COMMAND(handle_create_render_target) {
         break;
     }
     (*render_target)->multisample_mode = params->multisampleMode;
+    (*render_target)->guest_width = params->width;
+    (*render_target)->guest_height = params->height;
     (*render_target)->has_macroblock_sync = (params->flags & SCE_GXM_RENDER_TARGET_MACROTILE_SYNC);
     if ((*render_target)->has_macroblock_sync) {
         // there are between 1 and 4 macroblocks in the x and y direction
@@ -175,6 +177,8 @@ COMMAND(handle_memory_unmap) {
 
     const Ptr<void> addr = helper.pop<Ptr<void>>();
 
+    // the queued work may use the mapping
+    renderer.completions.finish();
     if (renderer.current_backend == Backend::Vulkan) {
         dynamic_cast<vulkan::VKState &>(renderer).unmap_memory(mem, addr);
     }

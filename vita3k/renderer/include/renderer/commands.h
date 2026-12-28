@@ -84,12 +84,7 @@ enum class CommandOpcode : std::uint8_t {
     NewFrame,
 
     DestroyRenderTarget,
-    DestroyContext,
-
-    /**
-     * Get the color surface at an address up to date in guest memory before the CPU reads it.
-     */
-    SyncSurfaceForCpuRead
+    DestroyContext
 };
 
 enum CommandErrorCode {
@@ -98,7 +93,7 @@ enum CommandErrorCode {
     CommandErrorArgumentsTooLarge = -2
 };
 
-constexpr std::size_t MAX_COMMAND_DATA_SIZE = 0x20;
+constexpr std::size_t MAX_COMMAND_DATA_SIZE = 0x28;
 
 struct Command {
     enum {

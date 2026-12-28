@@ -31,8 +31,11 @@ static void apply_sampler_state(const SceGxmTexture &gxm_texture, const GLenum t
     const SceGxmTextureAddrMode uaddr = (SceGxmTextureAddrMode)(gxm_texture.uaddr_mode);
     const SceGxmTextureAddrMode vaddr = (SceGxmTextureAddrMode)(gxm_texture.vaddr_mode);
 
-    const GLenum min_filter = translate_minmag_filter((SceGxmTextureFilter)gxm_texture.min_filter);
     const GLenum mag_filter = translate_minmag_filter((SceGxmTextureFilter)gxm_texture.mag_filter);
+    // A linear strided texture has a part of its stride where the others have the min filter
+    const GLenum min_filter = gxm_texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED
+        ? mag_filter
+        : translate_minmag_filter((SceGxmTextureFilter)gxm_texture.min_filter);
 
     glTexParameteri(texture_bind_type, GL_TEXTURE_WRAP_S, translate_wrap_mode(uaddr));
     glTexParameteri(texture_bind_type, GL_TEXTURE_WRAP_T, translate_wrap_mode(vaddr));

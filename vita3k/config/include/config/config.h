@@ -163,6 +163,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "export-as-png", true, export_as_png)                                                    \
     code(std::string, "memory-mapping", "double-buffer", memory_mapping)                                \
     code(bool, "boot-apps-full-screen", false, boot_apps_full_screen)                                   \
+    code(bool, "pause-on-focus-loss", false, pause_on_focus_loss)                                       \
     code(bool, "enable-cheats", true, enable_cheats)                                                    \
     code(bool, "show-live-area-screen", false, show_live_area_screen)                                   \
     code(std::string, "audio-backend", "SDL", audio_backend)                                            \
@@ -188,6 +189,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "performance-overlay-position", static_cast<int>(TOP_LEFT), performance_overlay_position) \
     code(int, "screenshot-format", static_cast<int>(JPEG), screenshot_format)                           \
     code(bool, "disable-motion", false, disable_motion)                                                 \
+    code(bool, "invert-motion", false, invert_motion)                                                   \
     code(bool, "stick-touch-pointer", false, stick_touch_pointer)                                       \
     code(float, "controller-analog-multiplier", 1.0f, controller_analog_multiplier)                     \
     CONFIG_KEYBOARD(code)                                                                               \
@@ -202,7 +204,6 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "file-loading-delay", 0, file_loading_delay)                                              \
     code(bool, "shader-cache", true, shader_cache)                                                      \
     code(bool, "spirv-shader", false, spirv_shader)                                                     \
-    code(int, "vblank-rate", 60, vblank_rate)                                                           \
     code(uint64_t, "current-ime-lang", 4, current_ime_lang)                                             \
     code(int, "psn-signed-in", false, psn_signed_in)                                                    \
     code(bool, "http-enable", true, http_enable)                                                        \

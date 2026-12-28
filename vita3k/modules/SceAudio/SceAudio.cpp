@@ -316,17 +316,31 @@ EXPORT(int, sceAudioOutSetPortVolume_forUser) {
 }
 
 EXPORT(int, sceAudioOutSetVolume, int port, SceAudioOutChannelFlag ch, int *vol) {
-    TRACY_FUNC(sceAudioOutSetVolume, port, ch, vol[0], vol[1]);
-    if (ch == 0) // no channel selected, no changes
+    TRACY_FUNC(sceAudioOutSetVolume, port, ch);
+    // No channel selected means the pointer is not read and nothing changes.
+    if (ch == 0)
         return 0;
+    // A NULL volume is refused before it is read. The Vita returns 0x80260004.
+    if (!vol)
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_POINTER);
 
     const AudioOutPortPtr prt = lock_and_find(port, emuenv.audio.out_ports, emuenv.audio.mutex);
 
     if (!prt)
         return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_PORT);
 
-    const int left = (ch & SCE_AUDIO_VOLUME_FLAG_L_CH) ? vol[0] : prt->left_channel_volume;
-    const int right = (ch & SCE_AUDIO_VOLUME_FLAG_R_CH) ? vol[1] : prt->right_channel_volume;
+    // Read each selected channel once. A second read can observe a value the range check never saw.
+    const bool write_left = (ch & SCE_AUDIO_VOLUME_FLAG_L_CH) != 0;
+    const bool write_right = (ch & SCE_AUDIO_VOLUME_FLAG_R_CH) != 0;
+    const int requested_left = write_left ? vol[0] : 0;
+    const int requested_right = write_right ? vol[1] : 0;
+    // Each channel being written has to sit in 0..32768. Anything outside is 0x80260009 and is not stored.
+    if ((write_left && (requested_left < 0 || requested_left > SCE_AUDIO_VOLUME_0DB))
+        || (write_right && (requested_right < 0 || requested_right > SCE_AUDIO_VOLUME_0DB)))
+        return RET_ERROR(SCE_AUDIO_OUT_ERROR_INVALID_VOLUME);
+
+    const int left = write_left ? requested_left : prt->left_channel_volume;
+    const int right = write_right ? requested_right : prt->right_channel_volume;
     const float volume_level = (static_cast<float>(left + right) / static_cast<float>(SCE_AUDIO_VOLUME_0DB * 2));
 
     // then update channel volumes in case there was a change

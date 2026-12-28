@@ -28,11 +28,17 @@
 
 struct SceGxmProgram;
 struct FeatureState;
+struct MemState;
 
 namespace renderer {
 
+struct Context;
 struct ShadersHash;
 struct State;
+
+// A program is translated again for textures with another type or number of components, see shader::Hints.
+// Sets the hashes of the record to those of the shaders for the programs and textures of the next draw.
+void update_shader_hashes(Context &context, const MemState &mem);
 
 // Keep generated depth-replacement variants distinct in memory and on disk.
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement);
@@ -55,7 +61,7 @@ struct ShaderRecord {
 // The manifest is shared by both backends. Reading it removes the generated shaders which are outdated.
 bool get_shaders_cache_hashs(State &renderer);
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs);
-// Returns nullptr when the shader has no valid record
+// Returns nullptr when the shader has no valid record. The hash is one of update_shader_hashes.
 std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_path, const Sha256Hash &hash);
 // Saves the record of a shader that is listed but not translated, so that the other backend can translate it
 void save_untranslated_shader_record(const fs::path &shader_cache_path, const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate);

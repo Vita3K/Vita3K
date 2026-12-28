@@ -418,8 +418,8 @@ void OverlayRenderer::render(const overlay::display_manager &manager,
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &last_vao);
     GLint last_vbo;
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &last_vbo);
-    GLint last_viewport[4];
-    glGetIntegerv(GL_VIEWPORT, last_viewport);
+    GLfloat last_viewport[4];
+    glGetFloatv(GL_VIEWPORT, last_viewport);
     GLboolean last_blend = glIsEnabled(GL_BLEND);
     GLboolean last_depth = glIsEnabled(GL_DEPTH_TEST);
     GLboolean last_cull = glIsEnabled(GL_CULL_FACE);
@@ -498,8 +498,13 @@ void OverlayRenderer::render(const overlay::display_manager &manager,
     glActiveTexture(GL_TEXTURE0 + TEX_UNIT_ARRAY);
     glBindTexture(GL_TEXTURE_2D_ARRAY, last_texture_array);
     glActiveTexture(last_active_texture);
-    glViewport(last_viewport[0], last_viewport[1],
+#ifndef __ANDROID__
+    // the viewport of the game can be between two pixels
+    glViewportIndexedf(0, last_viewport[0], last_viewport[1], last_viewport[2], last_viewport[3]);
+#else
+    glViewport(static_cast<GLint>(last_viewport[0]), static_cast<GLint>(last_viewport[1]),
         static_cast<GLsizei>(last_viewport[2]), static_cast<GLsizei>(last_viewport[3]));
+#endif
 
     if (last_blend)
         glEnable(GL_BLEND);

@@ -20,6 +20,7 @@
 #include <glutil/object_array.h>
 #include <gxm/types.h>
 #include <mem/ptr.h>
+#include <renderer/color_store.h>
 #include <renderer/gxm_types.h>
 
 #include <array>
@@ -34,6 +35,7 @@ struct MemState;
 
 namespace renderer {
 struct State;
+struct TextureSource;
 
 namespace gl {
 
@@ -47,8 +49,7 @@ enum SurfaceTextureRetrievePurpose {
 
 struct GLSurfaceCacheInfo {
     enum {
-        FLAG_DIRTY = 1 << 0,
-        FLAG_FREE = 1 << 1
+        FLAG_FREE = 1 << 0
     };
 
     std::uint32_t flags = FLAG_FREE;
@@ -94,6 +95,10 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
     GLObjectArray<1> scene_start_texture;
 
     std::vector<std::unique_ptr<GLCastedTexture>> casted_textures;
+
+    SceGxmColorBaseFormat image_format() const {
+        return get_image_format(static_cast<SceGxmColorFormat>(format | swizzle));
+    }
 };
 
 // GL_NV_depth_buffer_float format; unlike the ARB format, it retains unnormalized depth.
@@ -101,17 +106,11 @@ inline constexpr GLenum UNCLAMPED_DEPTH_STENCIL_FORMAT = 0x8DAC; // GL_DEPTH32F_
 
 struct GLDepthStencilSurfaceCacheInfo : public GLSurfaceCacheInfo {
     SceGxmDepthStencilSurface surface;
-    GLenum internal_format = GL_DEPTH24_STENCIL8;
+    // Depth is a 32 bit float on the GPU, whatever its format in guest memory is
+    GLenum internal_format = GL_DEPTH32F_STENCIL8;
     GLObjectArray<1> gl_texture;
     std::int32_t width;
     std::int32_t height;
-    // multisample mode of the render target that last wrote it
-    SceGxmMultisampleMode multisample_mode = SCE_GXM_MULTISAMPLE_NONE;
-    // copy with one texel per sample, given to textures reading a multisampled depth
-    GLObjectArray<1> sample_texture;
-    std::int32_t sample_texture_width = 0;
-    std::int32_t sample_texture_height = 0;
-    bool has_stored_data = false;
 };
 
 void generate_surface_mipmaps(GLuint texture, float res_multiplier);
@@ -137,6 +136,15 @@ private:
     GLObjectArray<1> srgb_flush_pbo;
     std::size_t srgb_flush_pbo_size = 0;
     std::unordered_set<GLuint> pending_srgb_flush;
+
+    struct DepthCopy {
+        GLObjectArray<1> texture;
+        GLenum internal_format = 0;
+        GLint width = 0;
+        GLint height = 0;
+    };
+    // What the texture units sample instead of a part of a depth surface or a multisampled one, with one texel per sample
+    std::array<DepthCopy, 2 * SCE_GXM_MAX_TEXTURE_UNITS> depth_copies;
 
     // read and draw framebuffers used to scale multisampled depth surfaces
     GLObjectArray<2> depth_scale_framebuffers;
@@ -164,9 +172,9 @@ private:
         const GLenum dest_upload_format, const GLenum dest_type, const int dest_bpp, const GLenum source_format, const GLenum source_type,
         const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int dest_width, const int height);
     void save_scene_start(GLColorSurfaceCacheInfo &info);
-    GLuint retrieve_depth_samples(GLDepthStencilSurfaceCacheInfo &info, std::int32_t width, std::int32_t height);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
+    void set_stencil_address(State &state, MemState &mem, GLDepthStencilSurfaceCacheInfo &info, Ptr<void> stencil_data);
     bool can_view_as_srgb(GLenum internal_format) const;
     void allocate_color_storage(GLColorSurfaceCacheInfo &info, bool store_rawly, GLenum internal_format, GLenum upload_format, GLenum data_type, float res_multiplier);
 
@@ -178,14 +186,18 @@ public:
 
     void cleanup();
 
-    GLuint retrieve_color_surface_texture_handle(const State &state, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
+    GLuint retrieve_color_surface_texture_handle(State &state, MemState &mem, std::uint16_t width, std::uint16_t height, const std::uint32_t pixel_stride,
         const SceGxmColorBaseFormat color_format, Ptr<void> address, SurfaceTextureRetrievePurpose purpose, std::uint32_t &swizzle,
-        std::uint16_t *stored_height = nullptr, std::uint16_t *stored_width = nullptr, bool srgb = false);
+        bool srgb = false, Address surface = 0);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
     // created is set when the copy was (re)made and still has the default sampling parameters
     GLuint retrieve_srgb_copy(GLuint texture, bool *created = nullptr);
     // the sRGB view of a surface texture, or 0
     GLuint srgb_view_of(GLuint texture) const;
+    // The texture that holds the surface, 0 if there is none
+    GLuint find_color_surface(const SurfaceDesc &surface) const;
+    // The texture with the depth or stencil samples of the surface, null if there is none
+    const GLDepthStencilSurfaceCacheInfo *find_samples(const SurfaceDesc &surface) const;
     void set_color_surface_srgb(Ptr<void> address, bool srgb);
     void flush_srgb_attachment(GLuint texture);
     // the texture unit samples this surface with gamma, or something else when surface is 0
@@ -194,11 +206,12 @@ public:
     void refresh_gamma_samplings();
 
     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
-    GLuint retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
-        std::int32_t force_height = -1, const bool is_reading = false);
-    GLuint retrieve_framebuffer_handle(const State &state, const MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
-        GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr,
-        std::uint16_t *stored_height = nullptr);
+    GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width,
+        std::int32_t force_height);
+    // The texture with the depth that source says for a texture unit, 0 if there is none
+    GLuint retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, std::int32_t width, std::int32_t height);
+    GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
+        GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);
 
     void set_render_target(const GLRenderTarget *new_target) {
@@ -211,8 +224,8 @@ public:
 
     GLuint sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t width, uint32_t height, const std::uint32_t pitch, float *uvs, const float res_multiplier, SceFVector2 &texture_size, SceGxmColorFormat &color_format);
     std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier, bool support_get_texture_sub_image);
-    void transfer_fill(const State &state, const SceGxmTransferImage &dest, std::uint32_t fill_color);
-    bool begin_depth_stencil_scene(const SceGxmDepthStencilSurface &surface);
+    // Fills the pixels of a surface too, whose address it returns, or 0 if there is none or it can't
+    Address transfer_fill(const State &state, const SceGxmTransferImage &dest, std::uint32_t fill_color);
 };
 } // namespace gl
 } // namespace renderer

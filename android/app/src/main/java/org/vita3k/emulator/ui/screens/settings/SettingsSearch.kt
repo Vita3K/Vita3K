@@ -13,7 +13,7 @@ internal fun rememberSettingsSearchEntries(
     isPerApp: Boolean,
     backendRenderer: String,
     showCustomDriverOptions: Boolean,
-    showTurboModeOption: Boolean = showCustomDriverOptions
+    showTurboModeOption: Boolean
 ): List<SettingsSearchEntry> {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current

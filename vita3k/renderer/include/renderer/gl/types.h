@@ -32,7 +32,6 @@
 #include <atomic>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -213,6 +212,9 @@ struct GLStateCache {
     bool scissor_enabled = false;
     GLint scissor[4] = { 0, 0, 0, 0 };
     GLint viewport[4] = { 0, 0, 0, 0 };
+    GLfloat viewport_float[4] = { 0, 0, 0, 0 };
+    // which of the two the viewport was last set from
+    bool viewport_is_float = false;
 
     GLenum polygon_mode = GL_FILL;
     GLfloat line_width = 1.0f;
@@ -279,7 +281,8 @@ struct GLContext : public renderer::Context {
     uint32_t visibility_requested_index = 0;
     bool visibility_increment = false;
     std::vector<VisibilityQuery> visibility_queries;
-    GLuint current_framebuffer_height{ 0 };
+    // Before the first draw of the scene
+    bool clear_depth_stencil_pending = false;
 
     uint64_t bound_vertex_program_id = 0;
     uint32_t enabled_attrib_mask = 0;
@@ -332,10 +335,6 @@ struct GLContext : public renderer::Context {
 struct GLShaderStatics {
     ExcludedUniforms excluded_uniforms;
     UniformTypes uniform_types;
-
-    // Initialized lazily on the render thread, after the base program hash is set.
-    std::optional<Sha256Hash> depth_replacement_hash;
-    const Sha256Hash &get_hash(const Sha256Hash &base_hash, bool depth_replacement);
 };
 
 struct GLFragmentProgram : public renderer::FragmentProgram {

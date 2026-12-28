@@ -105,6 +105,19 @@ struct GpuMemBlock {
     SceUInt32 restoreMapping;
 };
 
+// The bits of GxmState::compat_mask, which apps built for an older system software have
+
+// Before 2.00: a depth stride only has to hold the pixels of the valid region, not its tiles
+inline constexpr SceUInt32 COMPAT_DEPTH_STRIDE_PIXELS = 0x400;
+// Before 2.50: the scale mode and the type of a color surface aren't checked
+inline constexpr SceUInt32 COMPAT_NO_SURFACE_MODE_CHECKS = 0x2000;
+// Before 3.10: a color surface is enabled if it has data, whatever its flag is
+inline constexpr SceUInt32 COMPAT_COLOR_ENABLED_BY_DATA = 0x8000;
+// Before 3.10: the U8S8S8U8 color surface format is allowed
+inline constexpr SceUInt32 COMPAT_OLD_COLOR_FORMATS = 0x10000;
+// Before 3.10: the size of a USSE map isn't checked
+inline constexpr SceUInt32 COMPAT_USSE_ANY_SIZE = 0x20000;
+
 struct GxmState {
     SceGxmInitializeParams params;
     SceUInt32 compat_mask = 0;
@@ -131,6 +144,8 @@ struct GxmState {
     std::mutex callback_lock;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
     Address last_immediate_context = 0;
+    // Whether a context has a scene open, only one at a time can
+    std::atomic<bool> scene_open = false;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
 

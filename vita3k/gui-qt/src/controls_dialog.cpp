@@ -209,6 +209,10 @@ QString ControlsDialog::key_name(const input::PhysicalKeyCode key) {
 }
 
 QString ControlsDialog::controller_button_name(SDL_GamepadType type, SDL_GamepadButton btn) {
+    const SDL_GamepadAxis trigger = get_bound_trigger(btn);
+    if (trigger != SDL_GAMEPAD_AXIS_INVALID)
+        return controller_axis_name(type, trigger);
+
     switch (btn) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: return QStringLiteral("D-Pad Up");
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return QStringLiteral("D-Pad Down");
@@ -763,9 +767,12 @@ void ControlsDialog::build_controller_page(int index) {
     behavior_layout->addLayout(analog_layout, 0, 1);
     t.chk_disable_motion = new QCheckBox(tr("Disable Motion Controls"), behavior_group);
     behavior_layout->addWidget(t.chk_disable_motion, 1, 0, 1, 2);
+    t.chk_invert_motion = new QCheckBox(tr("Invert Motion Controls"), behavior_group);
+    t.chk_invert_motion->setToolTip(tr("Flips the controller's gyroscope and accelerometer, for controllers held upside down."));
+    behavior_layout->addWidget(t.chk_invert_motion, 2, 0, 1, 2);
     t.chk_stick_touch_pointer = new QCheckBox(tr("Touch With the Right Stick (R2: Front, L2: Rear)"), behavior_group);
     t.chk_stick_touch_pointer->setToolTip(tr("The right stick moves a pointer on the screen, holding R2 touches the front touchscreen and holding L2 the rear touchpad there.\nFor controllers without a touchpad. Not used in PlayStation TV mode."));
-    behavior_layout->addWidget(t.chk_stick_touch_pointer, 2, 0, 1, 2);
+    behavior_layout->addWidget(t.chk_stick_touch_pointer, 3, 0, 1, 2);
     settings_layout->addWidget(behavior_group);
     settings_layout->addStretch();
 
@@ -778,6 +785,11 @@ void ControlsDialog::build_controller_page(int index) {
     });
     connect(t.chk_disable_motion, &QCheckBox::toggled, this, [this](bool checked) {
         set_motion_disabled(checked);
+    });
+    connect(t.chk_invert_motion, &QCheckBox::toggled, this, [this](bool checked) {
+        m_emuenv.cfg.invert_motion = checked;
+        save_config();
+        refresh_shared_controller_settings();
     });
     connect(t.chk_stick_touch_pointer, &QCheckBox::toggled, this, [this](bool checked) {
         m_emuenv.cfg.stick_touch_pointer = checked;
@@ -837,6 +849,10 @@ void ControlsDialog::refresh_shared_controller_settings() {
         if (tab.chk_disable_motion) {
             const QSignalBlocker check_blocker(tab.chk_disable_motion);
             tab.chk_disable_motion->setChecked(m_emuenv.cfg.disable_motion);
+        }
+        if (tab.chk_invert_motion) {
+            const QSignalBlocker check_blocker(tab.chk_invert_motion);
+            tab.chk_invert_motion->setChecked(m_emuenv.cfg.invert_motion);
         }
         if (tab.chk_stick_touch_pointer) {
             const QSignalBlocker check_blocker(tab.chk_stick_touch_pointer);
@@ -1185,6 +1201,7 @@ void ControlsDialog::set_controller_page_enabled(int index, bool enabled) {
         axis_binding.button->setEnabled(enabled);
     tab.slider_analog_multiplier->setEnabled(enabled);
     tab.chk_disable_motion->setEnabled(enabled);
+    tab.chk_invert_motion->setEnabled(enabled);
     tab.chk_stick_touch_pointer->setEnabled(enabled);
     tab.btn_reset->setEnabled(enabled);
 }
@@ -1204,6 +1221,16 @@ void ControlsDialog::start_controller_capture(int tab_index, int binding_index) 
     m_ctrl_capturing_tab = tab_index;
     m_ctrl_capturing_index = binding_index;
     m_ctrl_capturing_axis = false;
+    // Drop the motion queued before the capture (only this dialog reads it) and sample the current values
+    SDL_UpdateGamepads();
+    SDL_FlushEvent(SDL_EVENT_GAMEPAD_AXIS_MOTION);
+    {
+        const std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+        const auto it = m_emuenv.ctrl.controllers.find(m_ctrl_tabs[tab_index].guid);
+        SDL_Gamepad *gamepad = it != m_emuenv.ctrl.controllers.end() ? it->second.controller.get() : nullptr;
+        for (const auto trigger : { SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER })
+            m_ctrl_held_triggers[trigger] = SDL_GetGamepadAxis(gamepad, trigger) > TRIGGER_THRESHOLD;
+    }
 
     auto *btn = m_ctrl_tabs[tab_index].bindings[binding_index].button;
     begin_capture_countdown();
@@ -1275,8 +1302,19 @@ bool ControlsDialog::handle_sdl_event(const SDL_Event &event) {
         return true;
     }
 
-    if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.gbutton.which != active_gamepad_id)
+    short bind;
+    if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.which == active_gamepad_id) {
+        bind = static_cast<short>(event.gbutton.button);
+    } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && event.gaxis.which == active_gamepad_id
+        && (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+        bool &held = m_ctrl_held_triggers[event.gaxis.axis];
+        held = held && event.gaxis.value > TRIGGER_THRESHOLD;
+        if (held || event.gaxis.value <= TRIGGER_THRESHOLD)
+            return false;
+        bind = -static_cast<short>(event.gaxis.axis); // see get_bound_trigger
+    } else {
         return false;
+    }
 
     auto &binding = m_ctrl_tabs[m_ctrl_capturing_tab].bindings[m_ctrl_capturing_index];
     if (binding.vita_button == SDL_GAMEPAD_BUTTON_INVALID)
@@ -1286,7 +1324,7 @@ bool ControlsDialog::handle_sdl_event(const SDL_Event &event) {
     auto &binds = m_emuenv.cfg.controller_binds;
     if (binds.size() <= static_cast<size_t>(bind_index))
         binds.resize(bind_index + 1, 0);
-    binds[bind_index] = static_cast<short>(event.gbutton.button);
+    binds[bind_index] = bind;
     save_config();
     cancel_controller_capture();
     return true;

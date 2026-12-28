@@ -99,8 +99,10 @@ object NativeLib {
      * status: 0 = default driver, 1 = custom driver loaded, 2 = custom driver fell back to default.
      */
     external fun getCustomDriverSupportInfo(customDriverName: String): IntArray
-    /** Returns true when the Android custom GPU driver option should be shown on this device. */
-    external fun shouldShowCustomDriverOptions(): Boolean
+    /** Returns true if the device supports custom GPU drivers. */
+    external fun supportCustomDrivers(): Boolean
+    /** Returns true when KGSL is available for Adreno Tools. */
+    external fun canAdrenoToolsUseKgsl(): Boolean
     /** Returns the names of the camera devices currently visible to SDL. */
     external fun getAvailableCameras(): Array<String>
     /** Returns a flat array [label0, mask0, label1, mask1, ...] of available ad-hoc addresses. */

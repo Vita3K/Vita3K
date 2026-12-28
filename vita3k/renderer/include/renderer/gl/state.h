@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <thread>
@@ -40,27 +41,17 @@
 
 namespace renderer::gl {
 
-struct PendingReadback {
-    GLuint pbo;
-    size_t capacity;
-    size_t size;
-    GLsync fence;
-    SceGxmColorSurface surface;
-    uint32_t width;
-    uint32_t height;
-    int multiplier;
-    bool use_temp;
-    Address begin;
-    Address end;
-    SceGxmNotification vertex_notification;
-    SceGxmNotification fragment_notification;
-    std::vector<GLContext::VisibilityQuery> visibility;
-    bool watch_reads = false;
-};
+struct GLReadbackBuffer final : public ReadbackBuffer {
+    GLuint pbo = 0;
 
-struct ReadbackBuffer {
-    GLuint pbo;
-    size_t capacity;
+    ~GLReadbackBuffer() override;
+    const uint8_t *map(size_t size) override;
+    void unmap() override;
+
+private:
+    bool mapped = false;
+    // the content when the buffer can't be mapped
+    std::vector<uint8_t> copy;
 };
 
 struct DownscaleTarget {
@@ -71,22 +62,14 @@ struct DownscaleTarget {
     GLuint framebuffer;
 };
 
-struct CpuReadWatch {
-    std::mutex mutex;
-    struct Range {
-        Address end;
-        Address surface_end;
-        uint32_t scenes = 0;
-    };
-    // pages watched for each surface
-    std::map<Address, Range> watched;
-    // readbacks of each surface since the CPU last read it
-    std::map<Address, uint32_t> read;
-    // surfaces whose watch an access outside them dropped
-    std::set<Address> unwatched;
-};
-
 struct GLState : public renderer::State {
+    // OpenGL ES can't read most of the formats back, so guest memory never holds the pixels of a surface
+#ifdef __ANDROID__
+    static constexpr bool can_store_surfaces = false;
+#else
+    static constexpr bool can_store_surfaces = true;
+#endif
+
     ShaderCache fragment_shader_cache;
     ShaderCache vertex_shader_cache;
     ProgramCache program_cache;
@@ -125,12 +108,13 @@ struct GLState : public renderer::State {
     bool support_vertex_attrib_binding = false;
     bool shaders_cache_hashs_dirty = false;
 
-    std::deque<PendingReadback> pending_readbacks;
-    std::vector<ReadbackBuffer> free_readback_buffers;
-    std::vector<uint8_t> readback_scratch;
     std::vector<DownscaleTarget> downscale_targets;
-    GLuint raw_readback_framebuffer = 0;
-    std::shared_ptr<CpuReadWatch> cpu_read_watch = std::make_shared<CpuReadWatch>();
+    GLuint readback_framebuffer = 0;
+    GLuint samples_readback_framebuffer = 0;
+    // The samples of the last load, kept to not allocate them for each one
+    std::vector<uint8_t> loaded_samples;
+    std::vector<uint32_t> loaded_depth_stencil;
+    GLuint upload_buffer = 0;
     std::vector<GLuint> free_visibility_queries;
 
     // Does the driver expose GL_ARB_parallel_shader_compile (or its KHR variant)?
@@ -216,15 +200,23 @@ struct GLState : public renderer::State {
     void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 
-    bool has_pending_readbacks() const override {
-        return !pending_readbacks.empty();
+    void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
+    bool can_store_samples(bool) const override {
+        return can_store_surfaces;
     }
-    void complete_readbacks(MemState &mem, bool wait) override;
-    void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) override;
-    bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) override;
-    // the results are written to guest memory once the GPU is done with the scene
-    void queue_visibility_results(GLContext &context);
-    GLuint get_downscale_framebuffer(uint32_t width, uint32_t height, GLenum internal_format);
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
+    void store_surface(const SurfaceDesc &surface) override;
+    bool wait_fence(uint64_t fence, bool wait) override;
+    // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored
+    std::optional<SurfaceStore> start_color_store(GLuint texture, const SurfaceDesc &surface);
+    // The same for depth or stencil samples, nothing if no texture has them
+    std::optional<SurfaceStore> start_samples_store(const SurfaceDesc &surface);
+    // A buffer of at least size bytes, bound for the GPU to write to
+    std::unique_ptr<ReadbackBuffer> bind_readback_buffer(size_t size);
+    // Copies the surface from guest memory to the texture that holds it, false if it can't
+    bool load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface);
+    void write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries);
+    const DownscaleTarget &get_downscale_target(uint32_t width, uint32_t height, GLenum internal_format);
 };
 
 } // namespace renderer::gl

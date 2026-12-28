@@ -17,10 +17,8 @@
 
 #include <gui-qt/ime_keyboard_filter.h>
 
-#include <dialog/state.h>
 #include <emuenv/state.h>
 #include <ime/functions.h>
-#include <util/string_utils.h>
 
 #include <QEvent>
 #include <QGuiApplication>
@@ -28,8 +26,6 @@
 #include <QKeyEvent>
 #include <QWindow>
 
-#include <algorithm>
-#include <cstring>
 #include <mutex>
 
 ImeKeyboardFilter::ImeKeyboardFilter(EmuEnvState &emuenv, QObject *parent)
@@ -39,12 +35,8 @@ ImeKeyboardFilter::ImeKeyboardFilter(EmuEnvState &emuenv, QObject *parent)
 
 bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
     auto &ime = m_emuenv.ime;
-    auto &dialog = m_emuenv.common_dialog;
 
-    const bool dialog_ime_active = (dialog.type == IME_DIALOG
-        && dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING);
-
-    if (!ime.state && !dialog_ime_active)
+    if (!is_any_ime_active(m_emuenv))
         return QObject::eventFilter(watched, event);
 
     switch (event->type()) {
@@ -95,39 +87,11 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
 
         case Qt::Key_Return:
         case Qt::Key_Enter:
-            if (dialog_ime_active) {
-                std::lock_guard<std::recursive_mutex> dlock(dialog.mutex);
-                std::lock_guard lock(ime.mutex);
-                const size_t copy_len = std::min(static_cast<size_t>(ime.str.length()), static_cast<size_t>(dialog.ime.max_length));
-                memcpy(dialog.ime.result, ime.str.c_str(), copy_len * sizeof(uint16_t));
-                dialog.ime.result[copy_len] = 0;
-
-                const std::string utf8 = string_utils::utf16_to_utf8(ime.str);
-                snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", utf8.c_str());
-                ime.events.push_back(SCE_IME_EVENT_PRESS_ENTER);
-                dialog.ime.status = SCE_IME_DIALOG_BUTTON_ENTER;
-                dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
-                dialog.result = SCE_COMMON_DIALOG_RESULT_OK;
-            } else {
-                std::lock_guard lock(ime.mutex);
-                ime.events.push_back(SCE_IME_EVENT_PRESS_ENTER);
-            }
+            submit_current_ime(m_emuenv);
             return true;
 
         case Qt::Key_Escape:
-            if (dialog_ime_active) {
-                if (dialog.ime.cancelable) {
-                    std::lock_guard<std::recursive_mutex> dlock(dialog.mutex);
-                    std::lock_guard lock(ime.mutex);
-                    ime.events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
-                    dialog.ime.status = SCE_IME_DIALOG_BUTTON_CLOSE;
-                    dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
-                    dialog.result = SCE_COMMON_DIALOG_RESULT_USER_CANCELED;
-                }
-            } else {
-                std::lock_guard lock(ime.mutex);
-                ime.events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
-            }
+            dismiss_current_ime(m_emuenv);
             return true;
 
         case Qt::Key_Left: {

@@ -106,19 +106,17 @@ struct SceGxmDepthStencilSurface {
     bool disabled() const {
         return (_type_and_format & 0x7EEE) == 0;
     }
+
+    // A surface can come with data for a part that its format doesn't have, which is never read or written
+    void drop_unused_data() {
+        if (!(get_format() & 0x44000))
+            depth_data.reset();
+        if (!(get_format() & 0x22000))
+            stencil_data.reset();
+    }
 };
 
 static_assert(sizeof(SceGxmDepthStencilSurface) == 5 * sizeof(uint32_t));
-
-// returns whether the scene can really load the depth/stencil, a surface nothing was stored to has nothing to load
-inline bool resolve_depth_stencil_load(bool &has_stored_data, const SceGxmDepthStencilSurface &surface) {
-    const bool effective_load = surface.force_load && has_stored_data;
-    if (surface.force_store)
-        has_stored_data = true;
-    else if (!surface.force_load)
-        has_stored_data = false;
-    return effective_load;
-}
 
 struct SceGxmContextParams {
     Ptr<void> hostMem;

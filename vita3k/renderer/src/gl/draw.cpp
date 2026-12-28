@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <renderer/profile.h>
+#include <renderer/shaders.h>
 
 #include <renderer/gl/functions.h>
 #include <renderer/gl/state.h>
@@ -87,6 +88,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     MemState &mem, const Config &config, int32_t base_vertex) {
     R_PROFILE(__func__);
 
+    if (context.clear_depth_stencil_pending) {
+        clear_depth_stencil(renderer, context);
+        context.clear_depth_stencil_pending = false;
+    }
+
     // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
     // unless its samples are counted for the visibility buffer
     const bool counts_visibility = !context.record.is_maskupdate && context.visibility_buffer && context.visibility_index >= 0;
@@ -144,8 +150,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         renderer.poll_pending_programs();
 
     const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
-    const auto &vert_hash = gxm_vertex_program.renderer_data->hash;
-    const auto &frag_hash = gxm_fragment_program.renderer_data->hash;
+    update_shader_hashes(context, mem);
+    const auto &vert_hash = context.record.vertex_program_hash;
+    const auto &frag_hash = context.record.fragment_program_hash;
 
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.
@@ -194,8 +201,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     const bool use_raw_image = renderer.features.preserve_f16_nan_as_u16 && color::is_write_surface_stored_rawly(gxm::get_base_format(context.record.color_surface.colorFormat));
 
-    const SceGxmColorBaseFormat base_format = gxm::get_base_format(context.record.color_surface.colorFormat);
-    const GLenum surface_format = color::translate_internal_format(base_format);
+    const GLenum surface_format = color::translate_internal_format(get_image_format(context.record.color_surface.colorFormat));
 
     const bool both_side_fragment_program_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED)
         && ((context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) || (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED));

@@ -18,6 +18,7 @@
 #include <renderer/gl/functions.h>
 
 #include <gxm/functions.h>
+#include <renderer/functions.h>
 #include <util/log.h>
 
 namespace renderer::gl::texture {
@@ -41,8 +42,7 @@ static const GLint swizzle_grgr[4] = { GL_RED, GL_GREEN, GL_RED, GL_GREEN };
 static const GLint swizzle_00rg[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ZERO };
 
 // SceGxmTextureSwizzle2ModeAlt
-static const GLint swizzle_sd[4] = { GL_RED, GL_GREEN, GL_ZERO, GL_ONE };
-static const GLint swizzle_ds[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ONE };
+static const GLint swizzle_depth[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_ONE };
 
 // SceGxmTextureSwizzle3Mode
 static const GLint swizzle_rgb[4] = { GL_BLUE, GL_GREEN, GL_RED, GL_ONE };
@@ -120,17 +120,6 @@ static const GLint *translate_swizzle(SceGxmTextureSwizzle2Mode mode) {
     return swizzle_gr;
 }
 
-static const GLint *translate_swizzle(SceGxmTextureSwizzle2ModeAlt mode) {
-    switch (mode) {
-    case SCE_GXM_TEXTURE_SWIZZLE2_SD:
-        return swizzle_sd;
-    case SCE_GXM_TEXTURE_SWIZZLE2_DS:
-        return swizzle_ds;
-    }
-
-    return swizzle_sd;
-}
-
 static const GLint *translate_swizzle(SceGxmTextureSwizzle3Mode mode) {
     switch (mode) {
     case SCE_GXM_TEXTURE_SWIZZLE3_BGR:
@@ -188,6 +177,18 @@ static const GLint *translate_swizzle_4444(SceGxmTextureSwizzle4Mode mode) {
     }
 
     return swizzle_rgba;
+}
+
+// GL_UNSIGNED_SHORT_5_6_5 reads the first component from the top bits, but it is in the bottom bits of a BGR texel
+static const GLint *translate_swizzle_565(SceGxmTextureSwizzle3Mode mode) {
+    switch (mode) {
+    case SCE_GXM_TEXTURE_SWIZZLE3_BGR:
+        return swizzle_rgb;
+    case SCE_GXM_TEXTURE_SWIZZLE3_RGB:
+        return swizzle_bgr;
+    }
+
+    return swizzle_rgb;
 }
 
 // U1U5U5U5 is uploaded as GL_UNSIGNED_SHORT_5_5_5_1 (red read from bits 11-15, alpha from bit 0).
@@ -266,11 +267,11 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
         return GL_R16F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        return GL_R32F;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+    // Shaders sample 32 bit integers as the floats with the same bits
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
-        return GL_R32UI;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_R32I;
+        return GL_R32F;
 
     // 2 components (red-green.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
@@ -284,13 +285,8 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
         return GL_RG16F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_RG32F;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_RG32UI;
-
-    // 2 components (depth-stencil.)
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_DEPTH_STENCIL;
+        return GL_RG32F;
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -307,7 +303,7 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
         return GL_R11F_G11F_B10F;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-        return GL_RGB16F;
+        return GL_RGB9_E5;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
@@ -398,10 +394,10 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        return GL_RED;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_RED_INTEGER;
+        return GL_RED;
 
     // 2 components (red-green.)
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
@@ -410,13 +406,8 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_RG;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_RG_INTEGER;
-
-    // 2 components (depth-stencil.)
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_DEPTH_STENCIL;
+        return GL_RG;
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
@@ -541,18 +532,15 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         return GL_HALF_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
         LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
         return GL_UNSIGNED_INT_8_8_8_8_REV;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return GL_UNSIGNED_INT_24_8;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
-        return GL_UNSIGNED_INT;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
-        return GL_INT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-        return GL_HALF_FLOAT;
+        return GL_UNSIGNED_INT_5_9_9_9_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
         return GL_UNSIGNED_INT_10F_11F_11F_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
@@ -562,9 +550,8 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
         return GL_SHORT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
-        return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
-        return GL_UNSIGNED_INT;
+        return GL_FLOAT;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
         return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
@@ -627,20 +614,25 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
         return translate_swizzle(static_cast<SceGxmTextureSwizzle2Mode>(swizzle));
 
-    // 2 components (depth-stencil.)
+    // Images only have the depth, in red
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        return translate_swizzle(static_cast<SceGxmTextureSwizzle2ModeAlt>(swizzle));
+        return swizzle_depth;
 
     // 3 components.
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
         return translate_swizzle(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
+
+    // Red is always in the lowest bits of the image
+    case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
+        return translate_swizzle(SCE_GXM_TEXTURE_SWIZZLE3_BGR);
+
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+        return translate_swizzle_565(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
         return translate_swizzle_1555(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
@@ -652,7 +644,6 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U16U16U16U16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S16S16S16S16:
@@ -667,6 +658,10 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
         return translate_swizzle(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle(renderer::texture::with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle)));
 
     // YUV420.
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:

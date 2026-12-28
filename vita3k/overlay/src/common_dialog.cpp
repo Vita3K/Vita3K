@@ -57,13 +57,7 @@ void submit_ime_dialog(DialogState &dialog) {
     if (dialog.active_ime) {
         std::lock_guard lock(dialog.active_ime->mutex);
 
-        const size_t copy_len = std::min(static_cast<size_t>(dialog.active_ime->str.length()),
-            static_cast<size_t>(dialog.ime.max_length));
-        if (dialog.ime.result) {
-            memcpy(dialog.ime.result, dialog.active_ime->str.c_str(), copy_len * sizeof(uint16_t));
-            dialog.ime.result[copy_len] = 0;
-        }
-
+        dialog.ime.entered_text = dialog.active_ime->str.substr(0, dialog.ime.max_length);
         const std::string utf8 = string_utils::utf16_to_utf8(dialog.active_ime->str);
         snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", utf8.c_str());
         dialog.active_ime->events.push_back(SCE_IME_EVENT_PRESS_ENTER);
@@ -1686,6 +1680,10 @@ void common_dialog_overlay::handle_savedata_info_input(pad_button btn, DialogSta
 }
 
 void common_dialog_overlay::handle_ime_input(pad_button btn, DialogState &dialog) {
+    // The game can have ended the dialog while it is still shown
+    if (dialog.type != IME_DIALOG || dialog.status != SCE_COMMON_DIALOG_STATUS_RUNNING)
+        return;
+
     if (is_confirm_button(btn)) {
         if (m_selected_button == 0) {
             submit_ime_dialog(dialog);

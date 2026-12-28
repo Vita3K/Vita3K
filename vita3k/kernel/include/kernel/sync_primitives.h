@@ -322,6 +322,7 @@ private:
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
+    static SceInt32 check_create_16xx(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, SceSize opt_size);
 
     // The caller refuses a count below 1, or below 0 for a signal, before the class lookup.
     SceInt32 wait(ThreadState &thread, SceInt32 need_count, SceUInt32 *timeout, bool callbacks);

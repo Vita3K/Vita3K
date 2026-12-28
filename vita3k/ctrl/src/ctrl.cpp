@@ -255,6 +255,21 @@ std::array<ControllerBinding, 15> get_controller_bindings_ext(EmuEnvState &emuen
     } };
 }
 
+SDL_GamepadAxis get_bound_trigger(SDL_GamepadButton bind) {
+    switch (-static_cast<int>(bind)) {
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+    default: return SDL_GAMEPAD_AXIS_INVALID;
+    }
+}
+
+bool is_binding_pressed(SDL_Gamepad *gamepad, const ControllerBinding &binding) {
+    const SDL_GamepadAxis trigger = get_bound_trigger(binding.controller);
+    if (trigger != SDL_GAMEPAD_AXIS_INVALID)
+        return SDL_GetGamepadAxis(gamepad, trigger) > TRIGGER_THRESHOLD;
+    return SDL_GetGamepadButton(gamepad, binding.controller);
+}
+
 static float axis_to_axis(int16_t axis, const auto &mult) {
     const auto unsigned_axis = static_cast<float>(axis - INT16_MIN);
     assert(unsigned_axis >= 0);
@@ -279,7 +294,7 @@ static void apply_controller(EmuEnvState &emuenv, uint32_t *buttons, float axes[
 
     if (ext) {
         for (const auto &binding : get_controller_bindings_ext(emuenv)) {
-            if (SDL_GetGamepadButton(controller, binding.controller)) {
+            if (is_binding_pressed(controller, binding)) {
                 *buttons |= binding.button;
             }
         }
@@ -292,7 +307,7 @@ static void apply_controller(EmuEnvState &emuenv, uint32_t *buttons, float axes[
         }
     } else {
         for (const auto &binding : get_controller_bindings(emuenv)) {
-            if (SDL_GetGamepadButton(controller, binding.controller)) {
+            if (is_binding_pressed(controller, binding)) {
                 *buttons |= binding.button;
             }
         }

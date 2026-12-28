@@ -67,6 +67,15 @@ protected:
     bool filterAcceptsRow(int src_row, const QModelIndex &) const override;
 };
 
+class AppSortProxy : public QSortFilterProxyModel {
+public:
+    explicit AppSortProxy(QObject *parent = nullptr)
+        : QSortFilterProxyModel(parent) {}
+
+protected:
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+};
+
 class TrophyCollectionDialog : public QDialog {
     Q_OBJECT
 
@@ -78,6 +87,14 @@ public:
     void jump_to_trophy(const QString &np_com_id, int trophy_id);
 
     void refresh_app(const QString &np_com_id);
+
+    enum AppCol {
+        AC_Icon = 0,
+        AC_Name,
+        AC_Progress,
+        AC_Trophies,
+        AC_Count
+    };
 
 public Q_SLOTS:
     void on_trophy_unlocked(const QString &np_com_id);
@@ -136,6 +153,7 @@ private:
 
     QStandardItemModel *m_app_model = nullptr;
     QStandardItemModel *m_trophy_model = nullptr;
+    QSortFilterProxyModel *m_app_proxy = nullptr;
     QSortFilterProxyModel *m_trophy_proxy = nullptr;
 
     QSize m_app_icon_size{ 104, 104 };
@@ -155,13 +173,5 @@ private:
         TC_Id,
         TC_Time,
         TC_Count
-    };
-
-    enum AppCol {
-        AC_Icon = 0,
-        AC_Name,
-        AC_Progress,
-        AC_Trophies,
-        AC_Count
     };
 };
