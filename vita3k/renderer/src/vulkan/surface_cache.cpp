@@ -808,8 +808,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             cmd_buffer.copyImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
         } else {
             LOG_INFO_ONCE("Game is doing typeless copies");
-            // We must use a transition buffer
-            const vk::DeviceSize buffer_size = (static_cast<vk::DeviceSize>(state.res_multiplier * align(height, 4)) * texture.stride + start_x) * bytes_per_pixel_requested;
+            // The rows go through a buffer, where the same bytes are pixels of both sizes
+            const uint32_t row_bytes = align(static_cast<uint32_t>(info.surface.stride * state.res_multiplier) * bytes_per_pixel_in_store, bytes_per_pixel_requested);
+            const vk::DeviceSize buffer_size = vk::DeviceSize{ row_bytes } * copy_height;
             if (!casted->transition_buffer.buffer || casted->transition_buffer.size < buffer_size) {
                 // create or re-create the buffer
                 state.frame().destroy_queue.add_buffer(casted->transition_buffer);
@@ -818,11 +819,10 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             }
 
             // copy the image to the buffer
-            const uint32_t src_pixel_stride = static_cast<uint32_t>(info.surface.stride * state.res_multiplier);
             vk::BufferImageCopy copy_image_buffer{
                 .bufferOffset = 0,
-                .bufferRowLength = src_pixel_stride,
-                .bufferImageHeight = height,
+                .bufferRowLength = row_bytes / bytes_per_pixel_in_store,
+                .bufferImageHeight = static_cast<uint32_t>(copy_height),
                 .imageSubresource = vkutil::color_subresource_layer,
                 .imageOffset = { 0,
                     static_cast<int32_t>(start_sourced_line),
@@ -844,10 +844,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             cmd_buffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, {}, transition_buffer_barrier, {});
 
             // then the buffer to the image
-            const uint32_t dst_pixel_stride = static_cast<uint32_t>(texture.stride * state.res_multiplier);
             copy_image_buffer
                 .setBufferOffset(start_x * bytes_per_pixel_requested)
-                .setBufferRowLength(dst_pixel_stride)
+                .setBufferRowLength(row_bytes / bytes_per_pixel_requested)
                 .setImageOffset({ 0, 0, 0 })
                 .setImageExtent({ static_cast<uint32_t>(copy_width), static_cast<uint32_t>(copy_height), 1 });
             cmd_buffer.copyBufferToImage(casted->transition_buffer.buffer, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, copy_image_buffer);
