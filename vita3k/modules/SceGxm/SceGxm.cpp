@@ -6239,10 +6239,16 @@ EXPORT(int, sceGxmTextureSetNormalizeMode, SceGxmTexture *texture, SceGxmTexture
 
 EXPORT(int, sceGxmTextureSetPalette, SceGxmTexture *texture, Ptr<const void> paletteData) {
     TRACY_FUNC(sceGxmTextureSetPalette, texture, paletteData);
-    if (!texture || !paletteData)
+    if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (paletteData.address() & 0x3F)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+
+    const SceGxmTextureFormat fmt = gxm::get_format(*texture);
+    const bool needs_palette = gxm::get_base_format(fmt) == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::get_base_format(fmt) == SCE_GXM_TEXTURE_BASE_FORMAT_P8;
+
+    if ((needs_palette && paletteData.address() == 0) || (!needs_palette && paletteData.address() != 0))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     texture->palette_addr = (paletteData.address() >> 6);
     return 0;
