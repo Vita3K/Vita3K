@@ -209,11 +209,11 @@ bool get_shaders_cache_hashs(State &renderer) {
     const size_t backend = static_cast<size_t>(renderer.current_backend);
     const uint32_t features_mask = renderer.get_features_mask();
     if (header.features[backend] != features_mask) {
-        bool removed = true;
-        if (header.features[backend] != NO_FEATURES) {
+        if (header.features[backend] != NO_FEATURES)
             LOG_WARN("Incompatible GPU features enabled, regenerating the shaders");
-            removed = remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
-        }
+        // A manifest without the features of this backend does not mean it has no shader: a session that ended
+        // before writing it leaves some, and the other backend then writes the manifest. Their features are not known.
+        const bool removed = remove_generated_shaders(renderer.shaders_path, renderer.current_backend);
         if (removed) {
             header.features[backend] = features_mask;
             changed = true;
