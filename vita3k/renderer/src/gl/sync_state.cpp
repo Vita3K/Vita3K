@@ -533,9 +533,8 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
     TextureSource source;
     if (can_be_surface)
         source = state.surface_writes.find_source(state, texture);
-    // Another surface can have newer pixels in the memory of the target. Guest memory never has the ones of a scene when
-    // surfaces can't be stored.
-    const bool target_is_newest = !GLState::can_store_surfaces || state.disable_surface_sync || source.color == data_addr;
+    // Another surface can have newer pixels in the memory of the target
+    const bool target_is_newest = state.disable_surface_sync || source.color == data_addr;
 
     if (can_be_surface && target.data.address() == data_addr && target_is_newest && !covers_part_of_target && !target_stored_rawly) {
         texture_as_surface = context.current_color_attachment;
@@ -567,7 +566,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             const std::uint16_t width = static_cast<std::uint16_t>(texture_width);
             const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
 
-            if ((source.color || !GLState::can_store_surfaces) && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
+            if (source.color && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
                 SurfaceDesc desc = describe_texture(texture);
                 desc.width = width;
                 desc.height = height;

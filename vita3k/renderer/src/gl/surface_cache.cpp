@@ -398,13 +398,10 @@ GLuint GLSurfaceCache::copy_color_region(const State &state, GLColorSurfaceCache
 }
 
 GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const SurfaceDesc &texture, SceGxmColorBaseFormat format, bool srgb, Address surface, std::uint32_t &swizzle) {
-    // The closest surface that starts at or below the texture, unless the one to sample is known
-    const auto ite = surface ? color_surface_textures.find(surface) : color_surface_textures.lower_bound(texture.address);
-    if (ite == color_surface_textures.end() || ite->first + ite->second->total_bytes <= texture.address)
-        // not part of a surface, let the texture cache handle it
+    const auto ite = color_surface_textures.find(surface);
+    if (ite == color_surface_textures.end())
         return 0;
 
-    const Address address = static_cast<Address>(ite->first);
     GLColorSurfaceCacheInfo *info = ite->second.get();
     if (format != info->format) {
         const auto has_other_pixels = [](SceGxmColorBaseFormat format) {
@@ -415,7 +412,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
             return 0;
 
         // A copy would keep the component order of the texture. With surface sync guest memory has the right one.
-        if (GLState::can_store_surfaces && !state.disable_surface_sync
+        if (!state.disable_surface_sync
             && !holds_guest_bits(static_cast<SceGxmColorFormat>(info->format | info->swizzle), HostPixels::Guest))
             return 0;
     }
@@ -439,12 +436,12 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
 
     // The last row ends at its width, not a whole stride later. A texture of the second half of the pixels (Uncharted's
     // normals in its G-buffer) goes past the surface by less than a pixel there.
-    const std::uint32_t offset = texture.address - address;
+    const std::uint32_t offset = texture.address - surface;
     const std::size_t end = offset + static_cast<std::size_t>(row_bytes) * (texture.height - 1) + texture.width * bytes_per_pixel;
     const bool is_inside = end <= info->total_bytes + (stored_bytes_per_pixel > bytes_per_pixel ? stored_bytes_per_pixel - 1 : 0);
 
     // The framebuffer of the scene that draws to it still uses its image
-    if (address == texture.address && format == info->format && address != scene_color_address
+    if (surface == texture.address && format == info->format && surface != scene_color_address
         && (info->original_width < texture.width || info->original_height < texture.height)) {
         auto larger = std::make_unique<GLColorSurfaceCacheInfo>();
         larger->original_width = std::max<uint16_t>(info->original_width, texture.width);
@@ -457,7 +454,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
         larger->swizzle = info->swizzle;
         larger->linear = info->linear;
         larger->srgb = info->srgb;
-        info = replace_color_surface(state, address, std::move(larger), true);
+        info = replace_color_surface(state, surface, std::move(larger), true);
         if (!info)
             return 0;
     }
@@ -479,7 +476,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
         return 0;
     }
 
-    use_color_surface(address);
+    use_color_surface(surface);
     swizzle = info->swizzle;
 
     const auto prepare_mipmaps = [&](GLuint sampled) {
@@ -501,7 +498,7 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, const Sur
     if (!is_whole || stored_rawly) {
         // The scene is written to memory at its end, so a part of the surface it draws to has what was there at the start
         GLuint source = info->gl_texture[0];
-        if (!is_whole && address == scene_color_address && !scene_written_per_macroblock) {
+        if (!is_whole && surface == scene_color_address && !scene_written_per_macroblock) {
             if (!info->scene_start_texture[0])
                 save_scene_start(*info);
             if (info->scene_start_texture[0])
@@ -1169,8 +1166,7 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
             // A smaller scene leaves the rest of the image as it is
             image = image.widened(mem, ite->second->original_width, ite->second->original_height);
         }
-        if (GLState::can_store_surfaces
-            && state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
+        if (state.surface_writes.begin_scene(state, mem, image, uncleared_color_textures.contains(color_handle))
             && static_cast<GLState &>(state).load_color_surface(mem, color_handle, image)) {
             uncleared_color_textures.erase(color_handle);
             state.surface_writes.mark_loaded(image.address);

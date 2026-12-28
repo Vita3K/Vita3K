@@ -192,8 +192,7 @@ public:
 
     // The texture that a scene on this surface draws to
     GLuint retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface);
-    // The pixels of a color surface for a texture and their component order, 0 if they have to be read from memory.
-    // surface is the address of the one to sample, if it is known.
+    // The pixels of the color surface at an address for a texture and their component order, 0 if they have to be read from memory
     GLuint retrieve_color_surface_as_texture(State &state, const SurfaceDesc &texture, SceGxmColorBaseFormat format, bool srgb, Address surface, std::uint32_t &swizzle);
     GLuint retrieve_ping_pong_color_surface_texture_handle(Ptr<void> address, float mipmap_res_multiplier);
     // created is set when the copy was (re)made and still has the default sampling parameters
