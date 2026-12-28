@@ -279,6 +279,8 @@ SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format) {
     // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
     if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
         swizzle = (swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB) ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR;
+    else
+        swizzle = with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
     return static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | swizzle);
 }
 
@@ -295,22 +297,12 @@ void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, con
     auto src = static_cast<const uint16_t *>(data);
 
     // the width of each field, from the least significant one, the order of the bytes of the result
-    uint32_t widths[4];
-    if (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5) {
-        widths[0] = 5;
-        widths[1] = 6;
-        widths[2] = 5;
-        widths[3] = 0;
-    } else if (has_low_alpha(format)) {
-        widths[0] = 1;
-        widths[1] = widths[2] = widths[3] = 5;
-    } else {
-        widths[0] = widths[1] = widths[2] = 5;
-        widths[3] = 1;
-    }
+    const bool is_u5u6u5 = gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5;
+    const uint32_t widths[4] = { 5, is_u5u6u5 ? 6U : 5U, 5, is_u5u6u5 ? 0U : 1U };
+    const bool low_alpha = has_low_alpha(format);
 
     for (uint32_t i = 0; i < width * height; ++i) {
-        uint32_t texel = src[i];
+        uint32_t texel = low_alpha ? std::rotr(src[i], 1) : src[i];
         uint32_t value = 0;
         for (int field = 0; field < 4; field++) {
             const uint32_t bits = widths[field];
