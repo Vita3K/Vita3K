@@ -367,8 +367,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         const int upload_type = texture_layout.face_count > 1 ? face + 1 : 0;
 
         // These change with the conversions below
-        uint32_t bpp = gxm::bits_per_pixel(base_format);
-        uint32_t bytes_per_pixel = (bpp + 7) >> 3;
+        uint32_t bytes_per_pixel = (gxm::bits_per_pixel(base_format) + 7) / 8;
         SceGxmTextureBaseFormat upload_format = base_format;
 
         // The rows of a texture that is wider than its stride overlap, which no host API can read
@@ -396,7 +395,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             }
             pixels = texture_data_decompressed.data();
             bytes_per_pixel = 4;
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
@@ -405,14 +403,13 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             convert_U8U3U3U2_to_U8U8U8U8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
-            bpp = 32;
+            bytes_per_pixel = 4;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
             convert_u2f10f10f10_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
             bytes_per_pixel = 8;
-            bpp = 64;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
@@ -435,7 +432,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
                 static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, level.space_width, level.space_height,
                 base_format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3);
             pixels = texture_data_decompressed.data();
-            bpp = 32;
+            bytes_per_pixel = 4;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
@@ -443,7 +440,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             yuv422_texture_to_rgba(texture_data_decompressed.data(), static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
             bytes_per_pixel = 4;
-            bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
         default:
@@ -458,12 +454,12 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             // Convert data to linear layout
             texture_pixels_lineared.resize(pixels_per_stride * memory_height * bytes_per_pixel);
 
-            if (is_compressed)
+            if (is_compressed) {
                 // just unswizzle the blocks
                 resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
-            else if (bpp % 8 == 0) {
-                const layout::Image image{ texture_layout.type, pixels_per_stride, memory_height, pixels_per_stride, bpp / 8 };
-                layout::to_linear(image, static_cast<const uint8_t *>(pixels), texture_pixels_lineared.data(), pixels_per_stride * (bpp / 8),
+            } else {
+                const layout::Image image{ texture_layout.type, pixels_per_stride, memory_height, pixels_per_stride, bytes_per_pixel };
+                layout::to_linear(image, static_cast<const uint8_t *>(pixels), texture_pixels_lineared.data(), pixels_per_stride * bytes_per_pixel,
                     { 0, 0, pixels_per_stride, memory_height });
             }
 
@@ -477,7 +473,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             texture_data_decompressed.resize(pixels_per_stride * memory_height * num_comp);
             decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
-            bpp = num_comp * 8;
             upload_format = get_matching_decompressed_format(base_format);
         }
 
