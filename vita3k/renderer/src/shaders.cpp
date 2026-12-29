@@ -42,6 +42,9 @@ namespace renderer {
 
 // What the translation of a program depends on in the format of a texture
 static uint8_t get_texture_key(SceGxmTextureFormat format) {
+    // how a sample becomes its low byte depends on the sign and the swizzle, which say the type and count too
+    if (shader::has_low_byte_halves(format))
+        return static_cast<uint8_t>(0x80 | (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_S16 ? 8 : 0) | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK) >> 12);
     return static_cast<uint8_t>(shader::get_texture_component_type(format)) << 3 | shader::get_texture_component_count(format);
 }
 

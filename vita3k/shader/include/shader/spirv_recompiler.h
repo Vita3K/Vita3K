@@ -60,9 +60,10 @@ struct Hints {
     // the fragments are tested against the mask image, which is not needed while no fragment is rejected by it
     bool mask_test = false;
 
-    // we need to have the texture formats of the sampled textures in two cases:
+    // we need to have the texture formats of the sampled textures in three cases:
     // - when doing dependent texture queries with unknown format we need to know the format
     // - when sampling, we need to know the component count of a texture
+    // - when sampling into halves, a Vita converts U16 and S16 textures in another way (has_low_byte_halves)
     SceGxmTextureFormat vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS];
     SceGxmTextureFormat fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS];
 };

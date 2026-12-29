@@ -606,6 +606,10 @@ void TextureCache::import_done() {
     }
 }
 
+bool TextureCache::is_other_format_bound() const {
+    return current_info && current_info->is_imported && current_info->format != gxm::get_base_format(gxm::get_format(current_info->texture));
+}
+
 void TextureCache::free_dds_descriptor() {
     delete dds_descriptor;
     dds_descriptor = nullptr;

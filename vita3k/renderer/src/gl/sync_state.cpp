@@ -29,6 +29,7 @@
 #include <util/log.h>
 #include <util/vector_utils.h>
 
+#include <shader/gxp_parser.h>
 #include <shader/spirv_recompiler.h>
 
 #include <algorithm>
@@ -519,12 +520,8 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         return;
     }
 
-    if (index >= SCE_GXM_MAX_TEXTURE_UNITS) {
-        // Vertex textures
-        context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] = format;
-    } else {
-        context.shader_hints.fragment_textures[index] = format;
-    }
+    SceGxmTextureFormat &hint = index >= SCE_GXM_MAX_TEXTURE_UNITS ? context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] : context.shader_hints.fragment_textures[index];
+    hint = format;
 
     glActiveTexture(static_cast<GLenum>(static_cast<std::size_t>(GL_TEXTURE0) + index));
     state.surface_cache.set_gamma_sampling(index, 0);
@@ -709,6 +706,8 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
         renderer::texture::finish_writes_to_texture(state, mem, texture);
         if (config.texture_cache) {
             state.texture_cache.cache_and_bind_texture(texture, mem);
+            if (state.texture_cache.is_other_format_bound())
+                hint = static_cast<SceGxmTextureFormat>(format | shader::REPLACED_TEXTURE);
         } else {
             texture::bind_texture_without_cache(state.texture_cache, texture, mem);
         }
