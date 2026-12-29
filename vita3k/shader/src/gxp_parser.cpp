@@ -434,6 +434,8 @@ DataType get_texture_component_type(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
         return DataType::INT8;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
@@ -475,9 +477,7 @@ DataType get_texture_component_type(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC3:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
@@ -502,6 +502,8 @@ uint8_t get_texture_component_count(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC4:
         return (swizzle == SCE_GXM_TEXTURE_SWIZZLE1_R) ? 1U : 4U;
 
     // 2 components
@@ -512,6 +514,8 @@ uint8_t get_texture_component_count(SceGxmTextureFormat format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F16F16:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_SBC5:
         return (swizzle == SCE_GXM_TEXTURE_SWIZZLE2_GR) ? 2U : 4U;
 
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
