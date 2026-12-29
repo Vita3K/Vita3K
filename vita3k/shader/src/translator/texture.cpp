@@ -33,27 +33,19 @@
 using namespace shader;
 using namespace usse;
 
-// Return the uv coefficients (a v4f32), each in [0,1]
+// Return the uv coefficients (a v2f32), each in [0,1], for the texels of one level
 // coords are the normalized coordinates in the sampled image
-static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::Id sampled_image, spv::Id coords, spv::Id lod = spv::NoResult) {
+static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::Id sampled_image, spv::Id coords, spv::Id level) {
     // https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#textures-texel-filtering
     const spv::Id f32 = b.makeFloatType(32);
     const spv::Id v2f32 = b.makeVectorType(f32, 2);
     const spv::Id i32 = b.makeIntType(32);
     const spv::Id v2i32 = b.makeVectorType(i32, 2);
 
-    if (lod == spv::NoResult) {
-        // compute the lod here
-        const spv::Id query_lod = b.createOp(spv::OpImageQueryLod, v2f32, { sampled_image, coords });
-        lod = b.createOp(spv::OpVectorExtractDynamic, f32, { query_lod, b.makeIntConstant(0) });
-    }
-
-    const spv::Id layer = b.createUnaryOp(spv::OpConvertFToS, i32, lod);
-
     // first we need to get the image size
     const spv::Id image_type = b.makeImageType(f32, spv::Dim2D, false, false, false, 1, spv::ImageFormatUnknown);
     const spv::Id image = b.createUnaryOp(spv::OpImage, image_type, sampled_image);
-    spv::Id image_size = b.createOp(spv::OpImageQuerySizeLod, v2i32, { image, layer });
+    spv::Id image_size = b.createOp(spv::OpImageQuerySizeLod, v2i32, { image, level });
     image_size = b.createUnaryOp(spv::OpConvertSToF, v2f32, image_size);
 
     // un-normalize the coordinates
@@ -477,7 +469,7 @@ bool USSETranslatorVisitor::smp(
         const spv::Id lod = m_b.createBinOp(spv::OpVectorExtractDynamic, type_f32, query_lod, m_b.makeIntConstant(0));
 
         // xy are the uv coefficients
-        spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, lod);
+        spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, m_b.createUnaryOp(spv::OpConvertFToS, m_b.makeIntType(32), lod));
         // z is the trilinear fraction, w the LOD
         spv::Id tri_frac = m_b.createBuiltinCall(type_f32, std_builtins, GLSLstd450Fract, { lod });
         m_b.setPrecision(tri_frac, spv::DecorationRelaxedPrecision);
@@ -623,8 +615,8 @@ bool USSETranslatorVisitor::smp(
             }
 
             if (sb_mode == 3) {
-                // compute and save bilinear coefficients
-                const spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords);
+                // compute and save bilinear coefficients, the texels of a gather are always the ones of level 0
+                const spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, m_b.makeIntConstant(0));
                 // the pixels returned by gather4 are in the following order : (0,1) (1,1) (1,0) (0,0)
                 // so at the end we want (1-u)v uv u(1-v) (1-u)(1-v)
                 // however, looking at the generated shader code in some games, it looks like the coefficients are
