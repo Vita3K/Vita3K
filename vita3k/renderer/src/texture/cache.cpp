@@ -202,13 +202,17 @@ uint64_t hash_texture_nostride(const SceGxmTexture &texture, const MemState &mem
         break;
     }
 
-    // special case
+    const uint32_t bpp = gxm::bits_per_pixel(base_format);
+
+    // YUV textures are hashed with their whole first level, for YUV420 this includes the space between the planes
     if (gxm::is_yuv_format(base_format)) {
-        hash ^= hash_data(data.get(mem), gxm::texture_size_first_mip(texture));
+        const TextureLevel level = get_texture_layout(texture).levels[0];
+        const uint32_t texels = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV422
+            ? level.stride * (level.rows - 1) + std::max(level.stride, level.width)
+            : align(level.space_width, 8) * level.space_height;
+        hash ^= hash_data(data.get(mem), texels * bpp / 8);
         return hash;
     }
-
-    const uint32_t bpp = gxm::bits_per_pixel(base_format);
 
     // if there is no pixel in the stride, we can just hash the whole texture
     bool has_no_stride = true;
@@ -285,10 +289,7 @@ uint64_t hash_texture_nostride(const SceGxmTexture &texture, const MemState &mem
 
 void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture) {
     const Address data = texture.data_addr << 2;
-    const TextureLayout texture_layout = get_texture_layout(texture);
-    const bool has_one_level = texture_layout.face_count * texture_layout.level_count == 1;
-    const uint32_t size = has_one_level ? gxm::texture_size_first_mip(texture) : texture_layout.face_count * texture_layout.face_size;
-    finish_writes_to(state, mem, data, data + size);
+    finish_writes_to(state, mem, data, data + get_texture_size(texture));
     const SceGxmTextureBaseFormat format = gxm::get_base_format(gxm::get_format(texture));
     if (gxm::is_paletted_format(format)) {
         const Address palette = texture.palette_addr << 6;
@@ -561,8 +562,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 
         configure = true;
         upload = true;
-        // only hash the first mips, assume no game would modify other mips (and faces) without modifying the first one
-        info->texture_size = gxm::texture_size_first_mip(gxm_texture);
+        info->texture_size = get_texture_size(gxm_texture);
         // use the texture_repr representation, it contains everything we need and we can use it to erase the key
         // from texture_lookup later
         info->texture = std::bit_cast<SceGxmTexture>(texture_repr);

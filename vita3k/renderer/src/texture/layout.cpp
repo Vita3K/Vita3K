@@ -90,4 +90,25 @@ TextureLayout get_texture_layout(const SceGxmTexture &texture) {
     return result;
 }
 
+uint32_t get_texture_size(const SceGxmTexture &texture) {
+    const TextureLayout layout = get_texture_layout(texture);
+    const TextureLevel &last = layout.levels[layout.level_count - 1];
+    const SceGxmTextureBaseFormat format = gxm::get_base_format(gxm::get_format(texture));
+    const uint32_t bits_per_texel = gxm::bits_per_pixel(format);
+    const uint32_t texels = last.stride * last.rows;
+    const uint32_t space = last.space_width * last.space_height;
+    uint32_t size = (texels * bits_per_texel + 7) / 8;
+    if (texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+        // The last row ends past the stride if the texture is wider than it
+        const uint32_t stride = gxm::get_stride_in_bytes(texture);
+        size = stride * (last.rows - 1) + std::max(stride, (last.width * bits_per_texel + 7) / 8);
+    } else if (format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2) {
+        // The planes of a YUV420 texture are as far apart as its space says
+        size = std::max(texels, space + texels / 2);
+    } else if (format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
+        size = std::max(texels, space + space / 4 + texels / 4);
+    }
+    return (layout.face_count - 1) * layout.face_size + last.offset + size;
+}
+
 } // namespace renderer::texture

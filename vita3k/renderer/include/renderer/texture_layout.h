@@ -54,4 +54,7 @@ struct TextureLayout {
 uint32_t get_level_count(const SceGxmTexture &texture);
 TextureLayout get_texture_layout(const SceGxmTexture &texture);
 
+// The size of all levels and faces in memory, up to the end of the last one
+uint32_t get_texture_size(const SceGxmTexture &texture);
+
 } // namespace renderer::texture
