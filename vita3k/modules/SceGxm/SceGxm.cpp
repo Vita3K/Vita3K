@@ -2137,7 +2137,7 @@ EXPORT(SceGxmColorSurfaceGammaMode, sceGxmColorSurfaceGetGammaMode, const SceGxm
 EXPORT(SceGxmColorSurfaceScaleMode, sceGxmColorSurfaceGetScaleMode, const SceGxmColorSurface *surface) {
     TRACY_FUNC(sceGxmColorSurfaceGetScaleMode, surface);
     assert(surface);
-    return surface->downscale ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE : SCE_GXM_COLOR_SURFACE_SCALE_NONE;
+    return static_cast<SceGxmColorSurfaceScaleMode>(surface->downscale);
 }
 
 EXPORT(uint32_t, sceGxmColorSurfaceGetStrideInPixels, const SceGxmColorSurface *surface) {
@@ -2156,10 +2156,12 @@ struct ColorFormatSupport {
     bool size_32;
     bool size_64;
     bool downscale;
+    // The one output register size that takes a gamma mode
+    std::optional<SceGxmOutputRegisterSize> gamma_size;
 };
 
-// Output register sizes and MSAA downscale of a color surface format, none for a format libgxm refuses
-static std::optional<ColorFormatSupport> get_color_format_support(SceGxmColorBaseFormat format) {
+// Output register sizes, MSAA downscale and gamma of a color surface format, none for a format libgxm refuses
+static std::optional<ColorFormatSupport> get_color_format_support(SceGxmColorBaseFormat format, uint32_t compat_mask) {
     switch (format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
@@ -2167,17 +2169,19 @@ static std::optional<ColorFormatSupport> get_color_format_support(SceGxmColorBas
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
+        return ColorFormatSupport{ true, true, true, SCE_GXM_OUTPUT_REGISTER_SIZE_64BIT };
     case SCE_GXM_COLOR_BASE_FORMAT_S5S5U6:
         return ColorFormatSupport{ true, true, true };
+    case SCE_GXM_COLOR_BASE_FORMAT_U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+        return ColorFormatSupport{ true, false, true, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT };
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_S16:
     case SCE_GXM_COLOR_BASE_FORMAT_S16S16:
     case SCE_GXM_COLOR_BASE_FORMAT_U16:
     case SCE_GXM_COLOR_BASE_FORMAT_U16U16:
-    case SCE_GXM_COLOR_BASE_FORMAT_U8:
     case SCE_GXM_COLOR_BASE_FORMAT_S8:
-    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8:
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
         return ColorFormatSupport{ true, false, true };
@@ -2192,7 +2196,9 @@ static std::optional<ColorFormatSupport> get_color_format_support(SceGxmColorBas
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
         return ColorFormatSupport{ false, true, false };
     case SCE_GXM_COLOR_BASE_FORMAT_U8S8S8U8:
-        return ColorFormatSupport{ true, true, true };
+        if (compat_mask & COMPAT_OLD_COLOR_FORMATS)
+            return ColorFormatSupport{ true, true, true };
+        return std::nullopt;
     default:
         return std::nullopt;
     }
@@ -2204,10 +2210,7 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(colorFormat);
-    if (base_format == SCE_GXM_COLOR_BASE_FORMAT_U8S8S8U8 && !(emuenv.gxm.compat_mask & COMPAT_OLD_COLOR_FORMATS))
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    const std::optional<ColorFormatSupport> support = get_color_format_support(base_format);
+    const std::optional<ColorFormatSupport> support = get_color_format_support(base_format, emuenv.gxm.compat_mask);
     if (!support)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
@@ -2250,7 +2253,7 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
 
     memset(surface, 0, sizeof(SceGxmColorSurface));
     surface->disabled = 0;
-    surface->downscale = scaleMode == SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE;
+    surface->downscale = scaleMode;
     surface->width = width;
     surface->height = height;
     surface->clip_x_max = width - 1;
@@ -2322,8 +2325,8 @@ EXPORT(int, sceGxmColorSurfaceSetData, SceGxmColorSurface *surface, Ptr<void> da
     }
 
     surface->data = data;
-    // Keep both addresses in sync using the surface's four-byte alignment.
-    surface->backgroundTex.data_addr = data.address() >> 2;
+    // The texture of a format with 64 bits keeps its data if the new one is not aligned to them
+    CALL_EXPORT(sceGxmTextureSetData, &surface->backgroundTex, data);
     return 0;
 }
 
@@ -2342,6 +2345,19 @@ EXPORT(int, sceGxmColorSurfaceSetFormat, SceGxmColorSurface *surface, SceGxmColo
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    if (surface->disabled)
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+
+    const SceGxmColorBaseFormat base_format = gxm::get_base_format(format);
+    const std::optional<ColorFormatSupport> support = get_color_format_support(base_format, emuenv.gxm.compat_mask);
+    if (!support)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    // The surface keeps its stride, so its pixels have to keep their size
+    if (gxm::bits_per_pixel(base_format) != gxm::bits_per_pixel(gxm::get_base_format(surface->colorFormat))
+        || (surface->downscale && !support->downscale))
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+
     surface->colorFormat = format;
     return CALL_EXPORT(sceGxmTextureSetFormat, &surface->backgroundTex, gxm::get_texture_format(format));
 }
@@ -2350,6 +2366,17 @@ EXPORT(int, sceGxmColorSurfaceSetGammaMode, SceGxmColorSurface *surface, SceGxmC
     TRACY_FUNC(sceGxmColorSurfaceSetGammaMode, surface, gammaMode);
     if (!surface) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    // SCE_GXM_COLOR_SURFACE_GAMMA_BGR is the same as SCE_GXM_COLOR_SURFACE_GAMMA_R
+    const bool is_mode = gammaMode == SCE_GXM_COLOR_SURFACE_GAMMA_NONE || gammaMode == SCE_GXM_COLOR_SURFACE_GAMMA_R || gammaMode == SCE_GXM_COLOR_SURFACE_GAMMA_GR;
+    if (!is_mode && !(emuenv.gxm.compat_mask & COMPAT_NO_SURFACE_MODE_CHECKS))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    if (gammaMode != SCE_GXM_COLOR_SURFACE_GAMMA_NONE) {
+        const std::optional<ColorFormatSupport> support = get_color_format_support(gxm::get_base_format(surface->colorFormat), emuenv.gxm.compat_mask);
+        if (surface->surfaceType == SCE_GXM_COLOR_SURFACE_SWIZZLED || !support || support->gamma_size != static_cast<SceGxmOutputRegisterSize>(surface->outputRegisterSize))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
     surface->gamma = static_cast<uint32_t>(gammaMode) >> 12;
@@ -2371,7 +2398,7 @@ EXPORT(int, sceGxmColorSurfaceSetGammaMode, SceGxmColorSurface *surface, SceGxmC
 EXPORT(void, sceGxmColorSurfaceSetScaleMode, SceGxmColorSurface *surface, SceGxmColorSurfaceScaleMode scaleMode) {
     TRACY_FUNC(sceGxmColorSurfaceSetScaleMode, surface, scaleMode);
     assert(surface);
-    surface->downscale = scaleMode == SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE;
+    surface->downscale = scaleMode;
 }
 
 EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmContext> *context) {

@@ -339,7 +339,7 @@ gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
 gxm_begin_scene_scale_mode      pass
 gxm_color_surface_init_checks   pass
-gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
+gxm_color_surface_set_checks    pass
 gxm_color_surface_set_clip_null skip     # libgxm internals, a NULL surface crashes Vita3K, not only the app
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
 gxm_context_checks              pass
@@ -1111,7 +1111,7 @@ render_surface_few_pixels       pass
 render_surface_files            fail     # sceIoWrite writes nothing from surfaces that were not read since they were drawn
 render_surface_formats          fail opengl:pass # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
 render_surface_freed_memory     pass
-render_surface_gamma            fail     # sceGxmColorSurfaceSetGammaMode doesn't check the mode, format and output register size
+render_surface_gamma            fail     # not all formats are stored with their gamma mode
 render_surface_inside           pass
 render_surface_last_row_write   fail     # a CPU write to a page the surface only partly covers is lost after the surface was read
 render_surface_many_redrawn     pass
