@@ -1171,7 +1171,7 @@ render_texture_levels           pass
 render_texture_lod              pass
 render_texture_lowest_values    fail     # the lowest values of signed textures are read as the ones above them
 render_texture_many             pass
-render_texture_mixed_signs      fail     # Vulkan has no format for S5S5U6 and X8S8S8U8 textures, and OpenGL reads their signed channels as unsigned ones
+render_texture_mixed_signs      pass
 render_texture_overlapping_rows pass
 render_texture_packed_floats    pass
 render_texture_pvrt_colors      pass

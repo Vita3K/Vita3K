@@ -265,6 +265,7 @@ void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t w
 //   field in the low ones gives 231 for 28 of 31, a host GPU divides and gets 230. Not every GPU has 4 bit fields.
 // - With gamma, a GPU decodes the first three bytes of a U8U8U8U8 texel, but not alpha. An alpha in the lowest bits
 //   moves to the last byte. Textures with one or two components become half floats that are decoded already.
+// - S5S5U6 and X8S8S8U8 become half floats too, as no GPU has a format with signed and unsigned components.
 SceGxmTextureFormat get_upload_format(const SceGxmTexture &texture);
 // Converts texels to that format when it is another one than the texture has. A palette was already applied.
 void convert_to_upload_format(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTexture &texture);

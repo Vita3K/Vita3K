@@ -79,7 +79,8 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         return;
     }
 
-    if (texture::translate_format(base_format) == vk::Format::eUndefined)
+    const SceGxmTextureBaseFormat upload_format = gxm::get_base_format(renderer::texture::get_upload_format(texture));
+    if (texture::translate_format(upload_format) == vk::Format::eUndefined)
         return;
 
     SceGxmTextureFormat new_hint = format;

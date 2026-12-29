@@ -156,6 +156,9 @@ SceGxmTextureFormat get_upload_format(const SceGxmTexture &texture) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
         // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
         return make_format(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR);
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+        return make_format(SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16, SCE_GXM_TEXTURE_SWIZZLE4_1BGR);
     case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
         return make_format(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, high_alpha);
@@ -226,11 +229,34 @@ static void decode_gamma(uint16_t *dst, const uint8_t *src, const uint32_t count
     }
 }
 
+static uint16_t get_unsigned_half(uint32_t bits) {
+    return util::encode_flt16(static_cast<uint8_t>(bits) / 255.0f);
+}
+static uint16_t get_signed_half(uint32_t bits) {
+    return util::encode_flt16(std::max(static_cast<int8_t>(bits) / 127.0f, -1.0f));
+}
+
+// Red and green of S5S5U6 have a sign. Their fields are widened with the bits after it.
+static void convert_s5s5u6(std::array<uint16_t, 4> *dst, const uint16_t *src, const uint32_t count, const bool has_low_blue) {
+    const auto [red, green, blue] = has_low_blue ? std::array{ 11, 6, 0 } : std::array{ 0, 5, 10 };
+    const auto widen_signed = [](uint32_t field) { return (field & 0x1F) << 3 | (field >> 1 & 7); };
+    for (uint32_t i = 0; i < count; i++)
+        dst[i] = { get_signed_half(widen_signed(src[i] >> red)), get_signed_half(widen_signed(src[i] >> green)), get_unsigned_half(expand_to_u8(src[i] >> blue & 0x3F, 6)), 0 };
+}
+
+// Green and blue of X8S8S8U8 have a sign
+static void convert_x8s8s8u8(std::array<uint16_t, 4> *dst, const uint32_t *src, const uint32_t count, const bool has_low_blue) {
+    const auto [red, blue] = has_low_blue ? std::array{ 16, 0 } : std::array{ 0, 16 };
+    for (uint32_t i = 0; i < count; i++)
+        dst[i] = { get_unsigned_half(src[i] >> red), get_signed_half(src[i] >> 8), get_signed_half(src[i] >> blue), 0 };
+}
+
 void convert_to_upload_format(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTexture &texture) {
     const SceGxmTextureFormat format = gxm::get_format(texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
     const uint32_t count = width * height;
     const uint32_t components = gxm::get_num_components(base_format);
+    const bool has_low_blue = (format & SCE_GXM_TEXTURE_SWIZZLE_MASK) == SCE_GXM_TEXTURE_SWIZZLE3_RGB;
     switch (base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
@@ -250,6 +276,12 @@ void convert_to_upload_format(void *dest, const void *data, const uint32_t width
         decode_gamma(static_cast<uint16_t *>(dest), bytes, count, components, texture.gamma_mode);
         break;
     }
+    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
+        convert_s5s5u6(static_cast<std::array<uint16_t, 4> *>(dest), static_cast<const uint16_t *>(data), count, has_low_blue);
+        break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
+        convert_x8s8s8u8(static_cast<std::array<uint16_t, 4> *>(dest), static_cast<const uint32_t *>(data), count, has_low_blue);
+        break;
     default:
         widen_fields(static_cast<uint32_t *>(dest), static_cast<const uint16_t *>(data), count, format);
         break;

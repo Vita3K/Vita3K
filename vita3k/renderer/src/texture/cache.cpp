@@ -491,7 +491,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
 
         if (host_format != fmt) {
             upload_format = gxm::get_base_format(host_format);
-            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * 4);
+            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * gxm::bits_per_pixel(upload_format) / 8);
             convert_to_upload_format(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, gxm_texture);
             pixels = texture_data_decompressed.data();
         } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10 && has_low_alpha(fmt)) {

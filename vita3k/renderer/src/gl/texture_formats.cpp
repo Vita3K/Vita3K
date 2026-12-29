@@ -253,10 +253,7 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
         return GL_RGB565;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
-        return GL_RGB8;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
         return GL_RGB8;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
@@ -374,8 +371,6 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
@@ -468,9 +463,6 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         return GL_UNSIGNED_SHORT_5_5_5_1;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
         return GL_UNSIGNED_SHORT_5_6_5;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
-        LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6");
-        return GL_UNSIGNED_SHORT_5_6_5;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
         return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8:
@@ -499,9 +491,6 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_FLOAT;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
-        LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
-        return GL_UNSIGNED_INT_8_8_8_8_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
         return GL_UNSIGNED_INT_5_9_9_9_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
