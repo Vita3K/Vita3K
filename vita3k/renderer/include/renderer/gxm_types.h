@@ -42,10 +42,15 @@ struct SceGxmColorSurface {
         uint32_t disabled : 1;
         uint32_t downscale : 1;
         uint32_t gamma : 2;
-        uint32_t : 28;
+        uint32_t clip_x_min : 12;
+        uint32_t clip_y_min : 12;
+        uint32_t : 4;
     };
-    uint32_t width;
-    uint32_t height;
+    uint16_t width;
+    uint16_t height;
+    // The last pixels of the clip
+    uint16_t clip_x_max;
+    uint16_t clip_y_max;
     uint32_t strideInPixels;
     Ptr<void> data;
     SceGxmColorFormat colorFormat;
