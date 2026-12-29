@@ -117,6 +117,7 @@ private:
     std::vector<size_t> last_use_color_surface_index;
     std::vector<size_t> last_use_depth_stencil_surface_index;
 
+    GLObjectArray<1> read_framebuffer;
     GLObjectArray<1> typeless_copy_buffer;
     std::size_t typeless_copy_buffer_size = 0;
 
@@ -156,9 +157,11 @@ private:
     std::unordered_map<std::size_t, GammaSampling> gamma_samplings;
 
 private:
-    void do_typeless_copy(const GLuint dest_texture, const GLuint source_texture, const GLenum dest_internal,
+    // Reads pixels of the texture of a surface to memory, or to the bound buffer. Returns false if that isn't possible.
+    bool read_pixels(GLuint texture, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);
+    bool do_typeless_copy(const GLuint dest_texture, const GLuint source_texture, const GLenum dest_internal,
         const GLenum dest_upload_format, const GLenum dest_type, const int dest_bpp, const GLenum source_format, const GLenum source_type,
-        const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int dest_width, const int height);
+        const int source_bpp, const int dest_x, const int y, const int source_texture_width, const int source_texture_height, const int dest_width, const int height);
     void save_scene_start(GLColorSurfaceCacheInfo &info);
     void release_srgb_copies(const GLColorSurfaceCacheInfo &info);
     void erase_framebuffers_for_color(const GLColorSurfaceCacheInfo &info);
@@ -224,7 +227,7 @@ public:
     }
 
     GLuint sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t width, uint32_t height, const std::uint32_t pitch, float *uvs, const float res_multiplier, SceFVector2 &texture_size, SceGxmColorFormat &color_format);
-    std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier, bool support_get_texture_sub_image);
+    std::vector<uint32_t> dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch, float res_multiplier);
     // Fills the pixels of a surface too, whose address it returns, or 0 if there is none or it can't
     Address transfer_fill(const State &state, const SceGxmTransferImage &dest, std::uint32_t fill_color);
 };
