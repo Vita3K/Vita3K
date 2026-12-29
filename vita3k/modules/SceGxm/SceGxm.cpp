@@ -4802,6 +4802,9 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if ((bufferBase.address() | stridePerCore) & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
+    if (immediateContext->state.active)
+        return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
+
     fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
     immediateContext->state.visibility_buffer = bufferBase.cast<uint32_t>();
     immediateContext->state.visibility_stride = stridePerCore;
