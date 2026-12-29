@@ -583,17 +583,15 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             context.self_sampling_mipmap_units &= ~(1U << index);
 
         if (can_be_surface) {
-            SceGxmColorBaseFormat format_target_of_texture;
-
             const std::uint16_t width = static_cast<std::uint16_t>(texture_width);
             const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
 
-            if (source.color && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
+            if (const auto color_format = gxm::get_color_format(base_format); source.color && color_format) {
                 std::uint32_t swizz_raw = 0;
-                texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, source.color, texture, format_target_of_texture, swizz_raw);
+                texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, source.color, texture, *color_format, swizz_raw);
 
-                swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(format_target_of_texture | swizz_raw));
-                only_nearest = color::is_write_surface_non_linearity_filtering(format_target_of_texture);
+                swizzle_surface = color::translate_swizzle(static_cast<SceGxmColorFormat>(*color_format | swizz_raw));
+                only_nearest = color::is_write_surface_non_linearity_filtering(*color_format);
                 filterable_surface = (texture_as_surface != 0) && !only_nearest;
 
                 if (texture_as_surface && texture.gamma_mode) {

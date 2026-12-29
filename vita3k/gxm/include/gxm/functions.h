@@ -21,6 +21,7 @@
 
 #include <array>
 #include <bitset>
+#include <optional>
 #include <string>
 
 struct EmuEnvState;
@@ -55,7 +56,10 @@ bool is_paletted_format(SceGxmTextureBaseFormat base_format);
 bool is_yuv_format(SceGxmTextureBaseFormat base_format);
 uint32_t attribute_format_size(SceGxmAttributeFormat format);
 bool is_stream_instancing(SceGxmIndexSource source);
-bool convert_color_format_to_texture_format(SceGxmColorFormat format, SceGxmTextureFormat &dest_format);
+// The format of a texture that reads the pixels of a color surface
+SceGxmTextureFormat get_texture_format(SceGxmColorFormat format);
+// The color format with the pixels of a texture format, if there is one
+std::optional<SceGxmColorBaseFormat> get_color_format(SceGxmTextureBaseFormat format);
 
 // Transfer
 uint32_t get_bits_per_pixel(SceGxmTransferFormat Format);

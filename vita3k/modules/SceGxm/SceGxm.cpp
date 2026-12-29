@@ -2261,12 +2261,8 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
     surface->surfaceType = surfaceType;
     surface->outputRegisterSize = outputRegisterSize;
 
-    SceGxmTextureFormat tex_format;
-    if (!gxm::convert_color_format_to_texture_format(colorFormat, tex_format)) {
-        LOG_WARN("Unable to convert color surface type 0x{:X} to texture format enum for background texture of color surface!", static_cast<std::uint32_t>(colorFormat));
-    }
-
     // initialize the background texture
+    const SceGxmTextureFormat tex_format = gxm::get_texture_format(colorFormat);
     switch (surfaceType) {
     case SCE_GXM_COLOR_SURFACE_SWIZZLED:
         return CALL_EXPORT(sceGxmTextureInitSwizzled, &surface->backgroundTex, surface->data, tex_format, width, height, 1);
@@ -2347,13 +2343,7 @@ EXPORT(int, sceGxmColorSurfaceSetFormat, SceGxmColorSurface *surface, SceGxmColo
     }
 
     surface->colorFormat = format;
-
-    SceGxmTextureFormat tex_format;
-    if (!gxm::convert_color_format_to_texture_format(format, tex_format)) {
-        LOG_WARN("Unable to convert color surface type 0x{:X} to texture format enum for background texture of color surface!", static_cast<std::uint32_t>(format));
-    }
-
-    return CALL_EXPORT(sceGxmTextureSetFormat, &surface->backgroundTex, tex_format);
+    return CALL_EXPORT(sceGxmTextureSetFormat, &surface->backgroundTex, gxm::get_texture_format(format));
 }
 
 EXPORT(int, sceGxmColorSurfaceSetGammaMode, SceGxmColorSurface *surface, SceGxmColorSurfaceGammaMode gammaMode) {
