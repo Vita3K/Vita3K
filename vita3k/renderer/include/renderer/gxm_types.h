@@ -40,11 +40,11 @@ struct SceGxmColorSurface {
     // opaque start
     struct {
         uint32_t disabled : 1;
-        uint32_t downscale : 1;
+        uint32_t downscale : 2; // SceGxmColorSurfaceScaleMode
         uint32_t gamma : 2;
         uint32_t clip_x_min : 12;
         uint32_t clip_y_min : 12;
-        uint32_t : 4;
+        uint32_t : 3;
     };
     uint16_t width;
     uint16_t height;
