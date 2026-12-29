@@ -203,15 +203,6 @@ bool hasXOP(void) {
     return ((abcd[2] & (1 << 11)) != 0); // ecx bit 11 indicates XOP
 }
 
-// detect if CPU supports the F16C instruction set
-bool hasF16C(void) {
-    if (instrset_detect() < 7)
-        return false; // must have AVX
-    int abcd[4]; // cpuid results
-    cpuid(abcd, 1); // call cpuid function 1
-    return ((abcd[2] & (1 << 29)) != 0); // ecx bit 29 indicates F16C
-}
-
 // detect if CPU supports the AVX512ER instruction set
 bool hasAVX512ER(void) {
     if (instrset_detect() < 9)
