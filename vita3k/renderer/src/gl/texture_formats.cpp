@@ -552,23 +552,15 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F32F32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32U32:
         return GL_FLOAT;
+    // The texture cache converts these to U8U8U8U8
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
-        return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
-        return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
-        return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
-        return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2:
-        return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
-        return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_YUV422:
-        LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_YUV422");
-        return GL_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
-        return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
         return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
