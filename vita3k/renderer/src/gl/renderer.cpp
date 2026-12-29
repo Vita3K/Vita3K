@@ -980,7 +980,7 @@ void GLState::write_visibility_results(MemState &mem, const std::vector<GLContex
             glGetQueryObjectuiv(query.query, GL_QUERY_RESULT, &samples);
             free_visibility_queries.push_back(query.query);
         }
-        uint32_t &result = results[query.slot.address()];
+        uint32_t &result = results[query.counter.address()];
         if (query.increment)
             result += samples;
         else if (samples != 0)
@@ -1006,10 +1006,10 @@ void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const S
 
     // the visibility results must be in memory when the game sees the scene end
     if (!context.visibility_queries.empty()) {
-        // a texture over the slots waits for the results
-        const auto [first, last] = std::ranges::minmax(context.visibility_queries, {}, [](const auto &query) { return query.slot.address(); });
-        const Address begin = first.slot.address();
-        const Address end = last.slot.address() + sizeof(uint32_t);
+        // a texture over the counters waits for the results
+        const auto [first, last] = std::ranges::minmax(context.visibility_queries, {}, [](const auto &query) { return query.counter.address(); });
+        const Address begin = first.counter.address();
+        const Address end = last.counter.address() + sizeof(uint32_t);
         completions.push(HostWork{ [this, &mem, queries = std::move(context.visibility_queries)]() {
                                       write_visibility_results(mem, queries);
                                   },

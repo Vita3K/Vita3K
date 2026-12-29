@@ -635,9 +635,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.start_render_pass(true, maskupdate);
 
     // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
-    // unless it counts samples for a visibility query (the render pass is started above so the scene still clears)
+    // unless its samples are counted (the render pass is started above so the scene still clears)
+    const Ptr<uint32_t> visibility_counter = maskupdate ? Ptr<uint32_t>() : get_visibility_counter(context.record);
     if (context.record.skip_color_output && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)
-        && !(context.current_visibility_buffer != nullptr && context.current_query_idx != -1)) {
+        && !visibility_counter) {
         for (auto &stream : context.record.vertex_streams) {
             stream.data = nullptr;
             stream.size = 0;
@@ -693,9 +694,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (uses_framebuffer_fetch && (masked_fetch || (context.state.features.direct_fragcolor && !context.record.skip_color_output)))
         framebuffer_fetch_barrier(context);
 
-    if (!maskupdate && context.current_visibility_buffer != nullptr && context.current_query_idx != -1 && !context.is_in_query) {
-        context.begin_visibility_query();
-    }
+    context.count_visible_samples(visibility_counter, context.record.visibility_increment);
 
     const auto depth_format = context.record.depth_stencil_surface.get_format();
     const bool float_depth = gxm::is_float_depth_format(depth_format);

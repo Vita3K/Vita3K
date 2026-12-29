@@ -167,7 +167,6 @@ VKContext::~VKContext() {
     std::erase(state.contexts, this);
     for (auto pool : visibility_query_pools)
         state.device.destroy(pool);
-    visibility_buffers.clear();
     state.device.destroy(visibility_pipeline);
     state.device.destroy(visibility_pipeline_layout);
     state.device.destroy(visibility_descriptor_layout);

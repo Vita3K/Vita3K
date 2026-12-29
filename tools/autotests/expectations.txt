@@ -1203,7 +1203,7 @@ render_vertex_snap              skip     # GPU internals
 render_vertex_streams           pass
 render_viewport_rows            pass
 render_visibility               fail     # each scene counts from 0 again, a multisampled pixel counts once, and the test of the back is ignored
-render_visibility_buffer        skip opengl:fail # a buffer keeps the size and stride of its first use, and Vulkan uses one that was unmapped, and what that does depends on the host
+render_visibility_buffer        fail     # a buffer can be set in a scene
 render_visibility_flush         pass
 render_w_buffer                 fail     # W buffering and W clamping are not implemented
 requeue_lower_same              pass

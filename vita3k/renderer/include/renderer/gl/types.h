@@ -275,16 +275,10 @@ struct GLContext : public renderer::Context {
     GLuint current_ds_attachment{ 0 };
 
     struct VisibilityQuery {
-        Ptr<uint32_t> slot;
+        Ptr<uint32_t> counter;
         bool increment;
         GLuint query;
     };
-    Ptr<uint32_t> visibility_buffer;
-    uint32_t visibility_size = 0;
-    int32_t visibility_index = -1;
-    bool visibility_enable = false;
-    uint32_t visibility_requested_index = 0;
-    bool visibility_increment = false;
     std::vector<VisibilityQuery> visibility_queries;
     // Before the first draw of the scene
     bool clear_depth_stencil_pending = false;

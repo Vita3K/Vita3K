@@ -542,27 +542,24 @@ COMMAND_SET_STATE(fragment_program_enable) {
 
 COMMAND_SET_STATE(visibility_buffer) {
     TRACY_FUNC_COMMANDS_SET_STATE(visibility_buffer);
-    const Ptr<uint32_t> buffer = helper.pop<Ptr<uint32_t>>();
-    const uint32_t stride = helper.pop<uint32_t>();
-
-    if (renderer.current_backend == Backend::Vulkan) {
-        vulkan::sync_visibility_buffer(*reinterpret_cast<vulkan::VKContext *>(render_context), buffer, stride);
-    } else {
-        gl::sync_visibility_buffer(*reinterpret_cast<gl::GLContext *>(render_context), buffer, stride);
-    }
+    render_context->record.visibility_buffer = helper.pop<Ptr<uint32_t>>();
+    render_context->record.visibility_counters = helper.pop<uint32_t>() / sizeof(uint32_t);
 }
 
 COMMAND_SET_STATE(visibility_index) {
     TRACY_FUNC_COMMANDS_SET_STATE(visibility_index);
-    const uint32_t index = helper.pop<uint32_t>();
-    const bool enable = helper.pop<bool>();
-    const bool is_increment = helper.pop<bool>();
+    render_context->record.visibility_index = helper.pop<uint32_t>();
+    render_context->record.visibility_enabled = helper.pop<bool>();
+    render_context->record.visibility_increment = helper.pop<bool>();
+}
 
-    if (renderer.current_backend == Backend::Vulkan) {
-        vulkan::sync_visibility_index(*reinterpret_cast<vulkan::VKContext *>(render_context), enable, index, is_increment);
-    } else {
-        gl::sync_visibility_index(*reinterpret_cast<gl::GLContext *>(render_context), enable, index, is_increment);
-    }
+Ptr<uint32_t> get_visibility_counter(const GxmRecordState &record) {
+    if (!record.visibility_enabled || !record.visibility_buffer)
+        return {};
+    if (record.visibility_index < record.visibility_counters)
+        return record.visibility_buffer + record.visibility_index;
+    LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", record.visibility_index);
+    return record.visibility_buffer;
 }
 
 COMMAND(handle_set_state) {

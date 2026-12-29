@@ -98,6 +98,8 @@ void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_
 void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_num, const std::uint32_t buffer_size, const Ptr<const void> buffer);
 void set_visibility_buffer(State &state, Context *ctx, Ptr<uint32_t> visibility_address, uint32_t visibility_stride);
 void set_visibility_index(State &state, Context *ctx, bool enable, uint32_t index, bool is_increment);
+// The counter for the visible samples of a draw, null if nothing counts them
+Ptr<uint32_t> get_visibility_counter(const GxmRecordState &record);
 
 // The scene loads depth and stencil from load_surface if there is one, and draws to depth_stencil_surface
 void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface,

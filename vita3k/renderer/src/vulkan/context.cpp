@@ -107,7 +107,7 @@ bool VKState::wait_fence(uint64_t fence, bool wait) {
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
     context.render_target = rt;
-    context.gxm_scene_id++;
+    context.scene_counters.clear();
 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
     // set these values for the pipeline cache
@@ -491,7 +491,13 @@ void VKContext::stop_render_pass() {
     in_maskupdate_pass = false;
 }
 
-void VKContext::begin_visibility_query() {
+void VKContext::count_visible_samples(Ptr<uint32_t> counter, bool increment) {
+    if (is_in_query && visibility_queries.back().counter.address() == counter.address() && visibility_queries.back().increment == increment)
+        return;
+    end_visibility_query();
+    if (!counter)
+        return;
+
     constexpr uint32_t queries_per_pool = 256;
     const uint32_t slot = static_cast<uint32_t>(visibility_queries.size() % queries_per_pool);
     if (slot == 0) {
@@ -500,8 +506,8 @@ void VKContext::begin_visibility_query() {
         prerender_cmd.resetQueryPool(visibility_query_pools.back(), 0, queries_per_pool);
     }
     const auto pool = visibility_query_pools.back();
-    visibility_queries.push_back({ current_visibility_buffer, static_cast<uint32_t>(current_query_idx), is_query_op_increment, pool, slot });
-    const vk::QueryControlFlags flags = (is_query_op_increment && state.physical_device_features.occlusionQueryPrecise)
+    visibility_queries.push_back({ counter, increment, pool, slot });
+    const vk::QueryControlFlags flags = (increment && state.physical_device_features.occlusionQueryPrecise)
         ? vk::QueryControlFlagBits::ePrecise
         : vk::QueryControlFlags();
     render_cmd.beginQuery(pool, slot, flags);
@@ -545,9 +551,9 @@ void VKContext::resolve_visibility_queries() {
         visibility_pipeline = result.value;
     }
 
-    std::map<std::pair<Address, uint32_t>, std::vector<const VisibilityQuery *>> groups;
+    std::map<Address, std::vector<const VisibilityQuery *>> groups;
     for (const auto &query : visibility_queries)
-        groups[{ query.buffer->address, query.index }].push_back(&query);
+        groups[query.counter.address()].push_back(&query);
 
     const vk::DeviceSize result_offset = visibility_queries.size() * 2 * sizeof(uint32_t);
     const vk::DeviceSize size = result_offset + groups.size() * 4 * sizeof(uint32_t);
@@ -572,19 +578,17 @@ void VKContext::resolve_visibility_queries() {
 
     uint32_t cursor = 0;
     vk::DeviceSize header_offset = result_offset;
-    for (const auto &[key, queries] : groups) {
+    for (const auto &[counter, queries] : groups) {
         const std::array<uint32_t, 2> header{ cursor, static_cast<uint32_t>(queries.size()) };
         render_cmd.updateBuffer(scratch.buffer, header_offset, sizeof(header), header.data());
-        auto &buffer = *queries.front()->buffer;
-        const auto previous_scene = buffer.result_scenes.find(key.second);
-        if (previous_scene != buffer.result_scenes.end() && previous_scene->second == gxm_scene_id) {
-            const vk::BufferCopy copy{ buffer.buffer_offset + key.second * sizeof(uint32_t), header_offset + 8, sizeof(uint32_t) };
-            render_cmd.copyBuffer(buffer.gpu_buffer, scratch.buffer, copy);
+        if (scene_counters.contains(counter)) {
+            const auto [buffer, buffer_offset] = state.get_matching_mapping(Ptr<void>(counter));
+            const vk::BufferCopy copy{ buffer_offset, header_offset + 8, sizeof(uint32_t) };
+            render_cmd.copyBuffer(buffer, scratch.buffer, copy);
         } else {
             const uint32_t zero = 0;
             render_cmd.updateBuffer(scratch.buffer, header_offset + 8, sizeof(zero), &zero);
         }
-        buffer.result_scenes[key.second] = gxm_scene_id;
         header_offset += 4 * sizeof(uint32_t);
         for (const auto *query : queries) {
             const uint32_t increment = query->increment;
@@ -604,11 +608,11 @@ void VKContext::resolve_visibility_queries() {
     const vk::MemoryBarrier output_barrier{ .srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eTransferRead };
     render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, output_barrier, {}, {});
     vk::DeviceSize offset = result_offset + 3 * sizeof(uint32_t);
-    for (const auto &[key, queries] : groups) {
-        const auto &buffer = *queries.front()->buffer;
-        const vk::BufferCopy copy{ offset, buffer.buffer_offset + key.second * sizeof(uint32_t), sizeof(uint32_t) };
-        render_cmd.copyBuffer(scratch.buffer, buffer.gpu_buffer, copy);
-        visibility_sync_ranges.push_back({ buffer.address + key.second * uint32_t{ 4 }, sizeof(uint32_t) });
+    for (const auto &[counter, queries] : groups) {
+        const auto [buffer, buffer_offset] = state.get_matching_mapping(Ptr<void>(counter));
+        const vk::BufferCopy copy{ offset, buffer_offset, sizeof(uint32_t) };
+        render_cmd.copyBuffer(scratch.buffer, buffer, copy);
+        scene_counters.insert(counter);
         offset += 4 * sizeof(uint32_t);
     }
     const vk::MemoryBarrier destination_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite };
@@ -685,17 +689,16 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
         state.completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
 
     if (state.mapping_method == MappingMethod::DoubleBuffer) {
-        for (const auto &range : visibility_sync_ranges) {
-            const uint8_t *results = state.get_mapped_pointer(range.address, range.size);
-            if (!results)
+        for (const Address counter : scene_counters) {
+            const uint8_t *result = state.get_mapped_pointer(counter, sizeof(uint32_t));
+            if (!result)
                 continue;
-            state.completions.push(HostWork{ [&mem = mem, range, results]() {
-                                                std::copy_n(results, range.size, Ptr<uint8_t>(range.address).get(mem));
+            state.completions.push(HostWork{ [&mem = mem, counter, result]() {
+                                                std::copy_n(result, sizeof(uint32_t), Ptr<uint8_t>(counter).get(mem));
                                             },
-                range.address, range.address + range.size });
+                counter, counter + uint32_t{ sizeof(uint32_t) } });
         }
     }
-    visibility_sync_ranges.clear();
 }
 
 void VKContext::check_for_macroblock_change(bool is_draw) {

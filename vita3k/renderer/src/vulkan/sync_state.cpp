@@ -203,49 +203,6 @@ void sync_viewport_real(VKContext &context, const float xOffset, const float yOf
     context.viewport_growth = 1.0f;
 }
 
-void sync_visibility_buffer(VKContext &context, Ptr<uint32_t> buffer, uint32_t stride) {
-    context.end_visibility_query();
-    if (!buffer) {
-        context.current_visibility_buffer = nullptr;
-        return;
-    }
-
-    auto ite = context.visibility_buffers.find(buffer.address());
-    if (ite == context.visibility_buffers.end()) {
-        context.visibility_buffers[buffer.address()] = { buffer.address(), nullptr, 0, static_cast<uint32_t>(stride / sizeof(uint32_t)) };
-        ite = context.visibility_buffers.find(buffer.address());
-
-        std::tie(ite->second.gpu_buffer, ite->second.buffer_offset) = context.state.get_matching_mapping(buffer.cast<void>());
-    }
-
-    context.current_visibility_buffer = &ite->second;
-}
-
-void sync_visibility_index(VKContext &context, bool enable, uint32_t index, bool is_increment) {
-    if (context.current_visibility_buffer == nullptr) {
-        context.current_query_idx = enable ? index : -1;
-        context.is_query_op_increment = is_increment;
-        return;
-    }
-
-    if (index >= context.current_visibility_buffer->size) {
-        LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", index);
-        index = 0;
-    }
-
-    if (!enable) {
-        context.end_visibility_query();
-
-        context.current_query_idx = -1;
-        return;
-    }
-
-    if (context.current_query_idx != index || context.is_query_op_increment != is_increment)
-        context.end_visibility_query();
-    context.current_query_idx = index;
-    context.is_query_op_increment = is_increment;
-}
-
 void refresh_pipeline(VKContext &context) {
     context.refresh_pipeline = true;
 }

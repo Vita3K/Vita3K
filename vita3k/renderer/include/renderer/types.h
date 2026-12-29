@@ -179,6 +179,13 @@ struct GxmRecordState {
     SceIVector2 region_clip_max;
 
     float writing_mask = 0.0f;
+
+    // The counters for the visible samples of draws, and the one that is used
+    Ptr<uint32_t> visibility_buffer;
+    uint32_t visibility_counters = 0;
+    uint32_t visibility_index = 0;
+    bool visibility_enabled = false;
+    bool visibility_increment = false;
 };
 
 // whether a draw recorded with this state may modify the depth or the stencil buffer
