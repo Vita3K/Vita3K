@@ -180,6 +180,14 @@ void wait_for_vertices(State &state) {
     });
 }
 
+uint32_t wait_for_signal(State &state, uint32_t count) {
+    std::unique_lock<std::mutex> lock(state.notification_mutex);
+    state.notification_ready.wait_for(lock, std::chrono::milliseconds(100), [&]() {
+        return state.signal_count != count || state.render_abort.load(std::memory_order_relaxed);
+    });
+    return state.signal_count;
+}
+
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list) {
     command_list.context = context;
     state.command_buffer_queue.push(std::move(command_list));

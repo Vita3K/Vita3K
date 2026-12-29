@@ -6388,5 +6388,10 @@ EXPORT(Ptr<const SceGxmProgram>, sceGxmVertexProgramGetProgram, const SceGxmVert
 
 EXPORT(int, sceGxmWaitEvent) {
     TRACY_FUNC(sceGxmWaitEvent);
-    return UNIMPLEMENTED();
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    const ThreadState::HostWait waiting(*thread);
+    // The thread keeps the last count it saw, so it misses no signal between two calls
+    int &count = thread->tls_slot(TLS_GPU_SIGNAL_COUNT);
+    count = renderer::wait_for_signal(*emuenv.renderer, count);
+    return 0;
 }
