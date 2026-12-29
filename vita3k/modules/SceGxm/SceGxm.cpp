@@ -972,6 +972,10 @@ static void free_commands(renderer::CommandList &commands) {
 static constexpr uint32_t SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE = 2048;
 static constexpr uint32_t SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE = 1024;
 
+// Each immediate context has a slot in the driver block, with a word for each of its four ring buffers
+static constexpr int MAX_IMMEDIATE_CONTEXTS = 64;
+static constexpr int CONTEXT_SLOT_WORDS = 4;
+
 // How much of the memory for commands a draw and the end of a command list take, and what no draw takes at its end.
 // Our commands are in host memory, this only keeps the memory in use for as long as the app expects it
 static constexpr uint32_t DRAW_COMMAND_SIZE = 32;
@@ -987,10 +991,21 @@ struct ContextMemory {
     // Gets a deferred context new memory from the app
     Ptr<SceGxmDeferredContextCallback> callback;
 
+    // An immediate context uses the halves of its memory in turns. Turn n is over when the renderer has read everything
+    // that was in the memory during it, then it writes n to turns_read
+    Address other_half = 0;
+    uint32_t turn = 1;
+    Ptr<uint32_t> turns_read;
+
     void set(Address address, uint32_t size) {
         start = address;
         next = address;
         end = address + size - std::min(size, tail);
+    }
+
+    void set_halves(Address address, uint32_t size) {
+        set(address, align_down(size / 2, 4));
+        other_half = end;
     }
 };
 
@@ -1010,6 +1025,7 @@ struct SceGxmContext {
     ContextMemory fragment_memory;
 
     // for immediate context only
+    int slot = 0;
     // we use the fact that everything is done in an ordered manner
     // (i.e if command a is allocated before b, then it is freed before b)
     // the real positions are these ones modulo command_allocator_size
@@ -1106,15 +1122,44 @@ static void destroy_pending_deferred_commands(SceGxmContext *context) {
         free_commands(recorded.commands);
 }
 
+static void wait_for_notification(EmuEnvState &emuenv, const SceGxmNotification &notification) {
+    const uint32_t volatile *value = notification.address.get(emuenv.mem);
+    // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
+    // page of a synced surface, can't wait for the renderer to sync that surface
+    const renderer::NoCpuSync no_sync;
+    std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
+    emuenv.renderer->notification_ready.wait(lock, [&]() { return *value == notification.value || emuenv.display.abort.load(); });
+}
+
+// Sends the commands of a scene so far to the renderer. The notification comes when it has read what they use
+static void flush_scene(EmuEnvState &emuenv, SceGxmContext &context, const SceGxmNotification &notification) {
+    renderer::add_command(context.renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, notification);
+    renderer::submit_command_list(*emuenv.renderer, context.renderer.get(), context.renderer->command_list);
+    renderer::reset_command_list(context.renderer->command_list);
+}
+
+// Goes on in the other half of the memory of an immediate context, which was in use during the turn before this one
+static void use_other_half(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, ContextMemory &memory) {
+    const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+    wait_for_notification(emuenv, { memory.turns_read, memory.turn - 1 });
+    flush_scene(emuenv, context, { memory.turns_read, memory.turn });
+    memory.turn++;
+    const uint32_t size = memory.end - memory.start;
+    memory.set(std::exchange(memory.other_half, memory.start), size);
+}
+
 // Finds free bytes in the memory of a context, which stay free until next is moved. When they don't fit, an immediate context
-// starts over and a deferred one asks the app for new memory. Returns NULL if the app doesn't give any
-static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, const SceGxmContext &context, ContextMemory &memory, uint32_t size) {
+// takes the other half of its memory and a deferred one asks the app for new memory. Returns NULL when that isn't enough
+static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, ContextMemory &memory, uint32_t size) {
     memory.next = align(memory.next, 4);
     if (memory.next < memory.end && size <= memory.end - memory.next)
         return Ptr<void>(memory.next);
 
     if (context.state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-        memory.next = memory.start;
+        // libgxm also expects that half of the memory is enough for each draw
+        if (size > memory.end - memory.start)
+            return {};
+        use_other_half(emuenv, thread_id, context, memory);
         return Ptr<void>(memory.next);
     }
 
@@ -1146,6 +1191,21 @@ static int check_deferred_memory(Ptr<void> mem, uint32_t size) {
     return size % 4 == 0 ? 0 : SCE_GXM_ERROR_INVALID_ALIGNMENT;
 }
 
+// Takes the first context slot that is free
+static std::optional<int> take_context_slot(GxmState &gxm) {
+    const std::lock_guard<std::mutex> guard(gxm.contexts_mutex);
+    const int slot = std::countr_one(gxm.used_context_slots);
+    if (slot == MAX_IMMEDIATE_CONTEXTS)
+        return std::nullopt;
+    gxm.used_context_slots |= uint64_t{ 1 } << slot;
+    return slot;
+}
+
+static void free_context_slot(GxmState &gxm, int slot) {
+    const std::lock_guard<std::mutex> guard(gxm.contexts_mutex);
+    gxm.used_context_slots &= ~(uint64_t{ 1 } << slot);
+}
+
 static void add_context(GxmState &gxm, SceGxmContext *context) {
     const std::lock_guard<std::mutex> guard(gxm.contexts_mutex);
     gxm.contexts.insert(context);
@@ -1161,6 +1221,8 @@ static void free_context(EmuEnvState &emuenv, SceGxmContext *context, const bool
         } else {
             renderer::destroy_context(*emuenv.renderer, context->renderer);
         }
+        // Not earlier, the renderer may have written to it until now
+        free_context_slot(emuenv.gxm, context->slot);
     } else {
         destroy_pending_deferred_commands(context);
     }
@@ -2287,6 +2349,8 @@ EXPORT(void, sceGxmColorSurfaceSetScaleMode, SceGxmColorSurface *surface, SceGxm
 
 EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmContext> *context) {
     TRACY_FUNC(sceGxmCreateContext, params, context);
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!params || !context || !params->hostMem)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
@@ -2300,18 +2364,29 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const std::optional<int> slot = take_context_slot(emuenv.gxm);
+    if (!slot)
+        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+
     // This structure needs 8-byte alignment
     *context = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
 
     SceGxmContext *ctx = context->get(emuenv.mem);
     new (ctx) SceGxmContext();
 
-    ctx->vertex_memory.set(params->vertexRingBufferMem.address(), params->vertexRingBufferMemSize);
-    ctx->fragment_memory.set(params->fragmentRingBufferMem.address(), params->fragmentRingBufferMemSize);
+    ctx->slot = *slot;
+    // Its words are for the VDM, vertex, fragment and fragment USSE ring buffer
+    const Ptr<uint32_t> words = emuenv.gxm.context_slots + *slot * CONTEXT_SLOT_WORDS;
+    std::fill_n(words.get(emuenv.mem), CONTEXT_SLOT_WORDS, 0);
+    ctx->vertex_memory.turns_read = words + 1;
+    ctx->vertex_memory.set_halves(params->vertexRingBufferMem.address(), params->vertexRingBufferMemSize);
+    ctx->fragment_memory.turns_read = words + 2;
+    ctx->fragment_memory.set_halves(params->fragmentRingBufferMem.address(), params->fragmentRingBufferMemSize);
 
     ctx->state.type = SCE_GXM_CONTEXT_TYPE_IMMEDIATE;
 
     if (!renderer::create_context(*emuenv.renderer, ctx->renderer)) {
+        free_context_slot(emuenv.gxm, *slot);
         ctx->~SceGxmContext();
         context->reset();
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
@@ -3341,9 +3416,10 @@ static SceSize gpu_page_table_pool_size(const SysmemState &sysmem) {
     return (align(sysmem.game_size, MiB(64)) >> 10) + (align(GAME_CDRAM_PART_SIZE, MiB(64)) >> 10) + KiB(640);
 }
 
-// Where the notification region is in the driver block. It has 8 words kept for development tools,
-// then the words the app gets.
-static constexpr Address NOTIFICATION_REGION_OFFSET = 0x26400;
+// Where the slots of the immediate contexts are in the driver block, and the notification region after them. It has 8 words
+// kept for development tools, then the words the app gets.
+static constexpr Address CONTEXT_SLOTS_OFFSET = 0x26000;
+static constexpr Address NOTIFICATION_REGION_OFFSET = CONTEXT_SLOTS_OFFSET + MAX_IMMEDIATE_CONTEXTS * CONTEXT_SLOT_WORDS * sizeof(SceUInt32);
 static constexpr SceUInt32 NOTIFICATION_RESERVED_WORDS = 8;
 static constexpr SceSize NOTIFICATION_REGION_SIZE = (NOTIFICATION_RESERVED_WORDS + SCE_GXM_NOTIFICATION_COUNT) * sizeof(SceUInt32);
 static constexpr Address NOTIFICATION_WORDS_OFFSET = NOTIFICATION_RESERVED_WORDS * sizeof(SceUInt32);
@@ -3351,6 +3427,7 @@ static constexpr Address NOTIFICATION_WORDS_OFFSET = NOTIFICATION_RESERVED_WORDS
 // Gives back what take_memory took, for the thread that terminates or failed to initialize
 static void give_back_memory(EmuEnvState &emuenv, SceUID thread_id) {
     SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
+    emuenv.gxm.context_slots = Ptr<uint32_t>(0);
     emuenv.gxm.notification_region = Ptr<uint32_t>(0);
     unregister_memblock(emuenv, emuenv.gxm.parameter_buffer_uid);
     unregister_memblock(emuenv, emuenv.gxm.driver_block_uid);
@@ -3392,6 +3469,7 @@ static int take_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_
         const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
         memset(Ptr<uint8_t>(region).get(emuenv.mem), 0, NOTIFICATION_REGION_SIZE);
     }
+    emuenv.gxm.context_slots = Ptr<uint32_t>((*driver_block)->vbase + CONTEXT_SLOTS_OFFSET);
     emuenv.gxm.notification_region = Ptr<uint32_t>(region + NOTIFICATION_WORDS_OFFSET);
     return 0;
 }
@@ -3503,14 +3581,10 @@ EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags
     if (!immediateContext->state.active)
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
 
-    SceGxmNotification notification = vertexNotification ? *vertexNotification : SceGxmNotification{ Ptr<uint32_t>(0), 0 };
-    renderer::add_command(immediateContext->renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, notification);
-
-    if (vertexNotification) {
-        // this is necessary only if the program could wait for a notification
-        renderer::submit_command_list(*emuenv.renderer, immediateContext->renderer.get(), immediateContext->renderer->command_list);
-        renderer::reset_command_list(immediateContext->renderer->command_list);
-    }
+    if (vertexNotification)
+        flush_scene(emuenv, *immediateContext, *vertexNotification);
+    else
+        renderer::add_command(immediateContext->renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, SceGxmNotification{});
 
     return 0;
 }
@@ -3533,18 +3607,8 @@ EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     if (!region || offset > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    std::uint32_t volatile *value = notification->address.get(emuenv.mem);
-    const std::uint32_t target_value = notification->value;
-
     const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-    // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
-    // page of a synced surface, can't wait for the renderer to sync that surface
-    const renderer::NoCpuSync no_sync;
-    std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
-    if (*value != target_value) {
-        emuenv.renderer->notification_ready.wait(lock, [&]() { return *value == target_value || emuenv.display.abort.load(); });
-    }
-    lock.unlock();
+    wait_for_notification(emuenv, *notification);
 
     // The GPU of a Vita processes the vertices of a frame while it shades the frame before it. Soul Sacrifice relies on
     // it: after frame N it only waits for frame N-2, then it writes to the memory frame N-1 has its vertices in.

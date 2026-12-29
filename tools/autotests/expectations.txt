@@ -344,7 +344,7 @@ gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceS
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
 gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
 gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
-gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
+gxm_context_slots               pass
 gxm_deferred_callback_memory    pass
 gxm_deferred_callback_recorder  fail     # draws need no memory of the fragment memory callback without fragment uniforms, so it isn't called during B's draws
 gxm_deferred_callback_threads   pass
@@ -1063,7 +1063,7 @@ render_transfer_textures        pass
 render_transfer_yuv             fail     # YUV formats are not converted, and fills write the color as it is
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
-render_uniform_memory_full      fail     # uniforms are overwritten before the GPU has read them
+render_uniform_memory_full      pass
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
