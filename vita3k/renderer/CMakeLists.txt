@@ -34,6 +34,7 @@ add_library(
 	src/texture/cache.cpp
 	src/texture/decompress.cpp
 	src/texture/format.cpp
+	src/texture/layout.cpp
 	src/texture/palette.cpp
 	src/texture/replacement.cpp
 	src/texture/yuv.cpp

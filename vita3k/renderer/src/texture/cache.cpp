@@ -21,6 +21,7 @@
 #include <renderer/surface_layout.h>
 #include <renderer/surface_tracking.h>
 #include <renderer/texture_cache.h>
+#include <renderer/texture_layout.h>
 
 #include <gxm/functions.h>
 #include <mem/ptr.h>
@@ -282,85 +283,12 @@ uint64_t hash_texture_nostride(const SceGxmTexture &texture, const MemState &mem
     return hash;
 }
 
-uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uint16_t height) {
-    uint16_t max_mip_text = std::bit_width(std::min(width, height));
-    return std::min(true_mip, max_mip_text);
-}
-
-bool has_uploaded_mipmaps(const SceGxmTexture &texture) {
-    return get_upload_mip(texture.true_mip_count(), gxm::get_width(texture), gxm::get_height(texture)) > 1;
-}
-
-// must walk the same layout as upload_texture
-uint32_t texture_source_size(const SceGxmTexture &texture) {
-    const auto texture_type = texture.texture_type();
-    const bool is_cube = (texture_type == SCE_GXM_TEXTURE_CUBE) || (texture_type == SCE_GXM_TEXTURE_CUBE_ARBITRARY);
-    const uint32_t width = gxm::get_width(texture);
-    const uint32_t height = gxm::get_height(texture);
-    const uint32_t total_mip = get_upload_mip(texture.true_mip_count(), width, height);
-    if (total_mip <= 1 && !is_cube)
-        return gxm::texture_size_first_mip(texture);
-
-    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(gxm::get_format(texture));
-    const uint32_t bpp = gxm::bits_per_pixel(base_format);
-
-    uint32_t face_total_count = 1;
-    uint32_t face_align_bytes = 4;
-    if (is_cube) {
-        face_total_count = 6;
-
-        if (texture.mip_count != 0xF) {
-            const bool twok_align_cond1 = width >= 32 && height >= 32 && (bpp <= 8 || gxm::is_block_compressed_format(base_format));
-            const bool twok_align_cond2 = width >= 16 && height >= 16 && (bpp == 16 || bpp == 32);
-            const bool twok_align_cond3 = width >= 8 && height >= 8 && bpp == 64;
-
-            if (twok_align_cond1 || twok_align_cond2 || twok_align_cond3)
-                face_align_bytes = 2048;
-        }
-    }
-
-    uint32_t layout_width = width;
-    uint32_t layout_height = height;
-    if (texture.mip_count != 0xF || texture_type != SCE_GXM_TEXTURE_LINEAR) {
-        layout_width = next_power_of_two(width);
-        layout_height = next_power_of_two(height);
-    }
-
-    auto [block_width, block_height] = gxm::get_block_size(base_format);
-    const uint32_t block_size = (block_width * block_height * bpp) / 8;
-    const uint32_t block_shift = std::bit_width(block_width * block_height) - 1;
-
-    uint32_t align_width = block_width;
-    uint32_t align_height = block_height;
-    if (texture_type == SCE_GXM_TEXTURE_LINEAR) {
-        align_width = std::max(align_width, 8U);
-    } else if (texture_type == SCE_GXM_TEXTURE_TILED) {
-        align_width = std::max(align_width, 32U);
-        align_height = std::max(align_height, 32U);
-    }
-
-    // cubes with mips are laid out as if all possible mips were there
-    const bool all_mips = is_cube && texture.mip_count != 0xF;
-
-    uint32_t size = 0;
-    for (uint32_t face = 0; face < face_total_count; face++) {
-        uint32_t mip_width = layout_width;
-        uint32_t mip_height = layout_height;
-        for (uint32_t mip = 0; mip_width > 0 && mip_height > 0 && (mip < total_mip || all_mips); mip++) {
-            const uint32_t nb_pixels = align(mip_width, align_width) * align(mip_height, align_height);
-            size += (nb_pixels >> block_shift) * block_size;
-            mip_width /= 2;
-            mip_height /= 2;
-        }
-        size = align(size, face_align_bytes);
-    }
-
-    return size;
-}
-
 void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture) {
     const Address data = texture.data_addr << 2;
-    finish_writes_to(state, mem, data, data + texture_source_size(texture));
+    const TextureLayout texture_layout = get_texture_layout(texture);
+    const bool has_one_level = texture_layout.face_count * texture_layout.level_count == 1;
+    const uint32_t size = has_one_level ? gxm::texture_size_first_mip(texture) : texture_layout.face_count * texture_layout.face_size;
+    finish_writes_to(state, mem, data, data + size);
     const SceGxmTextureBaseFormat format = gxm::get_base_format(gxm::get_format(texture));
     if (gxm::is_paletted_format(format)) {
         const Address palette = texture.palette_addr << 6;
@@ -404,8 +332,6 @@ bool TextureCache::init(const bool hashless_texture_cache, const fs::path &textu
 void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
-    bool is_vulkan = (backend == renderer::Backend::Vulkan);
-
     const SceGxmTextureFormat fmt = gxm::get_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
 
@@ -414,11 +340,8 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         return;
     }
 
-    uint32_t width = gxm::get_width(gxm_texture);
-    uint32_t height = gxm::get_height(gxm_texture);
-
-    const Ptr<uint8_t> data(gxm_texture.data_addr << 2);
-    uint8_t *texture_data = data.get(mem);
+    const Ptr<const uint8_t> data(gxm_texture.data_addr << 2);
+    const uint8_t *texture_data = data.get(mem);
 
     if (!texture_data) {
         return;
@@ -427,102 +350,26 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
     std::vector<uint8_t> texture_data_decompressed;
     std::vector<uint8_t> texture_pixels_lineared;
 
-    const void *pixels = nullptr;
-
-    uint32_t pixels_per_stride = 0;
-    uint32_t bpp = gxm::bits_per_pixel(base_format);
-    uint32_t bytes_per_pixel = (bpp + 7) >> 3;
-
     const auto texture_type = gxm_texture.texture_type();
-    const bool is_swizzled = (texture_type == SCE_GXM_TEXTURE_SWIZZLED) || (texture_type == SCE_GXM_TEXTURE_CUBE) || (texture_type == SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY) || (texture_type == SCE_GXM_TEXTURE_CUBE_ARBITRARY);
+    const uint32_t block_width = gxm::get_block_size(base_format).first;
+    const TextureLayout texture_layout = get_texture_layout(gxm_texture);
 
-    uint32_t mip_index = 0;
-    uint32_t total_mip = get_upload_mip(gxm_texture.true_mip_count(), width, height);
-    uint32_t face_uploaded_count = 0;
-    uint32_t face_total_count;
-    uint32_t total_source_so_far = 0;
+    for (uint32_t i = 0; i < texture_layout.face_count * texture_layout.level_count; i++) {
+        const uint32_t face = i / texture_layout.level_count;
+        const uint32_t mip_index = i % texture_layout.level_count;
+        const TextureLevel &level = texture_layout.levels[mip_index];
+        const uint32_t width = level.width;
+        const uint32_t height = level.height;
+        const uint32_t memory_height = level.rows;
+        uint32_t pixels_per_stride = level.stride;
+        const void *pixels = texture_data + face * texture_layout.face_size + level.offset;
+        // More than 0 for a cube
+        const int upload_type = texture_layout.face_count > 1 ? face + 1 : 0;
 
-    // Modified during decompression
-    const uint32_t org_width = width;
-    const uint32_t org_height = height;
-
-    uint32_t face_align_bytes = 4;
-
-    // > 0 means texture cube
-    int upload_type = 0;
-
-    face_total_count = 1;
-    if (texture_type == SCE_GXM_TEXTURE_CUBE || texture_type == SCE_GXM_TEXTURE_CUBE_ARBITRARY) {
-        upload_type = 1;
-        face_total_count = 6;
-
-        if (gxm_texture.mip_count != 0xF) {
-            const bool twok_align_cond1 = width >= 32 && height >= 32 && (bpp <= 8 || gxm::is_block_compressed_format(base_format));
-            const bool twok_align_cond2 = width >= 16 && height >= 16 && (bpp == 16 || bpp == 32);
-            const bool twok_align_cond3 = width >= 8 && height >= 8 && bpp == 64;
-
-            if (twok_align_cond1 || twok_align_cond2 || twok_align_cond3) {
-                face_align_bytes = 2048;
-            }
-        }
-    }
-
-    uint32_t layout_width;
-    uint32_t layout_height;
-    if (gxm_texture.mip_count == 0xF && texture_type == SCE_GXM_TEXTURE_LINEAR) {
-        // a mipcount of 0xF means no mips, so for cube and planes, they follow each other directly without padding
-        layout_width = width;
-        layout_height = height;
-    } else {
-        layout_width = next_power_of_two(width);
-        layout_height = next_power_of_two(height);
-    }
-    auto [block_width, block_height] = gxm::get_block_size(base_format);
-    // block size in bytes
-    const uint32_t block_size = (block_width * block_height * bpp) / 8;
-    // from the number of pixels in a mipmap, we can get the number of blocks by shifting to the right by block_shift
-    const uint32_t block_shift = std::bit_width(block_width * block_height) - 1;
-
-    uint32_t align_width = block_width;
-    uint32_t align_height = block_height;
-    if (texture_type == SCE_GXM_TEXTURE_LINEAR) {
-        align_width = std::max(align_width, 8U);
-    } else if (texture_type == SCE_GXM_TEXTURE_TILED) {
-        align_width = std::max(align_width, 32U);
-        align_height = std::max(align_height, 32U);
-    }
-
-    const uint32_t org_layout_width = layout_width;
-    const uint32_t org_layout_height = layout_height;
-
-    while (face_uploaded_count < face_total_count && org_width > 0 && org_height > 0) {
-        pixels = texture_data;
-
-        // the conversions below change them, the next mip starts again from the guest format
-        bpp = gxm::bits_per_pixel(base_format);
-        bytes_per_pixel = (bpp + 7) >> 3;
-
+        // These change with the conversions below
+        uint32_t bpp = gxm::bits_per_pixel(base_format);
+        uint32_t bytes_per_pixel = (bpp + 7) >> 3;
         SceGxmTextureBaseFormat upload_format = base_format;
-        uint32_t memory_height = height;
-
-        // Get pixels per stride
-        pixels_per_stride = width;
-        switch (texture_type) {
-        case SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY:
-        case SCE_GXM_TEXTURE_CUBE_ARBITRARY:
-            pixels_per_stride = next_power_of_two(width);
-            memory_height = next_power_of_two(height);
-            break;
-        case SCE_GXM_TEXTURE_LINEAR_STRIDED:
-            pixels_per_stride = gxm::get_stride_in_bytes(gxm_texture) / bytes_per_pixel;
-            if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::is_etc_format(base_format)) // 4 bits per pixel, therefore bytes_per_pixel should be 0.5 and not 1, correct it here
-                pixels_per_stride *= 2;
-            break;
-        default:
-            break;
-        }
-        pixels_per_stride = align(pixels_per_stride, align_width);
-        memory_height = align(memory_height, align_height);
 
         // The rows of a texture that is wider than its stride overlap, which no host API can read
         if (texture_type == SCE_GXM_TEXTURE_LINEAR_STRIDED && pixels_per_stride < width && block_width == 1 && !gxm::is_yuv_format(base_format)) {
@@ -585,7 +432,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         case SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3:
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
             yuv420_texture_to_rgb(yuv_conversion_cache, texture_data_decompressed.data(),
-                static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, layout_width, layout_height,
+                static_cast<const uint8_t *>(pixels), pixels_per_stride, memory_height, level.space_width, level.space_height,
                 base_format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3);
             pixels = texture_data_decompressed.data();
             bpp = 32;
@@ -604,10 +451,10 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
 
         const bool is_compressed = gxm::is_block_compressed_format(base_format);
-        if (is_compressed && !is_swizzled)
+        if (is_compressed && texture_layout.type != layout::Type::Swizzled)
             LOG_ERROR_ONCE("Unhandled compressed texture that isn't swizzled, please report it to the developers");
 
-        if (is_swizzled || (texture_type == SCE_GXM_TEXTURE_TILED && !is_compressed)) {
+        if (texture_layout.type == layout::Type::Swizzled || (texture_layout.type == layout::Type::Tiled && !is_compressed)) {
             // Convert data to linear layout
             texture_pixels_lineared.resize(pixels_per_stride * memory_height * bytes_per_pixel);
 
@@ -615,8 +462,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
                 // just unswizzle the blocks
                 resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
             else if (bpp % 8 == 0) {
-                const layout::Image image{ is_swizzled ? layout::Type::Swizzled : layout::Type::Tiled, pixels_per_stride, memory_height,
-                    pixels_per_stride, bpp / 8 };
+                const layout::Image image{ texture_layout.type, pixels_per_stride, memory_height, pixels_per_stride, bpp / 8 };
                 layout::to_linear(image, static_cast<const uint8_t *>(pixels), texture_pixels_lineared.data(), pixels_per_stride * (bpp / 8),
                     { 0, 0, pixels_per_stride, memory_height });
             }
@@ -663,46 +509,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             } else {
                 export_texture_impl(upload_format, width, height, mip_index, pixels, upload_type, pixels_per_stride);
             }
-        }
-
-        const uint32_t nb_pixels = align(layout_width, align_width) * align(layout_height, align_height);
-        const uint32_t mip_size = (nb_pixels >> block_shift) * block_size;
-        texture_data += mip_size;
-        total_source_so_far += mip_size;
-
-        mip_index++;
-        width /= 2;
-        height /= 2;
-        layout_width /= 2;
-        layout_height /= 2;
-
-        if (mip_index == total_mip) {
-            if ((texture_type == SCE_GXM_TEXTURE_CUBE || texture_type == SCE_GXM_TEXTURE_CUBE_ARBITRARY) && gxm_texture.mip_count != 0xF) {
-                // we must do as if all possible mips are here
-                while (layout_width > 0 && layout_height > 0) {
-                    const uint32_t nb_pixels = align(layout_width, align_width) * align(layout_height, align_height);
-                    const uint32_t mip_size = (nb_pixels >> block_shift) * block_size;
-                    texture_data += mip_size;
-                    total_source_so_far += mip_size;
-                    layout_width /= 2;
-                    layout_height /= 2;
-                }
-            }
-
-            mip_index = 0;
-            face_uploaded_count++;
-
-            layout_width = org_layout_width;
-            layout_height = org_layout_height;
-            width = org_width;
-            height = org_height;
-
-            upload_type++;
-
-            uint32_t source_unaligned_size = total_source_so_far;
-            total_source_so_far = align(total_source_so_far, face_align_bytes);
-
-            texture_data += total_source_so_far - source_unaligned_size;
         }
     }
 }
@@ -886,7 +692,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 
     // retrieve the appropriate sampler if needed
     if (use_sampler_cache)
-        cache_and_bind_sampler(gxm_texture, false, info->is_imported ? info->mip_count > 1 : has_uploaded_mipmaps(gxm_texture));
+        cache_and_bind_sampler(gxm_texture, false, info->is_imported ? info->mip_count > 1 : get_level_count(gxm_texture) > 1);
 }
 
 int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth, bool has_mipmaps) {

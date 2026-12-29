@@ -262,11 +262,6 @@ bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
 SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
 void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
-uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uint16_t height);
-// whether more than one mip level gets uploaded for this texture
-bool has_uploaded_mipmaps(const SceGxmTexture &texture);
-// get the size of the guest memory read when uploading every mip of every face
-uint32_t texture_source_size(const SceGxmTexture &texture);
 // Waits until guest memory holds what the scenes and transfers before wrote to the texture and its palette
 void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture);
 

@@ -17,6 +17,7 @@
 
 #include <renderer/functions.h>
 #include <renderer/profile.h>
+#include <renderer/texture_layout.h>
 
 #include <renderer/gl/functions.h>
 #include <renderer/gl/types.h>
@@ -201,15 +202,12 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     const SceGxmTextureFormat fmt = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
-    uint32_t width = gxm::get_width(gxm_texture);
-    uint32_t height = gxm::get_height(gxm_texture);
     const GLint *const swizzle = translate_swizzle(fmt);
-    uint32_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
+    const renderer::texture::TextureLayout texture_layout = renderer::texture::get_texture_layout(gxm_texture);
 
     const GLenum texture_bind_type = get_gl_texture_type(gxm_texture);
 
-    if (mip_count)
-        glTexParameteri(texture_bind_type, GL_TEXTURE_MAX_LEVEL, mip_count - 1);
+    glTexParameteri(texture_bind_type, GL_TEXTURE_MAX_LEVEL, texture_layout.level_count - 1);
 
 #ifdef __ANDROID__
     for (int i = 0; i < 4; i++) {
@@ -219,15 +217,9 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     glTexParameteriv(texture_bind_type, GL_TEXTURE_SWIZZLE_RGBA, swizzle);
 #endif
 
-    apply_sampler_state(gxm_texture, texture_bind_type, anisotropic_filtering, mip_count > 1);
+    apply_sampler_state(gxm_texture, texture_bind_type, anisotropic_filtering, texture_layout.level_count > 1);
 
-    const auto texture_type = gxm_texture.texture_type();
     const auto base_fmt = gxm::get_base_format(fmt);
-
-    std::uint32_t org_width = width;
-    std::uint32_t org_height = height;
-
-    uint32_t mip_index = 0;
 
     const bool is_etc = gxm::is_etc_format(base_fmt);
     // hardware compressed upload
@@ -250,36 +242,16 @@ void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     internal_formats[current_index] = internal_format;
 
     // GXM's cube map index is same as OpenGL: right, left, top, bottom, front, back
-    GLenum upload_type = GL_TEXTURE_2D;
-
-    std::uint32_t face_total_count = 1;
-    std::uint32_t face_iterated = 0;
-
-    if ((texture_type == SCE_GXM_TEXTURE_CUBE) || (texture_type == SCE_GXM_TEXTURE_CUBE_ARBITRARY)) {
-        upload_type = GL_TEXTURE_CUBE_MAP_POSITIVE_X;
-        face_total_count = 6;
-    }
-
-    while (face_iterated < face_total_count && width && height) {
-        if (use_compressed_api) {
-            size_t compressed_size = renderer::texture::get_compressed_size(base_fmt, width, height);
-            glCompressedTexImage2D(upload_type, mip_index, internal_format, width, height, 0, static_cast<GLsizei>(compressed_size), nullptr);
-        } else {
-            glTexImage2D(upload_type, mip_index, internal_format, width, height, 0, format, type, nullptr);
-        }
-
-        mip_index++;
-        width /= 2;
-        height /= 2;
-
-        if (mip_index == mip_count) {
-            mip_index = 0;
-            face_iterated++;
-
-            upload_type++;
-
-            width = org_width;
-            height = org_height;
+    const GLenum first_face = texture_bind_type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : GL_TEXTURE_2D;
+    for (uint32_t face = 0; face < texture_layout.face_count; face++) {
+        for (uint32_t mip_index = 0; mip_index < texture_layout.level_count; mip_index++) {
+            const auto &level = texture_layout.levels[mip_index];
+            if (use_compressed_api) {
+                size_t compressed_size = renderer::texture::get_compressed_size(base_fmt, level.width, level.height);
+                glCompressedTexImage2D(first_face + face, mip_index, internal_format, level.width, level.height, 0, static_cast<GLsizei>(compressed_size), nullptr);
+            } else {
+                glTexImage2D(first_face + face, mip_index, internal_format, level.width, level.height, 0, format, type, nullptr);
+            }
         }
     }
 }
