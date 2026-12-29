@@ -355,7 +355,6 @@ bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat
     const uint32_t surface_order = surface & SCE_GXM_COLOR_SWIZZLE_MASK;
     // Whether the smallest component is in the lowest bits
     bool surface_low, sampled_low;
-    SceGxmColorBaseFormat base_format;
     switch (gxm::get_base_format(sampled)) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
@@ -373,7 +372,7 @@ bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat
         return false;
     }
     // The bits of other component sizes are read with the smallest one in the highest bits
-    if (!texture::convert_base_texture_format_to_base_color_format(gxm::get_base_format(sampled), base_format) || base_format != gxm::get_base_format(surface))
+    if (gxm::get_color_format(gxm::get_base_format(sampled)) != gxm::get_base_format(surface))
         return sampled_low;
     return surface_low != sampled_low;
 }

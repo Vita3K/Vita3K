@@ -82,8 +82,6 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     SceGxmTextureFormat new_hint = format;
     std::optional<TextureLookupResult> lookup_result = std::nullopt;
 
-    SceGxmColorBaseFormat format_target_of_texture;
-
     TextureViewport texture_viewport{};
 
     renderer::texture::remove_unused_filters(texture);
@@ -92,9 +90,8 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         && ((texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) || (texture.min_filter == SCE_GXM_TEXTURE_FILTER_POINT));
 
     const TextureSource source = context.state.surface_writes.find_source(context.state, texture);
-    if (source.color && renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
-        lookup_result = context.state.surface_cache.retrieve_color_surface_as_texture(source.color, texture, format_target_of_texture, &texture_viewport, point_sampled);
-    }
+    if (const auto color_format = gxm::get_color_format(base_format); source.color && color_format)
+        lookup_result = context.state.surface_cache.retrieve_color_surface_as_texture(source.color, texture, *color_format, &texture_viewport, point_sampled);
 
     bool is_depth_surface = false;
     if (!lookup_result.has_value() && (source.depth || source.stencil)) {

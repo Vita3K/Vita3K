@@ -274,7 +274,6 @@ uint32_t get_compressed_size(SceGxmTextureBaseFormat base_format, uint32_t width
 uint64_t hash_texture_nostride(const SceGxmTexture &texture, const MemState &mem);
 // Sampling a texture with components of more than 16 bits always takes the closest texel
 void remove_unused_filters(SceGxmTexture &texture);
-bool convert_base_texture_format_to_base_color_format(SceGxmTextureBaseFormat format, SceGxmColorBaseFormat &color_format);
 
 } // namespace texture
 
