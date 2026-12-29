@@ -295,8 +295,15 @@ bool has_low_alpha(SceGxmTextureFormat format);
 SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order);
 void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width, uint32_t height);
 void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height);
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
+
+// A Vita widens the 5 and 6 bit fields of U5U6U5 and U1U5U5U5 textures to 8 bits by repeating their high
+// bits, where a GPU divides, which gives 230 instead of 231 for 28 of 31. So these are uploaded as U8U8U8U8,
+// with the swizzle of get_upload_format: the fields of a texel, from the least significant one, become the
+// bytes of the U8U8U8U8 texel. An alpha in the lowest bit moves to the last byte, the one sRGB does not decode.
+bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
+// the format a texture is uploaded and sampled as
+SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
+void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
 uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uint16_t height);
 // whether more than one mip level gets uploaded for this texture

@@ -363,7 +363,7 @@ static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, c
 }
 
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
-    const SceGxmTextureFormat format = gxm::get_format(gxm_texture);
+    const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(format);
@@ -387,7 +387,8 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, base_format);
+    // the stride is in texels of the guest format
+    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, gxm::get_base_format(gxm::get_format(gxm_texture)));
     if (mip_count > 1)
         // using mips, the overall memory needed will be 4/3 of the base memory
         // round up to 3/2

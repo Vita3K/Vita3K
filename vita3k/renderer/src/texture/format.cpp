@@ -266,6 +266,55 @@ bool has_low_alpha(SceGxmTextureFormat format) {
     }
 }
 
+bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format) {
+    return base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5;
+}
+
+SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format) {
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
+    if (!is_expanded_to_u8u8u8u8(base_format))
+        return format;
+
+    uint32_t swizzle = format & SCE_GXM_TEXTURE_SWIZZLE_MASK;
+    // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
+    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
+        swizzle = (swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB) ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR;
+    else
+        swizzle = with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
+    return static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | swizzle);
+}
+
+// How a Vita widens a field to 8 bits: its high bits are repeated in the low bits
+static uint32_t expand_to_u8(uint32_t value, uint32_t bits) {
+    uint32_t result = value << (8 - bits);
+    for (uint32_t filled = bits; filled < 8; filled += bits)
+        result |= result >> filled;
+    return result & 0xFF;
+}
+
+void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
+    auto dst = static_cast<uint32_t *>(dest);
+    auto src = static_cast<const uint16_t *>(data);
+
+    // the width of each field, from the least significant one, the order of the bytes of the result
+    const bool is_u5u6u5 = gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5;
+    const uint32_t widths[4] = { 5, is_u5u6u5 ? 6U : 5U, 5, is_u5u6u5 ? 0U : 1U };
+    const bool low_alpha = has_low_alpha(format);
+
+    for (uint32_t i = 0; i < width * height; ++i) {
+        uint32_t texel = low_alpha ? std::rotr(src[i], 1) : src[i];
+        uint32_t value = 0;
+        for (int field = 0; field < 4; field++) {
+            const uint32_t bits = widths[field];
+            // a missing field reads as 1, the swizzle of the U5U6U5 formats replaces it anyway
+            const uint32_t channel = bits ? expand_to_u8(texel & ((1U << bits) - 1), bits) : 0xFF;
+            value |= channel << (field * 8);
+            texel >>= bits;
+        }
+        dst[i] = value;
+    }
+}
+
 void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width, uint32_t height) {
     const std::span texels(static_cast<const uint32_t *>(data), width * height);
     std::ranges::transform(texels, static_cast<uint32_t *>(dest), [](uint32_t texel) {
@@ -276,24 +325,6 @@ void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width
 void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height) {
     const std::span texels(static_cast<const uint32_t *>(data), width * height);
     std::ranges::transform(texels, static_cast<uint32_t *>(dest), [](uint32_t texel) { return std::rotr(texel, 2); });
-}
-
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    auto dst = static_cast<uint16_t *>(dest);
-    auto src = static_cast<const uint16_t *>(data);
-
-    // move the 1-bit field from bit 0 to bit 15, the 5-bit fields keep their order
-    for (uint32_t i = 0; i < width * height; ++i)
-        dst[i] = static_cast<uint16_t>((src[i] >> 1) | (src[i] << 15));
-}
-
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height) {
-    auto dst = static_cast<uint16_t *>(dest);
-    auto src = static_cast<const uint16_t *>(data);
-
-    // move the 1-bit field from bit 15 to bit 0, the 5-bit fields keep their order
-    for (uint32_t i = 0; i < width * height; ++i)
-        dst[i] = static_cast<uint16_t>((src[i] << 1) | (src[i] >> 15));
 }
 
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height) {
