@@ -1177,6 +1177,10 @@ void VKState::cleanup() {
     for (auto &pool : frame_descriptor_pools)
         device.destroy(pool);
     frame_descriptor_pools.clear();
+    for (const vk::QueryPool pool : query_pools)
+        device.destroy(pool);
+    query_pools.clear();
+    free_queries.clear();
 
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         device.destroy(frames[i].render_pool);
@@ -1721,16 +1725,6 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
 
     // the mapped guest memory may start after the beginning of the buffer (page table method)
     return std::make_tuple(mapped_memory->second.buffer, mapped_memory->second.buffer_offset + address.address() - mapped_memory->first);
-}
-
-const uint8_t *VKState::get_mapped_pointer(Address address, uint32_t size) {
-    const auto mapped_memory = mapped_memories.lower_bound(address);
-    if (mapped_memory == mapped_memories.end() || mapped_memory->first + mapped_memory->second.size < address + size) {
-        LOG_ERROR("The memory from {} to {} is not fully mapped", log_hex(address), log_hex(address + size));
-        return nullptr;
-    }
-
-    return static_cast<const uint8_t *>(std::get<vkutil::Buffer>(mapped_memory->second.buffer_impl).mapped_data) + (address - mapped_memory->first);
 }
 
 uintptr_t VKState::get_matching_device_address(const Address address) {

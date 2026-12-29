@@ -18,7 +18,6 @@
 #pragma once
 #include <array>
 #include <deque>
-#include <set>
 
 #include <renderer/completion.h>
 #include <renderer/texture_cache.h>
@@ -182,14 +181,6 @@ struct BufferTrapping {
     void remove_range(Address start, Address end);
 };
 
-// Counts the visible samples of the draws that use the same counter one after the other
-struct VisibilityQuery {
-    Ptr<uint32_t> counter;
-    bool increment;
-    vk::QueryPool pool;
-    uint32_t slot;
-};
-
 struct VKReadbackBuffer final : public ReadbackBuffer {
     vkutil::Buffer buffer;
 
@@ -265,15 +256,7 @@ struct VKContext : public renderer::Context {
     bool wait_oldest_submission();
     uint8_t shader_info_temp[std::max(shader::RenderVertUniformBlockExtended::get_max_size(), shader::RenderFragUniformBlockExtended::get_max_size())];
 
-    // used to implement the visibility test
-    std::vector<VisibilityQuery> visibility_queries;
-    std::vector<vk::QueryPool> visibility_query_pools;
-    // The counters with a result of the current scene, which can be submitted in several parts
-    std::set<Address> scene_counters;
-    vk::ShaderModule visibility_shader;
-    vk::DescriptorSetLayout visibility_descriptor_layout;
-    vk::PipelineLayout visibility_pipeline_layout;
-    vk::Pipeline visibility_pipeline;
+    // Whether the last visibility query still counts
     bool is_in_query = false;
 
     // descriptor pool for dynamic uniforms (allocated once for the whole game)
@@ -350,13 +333,12 @@ struct VKContext : public renderer::Context {
     void start_recording();
     void start_render_pass(bool create_descriptor_set = true, bool maskupdate = false);
     void stop_render_pass();
-    // The samples of the next draws go to a counter, or to none
-    void count_visible_samples(Ptr<uint32_t> counter, bool increment);
+    // Counts the samples of the next draws with this query, or ends the count when there is none
+    void count_visible_samples(const std::optional<VisibilityQuery> &visibility);
     void end_visibility_query();
-    void resolve_visibility_queries();
-    // the color surface of the scene became a storage image, use it from now on
     // clear the mask of the scene, outside of a render pass
     void clear_mask();
+    // the color surface of the scene became a storage image, use it from now on
     void refresh_scene_framebuffers();
     void write_rendertarget_descriptors();
     // Ends the command buffers and submits them. The color surface of the scene is copied for the guest if store is not null.

@@ -81,7 +81,6 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     bool force_shader_debug = false, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper = nullptr);
 
 usse::SpirvCode create_mask_test_shader();
-usse::SpirvCode create_visibility_reduce_shader();
 
 void convert_gxp_to_glsl_from_filepath(const std::string &shader_filepath_utf8);
 

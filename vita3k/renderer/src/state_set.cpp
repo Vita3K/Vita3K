@@ -553,13 +553,13 @@ COMMAND_SET_STATE(visibility_index) {
     render_context->record.visibility_increment = helper.pop<bool>();
 }
 
-Ptr<uint32_t> get_visibility_counter(const GxmRecordState &record) {
-    if (!record.visibility_enabled || !record.visibility_buffer)
-        return {};
+std::optional<VisibilityQuery> get_visibility_query(const GxmRecordState &record, const MemState &mem) {
+    if (!record.visibility_enabled || !record.visibility_buffer || record.fragment_program.get(mem)->is_maskupdate)
+        return std::nullopt;
     if (record.visibility_index < record.visibility_counters)
-        return record.visibility_buffer + record.visibility_index;
+        return VisibilityQuery{ record.visibility_buffer + record.visibility_index, record.visibility_increment };
     LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", record.visibility_index);
-    return record.visibility_buffer;
+    return VisibilityQuery{ record.visibility_buffer, record.visibility_increment };
 }
 
 COMMAND(handle_set_state) {

@@ -636,9 +636,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
     // unless its samples are counted (the render pass is started above so the scene still clears)
-    const Ptr<uint32_t> visibility_counter = maskupdate ? Ptr<uint32_t>() : get_visibility_counter(context.record);
+    const std::optional<VisibilityQuery> visibility = get_visibility_query(context.record, mem);
     if (context.record.skip_color_output && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)
-        && !visibility_counter) {
+        && !visibility) {
         for (auto &stream : context.record.vertex_streams) {
             stream.data = nullptr;
             stream.size = 0;
@@ -694,8 +694,6 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (uses_framebuffer_fetch && (masked_fetch || (context.state.features.direct_fragcolor && !context.record.skip_color_output)))
         framebuffer_fetch_barrier(context);
 
-    context.count_visible_samples(visibility_counter, context.record.visibility_increment);
-
     const auto depth_format = context.record.depth_stencil_surface.get_format();
     const bool float_depth = gxm::is_float_depth_format(depth_format);
     const bool unclamped_depth = !maskupdate && context.record.viewport_flat && float_depth
@@ -725,8 +723,14 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     // can happen with asynchronous pipeline compilation
-    if (context.current_pipeline == nullptr)
+    if (context.current_pipeline == nullptr) {
+        context.end_visibility_query();
+        if (visibility)
+            context.visibility_queries.push_back(*visibility);
         return;
+    }
+
+    context.count_visible_samples(visibility);
 
     if (config.log_active_shaders) {
         const std::string hash_text_f = hex_string(context.record.fragment_program_hash);

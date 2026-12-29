@@ -274,12 +274,6 @@ struct GLContext : public renderer::Context {
     GLuint current_color_attachment{ 0 };
     GLuint current_ds_attachment{ 0 };
 
-    struct VisibilityQuery {
-        Ptr<uint32_t> counter;
-        bool increment;
-        GLuint query;
-    };
-    std::vector<VisibilityQuery> visibility_queries;
     // Before the first draw of the scene
     bool clear_depth_stencil_pending = false;
 

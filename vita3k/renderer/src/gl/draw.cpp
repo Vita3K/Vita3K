@@ -96,8 +96,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     // a draw whose color nothing observes and which leaves depth, stencil and guest memory untouched has no effect,
     // unless its samples are counted
-    const Ptr<uint32_t> visibility_counter = context.record.is_maskupdate ? Ptr<uint32_t>() : get_visibility_counter(context.record);
-    if (context.record.skip_color_output && !visibility_counter && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
+    const std::optional<VisibilityQuery> visibility = get_visibility_query(context.record, mem);
+    if (context.record.skip_color_output && !visibility && !may_write_depth_stencil(context.record) && !may_store_to_memory(context.record, mem)) {
         drop_draw_data(context);
         return;
     }
@@ -167,8 +167,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             // draw using this pair goes through the cache lookup again and picks the program
             // up as soon as the driver is done with it.
             LOG_ERROR_IF(!is_compiling, "Fail to get program!");
-            if (visibility_counter)
-                context.visibility_queries.push_back({ visibility_counter, context.record.visibility_increment, 0 });
+            if (visibility)
+                context.visibility_queries.push_back(*visibility);
             drop_draw_data(context);
             return;
         }
@@ -477,7 +477,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     GLuint visibility_query = 0;
-    if (visibility_counter) {
+    const GLenum query_target = renderer.counts_visible_pixels ? GL_SAMPLES_PASSED : GL_ANY_SAMPLES_PASSED;
+    if (visibility) {
         // the disabled program still runs here, its discards must not hide the samples
         if (!both_side_fragment_program_disabled || !fragment_program_gxp.is_discard_used()) {
             if (renderer.free_visibility_queries.empty()) {
@@ -486,9 +487,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
                 visibility_query = renderer.free_visibility_queries.back();
                 renderer.free_visibility_queries.pop_back();
             }
-            glBeginQuery(GL_SAMPLES_PASSED, visibility_query);
+            glBeginQuery(query_target, visibility_query);
         }
-        context.visibility_queries.push_back({ visibility_counter, context.record.visibility_increment, visibility_query });
+        context.visibility_queries.push_back({ visibility->counter, visibility->increment, visibility_query });
     }
 
 #ifndef __ANDROID__
@@ -519,7 +520,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     }
 
     if (visibility_query)
-        glEndQuery(GL_SAMPLES_PASSED);
+        glEndQuery(query_target);
 
     restore_state();
 

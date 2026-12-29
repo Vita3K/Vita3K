@@ -1830,16 +1830,6 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     update_viewport(*emuenv.renderer, context);
 }
 
-// OpenGL counts the samples with queries (not on GLES, which only has boolean ones),
-// Vulkan needs the mapped memory to write the results
-static bool renders_visibility(const renderer::State &renderer) {
-#ifdef __ANDROID__
-    return renderer.features.enable_memory_mapping;
-#else
-    return renderer.features.enable_memory_mapping || renderer.current_backend == renderer::Backend::OpenGL;
-#endif
-}
-
 // back face visibility is not emulated, report everything as visible rather than nothing
 static void fill_back_visibility(const renderer::State &renderer, const MemState &mem, GxmContextState &state) {
     if (state.back_visibility_used && !renderer.features.enable_memory_mapping && state.visibility_buffer)
@@ -1879,12 +1869,10 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_stencil_ref(state, context->renderer.get(), true, context->state.front_stencil.ref);
     renderer::set_stencil_ref(state, context->renderer.get(), false, context->state.back_stencil.ref);
 
-    if (renders_visibility(state)) {
-        context->state.visibility_enable = false;
-        context->state.visibility_index = 0;
-        context->state.visibility_is_increment = true;
-        renderer::set_visibility_index(state, context->renderer.get(), false, 0, true);
-    }
+    context->state.visibility_enable = false;
+    context->state.visibility_index = 0;
+    context->state.visibility_is_increment = true;
+    renderer::set_visibility_index(state, context->renderer.get(), false, 0, true);
 
     if (context->state.vertex_program) {
         renderer::set_program(state, context->renderer.get(), context->state.vertex_program, false);
@@ -4511,27 +4499,21 @@ EXPORT(void, sceGxmSetFrontVisibilityTestEnable, SceGxmContext *context, SceGxmV
     TRACY_FUNC(sceGxmSetFrontVisibilityTestEnable, context, enable);
 
     context->state.visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestIndex, context, index);
 
     context->state.visibility_index = index;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestOp, context, op);
 
     context->state.visibility_is_increment = (op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
 }
 
 EXPORT(void, sceGxmSetPrecomputedFragmentState, SceGxmContext *context, Ptr<SceGxmPrecomputedFragmentState> state) {
@@ -4808,13 +4790,7 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
     immediateContext->state.visibility_buffer = bufferBase.cast<uint32_t>();
     immediateContext->state.visibility_stride = stridePerCore;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
-    } else {
-        STUBBED("Set all visible");
-        if (bufferBase)
-            memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
-    }
+    renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
 
     return 0;
 }
