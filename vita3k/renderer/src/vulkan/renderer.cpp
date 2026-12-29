@@ -658,6 +658,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         vk::PhysicalDeviceFeatures enabled_features{
             .fillModeNonSolid = physical_device_features.fillModeNonSolid,
             .wideLines = physical_device_features.wideLines,
+            .largePoints = physical_device_features.largePoints,
             .samplerAnisotropy = physical_device_features.samplerAnisotropy,
             .occlusionQueryPrecise = physical_device_features.occlusionQueryPrecise,
             .fragmentStoresAndAtomics = physical_device_features.fragmentStoresAndAtomics,
@@ -1376,6 +1377,8 @@ uint32_t VKState::get_features_mask() {
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
             bool host_guard_band : 1;
+            bool vertex_snap : 1;
+            bool corner_size : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1394,6 +1397,11 @@ uint32_t VKState::get_features_mask() {
     // always set: the vertex shaders shrink to a viewport larger by the guard band (renderer::HOST_GUARD_BAND), and
     // those made before, which have no such bit, would draw that much larger
     features_mask.host_guard_band = true;
+    // always set too: the vertex shaders read where to snap the vertices from the uniform block, which moves what
+    // follows in it
+    features_mask.vertex_snap = true;
+    // and the size of the corners of TRIANGLE_POINT triangles
+    features_mask.corner_size = true;
 
     // always set: the shaders made before a negated 0 kept its sign have no such bit
     return features_mask.value | (1u << 31);

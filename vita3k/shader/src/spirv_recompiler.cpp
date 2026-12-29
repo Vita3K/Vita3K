@@ -1108,7 +1108,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1133,6 +1133,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
         ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_scale);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_scale);
+        ADD_VERT_UNIFORM_MEMBER(units_per_pixel);
+        ADD_VERT_UNIFORM_MEMBER(corner_size);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1935,9 +1941,45 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, one, zero, zero });
                 }
 
+                // A Vita snaps the x and y of a vertex on the surface to a sixteenth of a pixel
+                const spv::Id v2 = b.makeVectorType(f32, 2);
+                const spv::Id sixteen = b.makeCompositeConstant(v2, { b.makeFloatConstant(16.0f), b.makeFloatConstant(16.0f) });
+                const auto snap_to_subpixel = [&](spv::Id screen_xy) {
+                    // halves go up
+                    const spv::Id half = b.makeFloatConstant(0.5f);
+                    const spv::Id halves = b.makeCompositeConstant(v2, { half, half });
+                    const spv::Id shifted = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, screen_xy, sixteen), halves);
+                    const spv::Id scaled = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450Floor, { shifted });
+                    return b.createBinOp(spv::OpFDiv, v2, scaled, sixteen);
+                };
+                const auto with_xy = [&](spv::Id xy, spv::Id position) {
+                    return b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, position }, { false, 0 }, { false, 1 }, { false, 4 }, { false, 5 } });
+                };
+                // A Vita draws the corner of a triangle in point mode as a square around it, and of two pixels as far from
+                // the corner it takes the one to the left, or above. A host does not: the corner is moved by less than the
+                // sixteenth it was snapped to, which leaves no two pixels as far
+                const auto move_corner = [&](spv::Id screen_xy) {
+                    if (translation_state.render_info_id == spv::NoResult)
+                        return screen_xy;
+                    spv::Id corner_size = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_corner_size) });
+                    corner_size = b.createLoad(corner_size, spv::NoPrecision);
+                    const spv::Id is_corner = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), corner_size, b.makeFloatConstant(0.0f));
+                    const spv::Id move = b.createTriOp(spv::OpSelect, f32, is_corner, b.makeFloatConstant(1.0f / 32.0f), b.makeFloatConstant(0.0f));
+                    return b.createBinOp(spv::OpFSub, v2, screen_xy, b.createCompositeConstruct(v2, { move, move }));
+                };
+                const auto load_vertex_uniform = [&](VertUniformFieldId field) {
+                    return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(field) }), spv::NoPrecision);
+                };
+
                 const spv::Id viewport_flag = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flag) });
                 const spv::Id pred = b.createOp(spv::OpFOrdLessThan, b.makeBoolType(), { b.createLoad(viewport_flag, spv::NoPrecision), half });
                 spv::Builder::If cond_builder(pred, spv::SelectionControlMaskNone, b);
+
+                // the vertex is on the surface already, in the units of screen_width
+                const spv::Id units_per_pixel = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                const spv::Id window_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                const spv::Id window_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, window_xy, b.createCompositeConstruct(v2, { units_per_pixel, units_per_pixel })));
+                const spv::Id window_position = with_xy(b.createBinOp(spv::OpVectorTimesScalar, v2, move_corner(window_snapped), units_per_pixel), o_val);
 
                 spv::Id screen_width = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_screen_width) });
                 screen_width = b.createLoad(screen_width, spv::NoPrecision);
@@ -1947,7 +1989,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 // o_val2 = (x,y,z,w) * (2/width, -2/height, 1, 1) + (-1,1,0,0)
                 const spv::Id screen_coords = b.createCompositeConstruct(v4, { screen_width, screen_height, one, one });
                 const spv::Id scale = b.createBinOp(spv::OpFDiv, v4, screen_scale, screen_coords);
-                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, o_val, scale);
+                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, window_position, scale);
                 o_val2 = b.createBinOp(spv::OpFAdd, v4, o_val2, screen_offset);
 
                 // Window X/Y bypass perspective division on the Vita. Encode them
@@ -1993,6 +2035,28 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 b.createStore(clip_depth, z_ref);
 
                 cond_builder.makeBeginElse();
+
+                if (translation_state.render_info_id != spv::NoResult) {
+                    // through the viewport to the surface, snapped, and back
+                    const spv::Id w = b.createCompositeExtract(o_val, f32, 3);
+                    const spv::Id w_v2 = b.createCompositeConstruct(v2, { w, w });
+                    const spv::Id units = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                    const spv::Id units_v2 = b.createCompositeConstruct(v2, { units, units });
+                    const spv::Id viewport_offset = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_offset), load_vertex_uniform(VERT_UNIFORM_viewport_y_offset) });
+                    const spv::Id viewport_scale = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_scale), load_vertex_uniform(VERT_UNIFORM_viewport_y_scale) });
+                    const spv::Id clip_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                    spv::Id surface_xy = b.createBinOp(spv::OpFDiv, v2, clip_xy, w_v2);
+                    surface_xy = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, surface_xy, viewport_scale), viewport_offset);
+                    const spv::Id surface_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, surface_xy, units_v2));
+                    spv::Id snapped_xy = b.createBinOp(spv::OpFSub, v2, b.createBinOp(spv::OpFMul, v2, move_corner(surface_snapped), units_v2), viewport_offset);
+                    snapped_xy = b.createBinOp(spv::OpFMul, v2, b.createBinOp(spv::OpFDiv, v2, snapped_xy, viewport_scale), w_v2);
+                    // a vertex behind the eye is clipped, and a flat viewport has no pixels
+                    spv::Id can_snap = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), w, zero);
+                    const spv::Id area = b.createBinOp(spv::OpFMul, f32, b.createCompositeExtract(viewport_scale, f32, 0), b.createCompositeExtract(viewport_scale, f32, 1));
+                    can_snap = b.createBinOp(spv::OpLogicalAnd, b.makeBoolType(), can_snap, b.createBinOp(spv::OpFUnordNotEqual, b.makeBoolType(), area, zero));
+                    can_snap = b.createCompositeConstruct(b.makeVectorType(b.makeBoolType(), 2), { can_snap, can_snap });
+                    o_val = with_xy(b.createTriOp(spv::OpSelect, v2, can_snap, snapped_xy, clip_xy), o_val);
+                }
 
                 // shrink to the viewport of the host, which is larger by the guard band, and flip on OpenGL
                 if (translation_state.render_info_id != spv::NoResult) {
@@ -2049,6 +2113,18 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
             o_op.num += properties.component_count;
         }
+    }
+
+    // The corners of triangles drawn as points are squares as wide as the points and lines (see
+    // RenderVertUniformBlock::corner_size). OpenGL takes it from glPointSize
+    if (translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult && !(vertex_outputs & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE)) {
+        const spv::Id f32 = b.makeFloatType(32);
+        const spv::Id point_size = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, f32, "corner_point_size");
+        b.addDecoration(point_size, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+        translation_state.interfaces.push_back(point_size);
+        spv::Id corner_size = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_corner_size) });
+        corner_size = b.createLoad(corner_size, spv::NoPrecision);
+        b.createStore(b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { corner_size, b.makeFloatConstant(1.0f) }), point_size);
     }
 
     b.makeReturn(false);
