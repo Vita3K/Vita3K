@@ -51,17 +51,16 @@ static uint64_t hash_palette_data(const SceGxmTexture &texture, size_t count, co
     return hash_data(palette_bytes, count * sizeof(uint32_t));
 }
 
-uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, const MemState &mem) {
-    const SceGxmTextureFormat format = gxm::get_format(texture);
-    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
-    const Ptr<const void> data(texture.data_addr << 2);
-    uint64_t data_hash = 0;
+// Hashes the memory up to watch_begin and from watch_end on, and the palette
+static uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, Address watch_begin, Address watch_end, const MemState &mem) {
+    const Address data = texture.data_addr << 2;
+    if (!data)
+        return 0;
 
-    if (data.address()) {
-        data_hash = hash_data(data.get(mem), texture_size);
-    }
+    uint64_t data_hash = hash_data(Ptr<const void>(data).get(mem), watch_begin - data);
+    data_hash = XXH3_64bits_withSeed(Ptr<const void>(watch_end).get(mem), data + texture_size - watch_end, data_hash);
 
-    switch (base_format) {
+    switch (gxm::get_base_format(gxm::get_format(texture))) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
         return data_hash ^ hash_palette_data(texture, 16, mem);
     case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
@@ -544,9 +543,6 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         // we found the texture in the cache
         cached_gxm_texture_index = gxm_it->second->index;
 
-    Address range_protect_begin = 0;
-    Address range_protect_end = 0;
-
     TextureCacheInfo *info;
     if (cached_gxm_texture_index == -1) {
         // Texture not found in cache.
@@ -566,73 +562,52 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         // use the texture_repr representation, it contains everything we need and we can use it to erase the key
         // from texture_lookup later
         info->texture = std::bit_cast<SceGxmTexture>(texture_repr);
-
-        // To prevent protecting too commonly accessed data that belongs to the page where the texture also resides
-        // (for example, uniform buffer value and texture data got mixed, so page faults are triggered too many, it's not always good).
-        // This works under the assumption that once this big enough texture decided to modify. It will have to modify either all of its data,
-        // or replace with an entire new texture.
-        bool should_use_hash = true;
-        if (use_protect && info->texture_size >= mem.host_page_size * 4) {
-            range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
-            range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
-
-            if (range_protect_end - range_protect_begin >= mem.host_page_size * 4) {
-                should_use_hash = false;
-            }
-        }
-
-        info->use_hash = should_use_hash;
-        if (info->use_hash) {
-            if (import_textures || export_textures)
-                info->hash = hash_texture_nostride(gxm_texture, mem);
-            else
-                // the xor 1 is to make sure it won't be the same as hash_texture_nostride
-                info->hash = hash_texture_data(gxm_texture, info->texture_size, mem) ^ 1;
-            info->hashed_generation = hash_generation;
-        }
     } else {
         // Texture is cached.
         index = cached_gxm_texture_index;
         info = gxm_it->second;
-        configure = false;
-        if (info->use_hash && info->hashed_generation == hash_generation) {
-            // already hashed and uploaded since guest memory last changed
-            upload = false;
-        } else if (info->use_hash) {
-            info->hashed_generation = hash_generation;
-            const uint64_t previous_hash = info->hash;
-            if (import_textures || export_textures)
-                info->hash = hash_texture_nostride(gxm_texture, mem);
-            else
-                info->hash = hash_texture_data(gxm_texture, info->texture_size, mem) ^ 1;
-
-            upload = previous_hash != info->hash;
-        } else {
-            range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
-            range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
-            upload = info->dirty;
-        }
     }
     current_info = info;
 
-    if (gxm_texture.data_addr == 0) {
-        upload = false;
-    }
-
-    if (upload && !info->use_hash) {
-        // The watch starts before the memory is read, or a write in between would be lost
+    // Writes to the whole pages of a large texture are watched. The rest of it is hashed, because other data in the
+    // same page, like uniform buffers, would cause too many page faults.
+    const Address data = gxm_texture.data_addr << 2;
+    const Address data_end = data + info->texture_size;
+    Address watch_begin = align(data, mem.host_page_size);
+    Address watch_end = align_down(data_end, mem.host_page_size);
+    const bool is_watched = use_protect && data && watch_begin + 4 * mem.host_page_size <= watch_end;
+    if (!is_watched)
+        watch_begin = watch_end = data_end;
+    if (is_watched && (configure || info->dirty)) {
+        // The first write ends the watch. It starts before the memory is read, or a write in between would be lost
         info->dirty = false;
-        add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
+        add_protect(mem, watch_begin, watch_end - watch_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
             if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
                 info->dirty = true;
             }
 
             return true;
         });
+        upload = true;
+    }
 
-        // we still need to get a hash of the texture
-        if (import_textures || export_textures)
-            info->hash = hash_texture_nostride(gxm_texture, mem);
+    if (configure || info->hashed_generation != hash_generation) {
+        const uint64_t memory_hash = hash_texture_data(gxm_texture, info->texture_size, watch_begin, watch_end, mem);
+        upload |= memory_hash != info->memory_hash;
+        info->memory_hash = memory_hash;
+        info->hashed_generation = hash_generation;
+    }
+
+    if (gxm_texture.data_addr == 0) {
+        upload = false;
+    }
+
+    if (upload && (import_textures || export_textures)) {
+        const uint64_t hash = hash_texture_nostride(gxm_texture, mem);
+        // A texture from a texture pack stays the same as long as its name does
+        if (!configure && info->is_imported && hash == info->hash)
+            upload = false;
+        info->hash = hash;
     }
 
     importing_texture = false;

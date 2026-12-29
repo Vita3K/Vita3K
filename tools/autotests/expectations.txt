@@ -1146,7 +1146,7 @@ render_texcoord_precision       skip     # GPU internals
 render_text_surfaces            pass
 render_texture_blocks           pass
 render_texture_cells            pass
-render_texture_changed          fail opengl:pass # changes of palettes and of the ends of large textures are missed
+render_texture_changed          pass
 render_texture_component_count  pass
 render_texture_filter_formats   pass
 render_texture_formats          pass
