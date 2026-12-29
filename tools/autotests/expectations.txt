@@ -976,7 +976,7 @@ render_command_list_refused_reserve_vertex pass
 render_command_list_refused_set pass
 render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
 render_command_list_twice       pass
-render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context, draws ignore precomputed states
+render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context
 render_context_state_one_sided  pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
 render_context_state_sides      fail     # back faces are drawn with the depth state, polygon mode, line width and fragment program mode of front faces
 render_copy_between_scenes      pass
@@ -1039,7 +1039,7 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_points                   fail     # the size of points is not scaled and OpenGL ignores it, and sprite coordinates start at the wrong side
 render_precomputed_draw         pass
-render_precomputed_state        fail     # sceGxmDraw and sceGxmDrawInstanced ignore precomputed states
+render_precomputed_state        fail     # sceGxmPrecomputedFragmentStateInit takes a program for mask updates
 render_program_blend_info       fail     # programs that write no color or the native one are blended, and the pass type is always the opaque one
 render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
