@@ -47,27 +47,6 @@ Debugger::Debugger(KernelState &kernel)
     : parent(kernel) {
 }
 
-void Debugger::add_watch_memory_addr(Address addr, size_t size) {
-    std::lock_guard<std::mutex> lock(mutex);
-    watch_memory_addrs.emplace(addr, WatchMemory{ addr, size });
-}
-
-void Debugger::remove_watch_memory_addr(KernelState &state, Address addr) {
-    std::lock_guard<std::mutex> lock(mutex);
-    watch_memory_addrs.erase(addr);
-}
-
-// TODO use boost icl or interval tree instead if this turns out to be a significant bottleneck
-Address Debugger::get_watch_memory_addr(Address addr) {
-    std::lock_guard<std::mutex> lock(mutex);
-    for (const auto &item : watch_memory_addrs) {
-        if (item.second.start <= addr && addr < item.second.start + item.second.size) {
-            return item.second.start;
-        }
-    }
-    return 0;
-}
-
 void Debugger::update_watches() {
     parent.set_memory_watch(watch_memory);
 }
@@ -75,5 +54,4 @@ void Debugger::update_watches() {
 void Debugger::deinit() {
     std::lock_guard<std::mutex> lock(mutex);
     breakpoints.clear();
-    watch_memory_addrs.clear();
 }

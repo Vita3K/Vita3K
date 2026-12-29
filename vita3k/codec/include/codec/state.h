@@ -211,7 +211,6 @@ struct ADPCMHistory {
 struct PCMDecoderState : public DecoderState {
 private:
     std::vector<std::uint8_t> final_result;
-    float dest_frequency;
     SwrContext *swr_mono_to_stereo = nullptr;
     SwrContext *swr_stereo = nullptr;
 
@@ -234,7 +233,7 @@ public:
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
 
-    explicit PCMDecoderState(const float dest_frequency);
+    PCMDecoderState();
     ~PCMDecoderState() override;
 };
 
@@ -265,9 +264,6 @@ struct PlayerState {
 
     std::queue<AVPacket *> audio_packets;
     std::queue<AVPacket *> video_packets;
-
-    uint64_t time_of_last_frame = 0;
-    uint64_t framerate_microseconds = 0;
 
     uint64_t last_timestamp = 0;
     uint32_t last_channels = 0;

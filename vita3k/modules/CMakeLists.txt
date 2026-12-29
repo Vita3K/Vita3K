@@ -183,7 +183,6 @@ set(SOURCE_LIST
 	SceSysmem/SceCpu.cpp
 	SceSysmem/SceCpuForDriver.cpp
 	SceSysmem/SceDebugForDriver.cpp
-	SceSysmem/SceDebugForKernel.cpp
 	SceSysmem/SceDebugLed.cpp
 	SceSysmem/SceDipsw.cpp
 	SceSysmem/SceDipswForDriver.cpp

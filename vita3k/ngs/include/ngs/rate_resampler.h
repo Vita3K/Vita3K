@@ -27,11 +27,6 @@ struct StereoRateResamplerLogicalState {
     PCMFrameQueue input_history;
     bool needs_reset = false;
 
-    void clear() {
-        input_history.clear();
-        needs_reset = false;
-    }
-
     void reset() {
         input_history.clear();
         needs_reset = true;

@@ -129,9 +129,3 @@ void ime_backspace(Ime &ime) {
     ime.edit_text.preeditIndex = ime.edit_text.caretIndex;
     ime.events.push_back(SCE_IME_EVENT_UPDATE_TEXT);
 }
-
-std::vector<std::pair<SceImeLanguage, std::string>>::const_iterator
-get_ime_lang_index(Ime &ime, SceImeLanguage lang) {
-    return std::ranges::find_if(ime.lang.ime_keyboards,
-        [&](const auto &l) { return l.first == lang; });
-}

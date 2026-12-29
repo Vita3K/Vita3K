@@ -550,7 +550,6 @@ void reset_app_state(EmuEnvState &state) {
     state.self_name.clear();
     state.self_path.clear();
     state.clear_launch_uri();
-    state.main_thread_id = 0;
     state.drop_inputs = false;
     state.missing_nids.clear();
     state.clear_app_launch_request();

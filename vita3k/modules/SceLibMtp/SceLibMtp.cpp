@@ -81,10 +81,6 @@ EXPORT(int, sceMtpBeginHttpGetDataWithUrl) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceMtpBeginHttpGetPropertyWithUrl) {
-    return UNIMPLEMENTED();
-}
-
 EXPORT(int, sceMtpBeginImportObject) {
     return UNIMPLEMENTED();
 }

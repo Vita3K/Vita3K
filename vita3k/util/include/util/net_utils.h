@@ -4,7 +4,8 @@
 #include <util/log.h>
 
 #include <cstdint>
-#include <regex>
+#include <string>
+#include <vector>
 
 namespace net_utils {
 
@@ -38,7 +39,6 @@ struct AssignedAddr {
     std::string netMask; // Network mask
 };
 std::string get_web_response(const std::string &url);
-std::string get_web_regex_result(const std::string &url, const std::regex &regex);
 
 SceHttpErrorCode parse_url(const std::string &url, parsedUrl &out);
 const char *int_method_to_char(const int n);

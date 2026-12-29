@@ -37,10 +37,6 @@ struct MemState;
 struct KernelState;
 
 namespace ngs {
-// random number of bytes to make sure nothing bad happens
-constexpr uint32_t default_passthrough_parameter_size = 140;
-constexpr uint32_t default_normal_parameter_size = 100;
-
 struct State;
 struct Voice;
 enum VoiceState {
@@ -77,10 +73,6 @@ struct PCMFrameQueue {
     void clear() {
         samples.clear();
         read_offset_frames = 0;
-    }
-
-    bool empty() const {
-        return available_frames() == 0;
     }
 
     uint32_t total_frames() const {
@@ -121,24 +113,12 @@ struct PCMFrameQueue {
         std::memcpy(dest, source, static_cast<size_t>(frames) * sizeof(float) * 2);
     }
 
-    void append_frame(const float left, const float right) {
-        samples.push_back(left);
-        samples.push_back(right);
-    }
-
     uint8_t *read_bytes() {
         if (samples.empty()) {
             return nullptr;
         }
 
         return reinterpret_cast<uint8_t *>(samples.data() + static_cast<size_t>(read_offset_frames) * 2);
-    }
-
-    void ensure_available_frames(const uint32_t frames) {
-        const size_t required_samples = static_cast<size_t>(read_offset_frames + frames) * 2;
-        if (samples.size() < required_samples) {
-            samples.resize(required_samples, 0.0f);
-        }
     }
 
     void consume_frames(const uint32_t frames) {

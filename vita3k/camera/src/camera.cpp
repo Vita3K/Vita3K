@@ -411,7 +411,6 @@ void CameraState::deinit() {
         cam.next_frame_timestamp_us = 0;
         cam.frame_interval_us = 0;
     }
-    active_camera = SCE_CAMERA_DEVICE_UNKNOWN;
 }
 
 BOOST_DESCRIBE_ENUM(SDL_CameraPosition, SDL_CAMERA_POSITION_UNKNOWN, SDL_CAMERA_POSITION_FRONT_FACING, SDL_CAMERA_POSITION_BACK_FACING)

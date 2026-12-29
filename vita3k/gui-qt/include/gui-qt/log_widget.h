@@ -42,17 +42,13 @@ public:
     void attach();
     static void register_callback();
     void set_log_buffer_size(int size);
-    int log_buffer_size() const;
     void set_log_font_family(const QString &family);
-    QString log_font_family() const;
     void repaint_text_colors();
 
 private:
     void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
-    void on_log_message(const QString &msg, int level);
     void drain_pending_messages();
-    void append_log_entry(const QString &msg, int level, bool preserve_scroll = true);
     void show_search_bar();
     void hide_search_bar();
     void find_text(bool backwards = false);

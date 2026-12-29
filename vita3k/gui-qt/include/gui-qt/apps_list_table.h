@@ -64,7 +64,6 @@ public:
 
     void set_icon_size(QSize size);
     void repaint_icons();
-    QSize icon_size() const { return m_icon_size; }
     void set_icon_crop(AppsListIconCrop crop);
     AppsListIconCrop icon_crop() const { return m_icon_crop; }
     const app::AppEntry *selected_app() const;

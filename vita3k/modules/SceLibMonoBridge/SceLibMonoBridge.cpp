@@ -724,10 +724,6 @@ EXPORT(int, pss_alloc_raw) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, pss_app_exit_liveboard) {
-    return UNIMPLEMENTED();
-}
-
 EXPORT(int, pss_code_mem_alloc) {
     return UNIMPLEMENTED();
 }

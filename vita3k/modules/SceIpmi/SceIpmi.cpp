@@ -110,19 +110,3 @@ EXPORT(int, _ZN4IPMI6Client9tryGetMsgEjPvPmm) {
 EXPORT(int, _ZN4IPMI6ClientD1Ev) {
     return UNIMPLEMENTED();
 }
-
-EXPORT(int, SceIpmi_296D44D4) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, SceIpmi_BC3A3031) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, SceIpmi_2C6DB642) {
-    return UNIMPLEMENTED();
-}
-
-EXPORT(int, SceIpmi_006EFA9D) {
-    return UNIMPLEMENTED();
-}

@@ -291,9 +291,8 @@ bool PCMDecoderState::receive(uint8_t *data, DecoderSize *size) {
     return true;
 }
 
-PCMDecoderState::PCMDecoderState(const float dest_frequency)
-    : dest_frequency(dest_frequency)
-    , source_channels(2)
+PCMDecoderState::PCMDecoderState()
+    : source_channels(2)
     , source_frequency(48000.0f)
     , he_adpcm(false) {
     AVChannelLayout layout_mono = AV_CHANNEL_LAYOUT_MONO;

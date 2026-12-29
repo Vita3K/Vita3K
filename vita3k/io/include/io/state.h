@@ -39,14 +39,12 @@ public:
 
     // Constructor used for files
     // Based on https://codereview.stackexchange.com/questions/4679/
-    explicit FileStats(const char *vita, const std::string &t, const fs::path &file, const int open, FilePtr stream)
+    explicit FileStats(const char *vita, const fs::path &file, const int open, FilePtr stream)
         : wrapped_file(std::move(stream)) {
         file_info.vita_loc = vita;
-        file_info.translated = t;
         file_info.sys_loc = file;
         file_info.open_mode = open;
         file_info.file_mode = SCE_SO_IFREG | SCE_SO_IROTH;
-        file_info.access_mode = SCE_S_IFREG;
     }
 
     bool is_regular_file() const {
@@ -89,15 +87,13 @@ class DirStats : public VitaStats {
 public:
     std::mutex mutex;
 
-    DirStats(const char *vita, const std::string &t, const fs::path &file, DirPtr ptr) {
+    DirStats(const char *vita, const fs::path &file, DirPtr ptr) {
         dir_ptr = std::move(ptr);
 
         file_info.vita_loc = vita;
-        file_info.translated = t;
         file_info.sys_loc = file;
         file_info.open_mode = SCE_O_RDONLY;
         file_info.file_mode = SCE_SO_IFDIR | SCE_SO_IROTH;
-        file_info.access_mode = SCE_S_IFDIR | SCE_S_IRUSR;
     }
 
     auto get_dir_ptr() const {

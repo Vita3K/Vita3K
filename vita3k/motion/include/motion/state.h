@@ -42,14 +42,12 @@ struct MotionState {
     std::mutex mutex;
     MotionInput motion_data;
     uint32_t last_counter = 0;
-    uint64_t last_gyro_timestamp = 0;
     uint64_t last_accel_timestamp = 0;
     DeviceRotation device_native_rotation = ROTATION_0;
     uint32_t device_accel_id = 0;
     uint32_t device_gyro_id = 0;
     SDL_SensorPtr device_accel;
     SDL_SensorPtr device_gyro;
-    uint64_t last_updated_gyro_timestamp = 0;
     uint64_t last_updated_accel_timestamp = 0;
 
     bool has_device_motion_support = false;

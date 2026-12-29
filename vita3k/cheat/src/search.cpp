@@ -39,10 +39,6 @@ namespace {
 
 constexpr uint32_t page_size = KiB(4);
 
-bool is_signed(SearchType type) {
-    return (type == SearchType::s8) || (type == SearchType::s16) || (type == SearchType::s32);
-}
-
 uint32_t type_mask(SearchType type) {
     const uint32_t size = search_type_size(type);
     return (size == 4) ? 0xFFFFFFFFu : ((1u << (size * 8)) - 1);

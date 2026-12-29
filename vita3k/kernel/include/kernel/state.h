@@ -106,7 +106,6 @@ using SceKernelModulePtr = std::shared_ptr<KernelModule>;
 
 using ThreadStateRef = Ref<ThreadState>;
 using CodecEngineBlocks = std::map<SceUID, CodecEngineBlock>;
-using SlotToAddress = std::map<SceUID, Ptr<Ptr<void>>>;
 using ThreadStateRefs = std::map<SceUID, ThreadStateRef>;
 using SceKernelModuleInfoPtrs = std::map<SceUID, SceKernelModulePtr>;
 using ExportNids = unordered_map_fast<uint32_t, Address>;
@@ -118,7 +117,6 @@ constexpr uint64_t lib_export_key(uint32_t library_nid, uint32_t nid) {
     return (static_cast<uint64_t>(library_nid) << 32) | nid;
 }
 
-using NotFoundVars = std::map<Address, uint32_t>;
 using CallImportFunc = std::function<CallResult(CPUState &cpu, uint32_t nid, SceUID thread_id)>;
 
 struct CodecEngineBlock {
@@ -196,7 +194,6 @@ struct KernelState {
 
     ThreadStateRefs threads;
     void *jni_env;
-    void *jni_activity;
 
     SceKernelModuleInfoPtrs loaded_modules;
     // The app's program authority ID, the one of its main module

@@ -123,15 +123,6 @@ std::span<const UiLanguageOption> ui_language_options(const fs::path &static_ass
     return available_languages;
 }
 
-QString language_name(std::string_view tag) {
-    for (const auto &language : k_ui_languages) {
-        if (language.tag == tag)
-            return QString::fromUtf8(language.native_name.data(), static_cast<int>(language.native_name.size()));
-    }
-
-    return QString::fromUtf8(tag.data(), static_cast<int>(tag.size()));
-}
-
 bool apply_ui_language(QApplication &app, std::string_view configured_tag, const fs::path &static_assets_path) {
     for (auto *translator : { &s_translator, &s_qt_translator }) {
         if (*translator) {

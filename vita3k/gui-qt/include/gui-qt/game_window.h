@@ -44,9 +44,6 @@ public:
     void start_ui_updates();
     void stop_ui_updates();
 
-    renderer::Backend backend() const { return m_backend; }
-
-    const QSurfaceFormat &surface_format() const { return m_format; }
     bool create_gl_context();
     bool make_current() override;
     void swap_buffers() override;
@@ -55,8 +52,6 @@ public:
     void finalize_render_thread_start() override;
     void destroy_render_context() override;
 
-    QOpenGLContext *gl_context() const { return m_gl_context; }
-
     renderer::DisplayHandle handle() const override;
     int drawable_width() const override;
     int drawable_height() const override;
@@ -64,8 +59,6 @@ public:
     void *get_proc_address(const char *name) const override;
     unsigned int default_fbo() const override;
     bool set_vsync(bool enabled) override;
-
-    void toggle_fullscreen();
 
 signals:
     void closed();

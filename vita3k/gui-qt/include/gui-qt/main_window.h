@@ -31,7 +31,6 @@
 #include <vector>
 
 class GuiSettings;
-class PersistentSettings;
 
 namespace Ui {
 class MainWindow;
@@ -70,11 +69,9 @@ class MainWindow final : public QMainWindow {
 public:
     explicit MainWindow(EmuEnvState &emuenv,
         std::shared_ptr<GuiSettings> gui_settings,
-        std::shared_ptr<PersistentSettings> persistent_settings,
         bool admin_privileged = false);
     ~MainWindow();
 
-    LogWidget *log_widget() const { return m_log_widget; }
     bool prompt_startup_warnings();
 
 protected:
@@ -156,7 +153,6 @@ private:
     void update_volume_button();
     void update_update_available_button();
     void refresh_status_bar();
-    void save_config();
     void save_config(const Config &desired_cfg);
     void prompt_restart_if_needed(const app::SettingsCommitResult &result);
     bool prompt_admin_privileges_warning_if_needed();
@@ -180,7 +176,6 @@ private:
     app::AppSessionController m_app_session;
     std::unique_ptr<Ui::MainWindow> m_ui;
     std::shared_ptr<GuiSettings> m_gui_settings;
-    std::shared_ptr<PersistentSettings> m_persistent_settings;
     std::unique_ptr<ThemeManager> m_theme_manager;
 
     QMainWindow *m_dock_host = nullptr;

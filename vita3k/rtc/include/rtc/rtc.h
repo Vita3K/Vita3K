@@ -27,10 +27,6 @@
 // Grabbed from JPSCP
 static constexpr auto RTC_OFFSET = 62135596800000000ULL;
 
-// 400 years is a convenient number, since leap days and everything cycle every 400 years.
-// 400 years is in other words 20871 full weeks.
-constexpr std::uint64_t RTC_400_YEAR_TICKS = 20871ULL * 7 * 24 * 3600 * 1000000;
-
 constexpr auto VITA_CLOCKS_PER_SEC = 1'000'000;
 
 using VitaClocks = std::chrono::duration<std::uint64_t, std::ratio<1, VITA_CLOCKS_PER_SEC>>;
@@ -120,6 +116,5 @@ int rtc_day_of_week(std::uint64_t ticks);
 int rtc_check_date(const SceDateTime *date, bool allow_leap_second = false);
 // The minutes the host's local time is ahead of UTC, summer time included
 int rtc_local_offset_minutes();
-void __RtcPspTimeToTm(tm *val, const SceDateTime *pt);
 void __RtcTicksToPspTime(SceDateTime *t, std::uint64_t ticks);
 std::uint64_t __RtcPspTimeToTicks(const SceDateTime *pt);

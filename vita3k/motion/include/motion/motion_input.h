@@ -24,7 +24,6 @@ public:
     void SetPID(SceFloat new_kp, SceFloat new_ki, SceFloat new_kd);
     void SetAcceleration(const Util::Vec3f &acceleration);
     void SetGyroscope(const Util::Vec3f &gyroscope, bool from_gamepad);
-    void SetQuaternion(const Util::Quaternion<SceFloat> &quaternion);
     void SetDeadband(SceFloat threshold);
     void SetAngleThreshold(SceFloat threshold);
     void RotateYaw(SceFloat radians);
@@ -32,19 +31,15 @@ public:
     void EnableGyroBias(bool enable);
     void EnableTiltCorrection(bool enable);
     void EnableDeadband(bool enable);
-    void EnableReset(bool reset);
-    void ResetRotations();
     void ResetQuaternion();
     void FlipGamepadGyroBiasXY();
 
-    void UpdateRotation(SceULong64 elapsed_time);
     void UpdateOrientation(SceULong64 elapsed_time);
     void UpdateBasicOrientation();
 
     [[nodiscard]] Util::Quaternion<SceFloat> GetOrientation() const;
     [[nodiscard]] Util::Vec3f GetAcceleration() const;
     [[nodiscard]] Util::Vec3f GetGyroscope() const;
-    [[nodiscard]] Util::Vec3f GetRotations() const;
     [[nodiscard]] SceFVector3 GetBasicOrientation() const;
     [[nodiscard]] SceFloat GetAngleThreshold() const;
 
@@ -71,9 +66,6 @@ private:
     // Quaternion containing the device orientation
     Util::Quaternion<SceFloat> quat{ { 0.0f, 0.0f, -1.0f }, 0.0f };
 
-    // Number of full rotations in each axis
-    Util::Vec3f rotations{};
-
     // Acceleration vector measurement in G force
     Util::Vec3f accel{};
 
@@ -99,9 +91,6 @@ private:
 
     // Number of invalid sequential data
     SceFloat reset_counter = 0;
-
-    // If the provided data is invalid the device will be autocalibrated
-    bool reset_enabled = true;
 
     // If the provided gyro uses bias correction
     bool bias_enabled = true;

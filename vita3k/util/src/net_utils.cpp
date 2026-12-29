@@ -367,25 +367,6 @@ std::string get_web_response(const std::string &url) {
     return {};
 }
 
-std::string get_web_regex_result(const std::string &url, const std::regex &regex) {
-    std::string result;
-
-    // Get the response of the web
-    const auto response = get_web_response(url);
-
-    // Check if the response is not empty
-    if (!response.empty()) {
-        std::smatch match;
-        // Check if the response matches the regex
-        if (std::regex_search(response, match, regex)) {
-            result = match[1];
-        } else
-            LOG_ERROR("No success found regex: {}", response);
-    }
-
-    return result;
-}
-
 std::vector<AssignedAddr> get_all_assigned_addrs() {
     std::vector<AssignedAddr> out_addrs;
     const auto ret_addrs = [&out_addrs]() {

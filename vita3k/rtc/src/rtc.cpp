@@ -108,18 +108,6 @@ int rtc_local_offset_minutes() {
     return static_cast<int>(minutes(local) - minutes(gmt));
 }
 
-void __RtcPspTimeToTm(tm *val, const SceDateTime *pt) {
-    val->tm_year = pt->year - 1900;
-    val->tm_mon = pt->month - 1;
-    val->tm_mday = pt->day;
-    val->tm_wday = -1;
-    val->tm_yday = -1;
-    val->tm_hour = pt->hour;
-    val->tm_min = pt->minute;
-    val->tm_sec = pt->second;
-    val->tm_isdst = 0;
-}
-
 void __RtcTicksToPspTime(SceDateTime *t, std::uint64_t ticks) {
     std::int64_t year;
     unsigned month, day;

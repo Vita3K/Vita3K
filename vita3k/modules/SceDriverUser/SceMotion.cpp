@@ -201,7 +201,6 @@ EXPORT(int, sceMotionReset) {
     TRACY_FUNC(sceMotionReset);
     std::lock_guard<std::mutex> guard(emuenv.motion.mutex);
     emuenv.motion.motion_data.ResetQuaternion();
-    emuenv.motion.motion_data.ResetRotations();
     return SCE_MOTION_OK;
 }
 

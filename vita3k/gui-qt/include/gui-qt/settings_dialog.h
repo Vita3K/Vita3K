@@ -63,10 +63,6 @@ public:
     void show_tab(int tab_index);
     void set_storage_path_locked(bool locked);
 
-    bool storage_path_switched() const {
-        return m_storage_path_switched;
-    }
-
     void reject() override;
 
 Q_SIGNALS:
@@ -126,7 +122,6 @@ private:
     int m_initial_tab;
     bool m_dirty = false;
     bool m_storage_path_locked = false;
-    bool m_storage_path_switched = false;
     Config::CurrentConfig m_config;
     fs::path m_pending_vita_fs_path{};
     std::vector<config::RestartRequiredSetting> m_deferred_restart_settings;

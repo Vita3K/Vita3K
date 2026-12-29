@@ -45,10 +45,6 @@ EXPORT(int, scePafResourceGetAttributeIdInt) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, scePafResourceGetAttributeIdIntLpb) {
-    return UNIMPLEMENTED();
-}
-
 EXPORT(int, scePafResourceGetAttributeIdStr) {
     return UNIMPLEMENTED();
 }

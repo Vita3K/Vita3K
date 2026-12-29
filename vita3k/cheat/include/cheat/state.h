@@ -60,8 +60,4 @@ struct CheatState {
 
     cheat::CheatFile file;
     std::vector<CheatModule> modules;
-
-    bool has_cheats() const {
-        return !file.cheats.empty();
-    }
 };

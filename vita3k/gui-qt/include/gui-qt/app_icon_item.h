@@ -48,10 +48,6 @@ public:
             m_load_fn();
     }
 
-    bool is_loading() const {
-        return m_loading.test(std::memory_order_acquire);
-    }
-
     void set_pixmap(const QPixmap &px) {
         std::lock_guard lock(m_pixmap_mutex);
         m_pixmap = px;

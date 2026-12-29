@@ -29,20 +29,16 @@ using TtyType = uint8_t;
 inline constexpr TtyType TTY_UNKNOWN = 0b00;
 inline constexpr TtyType TTY_IN = 0b01;
 inline constexpr TtyType TTY_OUT = 0b10;
-inline constexpr TtyType TTY_INOUT = TTY_IN | TTY_OUT;
 
 struct FileInfo {
     std::string vita_loc; // The actual location on the Vita
-    std::string translated; // The translated location on the Vita
     fs::path sys_loc; // The actual location in the Vita emulated fs.
     int open_mode; // One or more SceIoMode flags
     int file_mode; // One or more SceIoFileMode flags
-    int access_mode; // One or more SceIoAccessMode flags
 
     FileInfo()
         : open_mode(SCE_O_RDONLY)
-        , file_mode(SCE_SO_IFREG | SCE_SO_IROTH)
-        , access_mode(SCE_S_IRUSR) {}
+        , file_mode(SCE_SO_IFREG | SCE_SO_IROTH) {}
 };
 
 inline bool can_write(const int mode) {
@@ -54,22 +50,8 @@ protected:
     FileInfo file_info;
 
 public:
-    VitaStats() {
-        file_info.vita_loc.clear();
-    }
-
-    VitaStats(const char *vita, const std::string &t, const fs::path &file) {
-        file_info.vita_loc = vita;
-        file_info.translated = t;
-        file_info.sys_loc = file;
-    }
-
     const char *get_vita_loc() const {
         return file_info.vita_loc.c_str();
-    }
-
-    const std::string &get_translated_path() const {
-        return file_info.translated;
     }
 
     const fs::path &get_system_location() const {
@@ -78,27 +60,5 @@ public:
 
     int get_open_mode() const {
         return file_info.open_mode;
-    }
-
-    int get_file_mode() const {
-        return file_info.file_mode;
-    }
-
-    int get_access_mode() const {
-        return file_info.access_mode;
-    }
-
-    // Modify IO parameters
-    void create_io_perms(const int flags) {
-        file_info.open_mode = flags;
-    }
-
-    void add_io_perms(const int flags) {
-        file_info.open_mode |= flags;
-    }
-
-    // Reset to only allow reading
-    void remove_perms() {
-        file_info.open_mode = SCE_O_RDONLY;
     }
 };

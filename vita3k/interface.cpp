@@ -772,12 +772,6 @@ void take_screenshot(EmuEnvState &emuenv) {
     }
 }
 
-ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv) {
-    return load_app(main_module_id, emuenv, AppLaunchRequest{
-                                                .app_path = emuenv.io.app_path,
-                                            });
-}
-
 ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv, const AppLaunchRequest &launch_request) {
     if (load_app_impl(main_module_id, emuenv, launch_request) != Success) {
         std::string message = fmt::format(fmt::runtime(lang::get(lang::str::load_app_failed_msg)), emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / emuenv.self_path);
@@ -805,12 +799,6 @@ static std::vector<std::string> split(const std::string &input, const std::strin
         first{ input.begin(), input.end(), re, -1 },
         last;
     return { first, last };
-}
-
-ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id) {
-    return run_app(emuenv, main_module_id, AppLaunchRequest{
-                                               .app_path = emuenv.io.app_path,
-                                           });
 }
 
 ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchRequest &launch_request) {
@@ -845,7 +833,6 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
         LOG_ERROR("Failed to init main thread.");
         return InitThreadFailed;
     }
-    emuenv.main_thread_id = (*main_thread)->id;
 
     // Before any guest code runs
     emuenv.io.stdio_fds = {

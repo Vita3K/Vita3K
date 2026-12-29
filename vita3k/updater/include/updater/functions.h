@@ -28,7 +28,6 @@ namespace updater {
 
 std::string release_api_url();
 std::string release_page_url();
-std::string display_version(const UpdateInfo &info);
 std::string current_display_version();
 bool is_official_build();
 

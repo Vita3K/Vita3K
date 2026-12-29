@@ -94,12 +94,6 @@ public:
         return true;
     }
 
-    bool wait_space() {
-        std::unique_lock<std::mutex> mlock(mutex_);
-        cond_.wait(mlock, [&]() { return aborted || queue_.size() < maxPendingCount_; });
-        return !aborted;
-    }
-
     size_t size() {
         return queue_.size();
     }
@@ -134,18 +128,9 @@ public:
         aborted = false;
     }
 
-    void wait_empty() {
-        std::unique_lock<std::mutex> mlock(mutex_);
-        cond_.wait(mlock, [&]() { return aborted || queue_.empty(); });
-    }
-
     Queue() = default;
     Queue(const Queue &) = delete; // disable copying
     Queue &operator=(const Queue &) = delete; // disable assignment
-
-    std::mutex &get_mutex() {
-        return mutex_;
-    }
 
 private:
     std::condition_variable cond_;

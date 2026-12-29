@@ -65,7 +65,3 @@ std::string disassemble(DisasmState &state, const uint8_t *code, size_t size, ui
 
     return std::move(out).str();
 }
-
-bool is_returning(DisasmState &state) {
-    return std::string_view(state.insn->mnemonic).starts_with("pop");
-}

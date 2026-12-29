@@ -408,9 +408,6 @@ std::string build_stylesheet(
             ? mix(dialog_text, window, dark_theme ? 0.32 : 0.48)
             : theme.palette.date_color.value_or(mix(theme_text, window, dark_theme ? 0.42 : 0.52)),
         window);
-    const VitaThemeColor overlay_muted_text = normalize_font_colors
-        ? (dark_theme ? VitaThemeColor{ 168, 168, 168, 255 } : VitaThemeColor{ 208, 220, 230, 255 })
-        : muted_text;
     if ((std::abs(luminance(accent) - luminance(window)) < 0.16)
         && (std::abs(luminance(accent) - luminance(theme_text)) < 0.10)) {
         accent = accent_hint;

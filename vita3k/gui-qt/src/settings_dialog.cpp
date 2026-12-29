@@ -991,7 +991,6 @@ bool SettingsDialog::apply_pending_storage_path() {
         return false;
     }
 
-    m_storage_path_switched = true;
     m_pending_vita_fs_path = emuenv.vita_fs_path;
     update_current_emu_path_label();
     Q_EMIT storage_path_changed();

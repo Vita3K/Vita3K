@@ -218,10 +218,6 @@ Instruction to_instruction(const std::string &inst) {
     return Instruction::INVALID;
 }
 
-bool is_valid_instruction(std::string &inst) {
-    return to_instruction(strip_args(inst)) != Instruction::INVALID;
-}
-
 std::string strip_args(std::string inst) {
     auto open = inst.find('(');
     auto close = inst.find(')');

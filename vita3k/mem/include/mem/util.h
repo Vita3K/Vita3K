@@ -26,17 +26,9 @@ using ProtectCallback = std::function<bool(Address, bool)>;
 // for other threads that access the protected memory. The access that triggered it is retried afterwards.
 using ProtectResolveCallback = std::function<void(Address, bool)>;
 
-// Powers of 10
+// Power of 10
 constexpr size_t KB(size_t kb) {
     return kb * 1000;
-}
-
-constexpr size_t MB(size_t mb) {
-    return mb * KB(1000);
-}
-
-constexpr size_t GB(size_t gb) {
-    return gb * MB(1000);
 }
 
 // Powers of 2

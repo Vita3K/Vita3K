@@ -55,9 +55,6 @@ namespace {
 
 class SortableItem : public QTableWidgetItem {
 public:
-    SortableItem()
-        : QTableWidgetItem() {}
-
     explicit SortableItem(const QString &text,
         std::optional<QVariant> sort_key = std::nullopt)
         : QTableWidgetItem(text) {

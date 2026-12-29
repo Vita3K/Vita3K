@@ -178,10 +178,6 @@ FirmwareState get_firmware_state(const EmuEnvState &emuenv) {
     };
 }
 
-bool has_firmware_installed(const EmuEnvState &emuenv) {
-    return has_installed_firmware_content(emuenv.vita_fs_path / "vs0");
-}
-
 bool ensure_current_user(EmuEnvState &emuenv) {
     const auto &users = emuenv.app.user_list.users;
 
@@ -355,7 +351,6 @@ void abort_game_launch(EmuEnvState &emuenv) {
     emuenv.self_name.clear();
     emuenv.self_path.clear();
     emuenv.clear_launch_uri();
-    emuenv.main_thread_id = 0;
     emuenv.app_info = {};
     emuenv.drop_inputs = false;
     reset_perf_metrics(emuenv);

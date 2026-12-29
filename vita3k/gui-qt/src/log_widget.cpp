@@ -110,12 +110,12 @@ void apply_block_color(const QTextBlock &block, int level) {
     cursor.mergeCharFormat(format);
 }
 
-void append_log_entries(QPlainTextEdit *log, const std::vector<RenderedLogMessage> &entries, bool preserve_scroll = true) {
+void append_log_entries(QPlainTextEdit *log, const std::vector<RenderedLogMessage> &entries) {
     if (!log || entries.empty())
         return;
 
     QScrollBar *bar = log->verticalScrollBar();
-    const bool at_bottom = !preserve_scroll || bar->value() == bar->maximum();
+    const bool at_bottom = bar->value() == bar->maximum();
 
     QTextCursor cursor(log->document());
     cursor.movePosition(QTextCursor::End);
@@ -301,10 +301,6 @@ void LogWidget::attach() {
         QMetaObject::invokeMethod(this, &LogWidget::drain_pending_messages, Qt::QueuedConnection);
 }
 
-void LogWidget::on_log_message(const QString &msg, int level) {
-    append_log_entry(msg, level);
-}
-
 void LogWidget::drain_pending_messages() {
     if (m_drain_timer && m_drain_timer->isActive())
         m_drain_timer->stop();
@@ -382,17 +378,6 @@ void LogWidget::drain_pending_messages() {
     }
 }
 
-void LogWidget::append_log_entry(const QString &msg, int level, bool preserve_scroll) {
-    QString normalized = msg.trimmed();
-    if (normalized.isEmpty())
-        return;
-
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-
-    append_log_entries(m_log, { RenderedLogMessage{ std::move(normalized), level } }, preserve_scroll);
-}
-
 void LogWidget::set_log_buffer_size(int size) {
     m_log->document()->setMaximumBlockCount(effective_buffer_size(size));
     {
@@ -407,10 +392,6 @@ void LogWidget::set_log_buffer_size(int size) {
         update_search_highlights();
 }
 
-int LogWidget::log_buffer_size() const {
-    return m_log->document()->maximumBlockCount();
-}
-
 int LogWidget::effective_buffer_size(int requested_size) const {
     return (requested_size <= 0) ? SAFE_UNBOUNDED_LOG_BUFFER_SIZE : requested_size;
 }
@@ -420,10 +401,6 @@ void LogWidget::set_log_font_family(const QString &family) {
         return;
 
     m_log->setFont(make_log_font(family));
-}
-
-QString LogWidget::log_font_family() const {
-    return m_log ? m_log->font().family() : QString();
 }
 
 void LogWidget::repaint_text_colors() {

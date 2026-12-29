@@ -119,7 +119,6 @@ static bool read_data(const fs::path &path, std::vector<T> &data) {
 }
 
 bool read_data(const fs::path &path, std::vector<uint8_t> &data) { return read_data<uint8_t>(path, data); }
-bool read_data(const fs::path &path, std::vector<int8_t> &data) { return read_data<int8_t>(path, data); }
 bool read_data(const fs::path &path, std::vector<char> &data) { return read_data<char>(path, data); }
 
 bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path, const fs::copy_options options) {

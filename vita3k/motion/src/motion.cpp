@@ -134,11 +134,8 @@ void MotionState::start_sensor_sampling() {
 void MotionState::reset_runtime() {
     stop_sensor_sampling();
     motion_data.ResetQuaternion();
-    motion_data.ResetRotations();
     last_counter = 0;
-    last_gyro_timestamp = 0;
     last_accel_timestamp = 0;
-    last_updated_gyro_timestamp = 0;
     last_updated_accel_timestamp = 0;
 }
 
@@ -263,7 +260,6 @@ static void handle_motion_event(EmuEnvState &emuenv, int32_t sensor_type, const 
     } else if (sensor_type == SDL_SENSOR_GYRO) {
         sensor_data /= 2.f * std::numbers::pi_v<float>;
         emuenv.motion.motion_data.SetGyroscope(sensor_data, from_gamepad);
-        emuenv.motion.last_updated_gyro_timestamp = sensor_timestamp;
     }
 }
 
@@ -284,10 +280,8 @@ void refresh_motion(MotionState &state, CtrlState &ctrl_state) {
 
     state.motion_data.UpdateOrientation(state.last_updated_accel_timestamp - state.last_accel_timestamp);
     state.motion_data.UpdateBasicOrientation();
-    state.motion_data.UpdateRotation(state.last_updated_gyro_timestamp - state.last_gyro_timestamp);
 
     state.last_accel_timestamp = state.last_updated_accel_timestamp;
-    state.last_gyro_timestamp = state.last_updated_gyro_timestamp;
 
     state.last_counter++;
 }

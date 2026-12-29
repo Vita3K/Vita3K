@@ -144,12 +144,6 @@ public:
         return *((&x) + i);
     }
 
-    constexpr void SetZero() {
-        x = 0;
-        y = 0;
-        z = 0;
-    }
-
     // Common aliases: UVW (texel coordinates), RGB (colors), STQ (texture coordinates)
     [[nodiscard]] constexpr T &u() {
         return x;

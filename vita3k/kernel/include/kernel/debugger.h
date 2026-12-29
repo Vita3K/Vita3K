@@ -30,12 +30,6 @@ struct Breakpoint {
     unsigned char data[sizeof(arm::ARM_BKPT)];
 };
 
-struct WatchMemory {
-    Address start;
-    size_t size;
-};
-
-using WatchMemoryAddrs = std::map<Address, WatchMemory>;
 using Breakpoints = std::map<Address, Breakpoint>;
 
 struct Debugger {
@@ -50,17 +44,13 @@ struct Debugger {
     bool log_exports = false;
     bool dump_elfs = false;
 
-    void add_watch_memory_addr(Address addr, size_t size);
-    void remove_watch_memory_addr(KernelState &state, Address addr);
     void add_breakpoint(MemState &mem, uint32_t addr, bool thumb_mode);
     void remove_breakpoint(MemState &mem, uint32_t addr);
-    Address get_watch_memory_addr(Address addr);
     void update_watches();
     void deinit();
 
 private:
     std::mutex mutex;
     KernelState &parent;
-    WatchMemoryAddrs watch_memory_addrs;
     Breakpoints breakpoints;
 };

@@ -528,14 +528,6 @@ void GameWindow::focusOutEvent(QFocusEvent *) {
     m_emuenv.touch.mouse_button_right = false;
 }
 
-void GameWindow::toggle_fullscreen() {
-    if (visibility() == QWindow::FullScreen) {
-        showNormal();
-    } else {
-        showFullScreen();
-    }
-}
-
 void GameWindow::update_window_title() {
     if (const auto *s = screen())
         m_emuenv.display.host_refresh_rate = static_cast<int>(std::lround(s->refreshRate()));

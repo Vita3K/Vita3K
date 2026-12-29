@@ -104,5 +104,4 @@ struct AudioState {
     void set_global_volume(float volume);
     void switch_state(const bool pause);
     int get_rest_sample(AudioOutPort &out_port);
-    void wake_all_ports();
 };

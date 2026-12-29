@@ -11,7 +11,6 @@ MotionInput::MotionInput() {
     SetPID(0.3f, 0.005f, 0.0f);
     SetDeadband(0.007f);
     ResetQuaternion();
-    ResetRotations();
 }
 
 void MotionInput::SetPID(SceFloat new_kp, SceFloat new_ki, SceFloat new_kd) {
@@ -55,10 +54,6 @@ void MotionInput::SetGyroscope(const Util::Vec3f &gyroscope, bool from_gamepad) 
     }
 }
 
-void MotionInput::SetQuaternion(const Util::Quaternion<SceFloat> &quaternion) {
-    quat = quaternion;
-}
-
 void MotionInput::SetDeadband(SceFloat threshold) {
     gyro_deadband = threshold;
     gyro_deadband2 = threshold * threshold;
@@ -87,14 +82,6 @@ void MotionInput::EnableTiltCorrection(bool enable) {
 
 void MotionInput::EnableDeadband(bool enable) {
     deadband_enabled = enable;
-}
-
-void MotionInput::EnableReset(bool reset) {
-    reset_enabled = reset;
-}
-
-void MotionInput::ResetRotations() {
-    rotations = {};
 }
 
 void MotionInput::FlipGamepadGyroBiasXY() {
@@ -130,16 +117,6 @@ SceBool MotionInput::IsDeadbandEnabled() const {
     return deadband_enabled;
 }
 
-void MotionInput::UpdateRotation(SceULong64 elapsed_time) {
-    const auto sample_period = static_cast<SceFloat>(elapsed_time) / 1000000.0f;
-    if (sample_period > 0.1f) {
-        return;
-    }
-    rotations += gyro * sample_period;
-}
-
-// Based on Madgwick's implementation of Mayhony's AHRS algorithm.
-// https://github.com/xioTechnologies/Open-Source-AHRS-With-x-IMU/blob/master/x-IMU%20IMU%20and%20AHRS%20Algorithms/x-IMU%20IMU%20and%20AHRS%20Algorithms/AHRS/MahonyAHRS.cs
 void MotionInput::UpdateOrientation(SceULong64 elapsed_time) {
     if (!IsCalibrated(0.1f)) {
         ResetOrientation();
@@ -213,7 +190,6 @@ void MotionInput::UpdateOrientation(SceULong64 elapsed_time) {
             gyro.x = -rad_gyro.y;
             gyro.y = rad_gyro.x;
             gyro.z = -rad_gyro.z;
-            UpdateRotation(elapsed_time);
         }
     }
 
@@ -295,12 +271,8 @@ Util::Vec3f MotionInput::GetGyroscope() const {
     return gyro;
 }
 
-Util::Vec3f MotionInput::GetRotations() const {
-    return rotations;
-}
-
 void MotionInput::ResetOrientation() {
-    if (!reset_enabled || only_accelerometer) {
+    if (only_accelerometer) {
         return;
     }
     if (!IsMoving(0.5f) && accel.z <= -0.9f) {

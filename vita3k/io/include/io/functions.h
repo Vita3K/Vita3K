@@ -65,7 +65,6 @@ int read_file(void *data, IOState &io, SceUID fd, SceSize size, const char *expo
 int write_file(SceUID fd, const void *data, SceSize size, const IOState &io, const char *export_name);
 int truncate_file(SceUID fd, unsigned long long length, const IOState &io, const char *export_name);
 SceOff seek_file(SceUID fd, SceOff offset, SceIoSeekMode whence, IOState &io, const char *export_name);
-SceOff tell_file(IOState &io, const SceUID fd, const char *export_name);
 // Read or write at an offset, the file position doesn't move
 SceSSize pread_file(IOState &io, SceUID fd, void *data, SceSize size, SceOff offset, const char *export_name);
 SceSSize pwrite_file(IOState &io, SceUID fd, const void *data, SceSize size, SceOff offset, const char *export_name);

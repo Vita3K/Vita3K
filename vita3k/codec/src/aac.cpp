@@ -17,8 +17,6 @@
 
 #include <codec/state.h>
 
-#define DEBUG
-
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>

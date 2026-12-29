@@ -20,8 +20,6 @@
 #include <ime/state.h>
 
 #include <string>
-#include <utility>
-#include <vector>
 
 struct EmuEnvState;
 
@@ -44,6 +42,3 @@ void ime_set_preedit(Ime &ime, const std::u16string &preedit);
 void ime_cursor_left(Ime &ime);
 void ime_cursor_right(Ime &ime);
 void ime_backspace(Ime &ime);
-
-std::vector<std::pair<SceImeLanguage, std::string>>::const_iterator
-get_ime_lang_index(Ime &ime, SceImeLanguage lang);

@@ -822,29 +822,6 @@ void TrophyCollectionDialog::show_app_context_menu(const QPoint &pos) {
     menu.exec(m_app_table->viewport()->mapToGlobal(pos));
 }
 
-void TrophyCollectionDialog::jump_to_trophy(const QString &np_com_id, int trophy_id) {
-    for (int i = 0; i < static_cast<int>(m_db.size()); ++i) {
-        if (QString::fromStdString(m_db[i]->np_com_id) != np_com_id)
-            continue;
-        m_app_table->selectRow(m_app_proxy->mapFromSource(m_app_model->index(i, 0)).row());
-        m_selected_app_idx = i;
-        on_app_selection_changed(i);
-        m_stacked->setCurrentIndex(1);
-        for (int row = 0; row < m_trophy_proxy->rowCount(); ++row) {
-            const QModelIndex pi = m_trophy_proxy->index(row, TC_Icon);
-            const QModelIndex src = m_trophy_proxy->mapToSource(pi);
-            if (m_trophy_model->item(src.row(), TC_Icon)->data(RoleTrophyId).toInt() == trophy_id) {
-                m_trophy_table->selectRow(row);
-                m_trophy_table->scrollTo(pi);
-                break;
-            }
-        }
-        break;
-    }
-    raise();
-    activateWindow();
-}
-
 void TrophyCollectionDialog::refresh_app(const QString &np_com_id) {
     for (int i = 0; i < static_cast<int>(m_db.size()); ++i) {
         if (QString::fromStdString(m_db[i]->np_com_id) != np_com_id)

@@ -117,8 +117,7 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
 
     // If decoder hasn't been initialized
     if (!runtime->decoder) {
-        // Create decoder specifying the desired destination sample rate
-        runtime->decoder = std::make_unique<PCMDecoderState>(static_cast<float>(sample_rate));
+        runtime->decoder = std::make_unique<PCMDecoderState>();
     }
 
     logical->decoded_pcm.compact();

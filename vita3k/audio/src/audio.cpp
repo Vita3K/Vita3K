@@ -142,12 +142,3 @@ void AudioState::switch_state(const bool pause) {
 int AudioState::get_rest_sample(AudioOutPort &out_port) {
     return adapter->get_rest_sample(out_port);
 }
-
-void AudioState::wake_all_ports() {
-    const std::lock_guard<std::mutex> lock(mutex);
-    for (auto &[_, port] : out_ports) {
-        port->stopping = true;
-    }
-    if (adapter)
-        adapter->wake_all_ports();
-}

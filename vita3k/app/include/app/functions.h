@@ -58,14 +58,6 @@ struct SettingsCommitResult {
     std::vector<config::RestartRequiredSetting> restart_required_settings;
 };
 
-/// Describes the state of the application to be run
-enum class AppRunType {
-    /// Run type is unknown
-    Unknown,
-    /// Extracted, files are as they are on console
-    Extracted,
-};
-
 bool init_paths(Root &root_paths);
 bool init(EmuEnvState &state, Config &cfg, const Root &root_paths);
 void shutdown_app_runtime(EmuEnvState &state);
@@ -101,7 +93,6 @@ void reset_controller_binding(EmuEnvState &emuenv);
 void reset_perf_metrics(EmuEnvState &emuenv);
 void sync_perf_overlay_config(EmuEnvState &emuenv);
 FirmwareState get_firmware_state(const EmuEnvState &emuenv);
-bool has_firmware_installed(const EmuEnvState &emuenv);
 bool ensure_current_user(EmuEnvState &emuenv);
 bool switch_emulator_path(EmuEnvState &emuenv, const fs::path &vita_fs_path);
 bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, bool update_last_time_used = true);

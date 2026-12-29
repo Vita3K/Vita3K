@@ -2,12 +2,9 @@
 
 #include <touch/touch.h>
 
-#include <vector>
-
 struct EmuEnvState;
 struct TouchState;
 
-std::vector<SceFVector2> get_touchpad_fingers_pos(const TouchState &state, SceTouchPortType &port);
 int handle_touchpad_event(TouchState &state, SDL_GamepadTouchpadEvent &touchpad);
 void touch_vsync_update(EmuEnvState &emuenv);
 void pinch_modifier(TouchState &state, bool isHold);

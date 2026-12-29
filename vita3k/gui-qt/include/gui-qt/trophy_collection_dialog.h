@@ -85,8 +85,6 @@ public:
         std::shared_ptr<GuiSettings> gui_settings);
     ~TrophyCollectionDialog() override;
 
-    void jump_to_trophy(const QString &np_com_id, int trophy_id);
-
     void refresh_app(const QString &np_com_id);
 
     enum AppCol {

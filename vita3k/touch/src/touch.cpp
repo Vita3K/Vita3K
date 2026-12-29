@@ -440,21 +440,6 @@ int handle_touchpad_event(TouchState &state, SDL_GamepadTouchpadEvent &touchpad)
     return 0;
 }
 
-std::vector<SceFVector2> get_touchpad_fingers_pos(const TouchState &state, SceTouchPortType &port) {
-    if (!state.is_touchpad)
-        return {};
-
-    std::vector<SceFVector2> touchpad_fingers_pos;
-    touchpad_fingers_pos.reserve(state.touchpad_finger_count);
-    for (int i = 0; i < state.touchpad_finger_count; i++) {
-        touchpad_fingers_pos.push_back({ state.touchpad_buffer[i].x, state.touchpad_buffer[i].y });
-    }
-
-    port = state.touchscreen_port;
-
-    return touchpad_fingers_pos;
-}
-
 int toggle_touchscreen(TouchState &state) {
     if (state.touchscreen_port == SCE_TOUCH_PORT_FRONT) {
         state.touchscreen_port = SCE_TOUCH_PORT_BACK;

@@ -27,7 +27,6 @@
 #include <gui-qt/gui_settings.h>
 #include <gui-qt/log_widget.h>
 #include <gui-qt/main_window.h>
-#include <gui-qt/persistent_settings.h>
 #include <io/state.h>
 #include <modules/module_parent.h>
 #include <packages/functions.h>
@@ -220,10 +219,6 @@ int main(int argc, char *argv[]) {
     LOG_INFO("CPU: {}", util::get_system_info());
     LOG_INFO("Available ram memory: {} MiB", SDL_GetSystemRAM());
 
-    app::AppRunType run_type = app::AppRunType::Unknown;
-    if (cfg.run_app_path)
-        run_type = app::AppRunType::Extracted;
-
     if (!app::init(emuenv, cfg, root_paths)) {
         LOG_ERROR("Emulated environment initialization failed.");
         if (qt_app)
@@ -302,9 +297,8 @@ int main(int argc, char *argv[]) {
 
     const QString gui_configs_dir = gui::utils::to_qt_path(emuenv.config_path / "gui-configs");
     auto gui_settings = std::make_shared<GuiSettings>(gui_configs_dir, emuenv.static_assets_path / "data" / "gui-configs" / "custom-themes");
-    auto persistent_settings = std::make_shared<PersistentSettings>(gui_configs_dir);
 
-    MainWindow mainwindow(emuenv, gui_settings, persistent_settings, admin_priv);
+    MainWindow mainwindow(emuenv, gui_settings, admin_priv);
 
     mainwindow.show();
     if (mainwindow.prompt_startup_warnings())

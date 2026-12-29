@@ -18,9 +18,6 @@
 #include <gui-qt/gui_settings_base.h>
 #include <gui-qt/qt_utils.h>
 
-#include <QByteArray>
-#include <QDataStream>
-
 GuiSettingsBase::GuiSettingsBase(QObject *parent)
     : QObject(parent) {
 }
@@ -54,21 +51,6 @@ bool GuiSettingsBase::contains_value(const QString &key, const QString &name) co
 
 bool GuiSettingsBase::contains_value(const GuiSave &entry) const {
     return contains_value(entry.key, entry.name);
-}
-
-QVariant GuiSettingsBase::list_to_var(const GuiPairList &list) {
-    QByteArray ba;
-    QDataStream stream(&ba, QIODevice::WriteOnly);
-    stream << list;
-    return QVariant(ba);
-}
-
-GuiPairList GuiSettingsBase::var_to_list(const QVariant &var) {
-    GuiPairList list;
-    QByteArray ba = var.toByteArray();
-    QDataStream stream(&ba, QIODevice::ReadOnly);
-    stream >> list;
-    return list;
 }
 
 void GuiSettingsBase::set_value(const GuiSave &entry, const QVariant &value, bool do_sync) const {

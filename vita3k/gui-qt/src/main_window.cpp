@@ -36,7 +36,6 @@
 #include <gui-qt/log_widget.h>
 #include <gui-qt/main_window.h>
 #include <gui-qt/patch_manager_dialog.h>
-#include <gui-qt/persistent_settings.h>
 #include <gui-qt/physical_key_qt.h>
 #include <gui-qt/pkg_install_dialog.h>
 #include <gui-qt/qt_utils.h>
@@ -152,14 +151,12 @@ void update_status_button_accent(QPushButton *button, const QString &accent) {
 
 MainWindow::MainWindow(EmuEnvState &emuenv,
     std::shared_ptr<GuiSettings> gui_settings,
-    std::shared_ptr<PersistentSettings> persistent_settings,
     bool admin_privileged)
     : QMainWindow(nullptr)
     , emuenv{ emuenv }
     , m_app_session(emuenv)
     , m_ui(std::make_unique<Ui::MainWindow>())
     , m_gui_settings(std::move(gui_settings))
-    , m_persistent_settings(std::move(persistent_settings))
     , m_admin_privileged(admin_privileged) {
     initialize();
 }
@@ -2237,10 +2234,6 @@ void MainWindow::refresh_status_bar() {
     m_audio_backend_button->setEnabled(!running);
     m_ngs_button->setEnabled(!running);
     update_update_available_button();
-}
-
-void MainWindow::save_config() {
-    save_config(emuenv.cfg);
 }
 
 void MainWindow::save_config(const Config &desired_cfg) {

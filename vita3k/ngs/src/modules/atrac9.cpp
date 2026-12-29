@@ -197,7 +197,6 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     bool got_decode_error = false;
 
     // decode a whole superframe at a time
-    const int32_t superframe_start_position = state->current_byte_position_in_buffer;
     const uint8_t *const superframe_end = input + superframe_size;
     uint32_t decoded_superframe_pos = 0;
     for (uint32_t frame = 0; frame < runtime->decoder->get(DecoderQuery::AT9_FRAMES_IN_SUPERFRAME); frame++) {

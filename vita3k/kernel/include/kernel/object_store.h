@@ -36,16 +36,6 @@ class TypeInfo {
 
         return g_next.fetch_add(i);
     }
-
-public:
-    template <typename T>
-    static inline uint32_t get_index() {
-        return registered<T>::index;
-    }
-
-    static inline uint32_t get_count() {
-        return add_type(0);
-    }
 };
 
 template <typename T>

@@ -898,7 +898,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
     // Reads go to the host file each time, so a size change by another descriptor is seen at once
     std::setvbuf(stream.get(), nullptr, _IONBF, 0);
 
-    auto file = std::make_shared<FileStats>(path, normalized_path, system_path, flags, std::move(stream));
+    auto file = std::make_shared<FileStats>(path, system_path, flags, std::move(stream));
     // TRUNC empties the file once it is open, so a failed open leaves it as it was
     if (flags & SCE_O_TRUNC) {
         const std::lock_guard write_lock(io.write_mutex);
@@ -1087,19 +1087,6 @@ SceOff seek_file(const SceUID fd, const SceOff offset, const SceIoSeekMode whenc
 
     LOG_TRACE_IF(log_file_op && log_file_seek, "{}: Seeking fd: {}, offset: {}, whence: {}", export_name, log_hex(fd), log_hex(offset), log_mode(whence));
     return file->tell();
-}
-
-SceOff tell_file(IOState &io, const SceUID fd, const char *export_name) {
-    const auto std_file = find_file(io, fd);
-
-    if (!std_file) {
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    }
-
-    std::lock_guard lock(std_file->mutex);
-    if (std_file->closed)
-        return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
-    return std_file->tell();
 }
 
 // The file of a pread or pwrite, or the error for a directory or a descriptor without that access
@@ -1905,7 +1892,7 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     }
 
     const auto normalized = device::construct_normalized_path(device, translated_path);
-    auto dir = std::make_shared<DirStats>(path, normalized, dir_path, opened);
+    auto dir = std::make_shared<DirStats>(path, dir_path, opened);
     SceUID fd;
     {
         std::lock_guard lock(io.fd_mutex);

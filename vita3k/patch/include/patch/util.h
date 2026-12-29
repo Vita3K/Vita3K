@@ -33,7 +33,6 @@ void strip_arg_spaces(std::string &line);
 void strip_arg_spaces(std::string &line, char open, char close);
 
 Instruction to_instruction(const std::string &inst);
-bool is_valid_instruction(std::string &inst);
 std::string strip_args(std::string inst);
 
 std::vector<std::string> get_args(std::string inst, char open, char close);

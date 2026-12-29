@@ -31,12 +31,6 @@ extern "C" {
 
 #include <algorithm>
 
-struct FFMPEGAtrac9Info {
-    uint32_t version;
-    uint32_t config_data;
-    uint32_t padding;
-};
-
 uint32_t Atrac9DecoderState::get(DecoderQuery query) {
     Atrac9CodecInfo *info = static_cast<Atrac9CodecInfo *>(atrac9_info);
 

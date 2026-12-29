@@ -72,12 +72,6 @@ namespace overlay {
 class display_manager;
 }
 
-using SceFloat = float;
-struct FVector2 {
-    SceFloat x;
-    SceFloat y;
-};
-
 using SceUID = int;
 
 using NIDSet = std::set<uint32_t>;
@@ -141,7 +135,6 @@ public:
     std::string self_name{};
     std::string self_path{};
     Config &cfg;
-    SceUID main_thread_id{};
     size_t frame_count = 0;
     uint32_t fps = 0;
     uint32_t avg_fps = 0;
@@ -174,16 +167,11 @@ public:
     RegMgrState &regmgr;
     SfoFile &sfo_handle;
     NIDSet missing_nids;
-    float system_dpi_scale = 1.f;
-    float manual_dpi_scale = 1.f;
-    FVector2 gui_scale = { 1.f, 1.f };
     GDBState &gdb;
     HTTPState &http;
     CameraState &camera;
     CompatState &compat;
     CheatState &cheat;
-    int max_font_level = 0;
-    int current_font_level = 0;
 
     std::unique_ptr<overlay::display_manager> overlay_manager;
 

@@ -26,8 +26,6 @@
 
 #include <memory>
 
-using GuiPairList = QList<QPair<QString, QString>>;
-
 class GuiSettingsBase : public QObject {
     Q_OBJECT
 
@@ -44,9 +42,6 @@ public:
     QVariant get_value(const GuiSave &entry) const;
     bool contains_value(const QString &key, const QString &name) const;
     bool contains_value(const GuiSave &entry) const;
-
-    static QVariant list_to_var(const GuiPairList &list);
-    static GuiPairList var_to_list(const QVariant &var);
 
 public Q_SLOTS:
     void remove_value(const QString &key, const QString &name, bool do_sync = true) const;
