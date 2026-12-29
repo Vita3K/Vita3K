@@ -97,7 +97,7 @@ void set_two_sided_enable(State &state, Context *ctx, SceGxmTwoSidedMode mode);
 void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_front, SceGxmFragmentProgramMode mode);
 void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_num, const std::uint32_t buffer_size, const Ptr<const void> buffer);
 void set_visibility_buffer(State &state, Context *ctx, Ptr<uint32_t> visibility_address, uint32_t visibility_stride);
-void set_visibility_index(State &state, Context *ctx, bool enable, uint32_t index, bool is_increment);
+void set_visibility_test(State &state, Context *ctx, bool is_front, const GxmVisibilityTest &test);
 // How the visible samples of a draw are counted, nothing if they aren't
 std::optional<VisibilityQuery> get_visibility_query(const GxmRecordState &record, const MemState &mem);
 

@@ -546,20 +546,22 @@ COMMAND_SET_STATE(visibility_buffer) {
     render_context->record.visibility_counters = helper.pop<uint32_t>() / sizeof(uint32_t);
 }
 
-COMMAND_SET_STATE(visibility_index) {
-    TRACY_FUNC_COMMANDS_SET_STATE(visibility_index);
-    render_context->record.visibility_index = helper.pop<uint32_t>();
-    render_context->record.visibility_enabled = helper.pop<bool>();
-    render_context->record.visibility_increment = helper.pop<bool>();
+COMMAND_SET_STATE(visibility_test) {
+    TRACY_FUNC_COMMANDS_SET_STATE(visibility_test);
+    const bool is_front = helper.pop<bool>();
+    GxmVisibilityTest &test = is_front ? render_context->record.front_visibility_test : render_context->record.back_visibility_test;
+    test = helper.pop<GxmVisibilityTest>();
 }
 
 std::optional<VisibilityQuery> get_visibility_query(const GxmRecordState &record, const MemState &mem) {
-    if (!record.visibility_enabled || !record.visibility_buffer || record.fragment_program.get(mem)->is_maskupdate)
+    // The test of the back counts both sides when drawing two sided
+    const GxmVisibilityTest &test = record.two_sided == SCE_GXM_TWO_SIDED_ENABLED ? record.back_visibility_test : record.front_visibility_test;
+    if (!test.enabled || !record.visibility_buffer || record.fragment_program.get(mem)->is_maskupdate)
         return std::nullopt;
-    if (record.visibility_index < record.visibility_counters)
-        return VisibilityQuery{ record.visibility_buffer + record.visibility_index, record.visibility_increment };
-    LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", record.visibility_index);
-    return VisibilityQuery{ record.visibility_buffer, record.visibility_increment };
+    if (test.index < record.visibility_counters)
+        return VisibilityQuery{ record.visibility_buffer + test.index, test.increment };
+    LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", test.index);
+    return VisibilityQuery{ record.visibility_buffer, test.increment };
 }
 
 COMMAND(handle_set_state) {
@@ -585,7 +587,7 @@ COMMAND(handle_set_state) {
         { GXMState::UniformBuffer, cmd_set_state_uniform_buffer },
         { GXMState::FragmentProgramEnable, cmd_set_state_fragment_program_enable },
         { GXMState::VisibilityBuffer, cmd_set_state_visibility_buffer },
-        { GXMState::VisibilityIndex, cmd_set_state_visibility_index }
+        { GXMState::VisibilityTest, cmd_set_state_visibility_test }
     };
 
     auto result = handlers.find(gxm_state_to_set);

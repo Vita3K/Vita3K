@@ -1202,7 +1202,7 @@ render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
 render_vertex_streams           pass
 render_viewport_rows            pass
-render_visibility               fail     # the test of the back is ignored
+render_visibility               pass
 render_visibility_buffer        pass
 render_visibility_flush         pass
 render_w_buffer                 fail     # W buffering and W clamping are not implemented
