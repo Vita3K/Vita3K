@@ -176,7 +176,8 @@ void sync_viewport_flat(VKContext &context) {
 
 void sync_viewport_real(VKContext &context, const float xOffset, const float yOffset, const float zOffset,
     const float xScale, const float yScale, const float zScale) {
-    const float w = std::abs(2 * xScale);
+    // Vulkan has no viewports without a width, which a new deferred context has. Its draws get an empty scissor.
+    const float w = xScale == 0.0f ? 1.0f : std::abs(2 * xScale);
     const float h = 2 * yScale;
     const float x = xOffset - std::abs(xScale);
     const float y = yOffset - yScale;

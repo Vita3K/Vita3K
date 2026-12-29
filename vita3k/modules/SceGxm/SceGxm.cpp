@@ -1830,15 +1830,11 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     update_viewport(*emuenv.renderer, context);
 }
 
-static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context, const bool sync_viewport_and_clip) {
-    if (sync_viewport_and_clip) {
-        renderer::set_region_clip(state, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
-            context->state.region_clip_min.x, context->state.region_clip_max.x, context->state.region_clip_min.y,
-            context->state.region_clip_max.y);
-
-        update_viewport(state, context);
-    }
-
+static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context) {
+    renderer::set_region_clip(state, context->renderer.get(), context->state.region_clip_mode,
+        context->state.region_clip_min.x, context->state.region_clip_max.x, context->state.region_clip_min.y,
+        context->state.region_clip_max.y);
+    update_viewport(state, context);
     renderer::set_cull_mode(state, context->renderer.get(), context->state.cull_mode);
     renderer::set_depth_bias(state, context->renderer.get(), true, context->state.front_depth_bias_factor, context->state.front_depth_bias_units);
     renderer::set_depth_bias(state, context->renderer.get(), false, context->state.back_depth_bias_factor, context->state.back_depth_bias_units);
@@ -1901,7 +1897,7 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
 
     // The commands from outside of a list are part of the state that the list starts with
     free_commands(deferredContext->renderer->command_list);
-    gxmContextStateRestore(*emuenv.renderer, deferredContext, false);
+    gxmContextStateRestore(*emuenv.renderer, deferredContext);
 
     deferredContext->state.active = true;
 
@@ -3169,7 +3165,7 @@ EXPORT(int, sceGxmExecuteCommandList, SceGxmContext *context, SceGxmCommandList 
     append_commands(context->renderer->command_list, commandList->commands);
 
     // Restore back our GXM state
-    gxmContextStateRestore(*emuenv.renderer, context, true);
+    gxmContextStateRestore(*emuenv.renderer, context);
 
     return 0;
 }
