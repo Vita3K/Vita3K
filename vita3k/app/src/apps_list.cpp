@@ -551,7 +551,8 @@ static bool save_app_times(EmuEnvState &emuenv) {
     fs::path temporary{ time_path };
     temporary += fmt::format(".{:08x}{:08x}.tmp", random(), random());
     {
-        auto mode = std::ios::binary | std::ios::trunc;
+        // Without trunc: libstdc++ can't open a file with binary, trunc and noreplace together
+        auto mode = std::ios::binary;
 #ifdef __cpp_lib_ios_noreplace
         mode |= std::ios::noreplace;
 #endif
