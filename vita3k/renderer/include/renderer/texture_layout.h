@@ -50,6 +50,7 @@ struct TextureLayout {
     std::array<TextureLevel, 16> levels;
 };
 
+// A chain of levels ends with the one that has a single texel, whatever the mip count of the texture is
 uint32_t get_level_count(const SceGxmTexture &texture);
 TextureLayout get_texture_layout(const SceGxmTexture &texture);
 

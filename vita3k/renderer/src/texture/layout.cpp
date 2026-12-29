@@ -26,7 +26,7 @@
 namespace renderer::texture {
 
 uint32_t get_level_count(const SceGxmTexture &texture) {
-    const uint32_t size = std::min(gxm::get_width(texture), gxm::get_height(texture));
+    const uint32_t size = std::max(gxm::get_width(texture), gxm::get_height(texture));
     return std::min<uint32_t>(texture.true_mip_count(), std::bit_width(size));
 }
 
