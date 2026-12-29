@@ -943,7 +943,7 @@ vk::Format translate_format(SceGxmTextureBaseFormat base_format) {
 #undef ASTC_FMT
 
     default:
-        LOG_ERROR("Unknown format {}", log_hex(base_format));
+        LOG_ERROR_ONCE("Unknown format {}", log_hex(base_format));
         return {};
     }
 }
