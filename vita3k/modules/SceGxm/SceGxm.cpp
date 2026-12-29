@@ -4903,7 +4903,12 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     if (!shaderPatcher || !programId || !fragmentProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (blendInfo && !is_blending(*blendInfo))
+    // Programs with the native color don't blend, and the ones without a color output keep the color of the surface
+    static constexpr SceGxmBlendInfo KEEP_COLOR{ .colorMask = SCE_GXM_COLOR_MASK_NONE };
+    const SceGxmProgram &program = *programId->program.get(mem);
+    if (program.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
+        blendInfo = &KEEP_COLOR;
+    else if (blendInfo && (program.is_native_color() || !is_blending(*blendInfo)))
         blendInfo = nullptr;
 
     FragmentProgramCacheKey key = { programId->program, vertex_output_mapping(vertexProgram.get(mem)), outputFormat };
@@ -4925,7 +4930,7 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     fp->is_maskupdate = false;
     fp->program = programId->program;
 
-    if (!renderer::create(fp->renderer_data, *emuenv.renderer, *programId->program.get(mem), blendInfo, emuenv.renderer->gxp_ptr_map)) {
+    if (!renderer::create(fp->renderer_data, *emuenv.renderer, program, blendInfo, emuenv.renderer->gxp_ptr_map)) {
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 

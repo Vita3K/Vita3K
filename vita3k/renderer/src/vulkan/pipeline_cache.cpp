@@ -1016,14 +1016,13 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
     if (!maskupdate && !is_fragment_disabled && support_coherent_framebuffer_fetch && gxm_fragment_shader->is_frag_color_used())
         color_blending.flags = vk::PipelineColorBlendStateCreateFlagBits::eRasterizationOrderAttachmentAccessEXT;
 
-    const bool frag_has_no_output = static_cast<bool>(gxm_fragment_shader->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED);
     if (maskupdate) {
         static const vk::PipelineColorBlendAttachmentState blending{
             .blendEnable = VK_FALSE,
             .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
         };
         color_blending.setAttachments(blending);
-    } else if (is_fragment_disabled || frag_has_no_output || use_shader_interlock || record.skip_color_output) {
+    } else if (is_fragment_disabled || use_shader_interlock || record.skip_color_output) {
         // The write mask must be empty as the lack of a fragment shader results in undefined values
         // (or nothing can observe the color, in which case the fragment shader can be skipped)
         static const vk::PipelineColorBlendAttachmentState blending = {
