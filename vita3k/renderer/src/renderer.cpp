@@ -78,6 +78,49 @@ DisplayRect State::display_rect(const float aspect, const uint32_t width, const 
     return { 0.0f, (h - w / aspect) / 2.0f, w, w / aspect };
 }
 
+std::pair<uint32_t, uint32_t> State::scale_pixel(const uint32_t pixel, const uint32_t size) const {
+    const uint32_t image_size = scale_size(size);
+    const auto find_first = [&](const uint32_t index) {
+        // Below 1x it's the one that loads and stores copy the pixel to or from, which pixels can share
+        float first = (index + 0.5f) * image_size / size;
+        // From 1x up it's the first one with its middle in the pixel, as in draws. Edges are part of the second pixel.
+        if (res_multiplier >= 1.0f)
+            first = index * res_multiplier + 0.49f;
+        // The end of the surface is the end of its image
+        return std::min(static_cast<uint32_t>(first), index < size ? image_size - 1 : image_size);
+    };
+    const uint32_t start = find_first(pixel);
+    return { start, std::max(find_first(pixel + 1), start + 1) };
+}
+
+std::pair<uint32_t, uint32_t> State::scale_part(const uint32_t first, const uint32_t length, const uint32_t size) const {
+    const uint32_t start = scale_pixel(first, size).first;
+    // The end is that of an image with only the pixels up to there. A render target of that size draws no more.
+    const uint32_t end = scale_size(first + length);
+    return { start, std::max(end, start + 1) - start };
+}
+
+layout::Rect State::scale_texture(const SurfaceDesc &surface, const SceGxmTexture &texture, const std::pair<uint32_t, uint32_t> start) const {
+    const auto [column, row] = start;
+    // Without the rows and columns that only the memory of some swizzled textures has
+    const uint32_t width = gxm::get_width(texture);
+    const auto [y, host_height] = scale_part(row, gxm::get_height(texture), surface.height);
+    const uint32_t texture_bytes = describe_texture(texture).bytes_per_pixel();
+    const uint32_t surface_width = std::max(surface.width * surface.bytes_per_pixel() / texture_bytes, 1u);
+    const uint32_t parts = surface.bytes_per_pixel() / texture_bytes;
+    if (parts <= 1) {
+        const auto [x, host_width] = scale_part(column, width, surface_width);
+        return { x, y, host_width, host_height };
+    }
+    // A texture with smaller pixels can start inside of a pixel of the surface, which is scaled as a whole
+    const uint32_t x = scale_pixel(column / parts, surface.width).first * parts + column % parts * scale_size(1);
+    uint32_t host_width = scale_size(width);
+    // One that ends inside of the surface also ends inside of the image
+    if (column + width <= surface_width)
+        host_width = std::min(host_width, scale_size(surface.width) * parts - x);
+    return { x, y, host_width, host_height };
+}
+
 void State::update_overlays() {
     if (!overlay_manager)
         return;

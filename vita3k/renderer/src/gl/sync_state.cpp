@@ -162,10 +162,15 @@ void sync_viewport(const GLState &state, GLContext &context) {
         cache.viewport_valid = true;
     }
 #else
-    const GLint vx = static_cast<GLint>(x * state.res_multiplier);
-    const GLint vy = static_cast<GLint>(y * state.res_multiplier);
-    const GLsizei vw = static_cast<GLsizei>(w * state.res_multiplier);
-    const GLsizei vh = static_cast<GLsizei>(h * state.res_multiplier);
+    // Cuts off the fraction. A viewport of one host pixel that replaces a smaller one can be just below whole numbers.
+    const auto to_pixels = [&](float length) {
+        const float pixels = length * state.res_multiplier;
+        return static_cast<GLint>(pixels + std::copysign(0.001f, pixels));
+    };
+    const GLint vx = to_pixels(x);
+    const GLint vy = to_pixels(y);
+    const GLsizei vw = to_pixels(w);
+    const GLsizei vh = to_pixels(h);
 
     if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
@@ -343,7 +348,7 @@ void clear_depth_stencil(const GLState &renderer, GLContext &context) {
     // A smaller scene leaves the rest of the texture as it is
     const auto [width, height] = context.get_drawn_size();
     glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, static_cast<GLsizei>(width * renderer.res_multiplier), static_cast<GLsizei>(height * renderer.res_multiplier));
+    glScissor(0, 0, renderer.scale_size(width), renderer.scale_size(height));
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer

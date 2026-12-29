@@ -25,6 +25,7 @@
 #include <renderer/types.h>
 #include <threads/queue.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -35,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct DialogState;
@@ -102,6 +104,14 @@ struct State {
     Backend current_backend;
     FeatureState features;
     float res_multiplier;
+    // The size of an image or an area in host pixels, at least one. Surfaces of a single pixel need that below 1x.
+    uint32_t scale_size(uint32_t size) const { return std::max(static_cast<uint32_t>(size * res_multiplier), 1u); }
+    // The first host pixel of a pixel of a surface of this size, and the one after its last one
+    std::pair<uint32_t, uint32_t> scale_pixel(uint32_t pixel, uint32_t size) const;
+    // The start and the size in the image for a texture that is a part of a surface of this size
+    std::pair<uint32_t, uint32_t> scale_part(uint32_t first, uint32_t length, uint32_t size) const;
+    // Where a texture is in the image of a color surface, in pixels of the texture. It starts at this column and row.
+    layout::Rect scale_texture(const SurfaceDesc &surface, const SceGxmTexture &texture, std::pair<uint32_t, uint32_t> start) const;
     bool disable_surface_sync;
     bool stretch_the_display_area;
     bool fullscreen_hd_res_pixel_perfect;

@@ -503,8 +503,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.surface = surface;
 
     vkutil::Image &image = info_added.texture;
-    image.width = static_cast<uint32_t>(surface.width * state.res_multiplier);
-    image.height = static_cast<uint32_t>(surface.height * state.res_multiplier);
+    image.width = state.scale_size(surface.width);
+    image.height = state.scale_size(surface.height);
     image.format = state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb
         ? vk::Format::eR8G8B8A8Unorm
         : vk_format;
@@ -530,7 +530,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     const auto [columns, rows] = old.get_common_size(surface);
     const bool keeps_pixels = same_format && columns > 0;
     if (keeps_pixels)
-        copy_to_replacement(cmd_buffer, old_image, old_layout, image, static_cast<uint32_t>(columns * state.res_multiplier), static_cast<uint32_t>(rows * state.res_multiplier));
+        copy_to_replacement(cmd_buffer, old_image, old_layout, image, state.scale_size(columns), state.scale_size(rows));
 
     last_written_surface = &info_added;
     rendered_surface = &info_added;
@@ -580,19 +580,13 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const auto start = info.surface.find_start(texture);
     if (!start)
         return std::nullopt;
-    const uint32_t start_x = static_cast<uint32_t>(start->first * state.res_multiplier);
-    const uint32_t start_sourced_line = static_cast<uint32_t>(start->second * state.res_multiplier);
+    const auto [start_x, start_sourced_line, width, height] = state.scale_texture(info.surface, gxm_texture, *start);
     // In pixels of the texture
     const uint32_t image_width = info.texture.width * bytes_per_pixel_in_store / bytes_per_pixel_requested;
     const uint32_t image_height = info.texture.height;
     if (start_x >= image_width || start_sourced_line >= image_height)
         return std::nullopt;
 
-    // Without the rows and columns that only the memory of some swizzled textures has
-    const uint32_t original_width = gxm::get_width(gxm_texture);
-    const uint32_t original_height = gxm::get_height(gxm_texture);
-    const uint32_t width = static_cast<uint32_t>(original_width * state.res_multiplier);
-    const uint32_t height = static_cast<uint32_t>(original_height * state.res_multiplier);
     if (start_sourced_line + height > image_height)
         LOG_WARN_ONCE("Trying to use texture partially in the surface cache");
 
@@ -646,9 +640,9 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         // use a texture viewport
         *texture_viewport = {
             .ratio = {
-                original_width / static_cast<float>(info.surface.width),
-                original_height / static_cast<float>(info.surface.height) },
-            .offset = { start_x / static_cast<float>(image_width), start_sourced_line / static_cast<float>(image_height) }
+                gxm::get_width(gxm_texture) / static_cast<float>(info.surface.width),
+                gxm::get_height(gxm_texture) / static_cast<float>(info.surface.height) },
+            .offset = { start->first / static_cast<float>(info.surface.width), start->second / static_cast<float>(info.surface.height) }
         };
 
         // use the other view with the correct swizzle / gamma correction if anything differs
@@ -809,7 +803,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         } else {
             LOG_INFO_ONCE("Game is doing typeless copies");
             // The rows go through a buffer, where the same bytes are pixels of both sizes
-            const uint32_t row_bytes = align(static_cast<uint32_t>(info.surface.stride * state.res_multiplier) * bytes_per_pixel_in_store, bytes_per_pixel_requested);
+            const uint32_t row_bytes = align(state.scale_size(info.surface.stride) * bytes_per_pixel_in_store, bytes_per_pixel_requested);
             const vk::DeviceSize buffer_size = vk::DeviceSize{ row_bytes } * copy_height;
             if (!casted->transition_buffer.buffer || casted->transition_buffer.size < buffer_size) {
                 // create or re-create the buffer
@@ -999,8 +993,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     const uint32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
     const uint32_t surface_width = static_cast<uint32_t>(std::ceil(cached_info.texture.width / state.res_multiplier)) * samples_x;
     const uint32_t surface_height = static_cast<uint32_t>(std::ceil(cached_info.texture.height / state.res_multiplier)) * samples_y;
-    const uint32_t width = std::max(static_cast<uint32_t>(memory_width * state.res_multiplier) / samples_x, 1U);
-    const uint32_t height = std::max(static_cast<uint32_t>(memory_height * state.res_multiplier) / samples_y, 1U);
+    const uint32_t width = std::max(state.scale_size(memory_width) / samples_x, 1U);
+    const uint32_t height = std::max(state.scale_size(memory_height) / samples_y, 1U);
 
     // the image must have the start and all rows of the texture
     if (source.column >= surface_width || source.row + memory_height > surface_height)
@@ -1266,7 +1260,7 @@ bool VKSurfaceCache::load_color_surface(MemState &mem, ColorSurfaceCacheInfo &in
             .srcSubresource = vkutil::color_subresource_layer,
             .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ width, height, 1 } },
             .dstSubresource = vkutil::color_subresource_layer,
-            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(width * state.res_multiplier), static_cast<int32_t>(height * state.res_multiplier), 1 } },
+            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(state.scale_size(width)), static_cast<int32_t>(state.scale_size(height)), 1 } },
         };
         cmd_buffer.blitImage(blit_image.image, vk::ImageLayout::eTransferSrcOptimal, info.texture.image, vk::ImageLayout::eGeneral, blit, vk::Filter::eNearest);
     }
@@ -1308,7 +1302,7 @@ void VKSurfaceCache::start_color_store(vk::CommandBuffer cmd_buffer, SurfaceStor
 
         vk::ImageBlit blit{
             .srcSubresource = vkutil::color_subresource_layer,
-            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(width * state.res_multiplier), static_cast<int32_t>(height * state.res_multiplier), 1 } },
+            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(state.scale_size(width)), static_cast<int32_t>(state.scale_size(height)), 1 } },
             .dstSubresource = vkutil::color_subresource_layer,
             .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(width), static_cast<int32_t>(height), 1 } },
         };
@@ -1419,7 +1413,7 @@ void VKSurfaceCache::start_samples_store(vk::CommandBuffer cmd_buffer, SurfaceSt
         const vk::ImageSubresourceLayers layers{ vkutil::ds_subresource_range.aspectMask, 0, 0, 1 };
         const vk::ImageBlit blit{
             .srcSubresource = layers,
-            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(surface.width * state.res_multiplier), static_cast<int32_t>(surface.height * state.res_multiplier), 1 } },
+            .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(state.scale_size(surface.width)), static_cast<int32_t>(state.scale_size(surface.height)), 1 } },
             .dstSubresource = layers,
             .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(surface.width), static_cast<int32_t>(surface.height), 1 } },
         };
@@ -1537,7 +1531,7 @@ void VKSurfaceCache::load_samples(MemState &mem, const DepthStencilDesc &loaded,
             .srcSubresource = layers,
             .srcOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(first.width), static_cast<int32_t>(first.height), 1 } },
             .dstSubresource = layers,
-            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(first.width * state.res_multiplier), static_cast<int32_t>(first.height * state.res_multiplier), 1 } },
+            .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ static_cast<int32_t>(state.scale_size(first.width)), static_cast<int32_t>(state.scale_size(first.height)), 1 } },
         };
         cmd_buffer.blitImage(image.image, vk::ImageLayout::eTransferSrcOptimal, info->texture.image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eNearest);
     }

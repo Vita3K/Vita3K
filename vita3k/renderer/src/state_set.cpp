@@ -38,8 +38,17 @@
 #include <config/state.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace renderer {
+// The size that stores scale: that of the whole surface if it is swizzled, else only what the scene can draw to
+static std::pair<uint32_t, uint32_t> get_scaled_size(const Context &context) {
+    const SceGxmColorSurface &surface = context.record.color_surface;
+    if (surface.data && surface.surfaceType == SCE_GXM_COLOR_SURFACE_SWIZZLED)
+        return { surface.width, surface.height };
+    return context.get_drawn_size();
+}
+
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
     // Each scene sets it again when it begins
@@ -53,13 +62,15 @@ COMMAND_SET_STATE(region_clip) {
     // The region is made of whole tiles of the render target
     const uint32_t tile_size = layout::TILE_SIZE * render_context->get_surface_scale();
     const auto [width, height] = render_context->get_drawn_size();
+    const auto [scaled_width, scaled_height] = get_scaled_size(*render_context);
     for (int axis = 0; axis < 2; axis++) {
         // Both ends are inclusive. No surface is larger than this limit.
         const uint32_t region_min = std::min(helper.pop<uint32_t>(), 4096u);
         const uint32_t region_max = std::min(helper.pop<uint32_t>(), 4096u);
+        const uint32_t size = axis ? height : width;
         // A scene only draws to its valid region, whatever the mode is
         uint32_t first = 0;
-        uint32_t last = (axis ? height : width) - 1;
+        uint32_t last = size - 1;
         if (mode != SCE_GXM_REGION_CLIP_NONE) {
             first = region_min / layout::TILE_SIZE * tile_size;
             last = std::min(last, (region_max / layout::TILE_SIZE + 1) * tile_size - 1);
@@ -69,8 +80,12 @@ COMMAND_SET_STATE(region_clip) {
             first = std::max(first, surface_clip[2 * axis]);
             last = std::min(last, surface_clip[2 * axis + 1]);
         }
-        record.region_clip[axis] = static_cast<int32_t>(first * renderer.res_multiplier);
-        record.region_clip[2 + axis] = first <= last ? static_cast<int32_t>((last - first + 1) * renderer.res_multiplier) : 0;
+        // All host pixels from the first to the last pixel, or none when these areas have no pixel in common
+        const uint32_t scaled_size = axis ? scaled_height : scaled_width;
+        const uint32_t start = renderer.scale_pixel(first, scaled_size).first;
+        const uint32_t end = std::min(renderer.scale_pixel(last, scaled_size).second, renderer.scale_size(size));
+        record.region_clip[axis] = static_cast<int32_t>(start);
+        record.region_clip[2 + axis] = first <= last && start < end ? static_cast<int32_t>(end - start) : 0;
     }
 
     switch (renderer.current_backend) {
@@ -183,6 +198,25 @@ COMMAND_SET_STATE(viewport) {
         record.viewport_xy = { x_offset, y_offset, x_scale, y_scale };
         // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
         record.viewport_flip = { x_scale < 0.0f ? -1.0f : 1.0f, y_scale < 0.0f ? -1.0f : 1.0f, 1.0f, 1.0f };
+    }
+
+    // Below 1x a viewport that is smaller than a host pixel can lie between the middles of two, where its draws would
+    // be lost. It becomes the host pixels of all pixels that it covers.
+    const auto [width, height] = get_scaled_size(*render_context);
+    const float half_host_pixel = 0.5f / renderer.res_multiplier;
+    for (int axis = 0; axis < 2; axis++) {
+        const uint32_t size = axis ? height : width;
+        float &offset = record.viewport_xy[axis];
+        float &scale = record.viewport_xy[2 + axis];
+        const float half_size = std::abs(scale);
+        const float first = std::max(std::ceil(offset - half_size - 0.5f), 0.0f);
+        const float end = std::min(std::ceil(offset + half_size - 0.5f), static_cast<float>(size));
+        if (renderer.res_multiplier < 1.0f && half_size < half_host_pixel && first < end) {
+            const uint32_t host_first = renderer.scale_pixel(static_cast<uint32_t>(first), size).first;
+            const uint32_t host_end = renderer.scale_pixel(static_cast<uint32_t>(end) - 1, size).second;
+            offset = (host_first + host_end) * half_host_pixel;
+            scale = std::copysign((host_end - host_first) * half_host_pixel, scale);
+        }
     }
 
     switch (renderer.current_backend) {

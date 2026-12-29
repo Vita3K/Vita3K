@@ -279,7 +279,7 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
         const auto [columns, rows] = entry->surface.get_common_size(info->surface);
         if (keeps_pixels && columns > 0) {
             glCopyImageSubData(entry->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0, info->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0,
-                static_cast<GLsizei>(columns * state.res_multiplier), static_cast<GLsizei>(rows * state.res_multiplier), 1);
+                state.scale_size(columns), state.scale_size(rows), 1);
             uncleared_color_textures.erase(info->gl_texture[0]);
         }
         info->scene_start_texture.swap(entry->scene_start_texture);
@@ -299,8 +299,8 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
 GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface) {
     auto info = std::make_unique<GLColorSurfaceCacheInfo>();
     info->surface = describe_color_surface(surface);
-    info->width = static_cast<uint16_t>(surface.width * state.res_multiplier);
-    info->height = static_cast<uint16_t>(surface.height * state.res_multiplier);
+    info->width = state.scale_size(surface.width);
+    info->height = state.scale_size(surface.height);
     // Gamma corrected writes are encoded by the GPU into an sRGB surface
     info->srgb = surface.gamma != 0 && support_srgb_decode && color::translate_internal_format(info->image_format()) == GL_RGBA8;
 
@@ -466,16 +466,10 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, Address s
     const auto start = info->surface.find_start(texture);
     if (!start)
         return 0;
-    const std::uint32_t x = static_cast<std::uint32_t>(start->first * state.res_multiplier);
-    const std::uint32_t y = static_cast<std::uint32_t>(start->second * state.res_multiplier);
-    // Without the rows and columns that only the memory of some swizzled textures has
-    const std::uint32_t original_width = gxm::get_width(gxm_texture);
-    const std::uint32_t original_height = gxm::get_height(gxm_texture);
-    const std::uint32_t width = static_cast<std::uint32_t>(original_width * state.res_multiplier);
-    const std::uint32_t height = static_cast<std::uint32_t>(original_height * state.res_multiplier);
+    const auto [x, y, width, height] = state.scale_texture(info->surface, gxm_texture, *start);
 
     // Below 1x the image can have as many rows as a texture with more rows than the surface
-    const bool has_rows = start->second + original_height <= info->surface.height;
+    const bool has_rows = start->second + gxm::get_height(gxm_texture) <= info->surface.height;
     const bool is_inside = has_rows && x * texture.bytes_per_pixel() < info->width * info->surface.bytes_per_pixel();
 
     // The framebuffer of the scene that draws to it still uses its image
@@ -485,8 +479,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, Address s
         larger->surface = info->surface;
         larger->surface.width = std::max(info->surface.width, texture.width);
         larger->surface.height = std::max(info->surface.height, texture.height);
-        larger->width = static_cast<uint16_t>(larger->surface.width * state.res_multiplier);
-        larger->height = static_cast<uint16_t>(larger->surface.height * state.res_multiplier);
+        larger->width = state.scale_size(larger->surface.width);
+        larger->height = state.scale_size(larger->surface.height);
         larger->srgb = info->srgb;
         info = replace_color_surface(state, surface, std::move(larger), true);
         if (!info)
@@ -862,8 +856,8 @@ GLuint GLSurfaceCache::retrieve_depth_as_texture(const State &state, std::size_t
         last_use_depth_stencil_surface_index.push_back(index);
     }
 
-    width = std::max(static_cast<std::int32_t>(width * state.res_multiplier), 1);
-    height = std::max(static_cast<std::int32_t>(height * state.res_multiplier), 1);
+    width = state.scale_size(width);
+    height = state.scale_size(height);
     const SceGxmMultisampleMode multisample_mode = state.surface_writes.get_multisample_mode(source.depth, SamplesKind::Depth);
     const std::int32_t scale_x = (multisample_mode == SCE_GXM_MULTISAMPLE_4X) ? 2 : 1;
     const std::int32_t scale_y = (multisample_mode != SCE_GXM_MULTISAMPLE_NONE) ? 2 : 1;
@@ -1038,8 +1032,8 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
     const GLenum internal_format = support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
         ? UNCLAMPED_DEPTH_STENCIL_FORMAT
         : GL_DEPTH32F_STENCIL8;
-    force_width = static_cast<int32_t>(force_width * state.res_multiplier);
-    force_height = static_cast<int32_t>(force_height * state.res_multiplier);
+    force_width = state.scale_size(force_width);
+    force_height = state.scale_size(force_height);
 
     const bool is_stencil_only = surface.depth_data.address() == 0;
     std::size_t found_index = static_cast<std::size_t>(-1);

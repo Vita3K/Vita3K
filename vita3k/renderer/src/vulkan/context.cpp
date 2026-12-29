@@ -384,8 +384,8 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         const bool own_framebuffer = !maskupdate && current_framebuffer_extent.width;
         // and a smaller scene leaves the rest of its images as it is
         const auto [drawn_width, drawn_height] = get_drawn_size();
-        const uint32_t width = std::min<uint32_t>(render_target->width, static_cast<uint32_t>(drawn_width * state.res_multiplier));
-        const uint32_t height = std::min<uint32_t>(render_target->height, static_cast<uint32_t>(drawn_height * state.res_multiplier));
+        const uint32_t width = std::min<uint32_t>(render_target->width, state.scale_size(drawn_width));
+        const uint32_t height = std::min<uint32_t>(render_target->height, state.scale_size(drawn_height));
         curr_renderpass_info.renderArea = vk::Rect2D{
             .offset = { 0, 0 },
             .extent = {

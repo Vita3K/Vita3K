@@ -173,10 +173,10 @@ VKContext::~VKContext() {
 VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params)
     : device(state.device)
     , state(state)
-    , color(static_cast<uint32_t>(params.width * state.res_multiplier), static_cast<uint32_t>(params.height * state.res_multiplier), vk::Format::eR8G8B8A8Unorm)
-    , depthstencil(static_cast<uint32_t>(params.width * state.res_multiplier), static_cast<uint32_t>(params.height * state.res_multiplier), state.deep_stencil_use) {
-    width = static_cast<uint32_t>(params.width * state.res_multiplier);
-    height = static_cast<uint32_t>(params.height * state.res_multiplier);
+    , color(state.scale_size(params.width), state.scale_size(params.height), vk::Format::eR8G8B8A8Unorm)
+    , depthstencil(state.scale_size(params.width), state.scale_size(params.height), state.deep_stencil_use) {
+    width = state.scale_size(params.width);
+    height = state.scale_size(params.height);
 
     if (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) {
         // the depth buffer may need to be 4x bigger if we use a texture without downscale
