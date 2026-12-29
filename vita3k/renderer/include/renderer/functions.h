@@ -71,6 +71,8 @@ void submit_command_list(State &state, renderer::Context *context, CommandList &
 void end_frame(State &state);
 // Waits until the vertices of all frames but the last one were read
 void wait_for_vertices(State &state);
+// Waits up to 100 ms for the signal count to change from the given one, and returns it
+uint32_t wait_for_signal(State &state, uint32_t count);
 bool is_cmd_ready(MemState &mem, CommandList &command_list);
 void process_batch(State &state, MemState &mem, Config &config, CommandList &command_list);
 size_t process_batches(State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms = 500);
