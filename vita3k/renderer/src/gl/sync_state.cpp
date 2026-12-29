@@ -182,6 +182,7 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
         cache.viewport_float[2] = fw;
         cache.viewport_float[3] = fh;
         cache.viewport_is_float = true;
+        cache.viewport_growth = 1.0f;
         cache.viewport_valid = true;
     }
 #else
@@ -231,6 +232,30 @@ void sync_clipping(const GLState &state, GLContext &context) {
         sw = static_cast<GLsizei>(scissor_w * state.res_multiplier);
         sh = static_cast<GLsizei>(scissor_h * state.res_multiplier);
         break;
+    }
+
+    cache.region_enabled = enable;
+    cache.region[0] = sx;
+    cache.region[1] = sy;
+    cache.region[2] = sw;
+    cache.region[3] = sh;
+    sync_scissor(context, nullptr);
+}
+
+void sync_scissor(GLContext &context, const std::array<int32_t, 4> *band) {
+    auto &cache = context.state_cache;
+    const bool enable = cache.region_enabled || band;
+    GLint sx = cache.region[0], sy = cache.region[1];
+    GLsizei sw = cache.region[2], sh = cache.region[3];
+    if (band) {
+        const GLint left = cache.region_enabled ? std::max(sx, (*band)[0]) : (*band)[0];
+        const GLint bottom = cache.region_enabled ? std::max(sy, (*band)[1]) : (*band)[1];
+        const GLint right = cache.region_enabled ? std::min(sx + sw, (*band)[2]) : (*band)[2];
+        const GLint top = cache.region_enabled ? std::min(sy + sh, (*band)[3]) : (*band)[3];
+        sx = left;
+        sy = bottom;
+        sw = std::max(right - left, 0);
+        sh = std::max(top - bottom, 0);
     }
 
     if (!cache.scissor_valid || cache.scissor_enabled != enable) {

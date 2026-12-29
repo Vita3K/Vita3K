@@ -253,7 +253,9 @@ void VKContext::start_recording(bool first_in_scene) {
 
     // set all the dynamic state here
     render_cmd.setViewport(0, viewport);
+    viewport_growth = 1.0f;
     render_cmd.setScissor(0, scissor);
+    scissor_set = scissor;
     sync_depth_bias(*this);
     sync_point_line_width(*this, true);
     sync_stencil_func(*this, false);

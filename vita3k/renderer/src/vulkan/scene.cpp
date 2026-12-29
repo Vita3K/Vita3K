@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/functions.h>
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
@@ -756,13 +757,24 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     auto &vert_ublock = context.curr_vert_ublock.base_block;
-    vert_ublock.viewport_flip = context.record.viewport_flip;
+    // the surface is twice as large with MSAA and no downscale
+    const bool has_msaa = context.render_target->multisample_mode;
+    const bool has_downscale = context.record.color_surface.downscale;
+    const float units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
+    vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
+    vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
+    // the viewport of Vulkan flips: the shader only shrinks to it, as it is larger by the guard band, and mirrors
+    const vk::PhysicalDeviceLimits &limits = context.state.physical_device_properties.limits;
+    const renderer::HostViewportLimits viewport_limits{
+        .max_size = { static_cast<float>(limits.maxViewportDimensions[0]), static_cast<float>(limits.maxViewportDimensions[1]) },
+        .bounds = { limits.viewportBoundsRange[0], limits.viewportBoundsRange[1] }
+    };
+    const float guard_band = renderer::get_host_guard_band(context.record, units_per_pixel, context.state.res_multiplier, vert_ublock.screen_width, vert_ublock.screen_height, viewport_limits);
+    vert_ublock.viewport_flip = { (context.record.viewport_flat ? 1.0f : context.record.viewport_flip[0]) / guard_band, 1.0f / guard_band, 1.0f, 1.0f };
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
-    vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
-    vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
     if (context.info_blocks_stale || context.curr_vert_ublock.changed || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
         // TODO: this intermediate step can be avoided
@@ -775,8 +787,6 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     frag_ublock.writing_mask = context.record.writing_mask;
     frag_ublock.res_multiplier = context.state.res_multiplier;
     frag_ublock.surface_lod = std::log2(context.state.res_multiplier);
-    const bool has_msaa = context.render_target->multisample_mode;
-    const bool has_downscale = context.record.color_surface.downscale;
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)
@@ -925,6 +935,33 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.vertex_uniform_storage_allocated = false;
         context.fragment_uniform_storage_allocated = false;
         return;
+    }
+
+    if (guard_band != context.viewport_growth) {
+        vk::Viewport viewport = context.viewport;
+        viewport.x -= viewport.width * (guard_band - 1.0f) * 0.5f;
+        viewport.y -= viewport.height * (guard_band - 1.0f) * 0.5f;
+        viewport.width *= guard_band;
+        viewport.height *= guard_band;
+        context.render_cmd.setViewport(0, viewport);
+        context.viewport_growth = guard_band;
+    }
+
+    // the viewport may reach past the band, the scissor ends the draw at its pixels
+    vk::Rect2D scissor = context.scissor;
+    if (std::array<int32_t, 4> band; renderer::get_guard_band_pixels(context.record, units_per_pixel, context.state.res_multiplier, band)) {
+        const int64_t left = std::max<int64_t>(scissor.offset.x, band[0]);
+        const int64_t top = std::max<int64_t>(scissor.offset.y, band[1]);
+        const int64_t right = std::min<int64_t>(static_cast<int64_t>(scissor.offset.x) + scissor.extent.width, band[2]);
+        const int64_t bottom = std::min<int64_t>(static_cast<int64_t>(scissor.offset.y) + scissor.extent.height, band[3]);
+        scissor = vk::Rect2D{
+            { static_cast<int32_t>(left), static_cast<int32_t>(top) },
+            { static_cast<uint32_t>(std::max<int64_t>(right - left, 0)), static_cast<uint32_t>(std::max<int64_t>(bottom - top, 0)) }
+        };
+    }
+    if (scissor != context.scissor_set) {
+        context.render_cmd.setScissor(0, scissor);
+        context.scissor_set = scissor;
     }
 
     // with memory mapping the indices are not rebased on min_index, the draw is (min_index includes base_vertex there)

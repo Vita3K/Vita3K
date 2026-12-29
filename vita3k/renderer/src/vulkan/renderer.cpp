@@ -1375,6 +1375,7 @@ uint32_t VKState::get_features_mask() {
             bool use_unclamped_depth : 1;
             bool f16_float_controls : 1;
             bool emulate_vita_precision : 1;
+            bool host_guard_band : 1;
         };
         uint32_t value;
     } features_mask;
@@ -1390,6 +1391,9 @@ uint32_t VKState::get_features_mask() {
     features_mask.use_unclamped_depth = support_unclamped_depth;
     features_mask.f16_float_controls = features.f16_float_controls;
     features_mask.emulate_vita_precision = features.emulate_vita_precision;
+    // always set: the vertex shaders shrink to a viewport larger by the guard band (renderer::HOST_GUARD_BAND), and
+    // those made before, which have no such bit, would draw that much larger
+    features_mask.host_guard_band = true;
 
     return features_mask.value;
 }
