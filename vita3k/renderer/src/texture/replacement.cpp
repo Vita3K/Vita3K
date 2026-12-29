@@ -580,8 +580,9 @@ void TextureCache::import_upload_texture() {
             // upload each mip one by one
             for (uint32_t mip = 0; mip < mipcount; mip++) {
                 const uint8_t *mip_data = imported_texture_decoded + ddspp::get_offset(*dds_descriptor, mip, face);
-                // dds textures are tightly packed (up to the block size)
-                upload_texture_impl(current_info->format, width, height, mip, mip_data, is_cube + face, align(width, block_width));
+                // dds textures are tightly packed (up to the block size, which isn't always a power of two)
+                const uint32_t stride = (width + block_width - 1) / block_width * block_width;
+                upload_texture_impl(current_info->format, width, height, mip, mip_data, is_cube + face, stride);
 
                 // on to the next mip
                 width = std::max(width / 2, 1U);

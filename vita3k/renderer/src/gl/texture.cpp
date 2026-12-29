@@ -23,6 +23,10 @@
 
 #include <gxm/functions.h>
 
+#include <algorithm>
+#include <span>
+#include <vector>
+
 namespace renderer::gl {
 
 using namespace texture;
@@ -317,34 +321,22 @@ void GLTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
         upload_type = GL_TEXTURE_CUBE_MAP_POSITIVE_X + (face - 1);
 
     if (gxm::is_bcn_format(base_format) || renderer::texture::is_astc_format(base_format) || gxm::is_etc_format(base_format)) {
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(pixels_per_stride));
-
-        if (gxm::is_bcn_format(base_format) || gxm::is_etc_format(base_format)) {
-            // ETC1 blocks are 8 bytes as well
-            const GLint block_size = (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_UBC1 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_UBC4 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_SBC4 || gxm::is_etc_format(base_format))
-                ? 8
-                : 16;
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_SIZE, block_size);
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_WIDTH, 4);
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_HEIGHT, 4);
-        } else {
-            // ASTC
-            const auto [block_width, block_height] = gxm::get_block_size(base_format);
-            // all ASTC blocks are always 16 bytes
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_SIZE, 16);
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_WIDTH, block_width);
-            glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_HEIGHT, block_height);
+        const uint32_t block_height = gxm::get_block_size(base_format).second;
+        const uint32_t row_size = renderer::texture::get_compressed_size(base_format, width, block_height);
+        const uint32_t stride = renderer::texture::get_compressed_size(base_format, pixels_per_stride, block_height);
+        const uint32_t size = renderer::texture::get_compressed_size(base_format, width, height);
+        // OpenGL ES can't skip the blocks between two rows
+        std::vector<uint8_t> packed;
+        if (stride != row_size) {
+            packed.resize(size);
+            const auto *blocks = static_cast<const uint8_t *>(pixels);
+            for (uint32_t row = 0; row < size / row_size; row++)
+                std::ranges::copy(std::span(blocks + row * stride, row_size), packed.begin() + row * row_size);
+            pixels = packed.data();
         }
-
         // the format of a compressed upload must be the internal format, which may be sRGB
         const GLenum format = internal_formats[current_index] ? internal_formats[current_index] : translate_format(base_format);
-        size_t compressed_size = renderer::texture::get_compressed_size(base_format, width, height);
-        glCompressedTexSubImage2D(upload_type, mip_index, 0, 0, width, height, format, static_cast<GLsizei>(compressed_size), pixels);
-
-        glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_SIZE, 0);
-        glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_WIDTH, 0);
-        glPixelStorei(GL_UNPACK_COMPRESSED_BLOCK_HEIGHT, 0);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glCompressedTexSubImage2D(upload_type, mip_index, 0, 0, width, height, format, size, pixels);
     } else {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(pixels_per_stride));
         // rows are tightly packed, the default 4 byte alignment reads past rows of 1 or 2 byte texels
