@@ -506,7 +506,7 @@ gxm_reserve_null_context_fragment pass
 gxm_reserve_null_context_vertex pass
 gxm_reserve_vertex_no_scene     pass
 gxm_reserve_vertex_no_scene_no_program pass
-gxm_set_uniform_data            fail     # a NaN keeps its sign in half floats
+gxm_set_uniform_data            pass
 gxm_shader_patcher_counts       fail     # the shader patcher reports no host memory, checks no owner and lets shaders go that programs still use
 gxm_shader_patcher_memory       pass
 gxm_surface_memory              pass
