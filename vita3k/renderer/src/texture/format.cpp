@@ -17,6 +17,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -125,6 +126,7 @@ SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order) {
 
 bool has_low_alpha(SceGxmTextureFormat format) {
     switch (gxm::get_base_format(format)) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10: {
@@ -137,7 +139,8 @@ bool has_low_alpha(SceGxmTextureFormat format) {
 }
 
 bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format) {
-    return base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5;
+    return base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5
+        || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5;
 }
 
 SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format) {
@@ -167,12 +170,15 @@ void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, con
     auto src = static_cast<const uint16_t *>(data);
 
     // the width of each field, from the least significant one, the order of the bytes of the result
-    const bool is_u5u6u5 = gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5;
-    const uint32_t widths[4] = { 5, is_u5u6u5 ? 6U : 5U, 5, is_u5u6u5 ? 0U : 1U };
+    std::array<uint32_t, 4> widths = { 4, 4, 4, 4 };
+    if (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
+        widths = { 5, 6, 5, 0 };
+    else if (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5)
+        widths = { 5, 5, 5, 1 };
     const bool low_alpha = has_low_alpha(format);
 
     for (uint32_t i = 0; i < width * height; ++i) {
-        uint32_t texel = low_alpha ? std::rotr(src[i], 1) : src[i];
+        uint32_t texel = low_alpha ? std::rotr(src[i], widths[3]) : src[i];
         uint32_t value = 0;
         for (int field = 0; field < 4; field++) {
             const uint32_t bits = widths[field];
