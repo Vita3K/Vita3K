@@ -25,9 +25,9 @@
 #include <array>
 #include <bit>
 #include <compare>
+#include <map>
 #include <optional>
 #include <span>
-#include <stack>
 #include <string_view>
 #if defined(__x86_64__) && !defined(__APPLE__)
 #include <xxh_x86dispatch.h>
@@ -943,84 +943,92 @@ static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
     return true;
 }
 
-static Ptr<void> gxmRunDeferredMemoryCallback(KernelState &kernel, const MemState &mem, std::mutex &global_lock, std::uint32_t &return_size, Ptr<SceGxmDeferredContextCallback> callback, Ptr<void> userdata,
-    const std::uint32_t size, const SceUID thread_id) {
-    const std::lock_guard<std::mutex> guard(global_lock);
-    // A context without the callback gets no memory
-    if (!callback) {
-        return_size = 0;
-        return Ptr<void>();
-    }
+struct SceGxmCommandList {
+    renderer::CommandList commands;
+};
 
-    const ThreadStateRef thread = kernel.get_thread(thread_id);
-    const Address final_size_addr = thread->cpu->stack_alloc(4);
+// Apps have 32 bytes for a list
+static_assert(sizeof(SceGxmCommandList) <= 32);
 
-    const std::optional<uint32_t> result = thread->call_guest(callback.address(), { userdata.address(), size, final_size_addr });
-    const std::uint32_t final_size = *Ptr<std::uint32_t>(final_size_addr).get(mem);
-    thread->cpu->stack_free(4);
-
-    // A call the thread's or the app's end cut short gives no memory
-    if (!result) {
-        return_size = 0;
-        return Ptr<void>();
-    }
-    return_size = final_size;
-    return Ptr<void>(*result);
+// Links commands to the end of a list
+static void append_commands(renderer::CommandList &list, const renderer::CommandList &commands) {
+    if (list.last)
+        list.last->next = commands.first;
+    else
+        list.first = commands.first;
+    list.last = commands.last;
 }
 
-struct SceGxmCommandList;
+// Frees commands. The last one can be linked to others, which stay
+static void free_commands(renderer::CommandList &commands) {
+    while (renderer::Command *cmd = commands.first) {
+        commands.first = cmd == commands.last ? nullptr : cmd->next;
+        renderer::destroy_command_payload(*cmd);
+        delete cmd;
+    }
+    commands.last = nullptr;
+}
 
-// Represent the data range in the vita memory that is taken by a command list
-// If the command list goes through multiple vdm buffers there will be multiple command ranges
-struct CommandListRange {
-    Address start;
-    Address end;
-    SceGxmCommandList *command_list;
+static constexpr uint32_t SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE = 2048;
+static constexpr uint32_t SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE = 1024;
 
-    bool operator<(const CommandListRange &other) const {
-        // the ranges are all disjoints, so no problem for ordering
-        return start < other.start;
+// How much of the memory for commands a draw and the end of a command list take, and what no draw takes at its end.
+// Our commands are in host memory, this only keeps the memory in use for as long as the app expects it
+static constexpr uint32_t DRAW_COMMAND_SIZE = 32;
+static constexpr uint32_t LIST_END_COMMAND_SIZE = 8;
+static constexpr uint32_t COMMAND_MEMORY_TAIL = 260;
+
+// Memory of a context, given out from its start to its end
+struct ContextMemory {
+    Address start = 0;
+    Address next = 0;
+    Address end = 0;
+    uint32_t tail = 0;
+    // Gets a deferred context new memory from the app
+    Ptr<SceGxmDeferredContextCallback> callback;
+
+    void set(Address address, uint32_t size) {
+        start = address;
+        next = address;
+        end = address + size - std::min(size, tail);
     }
 };
 
-typedef std::set<CommandListRange>::iterator RangeIterator;
-
-struct SceGxmCommandList {
-    renderer::CommandList *list;
-
-    // the locations on the vita memory that correspond to this command list
-    // this part is not copied in the command list given to the game by endCommandList
-    std::stack<RangeIterator> memory_ranges;
+// Commands that a deferred context recorded, and where the memory ends that they take
+struct RecordedCommands {
+    Address end;
+    renderer::CommandList commands;
 };
-
-// Seems on real vita, this is the maximum size, I got stack corrupt if try to write more
-static_assert(sizeof(SceGxmCommandList) - sizeof(std::stack<CommandListRange>) <= 32);
 
 struct SceGxmContext {
     GxmContextState state;
 
     std::unique_ptr<renderer::Context> renderer;
 
-    std::mutex &callback_lock;
-
-    Ptr<uint8_t> alloc_space{};
-    Ptr<uint8_t> alloc_space_end{};
+    // The default uniform buffers
+    ContextMemory vertex_memory;
+    ContextMemory fragment_memory;
 
     // for immediate context only
     // we use the fact that everything is done in an ordered manner
     // (i.e if command a is allocated before b, then it is freed before b)
     // the real positions are these ones modulo command_allocator_size
-    size_t command_next_free_pos;
+    size_t command_next_free_pos = 0;
     // this one is atomic as it is read from one thread and written to by another
     std::atomic<size_t> command_last_free_pos;
     uint32_t command_allocator_size = 0;
+    Ptr<renderer::Command> command_ring;
 
     bool last_precomputed = false;
 
     // this is used for deferred contexts
-    Ptr<uint8_t> alloc_space_start{};
-    std::set<CommandListRange> command_list_ranges;
-    SceGxmCommandList *curr_command_list = nullptr;
+    ContextMemory command_memory{ .tail = COMMAND_MEMORY_TAIL };
+    Ptr<void> memory_callback_data;
+    // By the start of the memory that they take, until any of it is used again
+    std::map<Address, RecordedCommands> recorded_commands;
+    // The list that is being recorded, and where the memory of its new commands starts
+    renderer::CommandList list;
+    Address list_start = 0;
 
     // tell if a call to set_texture must be made
     gxp::TextureInfo is_vert_texture_dirty;
@@ -1029,166 +1037,38 @@ struct SceGxmContext {
     bool was_vert_default_uniform_reserved = false;
     bool was_frag_default_uniform_reserved = false;
 
-    explicit SceGxmContext(std::mutex &callback_lock_)
-        : callback_lock(callback_lock_) {
-    }
-
     void reset_recording() {
         last_precomputed = false;
     }
 
-    void free_command_list(SceGxmCommandList *command_list) {
-        assert(command_list->list);
+    // Adds the new commands to the list. They take the memory up to end, so what was recorded there before is freed
+    void keep_commands(Address end) {
+        // Without any memory they go with the next ones
+        if (end == list_start)
+            return;
+        append_commands(list, renderer->command_list);
 
-        // command list has been overwritten, free the memory
-        // everything except the command_list except was allocated using malloc
-        renderer::Command *cmd = command_list->list->first;
-        while (cmd != command_list->list->last) {
-            renderer::Command *next = cmd->next;
-            renderer::destroy_command_payload(*cmd);
-            free(cmd);
-            cmd = next;
+        auto old = recorded_commands.lower_bound(list_start);
+        if (old != recorded_commands.begin() && std::prev(old)->second.end > list_start)
+            --old;
+        while (old != recorded_commands.end() && old->first < end) {
+            free_commands(old->second.commands);
+            old = recorded_commands.erase(old);
         }
-        renderer::destroy_command_payload(*cmd);
-        free(cmd);
-        free(command_list->list);
-
-        // we also need to delete all ranges occupied by this list
-        while (!command_list->memory_ranges.empty()) {
-            command_list_ranges.erase(command_list->memory_ranges.top());
-            command_list->memory_ranges.pop();
-        }
-
-        delete command_list;
+        recorded_commands[list_start] = { end, std::exchange(renderer->command_list, {}) };
     }
 
-    // check if there are any command list which have been overwritten, meaning we can free their content
-    void deferred_check_for_free(const CommandListRange &new_range) {
-        // delete all command list that overlaps
-        RangeIterator it = command_list_ranges.upper_bound(new_range);
-        if (it != command_list_ranges.begin()) {
-            // get the first element before
-            --it;
-            if (it->end <= new_range.start) {
-                ++it;
-            }
-        }
-
-        // now we can go from left to right and stop when it doesn't overlap anymore;
-        while (it != command_list_ranges.end() && it->start < new_range.end) {
-            RangeIterator to_delete = it;
-            // we must keep it not invalidated
-            while (it != command_list_ranges.end() && it->command_list == to_delete->command_list)
-                ++it;
-
-            free_command_list(to_delete->command_list);
-        }
-    }
-
-    // insert new memory range used by a command list
-    void insert_new_memory_range() {
-        CommandListRange range = {
-            alloc_space_start.address(),
-            alloc_space.address(),
-            curr_command_list
-        };
-        deferred_check_for_free(range);
-        RangeIterator it = command_list_ranges.emplace(std::move(range)).first;
-        curr_command_list->memory_ranges.push(it);
-    }
-
-    bool make_new_alloc_space(KernelState &kern, const MemState &mem, const SceUID thread_id, bool force = false) {
-        if (alloc_space && (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)) {
-            return false;
-        }
-
-        if (!force && alloc_space && alloc_space < alloc_space_end) {
-            // we already have spare space
-            return true;
-        }
-
-        if (state.active && state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-            // update memory ranges
-            insert_new_memory_range();
-        }
-
-        std::uint32_t actual_size = 0;
-
-        if (state.vdm_buffer && state.vdm_buffer_size > 0) {
-            alloc_space = state.vdm_buffer.cast<uint8_t>();
-            actual_size = state.vdm_buffer_size;
-
-            if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-                command_allocator_size = state.vdm_buffer_size / sizeof(renderer::Command);
-                command_next_free_pos = 0;
-                command_last_free_pos = command_allocator_size - 1;
-            } else {
-                // setting the vdm buffer size to 0 means we are using it
-                state.vdm_buffer_size = 0;
-            }
-        } else {
-            constexpr uint32_t DEFAULT_SIZE = 1024;
-
-            Ptr<void> space = gxmRunDeferredMemoryCallback(kern, mem, callback_lock, actual_size, state.vdm_memory_callback,
-                state.memory_callback_userdata, DEFAULT_SIZE, thread_id);
-
-            if (!space) {
-                LOG_ERROR("VDM callback runs out of memory!");
-                return false;
-            }
-
-            alloc_space = space.cast<uint8_t>();
-        }
-
-        alloc_space_start = alloc_space;
-        alloc_space_end = alloc_space + actual_size;
-        return true;
-    }
-
-    std::uint8_t *linearly_allocate(KernelState &kern, const MemState &mem, const SceUID thread_id, const std::uint32_t size) {
-        if (state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-            return nullptr;
-        }
-
-        // allocate 4 bytes in the vdm memory to make it look like the vdm buffer is getting used
-        // otherwise we would never know when to free our command lists
-        constexpr uint32_t allocated_on_vdm = 4;
-
-        if (alloc_space.address() + allocated_on_vdm > alloc_space_end.address()) {
-            if (!make_new_alloc_space(kern, mem, thread_id, true)) {
-                return nullptr;
-            }
-        }
-
-        alloc_space = alloc_space + allocated_on_vdm;
-
-        // the data returned is not part of the vita memory (our commands are too big and do not fit)
-        return static_cast<uint8_t *>(malloc(size));
-    }
-
-    template <typename T>
-    T *linearly_allocate(KernelState &kern, const MemState &mem, const SceUID thread_id) {
-        return reinterpret_cast<T *>(linearly_allocate(kern, mem, thread_id, sizeof(T)));
-    }
-
-    renderer::Command *allocate_new_command(KernelState &kern, const MemState &mem, SceUID current_thread_id) {
+    renderer::Command *allocate_new_command(const MemState &mem) {
         renderer::Command *new_command = nullptr;
 
-        if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-            if (command_allocator_size > 0 && command_next_free_pos <= command_last_free_pos.load(std::memory_order_acquire)) {
-                size_t offset = command_next_free_pos % command_allocator_size;
-                command_next_free_pos++;
-                new_command = alloc_space.cast<renderer::Command>().get(mem) + offset;
-                new (new_command) renderer::Command;
-            } else {
-                new_command = new renderer::Command;
-                new_command->flags |= renderer::Command::FLAG_FROM_HOST;
-            }
-        } else {
-            new_command = linearly_allocate<renderer::Command>(kern, mem, current_thread_id);
-
+        if (command_allocator_size > 0 && command_next_free_pos <= command_last_free_pos.load(std::memory_order_acquire)) {
+            size_t offset = command_next_free_pos % command_allocator_size;
+            command_next_free_pos++;
+            new_command = command_ring.get(mem) + offset;
             new (new_command) renderer::Command;
-            new_command->flags |= renderer::Command::FLAG_NO_FREE;
+        } else {
+            new_command = new renderer::Command;
+            new_command->flags |= renderer::Command::FLAG_FROM_HOST;
         }
 
         return new_command;
@@ -1205,9 +1085,8 @@ struct SceGxmContext {
     }
 };
 
-// the size of the context on a PS Vita is 2048 bytes
 // the +4 is for alignment reasons
-static_assert(sizeof(SceGxmContext) + 4 <= 2048);
+static_assert(sizeof(SceGxmContext) + 4 <= SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
 
 static void destroy_pending_immediate_commands(SceGxmContext *context) {
     renderer::Command *cmd = context->renderer->command_list.first;
@@ -1221,33 +1100,50 @@ static void destroy_pending_immediate_commands(SceGxmContext *context) {
     renderer::reset_command_list(context->renderer->command_list);
 }
 
-static void destroy_pending_deferred_command_chain(renderer::CommandList &command_list) {
-    renderer::Command *cmd = command_list.first;
-    while (cmd) {
-        renderer::Command *next = cmd->next;
-        renderer::destroy_command_payload(*cmd);
-        free(cmd);
-        cmd = next;
-    }
-
-    renderer::reset_command_list(command_list);
+static void destroy_pending_deferred_commands(SceGxmContext *context) {
+    free_commands(context->renderer->command_list);
+    for (auto &[start, recorded] : context->recorded_commands)
+        free_commands(recorded.commands);
 }
 
-static void destroy_pending_deferred_commands(SceGxmContext *context) {
-    if (context->curr_command_list) {
-        while (!context->curr_command_list->memory_ranges.empty()) {
-            context->command_list_ranges.erase(context->curr_command_list->memory_ranges.top());
-            context->curr_command_list->memory_ranges.pop();
-        }
+// Finds free bytes in the memory of a context, which stay free until next is moved. When they don't fit, an immediate context
+// starts over and a deferred one asks the app for new memory. Returns NULL if the app doesn't give any
+static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, const SceGxmContext &context, ContextMemory &memory, uint32_t size) {
+    memory.next = align(memory.next, 4);
+    if (memory.next < memory.end && size <= memory.end - memory.next)
+        return Ptr<void>(memory.next);
 
-        delete context->curr_command_list;
-        context->curr_command_list = nullptr;
+    if (context.state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
+        memory.next = memory.start;
+        return Ptr<void>(memory.next);
     }
 
-    destroy_pending_deferred_command_chain(context->renderer->command_list);
+    // The app may give an address that isn't aligned
+    const uint32_t requested = std::max(size + 4, SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE);
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    const Ptr<uint32_t> given(thread->cpu->stack_alloc(4));
+    *given.get(emuenv.mem) = 0;
+    const std::optional<uint32_t> address = thread->call_guest(memory.callback.address(), { context.memory_callback_data.address(), requested, given.address() });
+    const uint32_t given_size = *given.get(emuenv.mem);
+    thread->cpu->stack_free(4);
 
-    while (!context->command_list_ranges.empty())
-        context->free_command_list(context->command_list_ranges.begin()->command_list);
+    // The end of the thread or the app also ends the call, without a result
+    if (!address || *address == 0 || given_size < requested)
+        return {};
+    memory.set(*address, given_size);
+    memory.next = align(memory.next, 4);
+    return Ptr<void>(memory.next);
+}
+
+// Checks memory that an app gives a deferred context, which can be none
+static int check_deferred_memory(Ptr<void> mem, uint32_t size) {
+    if (!mem)
+        return size == 0 ? 0 : SCE_GXM_ERROR_INVALID_VALUE;
+    if (mem.address() % 4 != 0)
+        return SCE_GXM_ERROR_INVALID_ALIGNMENT;
+    if (size < SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    return size % 4 == 0 ? 0 : SCE_GXM_ERROR_INVALID_ALIGNMENT;
 }
 
 static int destroy_gxm_context(EmuEnvState &emuenv, SceGxmContext *context, const Address context_addr, const bool force_backend_destroy) {
@@ -1361,9 +1257,6 @@ void shutdown(EmuEnvState &emuenv) {
     emuenv.renderer->notification_ready.notify_all();
     invalidate_sync_objects(emuenv.gxm);
     emuenv.renderer->command_finish_one.notify_all();
-
-    // wait for any deferred GXM callback to finish before continuing shutdown
-    const std::lock_guard<std::mutex> callback_guard(emuenv.gxm.callback_lock);
 }
 
 // Compatibility mask libgxm computes at module start, older apps get more permissive checks
@@ -1805,8 +1698,6 @@ static const uint8_t mask_gxp[] = {
 };
 // clang-format on
 
-static constexpr std::uint32_t DEFAULT_RING_SIZE = 4096;
-
 static VertexCacheHash hash_data(const void *data, size_t size) {
     auto hash = XXH3_64bits(data, size);
     return static_cast<VertexCacheHash>(hash);
@@ -1904,13 +1795,11 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     context->state.region_clip_max.y = yMax;
     context->state.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
 
-    if (context->alloc_space) {
-        // Set default region clip and viewport
-        renderer::set_region_clip(*emuenv.renderer, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
-            xMin, xMax, yMin, yMax);
+    // Set default region clip and viewport
+    renderer::set_region_clip(*emuenv.renderer, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
+        xMin, xMax, yMin, yMax);
 
-        update_viewport(*emuenv.renderer, context);
-    }
+    update_viewport(*emuenv.renderer, context);
 }
 
 // OpenGL counts the samples with queries (not on GLES, which only has boolean ones),
@@ -1995,53 +1884,14 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
     }
 
-    // Completed lists still reference their uniform ranges. Keep allocating after
-    // them until the caller binds a new buffer or a memory callback replaces it.
-    // Rewinding here lets a later list overwrite uniforms before it is rendered.
-
-    // a previous call may have failed after allocating the list
-    delete deferredContext->curr_command_list;
-    deferredContext->curr_command_list = new SceGxmCommandList();
-
-    if (!deferredContext->make_new_alloc_space(emuenv.kernel, emuenv.mem, thread_id)) {
+    if (!find_memory(emuenv, thread_id, *deferredContext, deferredContext->command_memory, 4)) {
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
     }
+    deferredContext->list = {};
+    deferredContext->list_start = deferredContext->command_memory.next;
 
-    // in case the same vdm buffer was used for two consecutive command lists
-    deferredContext->alloc_space_start = deferredContext->alloc_space;
-
-    if (!deferredContext->state.vertex_ring_buffer) {
-        deferredContext->state.vertex_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, deferredContext->state.vertex_ring_buffer_size,
-            deferredContext->state.vertex_memory_callback, deferredContext->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-        if (!deferredContext->state.vertex_ring_buffer) {
-            return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        }
-    }
-
-    if (!deferredContext->state.fragment_ring_buffer) {
-        deferredContext->state.fragment_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, deferredContext->state.fragment_ring_buffer_size,
-            deferredContext->state.fragment_memory_callback, deferredContext->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-        if (!deferredContext->state.fragment_ring_buffer) {
-            return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        }
-    }
-
-    // Set command allocate functions
-    KernelState *kernel = &emuenv.kernel;
-    MemState *mem = &emuenv.mem;
-
-    deferredContext->renderer->alloc_func = [deferredContext, kernel, mem, thread_id]() {
-        return deferredContext->allocate_new_command(*kernel, *mem, thread_id);
-    };
-
-    deferredContext->renderer->free_func = [](renderer::Command *cmd) {
-        // do not delete here, commands will be deleted when they are overwritten
-    };
-
-    // Begin the command list by white washing previous command list, and restoring deferred state
-    renderer::reset_command_list(deferredContext->renderer->command_list);
+    // The commands from outside of a list are part of the state that the list starts with
+    free_commands(deferredContext->renderer->command_list);
     gxmContextStateRestore(*emuenv.renderer, deferredContext, false);
 
     deferredContext->state.active = true;
@@ -2490,12 +2340,10 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     *context = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
 
     SceGxmContext *ctx = context->get(emuenv.mem);
-    new (ctx) SceGxmContext(emuenv.gxm.callback_lock);
+    new (ctx) SceGxmContext();
 
-    ctx->state.fragment_ring_buffer = params->fragmentRingBufferMem;
-    ctx->state.vertex_ring_buffer = params->vertexRingBufferMem;
-    ctx->state.fragment_ring_buffer_size = params->fragmentRingBufferMemSize;
-    ctx->state.vertex_ring_buffer_size = params->vertexRingBufferMemSize;
+    ctx->vertex_memory.set(params->vertexRingBufferMem.address(), params->vertexRingBufferMemSize);
+    ctx->fragment_memory.set(params->fragmentRingBufferMem.address(), params->fragmentRingBufferMemSize);
 
     ctx->state.type = SCE_GXM_CONTEXT_TYPE_IMMEDIATE;
 
@@ -2505,19 +2353,16 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 
-    // Set VDM buffer space
-    ctx->state.vdm_buffer = params->vdmRingBufferMem;
-    ctx->state.vdm_buffer_size = params->vdmRingBufferMemSize;
-
-    ctx->make_new_alloc_space(emuenv.kernel, emuenv.mem, thread_id);
+    // The commands go into the VDM ring buffer
+    if (params->vdmRingBufferMem) {
+        ctx->command_ring = params->vdmRingBufferMem.cast<renderer::Command>();
+        ctx->command_allocator_size = params->vdmRingBufferMemSize / sizeof(renderer::Command);
+        ctx->command_last_free_pos = ctx->command_allocator_size - 1;
+    }
 
     // Set command allocate functions
-    // The command buffer will not be reallocated, so this is fine to use this thread ID
-    KernelState *kernel = &emuenv.kernel;
-    MemState *mem = &emuenv.mem;
-
-    ctx->renderer->alloc_func = [ctx, kernel, mem, thread_id]() {
-        return ctx->allocate_new_command(*kernel, *mem, thread_id);
+    ctx->renderer->alloc_func = [ctx, mem = &emuenv.mem]() {
+        return ctx->allocate_new_command(*mem);
     };
 
     ctx->renderer->free_func = [ctx](renderer::Command *cmd) {
@@ -2532,26 +2377,44 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
 
 EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Ptr<SceGxmContext> *deferredContext) {
     TRACY_FUNC(sceGxmCreateDeferredContext, params, deferredContext);
-    if (!params || !deferredContext)
+    if (!params || !params->hostMem || !params->vdmCallback || !params->vertexCallback || !params->fragmentCallback || !deferredContext)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (params->hostMemSize < sizeof(SceGxmContext)) {
+    if (params->hostMem.address() % 4 != 0 || params->hostMemSize % 4 != 0)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    if (params->hostMemSize < SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
+    if (const int error = check_deferred_memory(params->vdmBufferMem, params->vdmBufferMemSize))
+        return RET_ERROR(error);
+    if (const int error = check_deferred_memory(params->vertexBufferMem, params->vertexBufferMemSize))
+        return RET_ERROR(error);
+    if (const int error = check_deferred_memory(params->fragmentBufferMem, params->fragmentBufferMemSize))
+        return RET_ERROR(error);
 
     *deferredContext = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
     SceGxmContext *ctx = deferredContext->get(emuenv.mem);
-    new (ctx) SceGxmContext(emuenv.gxm.callback_lock);
+    new (ctx) SceGxmContext();
 
-    ctx->state.vertex_memory_callback = params->vertexCallback;
-    ctx->state.fragment_memory_callback = params->fragmentCallback;
-    ctx->state.vdm_memory_callback = params->vdmCallback;
-    ctx->state.memory_callback_userdata = params->userData;
+    ctx->command_memory.callback = params->vdmCallback;
+    ctx->command_memory.set(params->vdmBufferMem.address(), params->vdmBufferMemSize);
+    ctx->vertex_memory.callback = params->vertexCallback;
+    ctx->vertex_memory.set(params->vertexBufferMem.address(), params->vertexBufferMemSize);
+    ctx->fragment_memory.callback = params->fragmentCallback;
+    ctx->fragment_memory.set(params->fragmentBufferMem.address(), params->fragmentBufferMemSize);
+    ctx->memory_callback_data = params->userData;
 
     ctx->state.type = SCE_GXM_CONTEXT_TYPE_DEFERRED;
 
     // Create a generic context. This is only used for storing command list
     ctx->renderer = std::make_unique<renderer::Context>();
+    ctx->renderer->alloc_func = [] {
+        auto *cmd = new renderer::Command;
+        cmd->flags |= renderer::Command::FLAG_NO_FREE;
+        return cmd;
+    };
+    ctx->renderer->free_func = [](renderer::Command *cmd) {
+        // do not delete here, commands will be deleted when they are overwritten
+    };
     emuenv.gxm.deferred_contexts.emplace(ctx, deferredContext->address());
 
     return 0;
@@ -2932,6 +2795,30 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
     }
 }
 
+// Takes the memory that the commands of a draw need in a deferred context
+static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context) {
+    if (context.state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+        return true;
+    const Address used_end = context.command_memory.next;
+    if (!find_memory(emuenv, thread_id, context, context.command_memory, DRAW_COMMAND_SIZE))
+        return false;
+    if (context.command_memory.next != used_end) {
+        // The app gave new memory, the commands so far stay with the old one
+        context.keep_commands(used_end);
+        context.list_start = context.command_memory.next;
+    }
+    context.command_memory.next += DRAW_COMMAND_SIZE;
+    return true;
+}
+
+// A draw keeps the default uniform buffers that were reserved for it
+static void use_reserved_uniform_buffers(SceGxmContext &context, const SceGxmProgram &vertex_program, const SceGxmProgram &fragment_program) {
+    if (std::exchange(context.was_vert_default_uniform_reserved, false))
+        context.vertex_memory.next += vertex_program.default_uniform_buffer_count * 4;
+    if (std::exchange(context.was_frag_default_uniform_reserved, false))
+        context.fragment_memory.next += fragment_program.default_uniform_buffer_count * 4;
+}
+
 static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, const SceUID thread_id, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t instanceCount) {
     if (!context || !indexData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -2946,6 +2833,10 @@ static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, c
 
     if (!context->state.fragment_program || !context->state.vertex_program) {
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    }
+
+    if (!use_draw_memory(emuenv, thread_id, *context)) {
+        return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
     }
 
     // vitaGL packs an unsigned base vertex offset into the lower 24 bits of the indexType parameter
@@ -3038,18 +2929,7 @@ static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, c
 
     renderer::draw(*emuenv.renderer, context->renderer.get(), primType, actual_index_type, indexData, indexCount, instanceCount, base_vertex);
 
-    // increase the ringbuffer position if a default vertex or fragment buffer was reserved, we know the new position will fit in the ringbuffer
-    if (context->was_vert_default_uniform_reserved) {
-        const size_t size = static_cast<size_t>(vertex_program_gxp.default_uniform_buffer_count) * 4;
-        context->state.vertex_ring_buffer_used += size;
-        context->was_vert_default_uniform_reserved = false;
-    }
-
-    if (context->was_frag_default_uniform_reserved) {
-        const size_t size = static_cast<size_t>(fragment_program_gxp.default_uniform_buffer_count) * 4;
-        context->state.fragment_ring_buffer_used += size;
-        context->was_frag_default_uniform_reserved = false;
-    }
+    use_reserved_uniform_buffers(*context, vertex_program_gxp, fragment_program_gxp);
 
     return 0;
 }
@@ -3099,6 +2979,10 @@ EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, SceGxmPrecomputedDraw
 
     if (!vertex_program || !fragment_program) {
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    }
+
+    if (!use_draw_memory(emuenv, thread_id, *context)) {
+        return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
     }
 
     renderer::set_program(*emuenv.renderer, context->renderer.get(), fragment_program_gptr, true);
@@ -3181,19 +3065,8 @@ EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, SceGxmPrecomputedDraw
 
     renderer::draw(*emuenv.renderer, context->renderer.get(), draw->type, draw->index_format, draw->index_data, draw->vertex_count, draw->instance_count, draw->base_vertex);
 
-    // increase the ringbuffer position if a default vertex or fragment buffer was reserved, we know the new position will fit in the ringbuffer
-    // also even in a precomputed draw, this is needed as some parts of the pipeline can be not precomputed
-    if (context->was_vert_default_uniform_reserved) {
-        const size_t size = static_cast<size_t>(vertex_program_gxp.default_uniform_buffer_count) * 4;
-        context->state.vertex_ring_buffer_used += size;
-        context->was_vert_default_uniform_reserved = false;
-    }
-
-    if (context->was_frag_default_uniform_reserved) {
-        const size_t size = static_cast<size_t>(fragment_program_gxp.default_uniform_buffer_count) * 4;
-        context->state.fragment_ring_buffer_used += size;
-        context->was_frag_default_uniform_reserved = false;
-    }
+    // even in a precomputed draw, this is needed as some parts of the pipeline can be not precomputed
+    use_reserved_uniform_buffers(*context, vertex_program_gxp, fragment_program_gxp);
 
     context->last_precomputed = true;
     return 0;
@@ -3201,32 +3074,29 @@ EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, SceGxmPrecomputedDraw
 
 EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandList *commandList) {
     TRACY_FUNC(sceGxmEndCommandList, deferredContext, commandList);
+    if (!deferredContext) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
     if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if (!commandList) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
     if (!deferredContext->state.active) {
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
     }
 
-    // only set the first two fields for commandList (its size is assumed to be 32 bytes by the game)
-    commandList->list = deferredContext->linearly_allocate<renderer::CommandList>(emuenv.kernel, emuenv.mem,
-        thread_id);
-
-    // also update our own command list
-    deferredContext->curr_command_list->list = commandList->list;
-
-    *commandList->list = deferredContext->renderer->command_list;
-
-    // insert last memory range
-    deferredContext->insert_new_memory_range();
-    deferredContext->curr_command_list = nullptr;
+    deferredContext->command_memory.next += LIST_END_COMMAND_SIZE;
+    deferredContext->keep_commands(deferredContext->command_memory.next);
+    commandList->commands = deferredContext->list;
 
     // Reset active state
     deferredContext->state.active = false;
     deferredContext->reset_recording();
-
-    renderer::reset_command_list(deferredContext->renderer->command_list);
 
     return 0;
 }
@@ -3289,20 +3159,11 @@ EXPORT(int, sceGxmExecuteCommandList, SceGxmContext *context, SceGxmCommandList 
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
     }
 
-    if (!commandList || !commandList->list)
+    if (!commandList || !commandList->commands.first)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    // Emit a jump to the first command of given command list
-    // Link the deferred commands into the immediate context currently recording this scene.
-    renderer::CommandList &imm_cmds = context->renderer->command_list;
-
-    if (imm_cmds.last) {
-        imm_cmds.last->next = commandList->list->first;
-        imm_cmds.last = commandList->list->last;
-    } else {
-        imm_cmds.first = commandList->list->first;
-        imm_cmds.last = commandList->list->last;
-    }
+    // The commands of the list become a part of the scene
+    append_commands(context->renderer->command_list, commandList->commands);
 
     // Restore back our GXM state
     gxmContextStateRestore(*emuenv.renderer, context, true);
@@ -3370,58 +3231,32 @@ EXPORT(int, sceGxmGetContextType, const SceGxmContext *context, SceGxmContextTyp
     return 0;
 }
 
+static int get_deferred_memory(const char *export_name, SceUID thread_id, const SceGxmContext *context, ContextMemory SceGxmContext::*memory, Ptr<void> *mem) {
+    if (!context || !mem)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (context->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (context->state.active)
+        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
+
+    // An app can use the rest for something else
+    *mem = Ptr<void>((context->*memory).next);
+    return 0;
+}
+
 EXPORT(int, sceGxmGetDeferredContextFragmentBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextFragmentBuffer, deferredContext, mem);
-    if (!deferredContext || !mem) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    *mem = deferredContext->state.fragment_ring_buffer;
-    return 0;
+    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::fragment_memory, mem);
 }
 
 EXPORT(int, sceGxmGetDeferredContextVdmBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextVdmBuffer, deferredContext, mem);
-    if (!deferredContext || !mem) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    *mem = deferredContext->state.vdm_buffer;
-    return 0;
+    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::command_memory, mem);
 }
 
 EXPORT(int, sceGxmGetDeferredContextVertexBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextVertexBuffer, deferredContext, mem);
-    if (!deferredContext || !mem) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    *mem = deferredContext->state.vertex_ring_buffer;
-    return 0;
+    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::vertex_memory, mem);
 }
 
 EXPORT(Ptr<uint32_t>, sceGxmGetNotificationRegion) {
@@ -4393,44 +4228,32 @@ EXPORT(int, sceGxmRenderTargetGetDriverMemBlock, const SceGxmRenderTarget *rende
     return 0;
 }
 
+static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, bool is_vertex, Ptr<void> *uniform_buffer) {
+    if (!context || !uniform_buffer)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (!context->state.active)
+        return RET_ERROR(context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED ? SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST : SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+    if (is_vertex ? !context->state.vertex_program : !context->state.fragment_program)
+        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+
+    const Ptr<const SceGxmProgram> program = is_vertex ? context->state.vertex_program.get(emuenv.mem)->program : context->state.fragment_program.get(emuenv.mem)->program;
+    const uint32_t size = program.get(emuenv.mem)->default_uniform_buffer_count * 4;
+    Ptr<void> buffer;
+    if (size != 0) {
+        buffer = find_memory(emuenv, thread_id, *context, is_vertex ? context->vertex_memory : context->fragment_memory, size);
+        if (!buffer)
+            return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
+        (is_vertex ? context->was_vert_default_uniform_reserved : context->was_frag_default_uniform_reserved) = true;
+    }
+
+    *uniform_buffer = buffer;
+    (is_vertex ? context->state.vertex_uniform_buffers : context->state.fragment_uniform_buffers)[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
+    return 0;
+}
+
 EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {
     TRACY_FUNC(sceGxmReserveFragmentDefaultUniformBuffer, context, uniformBuffer);
-    if (!context || !uniformBuffer)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    const auto fragment_program = context->state.fragment_program.get(emuenv.mem);
-    const auto program = fragment_program->program.get(emuenv.mem);
-
-    const size_t size = static_cast<size_t>(program->default_uniform_buffer_count) * 4;
-    // data for the ring buffer must be 4 bytes aligned
-    context->state.fragment_ring_buffer_used = align(context->state.fragment_ring_buffer_used, 4);
-    const size_t next_used = context->state.fragment_ring_buffer_used + size;
-
-    if (size == 0) {
-        *uniformBuffer = Ptr<void>();
-        context->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = *uniformBuffer;
-
-        return 0;
-    }
-
-    if (next_used > context->state.fragment_ring_buffer_size) {
-        if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-            context->state.fragment_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, context->state.fragment_ring_buffer_size,
-                context->state.fragment_memory_callback, context->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-            if (!context->state.fragment_ring_buffer) {
-                return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-            }
-        }
-
-        context->state.fragment_ring_buffer_used = 0;
-    }
-
-    *uniformBuffer = context->state.fragment_ring_buffer.cast<uint8_t>() + static_cast<int32_t>(context->state.fragment_ring_buffer_used);
-    context->was_frag_default_uniform_reserved = true;
-    context->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = *uniformBuffer;
-
-    return 0;
+    return reserve_default_uniform_buffer(emuenv, export_name, thread_id, context, false, uniformBuffer);
 }
 
 EXPORT(int, sceGxmRenderTargetGetHostMem) {
@@ -4440,42 +4263,7 @@ EXPORT(int, sceGxmRenderTargetGetHostMem) {
 
 EXPORT(int, sceGxmReserveVertexDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {
     TRACY_FUNC(sceGxmReserveVertexDefaultUniformBuffer, context, uniformBuffer);
-    if (!context || !uniformBuffer)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    const auto vertex_program = context->state.vertex_program.get(emuenv.mem);
-    const auto program = vertex_program->program.get(emuenv.mem);
-
-    const size_t size = static_cast<size_t>(program->default_uniform_buffer_count) * 4;
-    // data for the ring buffer must be 4 bytes aligned
-    context->state.vertex_ring_buffer_used = align(context->state.vertex_ring_buffer_used, 4);
-    const size_t next_used = context->state.vertex_ring_buffer_used + size;
-
-    if (size == 0) {
-        *uniformBuffer = Ptr<void>();
-        context->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = *uniformBuffer;
-
-        return 0;
-    }
-
-    if (next_used > context->state.vertex_ring_buffer_size) {
-        if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-            context->state.vertex_ring_buffer = gxmRunDeferredMemoryCallback(emuenv.kernel, emuenv.mem, emuenv.gxm.callback_lock, context->state.vertex_ring_buffer_size,
-                context->state.vertex_memory_callback, context->state.memory_callback_userdata, DEFAULT_RING_SIZE, thread_id);
-
-            if (!context->state.vertex_ring_buffer) {
-                return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-            }
-        }
-
-        context->state.vertex_ring_buffer_used = 0;
-    }
-
-    *uniformBuffer = context->state.vertex_ring_buffer.cast<uint8_t>() + static_cast<int32_t>(context->state.vertex_ring_buffer_used);
-    context->was_vert_default_uniform_reserved = true;
-    context->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = *uniformBuffer;
-
-    return 0;
+    return reserve_default_uniform_buffer(emuenv, export_name, thread_id, context, true, uniformBuffer);
 }
 
 EXPORT(int, sceGxmSetAuxiliarySurface) {
@@ -4489,9 +4277,7 @@ EXPORT(void, sceGxmSetBackDepthBias, SceGxmContext *context, int32_t factor, int
         context->state.back_depth_bias_factor = factor;
         context->state.back_depth_bias_units = units;
 
-        if (context->alloc_space) {
-            renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), false, factor, units);
-        }
+        renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), false, factor, units);
     }
 }
 
@@ -4500,9 +4286,7 @@ EXPORT(void, sceGxmSetBackDepthFunc, SceGxmContext *context, SceGxmDepthFunc dep
     if (context->state.back_depth_func != depthFunc) {
         context->state.back_depth_func = depthFunc;
 
-        if (context->alloc_space) {
-            renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), false, depthFunc);
-        }
+        renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), false, depthFunc);
     }
 }
 
@@ -4511,9 +4295,7 @@ EXPORT(void, sceGxmSetBackDepthWriteEnable, SceGxmContext *context, SceGxmDepthW
     if (context->state.back_depth_write_enable != enable) {
         context->state.back_depth_write_enable = enable;
 
-        if (context->alloc_space) {
-            renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), false, enable);
-        }
+        renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), false, enable);
     }
 }
 
@@ -4532,9 +4314,7 @@ EXPORT(void, sceGxmSetBackPointLineWidth, SceGxmContext *context, uint32_t width
     if (context->state.back_point_line_width != width) {
         context->state.back_point_line_width = width;
 
-        if (context->alloc_space) {
-            renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), false, width);
-        }
+        renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), false, width);
     }
 }
 
@@ -4543,9 +4323,7 @@ EXPORT(void, sceGxmSetBackPolygonMode, SceGxmContext *context, SceGxmPolygonMode
     if (context->state.back_polygon_mode != mode) {
         context->state.back_polygon_mode = mode;
 
-        if (context->alloc_space) {
-            renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), false, mode);
-        }
+        renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), false, mode);
     }
 }
 
@@ -4567,9 +4345,7 @@ EXPORT(void, sceGxmSetBackStencilFunc, SceGxmContext *context, SceGxmStencilFunc
         context->state.back_stencil.compare_mask = compare_mask;
         context->state.back_stencil.write_mask = write_mask;
 
-        if (context->alloc_space) {
-            renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), false, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
-        }
+        renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), false, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
     }
 }
 
@@ -4578,8 +4354,7 @@ EXPORT(void, sceGxmSetBackStencilRef, SceGxmContext *context, uint8_t sref) {
     if (context->state.back_stencil.ref != sref) {
         context->state.back_stencil.ref = sref;
 
-        if (context->alloc_space)
-            renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), false, sref);
+        renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), false, sref);
     }
 }
 
@@ -4605,95 +4380,37 @@ EXPORT(void, sceGxmSetCullMode, SceGxmContext *context, SceGxmCullMode mode) {
     if (context->state.cull_mode != mode) {
         context->state.cull_mode = mode;
 
-        if (context->alloc_space)
-            renderer::set_cull_mode(*emuenv.renderer, context->renderer.get(), mode);
+        renderer::set_cull_mode(*emuenv.renderer, context->renderer.get(), mode);
     }
 }
 
-static constexpr std::uint32_t SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE = 1024;
+static int set_deferred_memory(const char *export_name, SceUID thread_id, SceGxmContext *context, ContextMemory SceGxmContext::*memory, Ptr<void> mem, uint32_t size) {
+    if (!context)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (context->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (const int error = check_deferred_memory(mem, size))
+        return RET_ERROR(error);
+    if (context->state.active)
+        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
+
+    (context->*memory).set(mem.address(), size);
+    return 0;
+}
 
 EXPORT(int, sceGxmSetDeferredContextFragmentBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextFragmentBuffer, deferredContext, mem, size);
-    if (!deferredContext) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    if ((size != 0) && (size < SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE)) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (mem && !size) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    // Use the one specified
-    deferredContext->state.fragment_ring_buffer = mem;
-    deferredContext->state.fragment_ring_buffer_size = size;
-    deferredContext->state.fragment_ring_buffer_used = 0;
-
-    return 0;
+    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::fragment_memory, mem, size);
 }
 
 EXPORT(int, sceGxmSetDeferredContextVdmBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextVdmBuffer, deferredContext, mem, size);
-    if (!deferredContext) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    // Use the one specified
-    deferredContext->state.vdm_buffer = mem;
-    deferredContext->state.vdm_buffer_size = size;
-
-    // make sure the next call will use the new vdm buffer
-    deferredContext->alloc_space = deferredContext->alloc_space_end;
-
-    return 0;
+    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::command_memory, mem, size);
 }
 
 EXPORT(int, sceGxmSetDeferredContextVertexBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextVertexBuffer, deferredContext, mem, size);
-    if (!deferredContext) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (deferredContext->state.active) {
-        return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-    }
-
-    if ((size != 0) && (size < SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE)) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (mem && !size) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    // Use the one specified
-    deferredContext->state.vertex_ring_buffer = mem;
-    deferredContext->state.vertex_ring_buffer_size = size;
-    deferredContext->state.vertex_ring_buffer_used = 0;
-
-    return 0;
+    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::vertex_memory, mem, size);
 }
 
 EXPORT(int, sceGxmSetFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<const void> bufferData) {
@@ -4750,8 +4467,7 @@ EXPORT(void, sceGxmSetFrontDepthBias, SceGxmContext *context, int32_t factor, in
         context->state.front_depth_bias_factor = factor;
         context->state.front_depth_bias_units = units;
 
-        if (context->alloc_space)
-            renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), true, factor, units);
+        renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), true, factor, units);
     }
 }
 
@@ -4760,9 +4476,7 @@ EXPORT(void, sceGxmSetFrontDepthFunc, SceGxmContext *context, SceGxmDepthFunc de
     if (context->state.front_depth_func != depthFunc) {
         context->state.front_depth_func = depthFunc;
 
-        if (context->alloc_space) {
-            renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), true, depthFunc);
-        }
+        renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), true, depthFunc);
     }
 }
 
@@ -4771,9 +4485,7 @@ EXPORT(void, sceGxmSetFrontDepthWriteEnable, SceGxmContext *context, SceGxmDepth
     if (context->state.front_depth_write_enable != enable) {
         context->state.front_depth_write_enable = enable;
 
-        if (context->alloc_space) {
-            renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), true, enable);
-        }
+        renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), true, enable);
     }
 }
 
@@ -4792,9 +4504,7 @@ EXPORT(void, sceGxmSetFrontPointLineWidth, SceGxmContext *context, uint32_t widt
     if (context->state.front_point_line_width != width) {
         context->state.front_point_line_width = width;
 
-        if (context->alloc_space) {
-            renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), true, width);
-        }
+        renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), true, width);
     }
 }
 
@@ -4803,9 +4513,7 @@ EXPORT(void, sceGxmSetFrontPolygonMode, SceGxmContext *context, SceGxmPolygonMod
     if (context->state.front_polygon_mode != mode) {
         context->state.front_polygon_mode = mode;
 
-        if (context->alloc_space) {
-            renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), true, mode);
-        }
+        renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), true, mode);
     }
 }
 
@@ -4827,8 +4535,7 @@ EXPORT(void, sceGxmSetFrontStencilFunc, SceGxmContext *context, SceGxmStencilFun
         context->state.front_stencil.compare_mask = compare_mask;
         context->state.front_stencil.write_mask = write_mask;
 
-        if (context->alloc_space)
-            renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), true, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
+        renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), true, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
     }
 }
 
@@ -4836,9 +4543,7 @@ EXPORT(void, sceGxmSetFrontStencilRef, SceGxmContext *context, uint8_t sref) {
     TRACY_FUNC(sceGxmSetFrontStencilRef, context, sref);
     if (context->state.front_stencil.ref != sref) {
         context->state.front_stencil.ref = sref;
-        if (context->alloc_space) {
-            renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), true, sref);
-        }
+        renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), true, sref);
     }
 }
 
@@ -4908,7 +4613,7 @@ EXPORT(void, sceGxmSetRegionClip, SceGxmContext *context, SceGxmRegionClipMode m
         change_detected = true;
     }
 
-    if (change_detected && context->alloc_space)
+    if (change_detected)
         renderer::set_region_clip(*emuenv.renderer, context->renderer.get(), mode, xMin, xMax, yMin, yMax);
 }
 
@@ -4917,9 +4622,7 @@ EXPORT(void, sceGxmSetTwoSidedEnable, SceGxmContext *context, SceGxmTwoSidedMode
     if (context->state.two_sided != mode) {
         context->state.two_sided = mode;
 
-        if (context->alloc_space) {
-            renderer::set_two_sided_enable(*emuenv.renderer, context->renderer.get(), mode);
-        }
+        renderer::set_two_sided_enable(*emuenv.renderer, context->renderer.get(), mode);
     }
 }
 
@@ -5151,9 +4854,7 @@ EXPORT(void, sceGxmSetViewport, SceGxmContext *context, float xOffset, float xSc
             return;
         }
 
-        if (context->alloc_space) {
-            update_viewport(*emuenv.renderer, context);
-        }
+        update_viewport(*emuenv.renderer, context);
     }
 }
 
@@ -5168,9 +4869,7 @@ EXPORT(void, sceGxmSetViewportEnable, SceGxmContext *context, SceGxmViewportMode
             return;
         }
 
-        if (context->alloc_space) {
-            update_viewport(*emuenv.renderer, context);
-        }
+        update_viewport(*emuenv.renderer, context);
     }
 }
 

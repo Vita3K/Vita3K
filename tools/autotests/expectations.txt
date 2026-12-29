@@ -345,13 +345,13 @@ gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
 gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
 gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
 gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
-gxm_deferred_callback_memory    crash    # a draw of a deferred context whose callbacks give no memory writes to address 0
-gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
-gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
-gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
-gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
+gxm_deferred_callback_memory    pass
+gxm_deferred_callback_recorder  fail     # draws need no memory of the fragment memory callback without fragment uniforms, so it isn't called during B's draws
+gxm_deferred_callback_threads   pass
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, a draw without the default uniform reserve succeeds, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_scene_calls        pass
-gxm_deferred_set_memory         crash    # sceGxmEndCommandList reads a NULL context, and the memory that an app sets for a deferred context is not checked
+gxm_deferred_set_memory         pass
 gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
 gxm_draw_depth_stencil_parts    fail     # draws with a depth, stencil or mask test work without a surface that has one
