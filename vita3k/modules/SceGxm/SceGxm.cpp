@@ -1353,8 +1353,12 @@ void invalidate_sync_objects(GxmState &gxm) {
 
 void shutdown(EmuEnvState &emuenv) {
     emuenv.display.abort = true;
-    emuenv.renderer->notification_ready.notify_all();
     emuenv.renderer->render_abort = true;
+    {
+        // A thread that just checked these flags must not miss the wake-up
+        const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
+    }
+    emuenv.renderer->notification_ready.notify_all();
     invalidate_sync_objects(emuenv.gxm);
     emuenv.renderer->command_finish_one.notify_all();
 
@@ -2844,6 +2848,7 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
             active_renderer_context = immediate_context->first->renderer.get();
     }
 
+    renderer::end_frame(*emuenv.renderer);
     renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context);
 
     return 0;
@@ -3759,6 +3764,11 @@ EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
     if (*value != target_value) {
         emuenv.renderer->notification_ready.wait(lock, [&]() { return *value == target_value || emuenv.display.abort.load(); });
     }
+    lock.unlock();
+
+    // The GPU of a Vita processes the vertices of a frame while it shades the frame before it. Soul Sacrifice relies on
+    // it: after frame N it only waits for frame N-2, then it writes to the memory frame N-1 has its vertices in.
+    renderer::wait_for_vertices(*emuenv.renderer);
 
     return 0;
 }

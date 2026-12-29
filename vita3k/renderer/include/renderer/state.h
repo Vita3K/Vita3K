@@ -119,6 +119,10 @@ struct State {
 
     std::condition_variable notification_ready;
     std::mutex notification_mutex;
+    // How many frames the game ended, and of how many the vertices were read, see wait_for_vertices().
+    // Protected by notification_mutex, they wrap around.
+    uint32_t frames_ended = 0;
+    uint32_t frames_read = 0;
 
     // What the guest sees once the GPU is done
     CompletionQueue completions;

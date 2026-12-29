@@ -466,6 +466,11 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
     state.render_abort = false;
+    {
+        // The frames of the last run that were dropped are never read
+        const std::lock_guard<std::mutex> lock(state.notification_mutex);
+        state.frames_read = state.frames_ended;
+    }
     state.render_thread = std::make_unique<std::thread>(render_loop, std::ref(state), std::ref(display), std::ref(gxm), std::ref(mem), std::ref(config));
 }
 
