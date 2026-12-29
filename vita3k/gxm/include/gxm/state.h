@@ -142,6 +142,8 @@ struct GxmState {
 
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
+    // Those the app destroyed while the renderer still uses them, under the same mutex
+    std::unordered_set<SceGxmSyncObject *> destroyed_sync_objects;
 
     // The contexts that exist, and a bit for each context slot in use, under this mutex
     std::mutex contexts_mutex;
@@ -158,6 +160,7 @@ struct GxmState {
         {
             const std::lock_guard<std::mutex> lock(sync_objects_mutex);
             sync_objects.clear();
+            destroyed_sync_objects.clear();
         }
 
         memory_mapped_regions.clear();

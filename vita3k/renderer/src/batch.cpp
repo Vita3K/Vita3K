@@ -89,6 +89,7 @@ static bool can_run_before_completions(CommandOpcode opcode) {
     case CommandOpcode::SyncSurfaceData:
     case CommandOpcode::WaitSyncObject:
     case CommandOpcode::NewFrame:
+    case CommandOpcode::DestroySyncObject:
         return true;
     default:
         return false;
@@ -129,7 +130,8 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
         { CommandOpcode::SetScreenFilter, cmd_handle_set_screen_filter },
         { CommandOpcode::NewFrame, cmd_new_frame },
         { CommandOpcode::DestroyRenderTarget, cmd_handle_destroy_render_target },
-        { CommandOpcode::DestroyContext, cmd_handle_destroy_context }
+        { CommandOpcode::DestroyContext, cmd_handle_destroy_context },
+        { CommandOpcode::DestroySyncObject, cmd_handle_destroy_sync_object }
     };
 
     // the guest may have written textures since the previous command list

@@ -1289,12 +1289,14 @@ void destroy_all_contexts(EmuEnvState &emuenv, const bool force_backend_destroy)
 
 void invalidate_sync_objects(GxmState &gxm) {
     std::lock_guard<std::mutex> lock(gxm.sync_objects_mutex);
-    for (SceGxmSyncObject *sync_object : gxm.sync_objects) {
-        {
-            std::lock_guard<std::mutex> sync_lock(sync_object->lock);
-            sync_object->being_deleted = true;
+    for (const auto *sync_objects : { &gxm.sync_objects, &gxm.destroyed_sync_objects }) {
+        for (SceGxmSyncObject *sync_object : *sync_objects) {
+            {
+                std::lock_guard<std::mutex> sync_lock(sync_object->lock);
+                sync_object->being_deleted = true;
+            }
+            sync_object->cond.notify_all();
         }
-        sync_object->cond.notify_all();
     }
 }
 
@@ -5415,9 +5417,15 @@ EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     return 0;
 }
 
+// The caller holds the mutex of the sync objects
 static void free_sync_object(EmuEnvState &emuenv, SceGxmSyncObject *sync_object) {
-    renderer::destroy(sync_object, *emuenv.renderer);
-    deallocate(emuenv.mem, Ptr<SceGxmSyncObject>(sync_object, emuenv.mem));
+    // The renderer runs behind the app and still uses this object for the work it was sent
+    emuenv.gxm.destroyed_sync_objects.insert(sync_object);
+    renderer::destroy_sync_object(*emuenv.renderer, [&emuenv, sync_object]() {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+        emuenv.gxm.destroyed_sync_objects.erase(sync_object);
+        deallocate(emuenv.mem, Ptr<SceGxmSyncObject>(sync_object, emuenv.mem));
+    });
 }
 
 EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
