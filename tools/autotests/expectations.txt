@@ -1155,7 +1155,7 @@ render_texture_gamma            fail     # U8 and U8U8 textures with gamma, alph
 render_texture_integer_bits     pass
 render_texture_large            skip     # U8U3U3U2 textures that are not linear are unpacked past the end of their memory, and what that does depends on the host
 render_texture_layouts          pass
-render_texture_levels           fail     # the small levels of textures that are not square, of P4 and of small cubes
+render_texture_levels           pass
 render_texture_lod              pass
 render_texture_lowest_values    fail     # the lowest values of signed textures are read as the ones above them
 render_texture_many             pass

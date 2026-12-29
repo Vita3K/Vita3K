@@ -46,8 +46,8 @@ TextureLayout get_texture_layout(const SceGxmTexture &texture) {
         .level_count = get_level_count(texture),
     };
 
-    // Rows and columns come in groups of these
-    auto [group_width, group_height] = gxm::get_block_size(format);
+    // Rows and columns come in groups of these. The blocks of P4 are only for the names of texture packs.
+    auto [group_width, group_height] = format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? std::pair(1u, 1u) : gxm::get_block_size(format);
     if (type == SCE_GXM_TEXTURE_LINEAR || type == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         result.type = layout::Type::Linear;
         group_width = type == SCE_GXM_TEXTURE_LINEAR ? 8 : group_width;
@@ -80,12 +80,12 @@ TextureLayout get_texture_layout(const SceGxmTexture &texture) {
         level.rows = align(level.rows, group_height);
         level.space_width = std::max(space_width >> i, 1u);
         level.space_height = std::max(space_height >> i, 1u);
-        result.face_size += align(level.space_width, group_width) * align(level.space_height, group_height) * bits_per_texel / 8;
+        result.face_size += (align(level.space_width, group_width) * align(level.space_height, group_height) * bits_per_texel + 7) / 8;
     }
 
     // Large faces start at a multiple of 2048 bytes
     const uint32_t large_size = bits_per_texel <= 8 ? 32 : (bits_per_texel <= 32 ? 16 : 8);
-    const bool is_large = is_cube && has_space_for_levels && bits_per_texel != 24 && std::min(width, height) >= large_size;
+    const bool is_large = is_cube && has_space_for_levels && std::min(space_width, space_height) >= large_size;
     result.face_size = align(result.face_size, is_large ? 2048 : 4);
     return result;
 }
