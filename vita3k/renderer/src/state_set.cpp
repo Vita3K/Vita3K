@@ -69,11 +69,18 @@ COMMAND_SET_STATE(region_clip) {
         // A scene only draws to its valid region, whatever the mode is
         GxmRecordState &record = render_context->record;
         const auto [width, height] = render_context->get_drawn_size();
-        const SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
+        SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
         if (record.region_clip_mode == SCE_GXM_REGION_CLIP_NONE) {
             record.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
             record.region_clip_min = {};
             record.region_clip_max = last;
+        }
+        // The clip of the surface is in its pixels. The GPU only limits the color with it, here also the depth of draws.
+        if (const SceGxmColorSurface &surface = record.color_surface; surface.data) {
+            record.region_clip_min.x = std::max<SceInt>(record.region_clip_min.x, surface.clip_x_min);
+            record.region_clip_min.y = std::max<SceInt>(record.region_clip_min.y, surface.clip_y_min);
+            last.x = std::min<SceInt>(last.x, surface.clip_x_max);
+            last.y = std::min<SceInt>(last.y, surface.clip_y_max);
         }
         // A clip outside of it is empty
         record.region_clip_max.x = std::max(std::min(record.region_clip_max.x, last.x), record.region_clip_min.x - 1);

@@ -2099,7 +2099,14 @@ DECL_EXPORT(int, sceGxmTextureSetGammaMode, SceGxmTexture *texture, SceGxmTextur
 EXPORT(void, sceGxmColorSurfaceGetClip, const SceGxmColorSurface *surface, uint32_t *xMin, uint32_t *yMin, uint32_t *xMax, uint32_t *yMax) {
     TRACY_FUNC(sceGxmColorSurfaceGetClip, surface, xMin, yMin, xMax, yMax);
     assert(surface);
-    UNIMPLEMENTED();
+    if (xMin)
+        *xMin = surface->clip_x_min;
+    if (yMin)
+        *yMin = surface->clip_y_min;
+    if (xMax)
+        *xMax = surface->clip_x_max;
+    if (yMax)
+        *yMax = surface->clip_y_max;
 }
 
 EXPORT(Ptr<void>, sceGxmColorSurfaceGetData, const SceGxmColorSurface *surface) {
@@ -2246,6 +2253,8 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
     surface->downscale = scaleMode == SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE;
     surface->width = width;
     surface->height = height;
+    surface->clip_x_max = width - 1;
+    surface->clip_y_max = height - 1;
     surface->strideInPixels = strideInPixels;
     surface->data = data;
     surface->colorFormat = colorFormat;
@@ -2294,7 +2303,11 @@ EXPORT(bool, sceGxmColorSurfaceIsEnabled, const SceGxmColorSurface *surface) {
 EXPORT(void, sceGxmColorSurfaceSetClip, SceGxmColorSurface *surface, uint32_t xMin, uint32_t yMin, uint32_t xMax, uint32_t yMax) {
     TRACY_FUNC(sceGxmColorSurfaceSetClip, surface, xMin, yMin, xMax, yMax);
     assert(surface);
-    UNIMPLEMENTED();
+    // Only the lower 12 bits of each value count
+    surface->clip_x_min = xMin & 0xFFF;
+    surface->clip_y_min = yMin & 0xFFF;
+    surface->clip_x_max = xMax & 0xFFF;
+    surface->clip_y_max = yMax & 0xFFF;
 }
 
 EXPORT(int, sceGxmColorSurfaceSetData, SceGxmColorSurface *surface, Ptr<void> data) {
