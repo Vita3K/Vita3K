@@ -66,6 +66,15 @@ SceOff FileStats::write(const void *data, const SceSize size, const int count) c
     if (!can_write_file())
         return -1;
 
+    // The host can't write from a protected page, and only an access of our own gives the page back. A surface is stored
+    // to memory at its first read too.
+    const volatile uint8_t *const bytes = static_cast<const volatile uint8_t *>(data);
+    const size_t length = static_cast<size_t>(size) * count;
+    for (size_t i = 0; i < length; i += page_size)
+        static_cast<void>(bytes[i]);
+    if (length > 0)
+        static_cast<void>(bytes[length - 1]);
+
     return fwrite(data, size, count, get_file_pointer());
 }
 

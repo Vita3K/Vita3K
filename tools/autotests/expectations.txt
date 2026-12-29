@@ -1108,7 +1108,7 @@ render_surface_cpu_update       pass
 render_surface_downscale        fail     # multisampled scenes are drawn without host multisampling, so edges have no averaged pixels
 render_surface_drawn_over       pass
 render_surface_few_pixels       pass
-render_surface_files            fail     # sceIoWrite writes nothing from surfaces that were not read since they were drawn
+render_surface_files            pass
 render_surface_formats          fail opengl:pass # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
 render_surface_freed_memory     pass
 render_surface_gamma            fail     # not all formats are stored with their gamma mode
