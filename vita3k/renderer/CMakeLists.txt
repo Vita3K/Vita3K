@@ -35,7 +35,6 @@ add_library(
 	src/texture/decompress.cpp
 	src/texture/format.cpp
 	src/texture/palette.cpp
-	src/texture/pvrt-dec.cpp
 	src/texture/replacement.cpp
 	src/texture/yuv.cpp
 

@@ -17,7 +17,6 @@
 
 #include <gxm/functions.h>
 #include <renderer/functions.h>
-#include <renderer/pvrt-dec.h>
 #include <renderer/surface_layout.h>
 #include <util/log.h>
 
@@ -26,7 +25,7 @@
 #include <cstring>
 #include <limits>
 
-// Decoders for textures made of blocks, which have to be in rows. UBC and SBC give exactly the texels of the GPU.
+// Decoders for textures made of blocks, which have to be in rows. UBC, SBC and PVRT give exactly the texels of the GPU.
 namespace renderer::texture {
 
 // Red, green, blue and alpha
@@ -147,6 +146,143 @@ static void decode_blocks(void *dest, const void *data, uint32_t width, uint32_t
     }
 }
 
+// PVRT: bits for the texels and two colors in the middle of the block, which change evenly to the ones of the next blocks
+struct PVRTBlock {
+    uint32_t texels;
+    uint32_t colors;
+};
+
+// The blocks of a level. Their numbers are powers of two, and they start again after the last one.
+struct PVRTBlocks {
+    const PVRTBlock *blocks;
+    uint32_t columns;
+    uint32_t rows;
+
+    const PVRTBlock &get(uint32_t column, uint32_t row) const {
+        return blocks[(row & (rows - 1)) * columns + (column & (columns - 1))];
+    }
+};
+
+// Red, green and blue with 5 bits and alpha with 4 bits of the first color of a block, then the same of the second one
+using ColorPair = std::array<int16_t, 8>;
+
+static ColorPair get_colors(uint32_t bits, bool is_pvrtii) {
+    const auto get = [bits](uint32_t shift, uint32_t count) -> int16_t { return bits >> shift & ((1 << count) - 1); };
+    const auto get_5_of_4 = [get](uint32_t shift) -> int16_t { return get(shift, 4) << 1 | get(shift + 3, 1); };
+    ColorPair colors;
+    if (bits & (is_pvrtii ? 0x80000000 : 0x8000)) {
+        colors = { get(10, 5), get(5, 5), get_5_of_4(1), 15 };
+    } else {
+        const int16_t blue = get(1, 3) << 2 | get(2, 2);
+        colors = { get_5_of_4(8), get_5_of_4(4), blue, static_cast<int16_t>(get(12, 3) * 2) };
+    }
+    const bool is_second_opaque = bits & 0x80000000;
+    colors[4] = is_second_opaque ? get(26, 5) : get_5_of_4(24);
+    colors[5] = is_second_opaque ? get(21, 5) : get_5_of_4(20);
+    colors[6] = is_second_opaque ? get(16, 5) : get_5_of_4(16);
+    colors[7] = is_second_opaque ? 15 : get(28, 3) * 2 + is_pvrtii;
+    return colors;
+}
+
+// How much of the second color a texel has, in eighths
+static constexpr std::array<int, 4> WEIGHTS = { 0, 3, 5, 8 };
+
+// With 1 bit for each texel of 8x4 blocks. When bit 0 of the colors is set, only every other texel has bits, 2 each.
+static int get_stored_weight(const PVRTBlock &block, uint32_t x, uint32_t y) {
+    const uint32_t bit = y % 4 * 8 + x % 8;
+    if (!(block.colors & 1))
+        return block.texels >> bit & 1 ? 8 : 0;
+    const uint32_t bits = block.texels >> (bit & ~1) & 3;
+    // The low bits of these two say what the texels without bits are made of
+    if (bit == 0 || (bit == 20 && block.texels & 1))
+        return bits & 2 ? 8 : 0;
+    return WEIGHTS[bits];
+}
+
+static int get_weight(const PVRTBlocks &blocks, const PVRTBlock &block, uint32_t x, uint32_t y) {
+    if (!(block.colors & 1) || (x ^ y) % 2 == 0)
+        return get_stored_weight(block, x, y);
+    const auto get_next = [&](int column, int row) {
+        return get_stored_weight(blocks.get((x + column) / 8, (y + row) / 4), x + column, y + row);
+    };
+    const bool has_one_direction = block.texels & 1, is_in_column = block.texels >> 20 & 1;
+    const int in_row = has_one_direction && is_in_column ? 0 : get_next(-1, 0) + get_next(1, 0);
+    const int in_column = has_one_direction && !is_in_column ? 0 : get_next(0, -1) + get_next(0, 1);
+    return has_one_direction ? (in_row + in_column + 1) / 2 : (in_row + in_column + 2) / 4;
+}
+
+template <uint32_t block_width, bool is_pvrtii>
+static void decode_pvrt(uint32_t *dest, const PVRTBlocks &blocks) {
+    // Blocks of the second kind can give their texels a color of one of the four blocks around them. Values 0 and 1 are the
+    // colors of the upper left block, or of the lower right one if the bit of the texel is set here. Values 2 and 3 are
+    // those of the upper right block, or with the bit of the lower left one.
+    static constexpr std::array<uint16_t, 4> PALETTE_BLOCKS = { 0xC880, 0xEC00, 0xF710, 0x7330 };
+    const uint32_t width = blocks.columns * block_width, height = blocks.rows * 4;
+
+    // Each step does the texels between the middles of four blocks
+    for (uint32_t row = 0; row < blocks.rows; row++) {
+        for (uint32_t column = 0; column < blocks.columns; column++) {
+            std::array<PVRTBlock, 4> around;
+            std::array<ColorPair, 4> colors;
+            for (uint32_t i = 0; i < 4; i++) {
+                around[i] = blocks.get(column + i % 2, row + i / 2);
+                colors[i] = get_colors(around[i].colors, is_pvrtii);
+            }
+            // Each texel takes the colors of its own block then
+            const bool is_hard = is_pvrtii && (around[0].colors & 0x8000);
+
+            for (uint32_t v = 0; v < 4; v++) {
+                const uint32_t y = (row * 4 + 2 + v) % height;
+                ColorPair left, right;
+                for (uint32_t i = 0; i < 8; i++) {
+                    left[i] = is_hard ? colors[v / 2 * 2][i] * 4 : colors[0][i] * (4 - v) + colors[2][i] * v;
+                    right[i] = is_hard ? colors[v / 2 * 2 + 1][i] * 4 : colors[1][i] * (4 - v) + colors[3][i] * v;
+                }
+                for (uint32_t u = 0; u < block_width; u++) {
+                    const uint32_t x = (column * block_width + block_width / 2 + u) % width;
+                    const bool is_right = u >= block_width / 2;
+                    const PVRTBlock &block = around[v / 2 * 2 + is_right];
+                    const int amount = is_hard ? is_right * 8 : u * (8 / block_width);
+                    ColorPair mixed;
+                    for (uint32_t i = 0; i < 8; i++) {
+                        const int16_t sum = left[i] * (8 - amount) + right[i] * amount;
+                        mixed[i] = i % 4 == 3 ? (sum >> 5) + (sum >> 1) : (sum >> 7) + (sum >> 2);
+                    }
+
+                    int weight;
+                    if constexpr (block_width == 8) {
+                        weight = get_weight(blocks, block, x, y);
+                    } else {
+                        const uint32_t bits = block.texels >> (y % 4 * 8 + x % 4 * 2) & 3;
+                        weight = WEIGHTS[bits];
+                        if (block.colors & 1 && is_hard && (u | v)) {
+                            const uint32_t is_other = PALETTE_BLOCKS[bits] >> (v * 4 + u) & 1;
+                            const ColorPair &pair = colors[bits < 2 ? is_other * 3 : 1 + is_other];
+                            for (uint32_t i = 0; i < 4; i++) {
+                                const int16_t value = pair[bits % 2 * 4 + i];
+                                mixed[i] = mixed[i + 4] = i == 3 ? value * 0x11 : value << 3 | value >> 2;
+                            }
+                        } else if (block.colors & 1 && !is_hard && bits % 3 != 0) {
+                            weight = 4;
+                            if (bits == 2) {
+                                // The alpha of these is 0, and the color too in the second kind
+                                mixed[3] = mixed[7] = 0;
+                                if (is_pvrtii)
+                                    mixed = {};
+                            }
+                        }
+                    }
+
+                    Color result;
+                    for (uint32_t i = 0; i < 4; i++)
+                        result[i] = (mixed[i] * (8 - weight) + mixed[i + 4] * weight) >> 3;
+                    dest[y * width + x] = pack(result);
+                }
+            }
+        }
+    }
+}
+
 void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat format, void *dest, const void *data, uint32_t width, uint32_t height) {
     const auto [block_width, block_height] = gxm::get_block_size(format);
     const uint32_t columns = width / block_width, rows = height / block_height;
@@ -156,6 +292,9 @@ void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat format, void *de
 }
 
 void decompress_compressed_texture(SceGxmTextureBaseFormat format, void *dest, const void *data, uint32_t width, uint32_t height) {
+    auto *texels = static_cast<uint32_t *>(dest);
+    const auto [block_width, block_height] = gxm::get_block_size(format);
+    const PVRTBlocks blocks{ static_cast<const PVRTBlock *>(data), width / block_width, height / block_height };
     switch (format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_UBC1:
         return decode_blocks(dest, data, width, height, 8, decode_color_block);
@@ -174,12 +313,13 @@ void decompress_compressed_texture(SceGxmTextureBaseFormat format, void *dest, c
     case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
         return decode_blocks(dest, data, width, height, 8, decode_etc1_block);
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
+        return decode_pvrt<8, false>(texels, blocks);
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
+        return decode_pvrt<4, false>(texels, blocks);
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
+        return decode_pvrt<8, true>(texels, blocks);
     case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
-        // This one takes swizzled blocks
-        pvr::PVRTDecompressPVRTC(data, gxm::get_block_size(format).first == 8, width, height, format >= SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP, static_cast<uint8_t *>(dest));
-        return;
+        return decode_pvrt<4, true>(texels, blocks);
     default:
         LOG_ERROR("Trying to decompress unknown format {}", log_hex(format));
     }

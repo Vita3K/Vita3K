@@ -145,8 +145,6 @@ public:
     bool support_astc = false;
     // some smartphone GPUs do not support linear filtering on depth surfaces
     bool support_depth_linear_filtering = true;
-    // powerVR only
-    bool support_pvrt = false;
     // ETC1/ETC2 support
     bool support_etc = false;
 

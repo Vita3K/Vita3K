@@ -552,25 +552,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             bpp = 32;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             break;
-        case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP:
-        case SCE_GXM_TEXTURE_BASE_FORMAT_PVRT4BPP:
-        case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII2BPP:
-        case SCE_GXM_TEXTURE_BASE_FORMAT_PVRTII4BPP:
-            if (support_pvrt) {
-                LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_PVRT");
-                break;
-            }
-            if (!is_swizzled)
-                LOG_ERROR_ONCE("Unhandled non-swizzled PVRT format, please report it to the developers");
-
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
-            // this actually also unswizzles the texture
-            decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            bytes_per_pixel = 4;
-            bpp = 32;
-            upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
-            pixels = texture_data_decompressed.data();
-            break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
             // Convert U8U3U3U2 to U8U8U8U8
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
@@ -622,16 +603,15 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             break;
         }
 
-        if (texture_type == SCE_GXM_TEXTURE_TILED && gxm::is_etc_format(base_format))
-            // the 4 bits per pixel tiled converter does nothing, use the blocks as they are rather than a stale buffer
-            LOG_ERROR_ONCE("Unhandled tiled ETC1 format, please report it to the developers");
+        const bool is_compressed = gxm::is_block_compressed_format(base_format);
+        if (is_compressed && !is_swizzled)
+            LOG_ERROR_ONCE("Unhandled compressed texture that isn't swizzled, please report it to the developers");
 
-        if (texture_type != SCE_GXM_TEXTURE_LINEAR && texture_type != SCE_GXM_TEXTURE_LINEAR_STRIDED && !gxm::is_pvrt_format(base_format)
-            && !(texture_type == SCE_GXM_TEXTURE_TILED && gxm::is_etc_format(base_format))) {
+        if (is_swizzled || (texture_type == SCE_GXM_TEXTURE_TILED && !is_compressed)) {
             // Convert data to linear layout
             texture_pixels_lineared.resize(pixels_per_stride * memory_height * bytes_per_pixel);
 
-            if (is_swizzled && (gxm::is_bcn_format(base_format) || gxm::is_etc_format(base_format)))
+            if (is_compressed)
                 // just unswizzle the blocks
                 resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
             else if (bpp % 8 == 0) {
@@ -645,7 +625,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
 
         const bool is_etc = gxm::is_etc_format(base_format);
-        if (is_etc ? !support_etc : (!support_dxt && gxm::is_bcn_format(base_format))) {
+        if (gxm::is_pvrt_format(base_format) || (is_etc && !support_etc) || (gxm::is_bcn_format(base_format) && !support_dxt)) {
             // decompress the texture
             const int num_comp = is_etc ? 4 : gxm::get_num_components(base_format);
             texture_data_decompressed.resize(pixels_per_stride * memory_height * num_comp);

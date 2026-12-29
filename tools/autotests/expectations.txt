@@ -1162,8 +1162,8 @@ render_texture_many             pass
 render_texture_mixed_signs      crash opengl:fail # Vulkan has no format for S5S5U6 and X8S8S8U8 textures, and OpenGL reads their signed channels as unsigned ones
 render_texture_overlapping_rows pass
 render_texture_packed_floats    pass
-render_texture_pvrt_colors      fail     # some modes of PVRTC-II blocks
-render_texture_pvrt_levels      fail     # PVRTC levels smaller than a block
+render_texture_pvrt_colors      pass
+render_texture_pvrt_levels      fail opengl:pass # Vulkan drops the last levels of small textures
 render_texture_read_registers   fail     # reads of UBC4 and UBC5 textures with one or two components write four registers
 render_texture_sampling         pass
 render_texture_strided_filters  pass
