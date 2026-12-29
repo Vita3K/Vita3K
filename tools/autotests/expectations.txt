@@ -1163,7 +1163,7 @@ render_texture_component_count  pass
 render_texture_filter_formats   pass
 render_texture_formats          pass
 render_texture_freed_memory     pass
-render_texture_gamma            fail     # U8 and U8U8 textures with gamma, alpha in the lowest bits, U4U4U4U4, UBC4 and UBC5
+render_texture_gamma            pass
 render_texture_integer_bits     pass
 render_texture_large            pass
 render_texture_layouts          pass

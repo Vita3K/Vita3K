@@ -27,6 +27,7 @@
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/functions.h>
+#include <util/float_to_half.h>
 #include <util/log.h>
 
 namespace renderer::texture {
@@ -126,6 +127,9 @@ SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order) {
 
 bool has_low_alpha(SceGxmTextureFormat format) {
     switch (gxm::get_base_format(format)) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
@@ -138,23 +142,36 @@ bool has_low_alpha(SceGxmTextureFormat format) {
     }
 }
 
-bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format) {
-    return base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5
-        || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5;
+static SceGxmTextureFormat make_format(SceGxmTextureBaseFormat base_format, uint32_t swizzle) {
+    return static_cast<SceGxmTextureFormat>(base_format | swizzle);
 }
 
-SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format) {
+SceGxmTextureFormat get_upload_format(const SceGxmTexture &texture) {
+    const SceGxmTextureFormat format = gxm::get_format(texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
-    if (!is_expanded_to_u8u8u8u8(base_format))
+    const uint32_t swizzle = format & SCE_GXM_TEXTURE_SWIZZLE_MASK;
+    const uint32_t high_alpha = with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
+    const bool has_gamma = texture.gamma_mode != 0;
+    switch (base_format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
+        // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
+        return make_format(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR);
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
+        return make_format(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, high_alpha);
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+        return has_gamma ? make_format(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, high_alpha) : format;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
+        return has_gamma ? make_format(SCE_GXM_TEXTURE_BASE_FORMAT_F16, swizzle) : format;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5:
+        return has_gamma ? make_format(SCE_GXM_TEXTURE_BASE_FORMAT_F16F16, swizzle) : format;
+    default:
         return format;
-
-    uint32_t swizzle = format & SCE_GXM_TEXTURE_SWIZZLE_MASK;
-    // a U8U8U8U8 texel whose alpha is 1 has the same order of fields
-    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
-        swizzle = (swizzle == SCE_GXM_TEXTURE_SWIZZLE3_RGB) ? SCE_GXM_TEXTURE_SWIZZLE4_1RGB : SCE_GXM_TEXTURE_SWIZZLE4_1BGR;
-    else
-        swizzle = with_high_alpha(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
-    return static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | swizzle);
+    }
 }
 
 // How a Vita widens a field to 8 bits: its high bits are repeated in the low bits
@@ -165,10 +182,7 @@ static uint32_t expand_to_u8(uint32_t value, uint32_t bits) {
     return result & 0xFF;
 }
 
-void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format) {
-    auto dst = static_cast<uint32_t *>(dest);
-    auto src = static_cast<const uint16_t *>(data);
-
+static void widen_fields(uint32_t *dst, const uint16_t *src, const uint32_t count, const SceGxmTextureFormat format) {
     // the width of each field, from the least significant one, the order of the bytes of the result
     std::array<uint32_t, 4> widths = { 4, 4, 4, 4 };
     if (gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
@@ -177,7 +191,7 @@ void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, con
         widths = { 5, 5, 5, 1 };
     const bool low_alpha = has_low_alpha(format);
 
-    for (uint32_t i = 0; i < width * height; ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
         uint32_t texel = low_alpha ? std::rotr(src[i], widths[3]) : src[i];
         uint32_t value = 0;
         for (int field = 0; field < 4; field++) {
@@ -188,6 +202,57 @@ void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, con
             texel >>= bits;
         }
         dst[i] = value;
+    }
+}
+
+// The half floats that the values of 8 bits stand for
+static std::array<uint16_t, 256> make_numbers(bool has_gamma) {
+    std::array<uint16_t, 256> numbers;
+    for (int i = 0; i < 256; i++) {
+        float number = i / 255.0f;
+        if (has_gamma)
+            number = number <= 0.04045f ? number / 12.92f : std::pow((number + 0.055f) / 1.055f, 2.4f);
+        numbers[i] = util::encode_flt16(number);
+    }
+    return numbers;
+}
+
+// The gamma mode has a bit for red and one for green
+static void decode_gamma(uint16_t *dst, const uint8_t *src, const uint32_t count, const uint32_t components, const uint32_t gamma_mode) {
+    static const std::array numbers = { make_numbers(false), make_numbers(true) };
+    for (uint32_t i = 0; i < count; i++) {
+        for (uint32_t component = 0; component < components; component++)
+            *dst++ = numbers[gamma_mode >> component & 1][*src++];
+    }
+}
+
+void convert_to_upload_format(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTexture &texture) {
+    const SceGxmTextureFormat format = gxm::get_format(texture);
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
+    const uint32_t count = width * height;
+    const uint32_t components = gxm::get_num_components(base_format);
+    switch (base_format) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
+        std::ranges::transform(std::span(static_cast<const uint32_t *>(data), count), static_cast<uint32_t *>(dest),
+            [bits = has_low_alpha(format) ? 8 : 0](uint32_t texel) { return std::rotr(texel, bits); });
+        break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
+        decode_gamma(static_cast<uint16_t *>(dest), static_cast<const uint8_t *>(data), count, components, texture.gamma_mode);
+        break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC4:
+    case SCE_GXM_TEXTURE_BASE_FORMAT_UBC5: {
+        // The bytes fit in the second half of the result, and each one is read before it is overwritten
+        uint8_t *const bytes = static_cast<uint8_t *>(dest) + count * components;
+        decompress_compressed_texture(base_format, bytes, data, width, height);
+        decode_gamma(static_cast<uint16_t *>(dest), bytes, count, components, texture.gamma_mode);
+        break;
+    }
+    default:
+        widen_fields(static_cast<uint32_t *>(dest), static_cast<const uint16_t *>(data), count, format);
+        break;
     }
 }
 
