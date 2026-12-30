@@ -45,7 +45,6 @@
 #include <mem/state.h>
 
 #include <io/state.h>
-#include <mem/mempool.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>

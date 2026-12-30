@@ -17,11 +17,11 @@
 
 #pragma once
 
-#include <mem/mempool.h>
 #include <mem/ptr.h>
 #include <ngs/common.h>
 #include <ngs/scheduler.h>
 #include <ngs/types.h>
+#include <util/align.h>
 #include <util/types.h>
 
 #include <algorithm>
@@ -296,6 +296,39 @@ struct Voice {
 };
 
 struct System;
+
+// The memory that an app gives for a system or a rack. Its objects are placed one after another, and none is given back
+struct MempoolObject {
+    Ptr<void> memspace;
+    uint32_t memspace_size;
+    uint32_t used = 0;
+
+    explicit MempoolObject(const Ptr<void> memspace, const uint32_t memspace_size)
+        : memspace(memspace)
+        , memspace_size(memspace_size) {}
+
+    Ptr<void> alloc_raw(const uint32_t size) {
+        const uint32_t aligned_size = align(size, 4);
+        if (aligned_size > memspace_size - used)
+            return Ptr<void>();
+
+        const Ptr<void> result(memspace.address() + used);
+        used += aligned_size;
+        return result;
+    }
+
+    template <typename T>
+    Ptr<T> alloc() {
+        return alloc_raw(sizeof(T)).cast<T>();
+    }
+
+    template <typename T>
+    Ptr<T> alloc_and_init(const MemState &mem) {
+        const Ptr<T> result = alloc<T>();
+        new (result.get(mem)) T();
+        return result;
+    }
+};
 
 struct Rack : public MempoolObject {
     System *system;
