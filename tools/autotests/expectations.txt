@@ -341,7 +341,7 @@ gxm_begin_scene_scale_mode      pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    pass
 gxm_color_surface_set_clip_null skip     # libgxm internals, a NULL surface crashes Vita3K, not only the app
-gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
+gxm_color_surface_wide_stride   pass
 gxm_context_checks              pass
 gxm_context_destroy_after_callback pass
 gxm_context_destroy_checks      pass
