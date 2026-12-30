@@ -2233,7 +2233,8 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
     surface->height = height;
     surface->clip_x_max = width - 1;
     surface->clip_y_max = height - 1;
-    surface->strideInPixels = strideInPixels;
+    // A surface keeps 14 bits of the number of pixel pairs in a row
+    surface->strideInPixels = ((strideInPixels / 2 - 1) % 0x4000 + 1) * 2;
     surface->data = data;
     surface->colorFormat = colorFormat;
     surface->surfaceType = surfaceType;
