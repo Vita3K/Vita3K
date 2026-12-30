@@ -976,7 +976,7 @@ render_command_list_refused_reserve_vertex pass
 render_command_list_refused_set pass
 render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
 render_command_list_twice       pass
-render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context
+render_context_state            fail     # command lists lose the viewport and the region clip of a context
 render_context_state_one_sided  pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
 render_context_state_sides      fail     # back faces are drawn with the depth state, polygon mode, line width and fragment program mode of front faces
 render_copy_between_scenes      pass

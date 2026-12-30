@@ -1859,6 +1859,8 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_point_line_width(state, context->renderer.get(), false, context->state.back_point_line_width);
     renderer::set_polygon_mode(state, context->renderer.get(), true, context->state.front_polygon_mode);
     renderer::set_polygon_mode(state, context->renderer.get(), false, context->state.back_polygon_mode);
+    renderer::set_side_fragment_program_enable(state, context->renderer.get(), true, context->state.front_side_fragment_program_mode);
+    renderer::set_side_fragment_program_enable(state, context->renderer.get(), false, context->state.back_side_fragment_program_mode);
     renderer::set_two_sided_enable(state, context->renderer.get(), context->state.two_sided);
     renderer::set_stencil_func(state, context->renderer.get(), true, context->state.front_stencil.func, context->state.front_stencil.stencil_fail,
         context->state.front_stencil.depth_fail, context->state.front_stencil.depth_pass, context->state.front_stencil.compare_mask,
@@ -4193,7 +4195,11 @@ EXPORT(void, sceGxmSetBackDepthWriteEnable, SceGxmContext *context, SceGxmDepthW
 
 EXPORT(void, sceGxmSetBackFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetBackFragmentProgramEnable, context, enable);
-    renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), false, enable);
+    if (context->state.back_side_fragment_program_mode != enable) {
+        context->state.back_side_fragment_program_mode = enable;
+
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), false, enable);
+    }
 }
 
 EXPORT(void, sceGxmSetBackLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
@@ -4384,7 +4390,11 @@ EXPORT(void, sceGxmSetFrontDepthWriteEnable, SceGxmContext *context, SceGxmDepth
 
 EXPORT(void, sceGxmSetFrontFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetFrontFragmentProgramEnable, context, enable);
-    renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), true, enable);
+    if (context->state.front_side_fragment_program_mode != enable) {
+        context->state.front_side_fragment_program_mode = enable;
+
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), true, enable);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
