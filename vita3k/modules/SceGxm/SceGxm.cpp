@@ -2030,6 +2030,7 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
 
     // It's legal to set at client.
     context->state.active = true;
+    context->state.depth_stencil_surface = storeDepthStencilSurface ? *storeDepthStencilSurface : SceGxmDepthStencilSurface{};
 
     // set all textures as dirty, in case their content is modified (even though I really don't think it would)
     // or some texture is the current framebuffer
@@ -2949,6 +2950,23 @@ static void drop_default_uniforms(DefaultUniforms &uniforms, bool is_same_progra
         uniforms = DefaultUniforms::None;
 }
 
+// Which parts of the depth stencil surface the tests and the mask update of a draw need, as bits of its format.
+// A draw may write depth or stencil without a surface for it
+static uint32_t get_needed_parts(const GxmContextState &state, const SceGxmFragmentProgram &fragment_program) {
+    const auto is_depth_test = [](SceGxmDepthFunc func) { return func != SCE_GXM_DEPTH_FUNC_NEVER && func != SCE_GXM_DEPTH_FUNC_ALWAYS; };
+    const auto is_stencil_test = [](SceGxmStencilFunc func) { return func != SCE_GXM_STENCIL_FUNC_NEVER && func != SCE_GXM_STENCIL_FUNC_ALWAYS; };
+    const bool two_sided = state.two_sided == SCE_GXM_TWO_SIDED_ENABLED;
+
+    uint32_t parts = 0;
+    if (is_depth_test(state.front_depth_func) || (two_sided && is_depth_test(state.back_depth_func)))
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_DF32;
+    if (is_stencil_test(state.front_stencil.func) || (two_sided && is_stencil_test(state.back_stencil.func)))
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_S8;
+    if (fragment_program.is_maskupdate)
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M & ~SCE_GXM_DEPTH_STENCIL_FORMAT_DF32;
+    return parts;
+}
+
 // Every draw goes through here. It takes the vertex streams of the context if it has none of its own.
 static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
     const MemState &mem = emuenv.mem;
@@ -2969,6 +2987,9 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
     const SceGxmFragmentProgram &fragment_program = *state.fragment_program.get(mem);
     const SceGxmProgram &vertex_gxp = *vertex_program.program.get(mem);
     const SceGxmProgram &fragment_gxp = *fragment_program.program.get(mem);
+
+    if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE && (get_needed_parts(state, fragment_program) & ~state.depth_stencil_surface.get_format()) != 0)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_DEPTH_STENCIL_CONFIGURATION);
 
     // A program that doesn't run needs no uniforms, and a precomputed state has its own.
     // The fragment program uses its uniforms first, even if the draw is refused because the vertex program has none

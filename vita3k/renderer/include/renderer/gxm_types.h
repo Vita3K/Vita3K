@@ -193,9 +193,8 @@ struct GxmContextState {
     // Constant after initialisation.
     SceGxmContextType type;
 
-    // Surfaces.
-    SceGxmColorSurface color_surface;
-    SceGxmDepthStencilSurface depth_stencil_surface;
+    // The one that the scene stores to
+    SceGxmDepthStencilSurface depth_stencil_surface{};
 
     // Clipping.
     SceGxmRegionClipMode region_clip_mode = SCE_GXM_REGION_CLIP_NONE;

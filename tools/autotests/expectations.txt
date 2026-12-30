@@ -458,7 +458,7 @@ gxm_deferred_set_unaligned_vertex_memory pass
 gxm_deferred_smallest_memory    pass
 gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
-gxm_draw_depth_stencil_parts    fail     # draws with a depth, stencil or mask test work without a surface that has one
+gxm_draw_depth_stencil_parts    pass
 gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
 gxm_initialize_blocks           skip     # libgxm internals
@@ -984,7 +984,7 @@ render_copy_then_scene          pass
 render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes
 render_cull                     pass
 render_depth                    pass
-render_depth_background         fail     # draws with a stencil test work without stencil, and the mask of DF32M is not loaded
+render_depth_background         fail     # the mask of DF32M is not loaded
 render_depth_bias               pass
 render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
 render_depth_bias_two_sided     fail     # the back faces get the front bias too
@@ -1088,7 +1088,7 @@ render_sample_texture_past_surface fail     # a texture larger than the surface 
 render_sample_transfer_over_depth pass
 render_sample_transfers_over_stored_depth pass
 render_sample_valid_region      pass
-render_scene_load_store         fail     # a draw with a depth test works without a depth stencil surface
+render_scene_load_store         pass
 render_scene_replay             pass
 render_scene_state_reset        fail     # back faces are tested with the front depth function
 render_scene_surface_snapshot   pass
@@ -1196,7 +1196,7 @@ render_transfer_yuv             fail     # YUV formats are not converted, and fi
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
 render_uniform_memory_full      pass
-render_used_uniforms            fail     # draws with a stencil test work without stencil
+render_used_uniforms            pass
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
