@@ -3353,10 +3353,14 @@ EXPORT(Ptr<uint32_t>, sceGxmGetNotificationRegion) {
 
 EXPORT(int, sceGxmGetParameterBufferThreshold, uint32_t *parameterBufferSize) {
     TRACY_FUNC(sceGxmGetParameterBufferThreshold, parameterBufferSize);
-    if (!parameterBufferSize) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!parameterBufferSize)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-    return UNIMPLEMENTED();
+
+    // libgxm keeps 512 KiB of the parameter buffer for itself
+    *parameterBufferSize = emuenv.gxm.params.parameterBufferSize - KiB(512);
+    return 0;
 }
 
 EXPORT(uint32_t, sceGxmGetPrecomputedDrawSize, const SceGxmVertexProgram *vertexProgram) {
@@ -3526,7 +3530,9 @@ static int take_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_
     open_block(emuenv.kernel, sysmem, *parameter_buffer);
     emuenv.gxm.driver_block_uid = (*driver_block)->uid;
     emuenv.gxm.parameter_buffer_uid = (*parameter_buffer)->uid;
-    if (!register_memblock(emuenv, emuenv.gxm.driver_block_uid, 0) || !register_memblock(emuenv, emuenv.gxm.parameter_buffer_uid, 1)) {
+    // A parameter buffer of less than 768 KiB is too small
+    if (!register_memblock(emuenv, emuenv.gxm.driver_block_uid, 0) || !register_memblock(emuenv, emuenv.gxm.parameter_buffer_uid, 1)
+        || parameter_buffer_size < KiB(768)) {
         give_back_memory(emuenv, thread_id);
         return SCE_GXM_ERROR_DRIVER;
     }

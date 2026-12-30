@@ -488,7 +488,7 @@ gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
 gxm_parameter_buffer_block      skip     # libgxm internals
-gxm_parameter_buffer_threshold  fail     # sceGxmGetParameterBufferThreshold is not implemented
+gxm_parameter_buffer_threshold  pass
 gxm_patcher_pairs               pass
 gxm_precomputed_checks          crash    # a list of vertex streams that is NULL is read, and some checks of precomputed states are missing
 gxm_program_queries             pass
