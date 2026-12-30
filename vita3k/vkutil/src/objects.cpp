@@ -257,7 +257,7 @@ bool RingBuffer::allocate(uint32_t data_size, bool overwrite_when_full) {
     return true;
 }
 
-void HostRingBuffer::create() {
+void RingBuffer::create() {
     buffer.init_buffer(usage, vma_mapped_alloc);
 
     vk::MemoryPropertyFlags memory_properties = allocator.getAllocationMemoryProperties(buffer.allocation);
@@ -266,7 +266,7 @@ void HostRingBuffer::create() {
     head = tail = 0;
 }
 
-bool HostRingBuffer::grow(const uint32_t needed) {
+bool RingBuffer::grow(const uint32_t needed) {
     if (capacity >= max_capacity)
         return false;
     uint32_t new_capacity = capacity;
@@ -284,7 +284,7 @@ bool HostRingBuffer::grow(const uint32_t needed) {
     return true;
 }
 
-void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
+void RingBuffer::copy(const uint32_t size, const void *data, const uint32_t offset) {
     // allocate() cuts what the ring cannot hold, but uniform blocks keep their offset in the full request
     if (static_cast<uint64_t>(data_offset) + offset + size > buffer.size) {
         LOG_ERROR("Ring buffer {}: {} bytes at offset {} do not fit, skipping the copy", name, size, offset);
@@ -294,17 +294,6 @@ void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, con
 
     if (!is_coherent)
         allocator.flushAllocation(buffer.allocation, data_offset + offset, size);
-}
-
-void LocalRingBuffer::create() {
-    // the auto_alloc default behavior should give us memory on the gpu
-    // UpdateBuffer needs the buffer to have TransferDst specified
-    buffer.init_buffer(usage | vk::BufferUsageFlagBits::eTransferDst);
-    head = tail = 0;
-}
-
-void LocalRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
-    cmd_buffer.updateBuffer(buffer.buffer, data_offset + offset, size, data);
 }
 
 void DestroyQueue::init(vk::Device device) {

@@ -100,10 +100,11 @@ struct Buffer {
 // by submitted or not yet submitted GPU work. The owner records head with every submission and moves
 // tail forward once that submission's fence has signaled; when an allocation does not fit, allocate()
 // calls make_room() (wait for the oldest pending submission) until it does.
+// It uses host visible memory, so it's for content that is only read a few times and not worth transferring to the GPU memory.
 class RingBuffer {
-protected:
     vkutil::Buffer buffer;
     vk::BufferUsageFlags usage;
+    bool is_coherent;
 
     uint64_t head = 0;
     uint64_t tail = 0;
@@ -114,9 +115,7 @@ protected:
     std::vector<std::pair<vkutil::Buffer, uint64_t>> retired;
 
     // Replace the buffer with a larger empty one (data in flight stays in the retired buffer).
-    virtual bool grow(const uint32_t needed) {
-        return false;
-    }
+    bool grow(const uint32_t needed);
 
 public:
     // any buffer alignment on vulkan is at most 256 on 99% of instances
@@ -144,59 +143,26 @@ public:
     }
 
     explicit RingBuffer(vk::BufferUsageFlags usage, const size_t capacity);
-    virtual ~RingBuffer() = default;
-    virtual void create() = 0;
+    void create();
 
     // Allocate new data from ring buffer
     // When the work not yet submitted alone fills the ring and it cannot grow, nothing can be waited for:
     // the allocation then fails if overwrite_when_full is false, and overwrites the oldest data otherwise.
     bool allocate(uint32_t data_size, bool overwrite_when_full = true);
-    // copy the content to the framebuffer
-    // cmd_buffer may not be used
-    virtual void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) = 0;
+    // copy the content to the allocated data
+    void copy(const uint32_t size, const void *data, const uint32_t offset = 0);
 
-    // allocate then copy
-    bool allocate(vk::CommandBuffer cmd_buffer, const uint32_t data_size, const void *data, bool overwrite_when_full = true) {
+    bool allocate_and_copy(const uint32_t data_size, const void *data, bool overwrite_when_full = true) {
         if (!allocate(data_size, overwrite_when_full))
             return false;
         // allocate() cuts what the ring cannot hold
-        copy(cmd_buffer, std::min(data_size, capacity), data);
+        copy(std::min(data_size, capacity), data);
         return true;
     }
 
     vk::Buffer handle() const {
         return buffer.buffer;
     }
-};
-
-// RingBuffer allocated in the GPU memory, may not be accessible from the host
-// updates are done with updateBuffer, so each data chunk should be small
-// this is used for our uniform buffers
-class LocalRingBuffer : public RingBuffer {
-public:
-    explicit LocalRingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
-        : RingBuffer(usage, capacity) {
-    }
-    void create() override;
-
-    void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) override;
-};
-
-// RingBuffer using host visible memory
-// Should be used for content that is only read a few times and not worth
-// transferring to the GPU memory
-class HostRingBuffer : public RingBuffer {
-protected:
-    bool is_coherent;
-
-public:
-    explicit HostRingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
-        : RingBuffer(usage, capacity) {
-    }
-    void create() override;
-    bool grow(const uint32_t needed) override;
-
-    void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) override;
 };
 
 // Queue that contains GPU objects that are planned to be destroyed (deferred destruction)

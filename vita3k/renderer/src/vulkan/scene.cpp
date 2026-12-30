@@ -62,7 +62,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
                 context.vertex_uniform_storage_allocated = true;
             }
 
-            context.vertex_uniform_stream_ring_buffer.copy(context.prerender_cmd, data_size_upload, data.get(mem), offset_start_upload);
+            context.vertex_uniform_stream_ring_buffer.copy(data_size_upload, data.get(mem), offset_start_upload);
         } else {
             if (!context.fragment_uniform_storage_allocated) {
                 // Allocate a region for it. Don't worry though, when the shader program is changed
@@ -70,7 +70,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
                 context.fragment_uniform_storage_allocated = true;
             }
 
-            context.fragment_uniform_stream_ring_buffer.copy(context.prerender_cmd, data_size_upload, data.get(mem), offset_start_upload);
+            context.fragment_uniform_stream_ring_buffer.copy(data_size_upload, data.get(mem), offset_start_upload);
         }
     }
 }
@@ -454,7 +454,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
                     LOG_ERROR("Vertex stream {} of {} bytes does not fit in the vertex ring, skipping the draw", i, stream_size);
                     fits = false;
                 } else {
-                    if (context.vertex_stream_ring_buffer.allocate(context.prerender_cmd, stream_size, stream, false)) {
+                    if (context.vertex_stream_ring_buffer.allocate_and_copy(stream_size, stream, false)) {
                         uploaded |= 1u << i;
                     } else {
                         LOG_ERROR("The vertex ring is full of work not submitted yet, skipping the draw");
@@ -789,7 +789,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (context.info_blocks_stale || context.curr_vert_ublock.changed || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
         // TODO: this intermediate step can be avoided
         context.curr_vert_ublock.copy_to(context.shader_info_temp);
-        context.vertex_info_uniform_buffer.allocate(context.prerender_cmd, context.curr_vert_ublock.get_size(), context.shader_info_temp);
+        context.vertex_info_uniform_buffer.allocate_and_copy(context.curr_vert_ublock.get_size(), context.shader_info_temp);
         memcpy(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock));
     }
 
@@ -805,7 +805,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (context.info_blocks_stale || context.curr_frag_ublock.changed || memcmp(&context.prev_frag_ublock, &frag_ublock, sizeof(frag_ublock)) != 0) {
         // TODO: this intermediate step can be avoided
         context.curr_frag_ublock.copy_to(context.shader_info_temp);
-        context.fragment_info_uniform_buffer.allocate(context.prerender_cmd, context.curr_frag_ublock.get_size(), context.shader_info_temp);
+        context.fragment_info_uniform_buffer.allocate_and_copy(context.curr_frag_ublock.get_size(), context.shader_info_temp);
         memcpy(&context.prev_frag_ublock, &frag_ublock, sizeof(frag_ublock));
     }
 
@@ -915,7 +915,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             bool index_allocated;
             if (min_index == 0) {
-                index_allocated = context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_buffer_size, indices_ptr, false);
+                index_allocated = context.index_stream_ring_buffer.allocate_and_copy(index_buffer_size, indices_ptr, false);
             } else {
                 context.rebased_indices.resize(index_buffer_size);
                 if (format == SCE_GXM_INDEX_FORMAT_U16) {
@@ -929,7 +929,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
                     for (size_t i = 0; i < count; i++)
                         out[i] = data[i] - min_index;
                 }
-                index_allocated = context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_buffer_size, context.rebased_indices.data(), false);
+                index_allocated = context.index_stream_ring_buffer.allocate_and_copy(index_buffer_size, context.rebased_indices.data(), false);
             }
             if (index_allocated) {
                 context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);

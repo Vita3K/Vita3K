@@ -218,12 +218,12 @@ struct VKContext : public renderer::Context {
     uint64_t gxm_scene_id = 0;
     std::vector<vk::CommandBuffer> cmdbuffers_to_submit = {};
 
-    vkutil::HostRingBuffer vertex_stream_ring_buffer;
-    vkutil::HostRingBuffer index_stream_ring_buffer;
-    vkutil::HostRingBuffer vertex_uniform_stream_ring_buffer;
-    vkutil::HostRingBuffer fragment_uniform_stream_ring_buffer;
-    vkutil::HostRingBuffer vertex_info_uniform_buffer;
-    vkutil::HostRingBuffer fragment_info_uniform_buffer;
+    vkutil::RingBuffer vertex_stream_ring_buffer;
+    vkutil::RingBuffer index_stream_ring_buffer;
+    vkutil::RingBuffer vertex_uniform_stream_ring_buffer;
+    vkutil::RingBuffer fragment_uniform_stream_ring_buffer;
+    vkutil::RingBuffer vertex_info_uniform_buffer;
+    vkutil::RingBuffer fragment_info_uniform_buffer;
 
     vk::DescriptorImageInfo vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
     vk::DescriptorImageInfo fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
