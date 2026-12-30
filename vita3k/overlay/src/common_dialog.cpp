@@ -167,7 +167,6 @@ std::string common_dialog_overlay::format_date_time(int date_format, const void 
 
 bool common_dialog_overlay::poll_dialog(DialogState &dialog, int date_format, int sys_button) {
     m_dialog = &dialog;
-    m_date_format = date_format;
     m_sys_button = sys_button;
 
     std::lock_guard<std::recursive_mutex> lock(dialog.mutex);
@@ -460,9 +459,7 @@ void common_dialog_overlay::clear_all() {
     m_savedata_list_mode = false;
     m_savedata_info_mode = false;
     m_savedata_mode_display = 0;
-    m_savedata_display_type = 0;
     m_savedata_btn_num = 0;
-    m_ime_active = false;
     m_ime_text.clear();
     m_ime_preedit.clear();
     m_ime_cursor = 0;
@@ -642,7 +639,6 @@ void common_dialog_overlay::build_savedata_dialog(DialogState &dialog, int date_
     auto &sd = dialog.savedata;
     m_savedata_mode_display = sd.mode_to_display;
     m_savedata_info_mode = sd.draw_info_window;
-    m_savedata_display_type = sd.display_type;
     m_savedata_btn_num = sd.btn_num;
 
     if (sd.draw_info_window) {
@@ -955,9 +951,7 @@ void common_dialog_overlay::build_ime_dialog(DialogState &dialog) {
     const std::string submit_text = lang::get(lang::str::submit);
     const std::string cancel_text = lang::get(lang::str::cancel);
 
-    m_ime_active = true;
     m_ime_cancelable = ime.cancelable;
-    m_ime_max_length = ime.max_length;
     m_ime_last_text = ime.text;
     m_ime_preedit.clear();
 

@@ -36,7 +36,6 @@ shader_compile_notice::shader_compile_notice() {
 }
 
 void shader_compile_notice::update_count(uint32_t total_compiled, bool is_vulkan) {
-    m_compiled_count = total_compiled;
     m_last_update_time = std::chrono::steady_clock::now();
     visible = true;
 

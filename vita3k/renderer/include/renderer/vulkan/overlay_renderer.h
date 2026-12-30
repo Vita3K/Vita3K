@@ -66,7 +66,7 @@ public:
 private:
     VKState *m_state = nullptr;
 
-    static constexpr int NUM_TOPOLOGIES = 4;
+    static constexpr int NUM_TOPOLOGIES = 3;
     vk::Pipeline m_pipelines[NUM_TOPOLOGIES] = {};
     vk::PipelineLayout m_pipeline_layout;
     vk::DescriptorSetLayout m_desc_set_layout;
@@ -84,7 +84,6 @@ private:
     std::unordered_map<const overlay::font *, FontAtlasEntry> m_font_atlas_cache;
     vk::Sampler m_font_sampler;
 
-    std::vector<vkutil::Image> m_icon_images;
     std::unordered_map<const void *, vkutil::Image> m_raw_image_cache;
     vk::Sampler m_image_sampler;
 
@@ -96,9 +95,6 @@ private:
     vkutil::Image m_dummy_texture;
     vkutil::Image m_dummy_texture_array;
     vk::ImageView m_dummy_array_view;
-
-    overlay::resource_config m_resources;
-    bool m_resources_loaded = false;
 
     vk::RenderPass m_current_render_pass;
 

@@ -91,20 +91,13 @@ public:
 
     stbtt_aligned_quad get_char(char32_t c, float &x_advance, float &y_advance);
 
-    std::vector<vertex> render_text_ex(float &x_advance, float &y_advance, const char32_t *text, size_t char_limit, uint16_t max_width, bool wrap);
-
-    std::vector<vertex> render_text(const char32_t *text, uint16_t max_width = UINT16_MAX, bool wrap = false);
-
-    std::pair<float, float> get_char_offset(const char32_t *text, size_t max_length, uint16_t max_width = UINT16_MAX, bool wrap = false);
+    std::vector<vertex> render_text(const char32_t *text, uint16_t max_width, bool wrap);
 
     bool matches(std::string_view name, int size, bool requested_bold) const {
         return static_cast<int>(size_pt) == size && font_name == name && bold == requested_bold;
     }
-    std::string_view get_name() const { return font_name; }
-    float get_size_pt() const { return size_pt; }
     float get_size_px() const { return size_px; }
     float get_em_size() const { return em_size; }
-    bool is_bold() const { return bold; }
 
     // Renderer info
     size3u get_glyph_data_dimensions() const { return { codepage::bitmap_width, codepage::bitmap_height, static_cast<uint32_t>(m_glyph_map.size()) }; }
@@ -167,14 +160,6 @@ public:
 
     static int get_system_lang() {
         return s_system_lang;
-    }
-
-    static void shutdown() {
-        delete m_instance;
-        m_instance = nullptr;
-        s_system_font_dirs.clear();
-        s_firmware_font_dir.clear();
-        s_system_lang = 0;
     }
 };
 

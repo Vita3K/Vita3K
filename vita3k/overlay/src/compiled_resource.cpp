@@ -73,88 +73,10 @@ void compiled_resource::add(const compiled_resource &other) {
     draw_commands.insert(draw_commands.end(), other.draw_commands.begin(), other.draw_commands.end());
 }
 
-void compiled_resource::add(const compiled_resource &other, float x_offset, float y_offset) {
-    auto old_size = draw_commands.size();
-    draw_commands.insert(draw_commands.end(), other.draw_commands.begin(), other.draw_commands.end());
-
-    for (size_t n = old_size; n < draw_commands.size(); ++n) {
-        for (auto &v : draw_commands[n].verts) {
-            v += vertex(x_offset, y_offset, 0.f, 0.f);
-        }
-
-        if (draw_commands[n].config.active_effect == effect_type::sdf
-            && draw_commands[n].config.effect.sdf.func != sdf_function::none) {
-            draw_commands[n].config.effect.sdf.cx += x_offset;
-            draw_commands[n].config.effect.sdf.cy += y_offset;
-        }
-    }
-}
-
-void compiled_resource::add(const compiled_resource &other, float x_offset, float y_offset, const areaf &clip_rect) {
-    auto old_size = draw_commands.size();
-    draw_commands.insert(draw_commands.end(), other.draw_commands.begin(), other.draw_commands.end());
-
-    for (size_t n = old_size; n < draw_commands.size(); ++n) {
-        for (auto &v : draw_commands[n].verts) {
-            v += vertex(x_offset, y_offset, 0.f, 0.f);
-        }
-
-        if (draw_commands[n].config.active_effect == effect_type::sdf
-            && draw_commands[n].config.effect.sdf.func != sdf_function::none) {
-            draw_commands[n].config.effect.sdf.cx += x_offset;
-            draw_commands[n].config.effect.sdf.cy += y_offset;
-        }
-
-        draw_commands[n].config.clip_rect = clip_rect;
-        draw_commands[n].config.clip_region = true;
-    }
-}
-
 void compiled_resource::add(compiled_resource &&other) {
     draw_commands.insert(draw_commands.end(),
         std::make_move_iterator(other.draw_commands.begin()),
         std::make_move_iterator(other.draw_commands.end()));
-}
-
-void compiled_resource::add(compiled_resource &&other, float x_offset, float y_offset) {
-    auto old_size = draw_commands.size();
-    draw_commands.insert(draw_commands.end(),
-        std::make_move_iterator(other.draw_commands.begin()),
-        std::make_move_iterator(other.draw_commands.end()));
-
-    for (size_t n = old_size; n < draw_commands.size(); ++n) {
-        for (auto &v : draw_commands[n].verts) {
-            v += vertex(x_offset, y_offset, 0.f, 0.f);
-        }
-
-        if (draw_commands[n].config.active_effect == effect_type::sdf
-            && draw_commands[n].config.effect.sdf.func != sdf_function::none) {
-            draw_commands[n].config.effect.sdf.cx += x_offset;
-            draw_commands[n].config.effect.sdf.cy += y_offset;
-        }
-    }
-}
-
-void compiled_resource::add(compiled_resource &&other, float x_offset, float y_offset, const areaf &clip_rect) {
-    auto old_size = draw_commands.size();
-    draw_commands.insert(draw_commands.end(),
-        std::make_move_iterator(other.draw_commands.begin()),
-        std::make_move_iterator(other.draw_commands.end()));
-
-    for (size_t n = old_size; n < draw_commands.size(); ++n) {
-        for (auto &v : draw_commands[n].verts) {
-            v += vertex(x_offset, y_offset, 0.f, 0.f);
-        }
-
-        if (draw_commands[n].config.active_effect == effect_type::sdf
-            && draw_commands[n].config.effect.sdf.func != sdf_function::none) {
-            draw_commands[n].config.effect.sdf.cx += x_offset;
-            draw_commands[n].config.effect.sdf.cy += y_offset;
-        }
-
-        draw_commands[n].config.clip_rect = clip_rect;
-        draw_commands[n].config.clip_region = true;
-    }
 }
 
 void compiled_resource::clear() {
@@ -164,11 +86,6 @@ void compiled_resource::clear() {
 compiled_resource::command &compiled_resource::append(const command &new_command) {
     draw_commands.emplace_back(new_command);
     return draw_commands.back();
-}
-
-compiled_resource::command &compiled_resource::prepend(const command &new_command) {
-    draw_commands.emplace(draw_commands.begin(), new_command);
-    return draw_commands.front();
 }
 
 } // namespace overlay

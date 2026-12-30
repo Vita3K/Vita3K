@@ -20,7 +20,6 @@
 
 #include <overlay/element.h>
 
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <tuple>
@@ -72,34 +71,7 @@ std::u32string utf8_to_u32string(std::string_view utf8) {
     return result;
 }
 
-void overlay_element::set_sinus_offset(float sinus_modifier) {
-    if (sinus_modifier >= 0) {
-        static constexpr float PI = 3.14159265f;
-        const auto now = std::chrono::steady_clock::now();
-        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-        const float pulse_sinus_x = static_cast<float>(us / 1000) * pulse_speed_modifier;
-        pulse_sinus_offset = std::fmod(pulse_sinus_x + sinus_modifier * PI, 2.0f * PI);
-    }
-}
-
 void overlay_element::refresh() {
-    m_is_compiled = false;
-}
-
-void overlay_element::translate(int16_t _x, int16_t _y) {
-    x += _x;
-    y += _y;
-    m_is_compiled = false;
-}
-
-void overlay_element::scale(float _x, float _y, bool origin_scaling) {
-    if (origin_scaling) {
-        x = static_cast<int16_t>(_x * x);
-        y = static_cast<int16_t>(_y * y);
-    }
-
-    w = static_cast<uint16_t>(_x * w);
-    h = static_cast<uint16_t>(_y * h);
     m_is_compiled = false;
 }
 
@@ -125,17 +97,6 @@ void overlay_element::set_padding(uint16_t left, uint16_t right, uint16_t top, u
 
 void overlay_element::set_padding(uint16_t padding) {
     padding_left = padding_right = padding_top = padding_bottom = padding;
-    m_is_compiled = false;
-}
-
-void overlay_element::set_margin(uint16_t left, uint16_t top) {
-    margin_left = left;
-    margin_top = top;
-    m_is_compiled = false;
-}
-
-void overlay_element::set_margin(uint16_t margin) {
-    margin_left = margin_top = margin;
     m_is_compiled = false;
 }
 
@@ -180,8 +141,7 @@ font *overlay_element::get_font() const {
 std::vector<vertex> overlay_element::render_text(const char32_t *string, float x, float y) {
     auto renderer = get_font();
 
-    const uint16_t clip_width = clip_text ? w : UINT16_MAX;
-    std::vector<vertex> result = renderer->render_text(string, clip_width, wrap_text);
+    std::vector<vertex> result = renderer->render_text(string, w, wrap_text);
 
     if (!result.empty()) {
         const auto apply_transform = [&]() {
@@ -315,9 +275,6 @@ compiled_resource &overlay_element::get_compiled() {
     auto &config = cmd_bg.config;
 
     config.color = back_color;
-    config.pulse_glow = pulse_effect_enabled;
-    config.pulse_sinus_offset = pulse_sinus_offset;
-    config.pulse_speed_modifier = pulse_speed_modifier;
 
     if (border_size != 0
         && border_color.a > 0.f
@@ -334,7 +291,7 @@ compiled_resource &overlay_element::get_compiled() {
     verts[2].vec4(x, static_cast<float>(y + h), 0.f, 1.f);
     verts[3].vec4(static_cast<float>(x + w), static_cast<float>(y + h), 1.f, 1.f);
 
-    compiled_resources.add(std::move(compiled_resources_temp), margin_left, margin_top);
+    compiled_resources.add(std::move(compiled_resources_temp));
 
     if (!text.empty()) {
         compiled_resources_temp.clear();
@@ -345,7 +302,7 @@ compiled_resource &overlay_element::get_compiled() {
         cmd_text.verts = render_text(text.c_str(), static_cast<float>(x), static_cast<float>(y));
 
         if (!cmd_text.verts.empty())
-            compiled_resources.add(std::move(compiled_resources_temp), margin_left - horizontal_scroll_offset, margin_top - vertical_scroll_offset);
+            compiled_resources.add(std::move(compiled_resources_temp));
     }
 
     return compiled_resources;
@@ -391,18 +348,6 @@ void overlay_element::measure_text(uint16_t &width, uint16_t &height, bool ignor
 
     max_w = std::max(max_w, text_width);
     width = static_cast<uint16_t>(std::ceil(max_w));
-}
-
-uint16_t overlay_element::compute_vertically_centered(uint16_t element_height) {
-    const uint16_t half_height = h / 2;
-    const uint16_t element_half_height = element_height / 2;
-    return std::max(half_height, element_half_height) - element_half_height;
-}
-
-uint16_t overlay_element::compute_horizontally_centered(uint16_t element_width) {
-    const uint16_t half_width = w / 2;
-    const uint16_t element_half_width = element_width / 2;
-    return std::max(half_width, element_half_width) - element_half_width;
 }
 
 } // namespace overlay

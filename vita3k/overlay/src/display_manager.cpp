@@ -61,17 +61,6 @@ void display_manager::unlock_shared() const {
     m_list_mutex.unlock_shared();
 }
 
-std::shared_ptr<overlay> display_manager::get(uint32_t uid) const {
-    std::shared_lock lock(m_list_mutex);
-
-    for (const auto &iface : m_iface_list) {
-        if (iface->uid == uid)
-            return iface;
-    }
-
-    return {};
-}
-
 void display_manager::remove(uint32_t uid) {
     {
         std::unique_lock lock(m_list_mutex, std::try_to_lock);

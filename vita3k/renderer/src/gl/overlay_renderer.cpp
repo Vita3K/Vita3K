@@ -108,12 +108,6 @@ void OverlayRenderer::destroy() {
     }
     m_font_cache.clear();
 
-    for (auto &entry : m_view_cache) {
-        if (entry.texture)
-            glDeleteTextures(1, &entry.texture);
-    }
-    m_view_cache.clear();
-
     for (auto &[ptr, entry] : m_raw_image_cache) {
         if (entry.texture)
             glDeleteTextures(1, &entry.texture);
@@ -121,9 +115,6 @@ void OverlayRenderer::destroy() {
     m_raw_image_cache.clear();
     m_quad_firsts.clear();
     m_quad_counts.clear();
-
-    m_resources.free_resources();
-    m_resources_loaded = false;
 }
 
 GLuint OverlayRenderer::get_font_texture(const overlay::font *f) {
@@ -205,9 +196,7 @@ void OverlayRenderer::upload_image(const overlay::image_info_base *img, image_en
 void OverlayRenderer::bind_texture(const overlay::compiled_resource::command_config &config) {
     const uint8_t ref = config.texture_ref;
 
-    if (ref == overlay::image_resource_none
-        || ref == overlay::game_icon
-        || ref == overlay::backbuffer) {
+    if (ref == overlay::image_resource_none) {
         glActiveTexture(GL_TEXTURE0 + TEX_UNIT_2D);
         glBindTexture(GL_TEXTURE_2D, 0);
         return;
@@ -226,31 +215,6 @@ void OverlayRenderer::bind_texture(const overlay::compiled_resource::command_con
         if (entry.texture == 0 || img->dirty) {
             upload_image(img, entry);
         }
-        glActiveTexture(GL_TEXTURE0 + TEX_UNIT_2D);
-        glBindTexture(GL_TEXTURE_2D, entry.texture);
-        return;
-    }
-
-    if (!m_resources_loaded) {
-        m_resources.load_files();
-        m_resources_loaded = true;
-        m_view_cache.clear();
-    }
-
-    const size_t idx = static_cast<size_t>(ref) - 1;
-    if (idx >= m_resources.texture_raw_data.size())
-        return;
-
-    if (m_view_cache.size() <= idx)
-        m_view_cache.resize(idx + 1);
-
-    auto &entry = m_view_cache[idx];
-    const auto *img = m_resources.texture_raw_data[idx].get();
-    if (img && (entry.texture == 0 || img->dirty)) {
-        upload_image(img, entry);
-    }
-
-    if (entry.texture) {
         glActiveTexture(GL_TEXTURE0 + TEX_UNIT_2D);
         glBindTexture(GL_TEXTURE_2D, entry.texture);
     }
@@ -286,9 +250,7 @@ void OverlayRenderer::draw_command(const overlay::compiled_resource::command &cm
         sampler_mode = 2;
     } else if (config.texture_ref == overlay::font_file) {
         sampler_mode = 1;
-    } else if (config.texture_ref != overlay::image_resource_none
-        && config.texture_ref != overlay::game_icon
-        && config.texture_ref != overlay::backbuffer) {
+    } else if (config.texture_ref != overlay::image_resource_none) {
         sampler_mode = 3;
     }
     frag_cfg |= (sampler_mode & 3u) << 2u;
@@ -354,7 +316,6 @@ void OverlayRenderer::draw_command(const overlay::compiled_resource::command &cm
 
     bind_texture(config);
 
-    GLenum gl_mode = GL_TRIANGLE_STRIP;
     switch (config.primitives) {
     case overlay::primitive_type::quad_list: {
         const GLsizei vert_count = static_cast<GLsizei>(cmd.verts.size());
@@ -375,23 +336,15 @@ void OverlayRenderer::draw_command(const overlay::compiled_resource::command &cm
                 }
             }
         }
-        return;
-    }
-    case overlay::primitive_type::triangle_strip:
-        gl_mode = GL_TRIANGLE_STRIP;
         break;
+    }
     case overlay::primitive_type::line_list:
-        gl_mode = GL_LINES;
+        glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(cmd.verts.size()));
         break;
     case overlay::primitive_type::line_strip:
-        gl_mode = GL_LINE_STRIP;
-        break;
-    case overlay::primitive_type::triangle_fan:
-        gl_mode = GL_TRIANGLE_FAN;
+        glDrawArrays(GL_LINE_STRIP, 0, static_cast<GLsizei>(cmd.verts.size()));
         break;
     }
-
-    glDrawArrays(gl_mode, 0, static_cast<GLsizei>(cmd.verts.size()));
 }
 
 void OverlayRenderer::render(const overlay::display_manager &manager,

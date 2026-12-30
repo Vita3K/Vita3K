@@ -33,10 +33,6 @@ struct vertex {
         vec2(x, y);
     }
 
-    vertex(float x, float y, float z) {
-        vec3(x, y, z);
-    }
-
     vertex(float x, float y, float z, float w) {
         vec4(x, y, z, w);
     }
@@ -55,25 +51,11 @@ struct vertex {
 
     float &x() { return values[0]; }
     float &y() { return values[1]; }
-    float &z() { return values[2]; }
-    float &w() { return values[3]; }
-
-    float x() const { return values[0]; }
-    float y() const { return values[1]; }
-    float z() const { return values[2]; }
-    float w() const { return values[3]; }
 
     void vec2(float x, float y) {
         values[0] = x;
         values[1] = y;
         values[2] = 0.f;
-        values[3] = 1.f;
-    }
-
-    void vec3(float x, float y, float z) {
-        values[0] = x;
-        values[1] = y;
-        values[2] = z;
         values[3] = 1.f;
     }
 
@@ -181,22 +163,6 @@ struct color4f {
     }
 };
 
-struct vector3f {
-    float x = 0.f;
-    float y = 0.f;
-    float z = 0.f;
-
-    bool operator==(const vector3f &) const = default;
-
-    vector3f operator*(float s) const {
-        return { x * s, y * s, z * s };
-    }
-
-    vector3f operator+(const vector3f &other) const {
-        return { x + other.x, y + other.y, z + other.z };
-    }
-};
-
 struct areaf {
     float x1 = 0.f;
     float y1 = 0.f;
@@ -207,12 +173,6 @@ struct areaf {
     float height() const { return y2 - y1; }
 
     bool operator==(const areaf &) const = default;
-
-    // Convenience: build from integer position + size
-    static areaf from_rect(int16_t x, int16_t y, uint16_t w, uint16_t h) {
-        return { static_cast<float>(x), static_cast<float>(y),
-            static_cast<float>(x + w), static_cast<float>(y + h) };
-    }
 };
 
 struct sizef {
@@ -220,20 +180,6 @@ struct sizef {
     float height = 0.f;
 
     bool operator==(const sizef &) const = default;
-};
-
-struct positioni {
-    int32_t x = 0;
-    int32_t y = 0;
-
-    bool operator==(const positioni &) const = default;
-};
-
-struct size2i {
-    int32_t width = 0;
-    int32_t height = 0;
-
-    bool operator==(const size2i &) const = default;
 };
 
 struct size3u {

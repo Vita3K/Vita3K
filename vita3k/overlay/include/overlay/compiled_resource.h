@@ -34,20 +34,15 @@ namespace overlay {
 class font;
 
 enum image_resource_id : uint8_t {
-    // NOTE: 1 - 252 are user defined
-    image_resource_none = 0, // No image
-    raw_image = 252, // Raw image data passed via image_info struct
-    font_file = 253, // Font file
-    game_icon = 254, // Use game icon
-    backbuffer = 255 // Use current backbuffer contents
+    image_resource_none, // No image
+    raw_image, // Raw image data passed via image_info struct
+    font_file, // Font file
 };
 
 enum class primitive_type : uint8_t {
-    quad_list = 0,
-    triangle_strip = 1,
-    line_list = 2,
-    line_strip = 3,
-    triangle_fan = 4
+    quad_list,
+    line_list,
+    line_strip,
 };
 
 enum class sdf_function : uint8_t {
@@ -145,17 +140,11 @@ struct compiled_resource {
     std::vector<command> draw_commands;
 
     void add(const compiled_resource &other);
-    void add(const compiled_resource &other, float x_offset, float y_offset);
-    void add(const compiled_resource &other, float x_offset, float y_offset, const areaf &clip_rect);
-
     void add(compiled_resource &&other);
-    void add(compiled_resource &&other, float x_offset, float y_offset);
-    void add(compiled_resource &&other, float x_offset, float y_offset, const areaf &clip_rect);
 
     void clear();
 
     command &append(const command &new_command);
-    command &prepend(const command &new_command);
 };
 
 } // namespace overlay

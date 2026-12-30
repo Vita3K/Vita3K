@@ -154,7 +154,6 @@ void pause_overlay::on_button_pressed(pad_button button_press, bool is_auto_repe
                 break;
             default:
                 break;
-                return;
             }
         }
         if (is_cancel_button(button_press)) {

@@ -92,7 +92,6 @@ public:
     compiled_resource get_compiled() override = 0;
 
     virtual void on_button_pressed(pad_button /*button_press*/, bool /*is_auto_repeat*/) {}
-    virtual void on_key_pressed(uint32_t /*key_code*/, bool /*pressed*/) {}
     virtual void on_touch_pressed(float /*vx*/, float /*vy*/) {}
 
     virtual void close(bool use_callback, bool stop_pad_interception);

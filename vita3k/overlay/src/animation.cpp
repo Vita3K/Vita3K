@@ -21,16 +21,7 @@
 #include <overlay/animation.h>
 #include <overlay/compiled_resource.h>
 
-#include <cmath>
-
 namespace overlay {
-
-uint64_t animation_base::get_timestamp_us() {
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
 
 void animation_base::begin_animation(uint64_t timestamp_us) {
     timestamp_start_us = timestamp_us;
@@ -39,10 +30,6 @@ void animation_base::begin_animation(uint64_t timestamp_us) {
 
 uint64_t animation_base::get_total_duration_us() const {
     return static_cast<uint64_t>(duration_sec * 1'000'000.f);
-}
-
-uint64_t animation_base::get_remaining_duration_us(uint64_t timestamp_us) const {
-    return timestamp_us >= timestamp_end_us ? 0 : (timestamp_end_us - timestamp_us);
 }
 
 float animation_base::get_progress_ratio(uint64_t timestamp_us) const {
@@ -57,12 +44,6 @@ float animation_base::get_progress_ratio(uint64_t timestamp_us) const {
     case animation_type::ease_in_quad:
         t = t * t;
         break;
-    case animation_type::ease_out_quad:
-        t = t * (2.0f - t);
-        break;
-    case animation_type::ease_in_out_cubic:
-        t = t > 0.5f ? 4.0f * std::pow((t - 1.0f), 3.0f) + 1.0f : 4.0f * std::pow(t, 3.0f);
-        break;
     case animation_type::ease_out_back: {
         const float c1 = 1.70158f;
         const float c3 = c1 + 1.f;
@@ -73,58 +54,6 @@ float animation_base::get_progress_ratio(uint64_t timestamp_us) const {
     }
 
     return t;
-}
-
-void animation_translate::reset(uint64_t start_timestamp_us) {
-    active = false;
-    current = start;
-    timestamp_start_us = start_timestamp_us;
-
-    if (timestamp_start_us > 0) {
-        timestamp_end_us = timestamp_start_us + get_total_duration_us();
-    }
-}
-
-void animation_translate::apply(compiled_resource &resource) {
-    if (!active)
-        return;
-
-    const vertex delta = { current.x, current.y, current.z, 0.f };
-    for (auto &cmd : resource.draw_commands) {
-        for (auto &v : cmd.verts) {
-            v += delta;
-        }
-    }
-}
-
-void animation_translate::update(uint64_t timestamp_us) {
-    if (!active)
-        return;
-
-    if (timestamp_start_us == 0) {
-        start = current;
-        begin_animation(timestamp_us);
-        return;
-    }
-
-    if (timestamp_us >= timestamp_end_us) {
-        finish();
-        return;
-    }
-
-    float t = get_progress_ratio(timestamp_us);
-    current = lerp(start, end, t);
-}
-
-void animation_translate::finish() {
-    active = false;
-    timestamp_start_us = 0;
-    timestamp_end_us = 0;
-    current = end;
-
-    if (on_finish) {
-        on_finish();
-    }
 }
 
 void animation_color_interpolate::reset(uint64_t start_timestamp_us) {

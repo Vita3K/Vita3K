@@ -19,7 +19,6 @@
 
 #include <overlay/animation.h>
 #include <overlay/controls.h>
-#include <overlay/layouts.h>
 #include <overlay/user_interface.h>
 
 #include <cstdint>
@@ -80,7 +79,6 @@ private:
     bool m_savedata_list_mode = false;
     bool m_savedata_info_mode = false;
     uint32_t m_savedata_mode_display = 0;
-    uint32_t m_savedata_display_type = 0;
     uint8_t m_savedata_btn_num = 0;
     std::string m_list_title;
 
@@ -103,12 +101,10 @@ private:
     std::u32string m_ime_text;
     std::string m_ime_preedit;
     uint32_t m_ime_cursor = 0;
-    uint32_t m_ime_max_length = 0;
     bool m_ime_cancelable = false;
     rounded_rect m_ime_bar_bg;
     rounded_rect m_ime_text_bg;
     label m_ime_text_label;
-    bool m_ime_active = false;
     std::string m_ime_last_text;
 
     label m_trophy_label;
@@ -167,7 +163,6 @@ private:
     void update_progress(DialogState &dialog, bool is_savedata);
 
     DialogState *m_dialog = nullptr;
-    int m_date_format = 0;
     int m_sys_button = 0;
 
     bool is_confirm_button(pad_button button) const;
@@ -238,7 +233,6 @@ private:
     static constexpr float k_gloss_opacity = 0.50f;
 
     static constexpr float k_btn_gloss_height = 0.54f;
-    static constexpr float k_btn_gloss_curve_lift = 0.13f;
     static constexpr float k_btn_gloss_opacity = 0.87f;
     static constexpr float k_btn_gloss_bottom_opacity = 0.18f;
 

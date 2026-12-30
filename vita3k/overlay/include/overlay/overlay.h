@@ -77,11 +77,7 @@ struct overlay {
     static constexpr uint16_t virtual_width = 960;
     static constexpr uint16_t virtual_height = 544;
 
-    // When true, coordinates are in full framebuffer space rather than virtual space. (TODO)
-    bool use_window_space = false;
-
     std::atomic<bool> visible{ false };
-    mutable std::atomic<bool> needs_redraw{ false };
 
     // Minimum interval between flip requests
     uint64_t min_refresh_duration_us = 16600;
@@ -96,8 +92,6 @@ struct overlay {
     // Request a redraw if the overlay is currently visible.
     void refresh();
 
-    virtual uint16_t get_virtual_width() const { return virtual_width; }
-    virtual uint16_t get_virtual_height() const { return virtual_height; }
     virtual void set_render_viewport(uint16_t /*width*/, uint16_t /*height*/) {}
 
 private:

@@ -409,16 +409,16 @@ stbtt_aligned_quad font::get_char(char32_t c, float &x_advance, float &y_advance
     }
 }
 
-std::vector<vertex> font::render_text_ex(float &x_advance, float &y_advance, const char32_t *text, size_t char_limit, uint16_t max_width, bool wrap) {
-    x_advance = 0.f;
-    y_advance = 0.f;
+std::vector<vertex> font::render_text(const char32_t *text, uint16_t max_width, bool wrap) {
+    float x_advance = 0.f;
+    float y_advance = 0.f;
     std::vector<vertex> result;
 
     if (!initialized) {
         return result;
     }
 
-    for (size_t i = 0, begin_of_word = 0; i < char_limit; i++) {
+    for (size_t i = 0, begin_of_word = 0;; i++) {
         switch (const auto &c = text[i]) {
         case '\0': {
             return result;
@@ -492,18 +492,6 @@ std::vector<vertex> font::render_text_ex(float &x_advance, float &y_advance, con
         }
         } // switch
     }
-    return result;
-}
-
-std::vector<vertex> font::render_text(const char32_t *text, uint16_t max_width, bool wrap) {
-    float unused_x, unused_y;
-    return render_text_ex(unused_x, unused_y, text, SIZE_MAX, max_width, wrap);
-}
-
-std::pair<float, float> font::get_char_offset(const char32_t *text, size_t max_length, uint16_t max_width, bool wrap) {
-    float loc_x, loc_y;
-    render_text_ex(loc_x, loc_y, text, max_length, max_width, wrap);
-    return { loc_x, loc_y };
 }
 
 const std::vector<uint8_t> &font::get_glyph_data() const {

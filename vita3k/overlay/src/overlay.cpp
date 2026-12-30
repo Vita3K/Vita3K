@@ -36,7 +36,6 @@ void overlay::refresh() {
         return;
 
     last_refresh_time = now;
-    needs_redraw.store(true, std::memory_order_relaxed);
 
     if (flip_request)
         flip_request();

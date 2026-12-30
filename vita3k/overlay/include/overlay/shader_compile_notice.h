@@ -36,7 +36,6 @@ struct shader_compile_notice : public overlay {
 private:
     label m_label;
     rounded_rect m_background;
-    uint32_t m_compiled_count = 0;
     std::chrono::steady_clock::time_point m_last_update_time;
 
     static constexpr uint16_t k_pad_x = 10;

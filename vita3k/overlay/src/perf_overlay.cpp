@@ -35,7 +35,6 @@ perf_overlay::perf_overlay() {
     m_body.back_color = { 0.f, 0.f, 0.f, 0.5f * k_opacity };
     m_body.set_font(default_font_name, k_font_size);
 
-    m_fps_graph.set_one_percent_sort_high(false);
     m_fps_graph.set_count(k_graph_datapoints);
     m_fps_graph.set_title("Framerate");
     m_fps_graph.set_font(default_font_name, static_cast<uint16_t>(k_font_size * 0.8f));
@@ -83,7 +82,7 @@ void perf_overlay::set_fps_data(uint32_t fps, uint32_t avg_fps, uint32_t min_fps
         m_ram_used = util::get_process_memory_usage();
 
     if (m_graph_enabled && fps_values && fps_values_count > 0) {
-        m_fps_graph.record_datapoint(static_cast<float>(fps), true);
+        m_fps_graph.record_datapoint(static_cast<float>(fps));
         m_fps_graph.set_title(fmt::format("Framerate: {:04.1f}", static_cast<float>(fps)).c_str());
     }
 

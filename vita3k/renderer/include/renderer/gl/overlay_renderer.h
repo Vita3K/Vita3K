@@ -72,11 +72,7 @@ private:
         int h = 0;
     };
 
-    std::vector<image_entry> m_view_cache;
     std::unordered_map<const void *, image_entry> m_raw_image_cache;
-
-    overlay::resource_config m_resources;
-    bool m_resources_loaded = false;
 
     std::vector<GLint> m_quad_firsts;
     std::vector<GLsizei> m_quad_counts;

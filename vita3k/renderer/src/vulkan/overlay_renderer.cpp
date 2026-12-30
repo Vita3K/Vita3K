@@ -321,7 +321,6 @@ void OverlayRenderer::create_pipeline(vk::RenderPass render_pass) {
         vk::PrimitiveTopology::eTriangleStrip,
         vk::PrimitiveTopology::eLineList,
         vk::PrimitiveTopology::eLineStrip,
-        vk::PrimitiveTopology::eTriangleFan,
     };
 
     for (int i = 0; i < NUM_TOPOLOGIES; ++i) {
@@ -370,11 +369,9 @@ void OverlayRenderer::destroy_pipeline() {
 
 int OverlayRenderer::pipeline_index(overlay::primitive_type t) {
     switch (t) {
-    case overlay::primitive_type::quad_list:
-    case overlay::primitive_type::triangle_strip: return 0;
+    case overlay::primitive_type::quad_list: return 0;
     case overlay::primitive_type::line_list: return 1;
     case overlay::primitive_type::line_strip: return 2;
-    case overlay::primitive_type::triangle_fan: return 3;
     default: return 0;
     }
 }
@@ -432,18 +429,11 @@ void OverlayRenderer::destroy() {
     }
     m_staging_garbage.clear();
 
-    for (auto &img : m_icon_images)
-        img.destroy();
-    m_icon_images.clear();
-
     for (auto &[ptr, img] : m_raw_image_cache)
         img.destroy();
     m_raw_image_cache.clear();
 
     m_prepared_views.clear();
-
-    m_resources.free_resources();
-    m_resources_loaded = false;
 
     m_state = nullptr;
 }
@@ -794,22 +784,14 @@ void OverlayRenderer::draw_command(vk::CommandBuffer cmd,
     vk::ImageView tex_2d_view;
     vk::ImageView tex_array_view;
 
-    const uint8_t ref = config.texture_ref;
-    if (ref == overlay::image_resource_none
-        || ref == overlay::game_icon
-        || ref == overlay::backbuffer) {
-    } else if (config.font_ref) {
+    if (config.font_ref) {
         auto it = m_font_atlas_cache.find(config.font_ref);
         if (it != m_font_atlas_cache.end() && it->second.image.view)
             tex_array_view = it->second.image.view;
-    } else if (ref == overlay::raw_image && config.external_data_ref) {
+    } else if (config.texture_ref == overlay::raw_image && config.external_data_ref) {
         auto it = m_raw_image_cache.find(config.external_data_ref);
         if (it != m_raw_image_cache.end() && it->second.view)
             tex_2d_view = it->second.view;
-    } else {
-        const size_t idx = static_cast<size_t>(ref - 1);
-        if (idx < m_icon_images.size() && m_icon_images[idx].view)
-            tex_2d_view = m_icon_images[idx].view;
     }
 
     vk::DescriptorSet desc_set = allocate_descriptor_set();
@@ -854,9 +836,7 @@ void OverlayRenderer::draw_command(vk::CommandBuffer cmd,
         sampler_mode = 2;
     } else if (config.texture_ref == overlay::font_file) {
         sampler_mode = 1;
-    } else if (config.texture_ref != overlay::image_resource_none
-        && config.texture_ref != overlay::game_icon
-        && config.texture_ref != overlay::backbuffer) {
+    } else if (config.texture_ref != overlay::image_resource_none) {
         sampler_mode = 3;
     }
     frag_cfg |= (sampler_mode & 3u) << 2u;
@@ -939,10 +919,8 @@ void OverlayRenderer::draw_command(vk::CommandBuffer cmd,
         }
         break;
     }
-    case overlay::primitive_type::triangle_strip:
     case overlay::primitive_type::line_list:
     case overlay::primitive_type::line_strip:
-    case overlay::primitive_type::triangle_fan:
         cmd.draw(static_cast<uint32_t>(draw_cmd.verts.size()), 1, 0, 0);
         break;
     }
@@ -991,25 +969,6 @@ void OverlayRenderer::prepare(vk::CommandBuffer cmd_buffer,
                 const auto *info = static_cast<const overlay::image_info_base *>(config.external_data_ref);
                 if (!img.image || info->dirty)
                     upload_image(cmd_buffer, info, img);
-            } else if (config.texture_ref > 0
-                && config.texture_ref != overlay::font_file
-                && config.texture_ref != overlay::game_icon
-                && config.texture_ref != overlay::backbuffer
-                && config.texture_ref < overlay::raw_image) {
-                if (!m_resources_loaded) {
-                    m_resources.load_files();
-                    m_resources_loaded = true;
-                    m_icon_images.clear();
-                }
-                const size_t idx = static_cast<size_t>(config.texture_ref - 1);
-                if (idx < m_resources.texture_raw_data.size()) {
-                    if (m_icon_images.size() <= idx)
-                        m_icon_images.resize(idx + 1);
-                    auto &icon = m_icon_images[idx];
-                    const auto *info = m_resources.texture_raw_data[idx].get();
-                    if (info && (!icon.image || info->dirty))
-                        upload_image(cmd_buffer, info, icon);
-                }
             }
         }
 

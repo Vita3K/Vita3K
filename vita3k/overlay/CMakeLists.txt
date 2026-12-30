@@ -6,7 +6,6 @@ add_library(
     include/overlay/font.h
     include/overlay/element.h
     include/overlay/controls.h
-    include/overlay/layouts.h
     include/overlay/animation.h
     include/overlay/overlay.h
     include/overlay/user_interface.h
@@ -23,7 +22,6 @@ add_library(
     src/font.cpp
     src/element.cpp
     src/controls.cpp
-    src/layouts.cpp
     src/animation.cpp
     src/overlay.cpp
     src/input.cpp

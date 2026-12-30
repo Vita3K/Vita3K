@@ -22,7 +22,6 @@
 
 #include <overlay/types.h>
 
-#include <chrono>
 #include <cstdint>
 #include <functional>
 
@@ -33,8 +32,6 @@ struct compiled_resource;
 enum class animation_type {
     linear,
     ease_in_quad,
-    ease_out_quad,
-    ease_in_out_cubic,
     ease_out_back,
 };
 
@@ -59,28 +56,11 @@ public:
     std::function<void()> on_finish;
 
     uint64_t get_total_duration_us() const;
-    uint64_t get_remaining_duration_us(uint64_t timestamp_us) const;
 
     virtual ~animation_base() = default;
     virtual void apply(compiled_resource &resource) = 0;
     virtual void reset(uint64_t start_timestamp_us) = 0;
     virtual void update(uint64_t timestamp_us) = 0;
-
-    static uint64_t get_timestamp_us();
-};
-
-struct animation_translate : animation_base {
-private:
-    vector3f start{};
-
-public:
-    vector3f current{};
-    vector3f end{};
-
-    void apply(compiled_resource &resource) override;
-    void reset(uint64_t start_timestamp_us = 0) override;
-    void update(uint64_t timestamp_us) override;
-    void finish();
 };
 
 struct animation_color_interpolate : animation_base {

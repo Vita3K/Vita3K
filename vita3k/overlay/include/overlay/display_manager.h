@@ -98,7 +98,6 @@ public:
 
     // Pause/unpause all overlay input processing.
     void set_paused(bool paused) { m_paused.store(paused, std::memory_order_relaxed); }
-    bool is_paused() const { return m_paused.load(std::memory_order_relaxed); }
 
     // Push an interactive overlay onto the input thread for processing. The less the priority number the more priority it has
     void attach_thread_input(
@@ -173,27 +172,13 @@ public:
         });
     }
 
-    // True if any elements have been deleted but their resources may not have been cleaned up.
-    // Caller must ensure synchronization by first locking the list.
-    bool has_dirty() const {
-        return !m_dirty_list.empty();
-    }
-
     // Returns current list for reading. Caller must ensure synchronization by first locking the list.
     const std::vector<std::shared_ptr<overlay>> &get_views() const {
         return m_iface_list;
     }
 
-    // Returns current list of removed objects not yet deallocated for reading.
-    const std::vector<std::shared_ptr<overlay>> &get_dirty() const {
-        return m_dirty_list;
-    }
-
     // Deallocate objects. Objects must first be removed via the remove() functions.
     void dispose(const std::vector<uint32_t> &uids);
-
-    // Returns pointer to the object matching the given uid
-    std::shared_ptr<overlay> get(uint32_t uid) const;
 
     // Returns pointer to the first object matching the given type
     template <typename T>
