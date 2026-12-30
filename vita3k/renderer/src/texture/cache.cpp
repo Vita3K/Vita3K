@@ -838,9 +838,20 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         upload = false;
     }
 
-    if (upload && !info->use_hash && (import_textures || export_textures)) {
+    if (upload && !info->use_hash) {
+        // The watch starts before the memory is read, or a write in between would be lost
+        info->dirty = false;
+        add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
+            if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
+                info->dirty = true;
+            }
+
+            return true;
+        });
+
         // we still need to get a hash of the texture
-        info->hash = hash_texture_nostride(gxm_texture, mem);
+        if (import_textures || export_textures)
+            info->hash = hash_texture_nostride(gxm_texture, mem);
     }
 
     importing_texture = false;
@@ -881,17 +892,6 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
             import_upload_texture();
         else
             upload_texture(gxm_texture, mem);
-
-        if (!info->use_hash) {
-            info->dirty = false;
-            add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
-                if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
-                    info->dirty = true;
-                }
-
-                return true;
-            });
-        }
 
         upload_done();
         if (export_textures && !importing_texture)
