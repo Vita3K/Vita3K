@@ -3173,8 +3173,7 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
 EXPORT(SceGxmPassType, sceGxmFragmentProgramGetPassType, const SceGxmFragmentProgram *fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramGetPassType, fragmentProgram);
     assert(fragmentProgram);
-    STUBBED("SCE_GXM_PASS_TYPE_OPAQUE");
-    return SceGxmPassType::SCE_GXM_PASS_TYPE_OPAQUE;
+    return fragmentProgram->pass_type;
 }
 
 EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, const SceGxmFragmentProgram *fragmentProgram) {
@@ -3186,7 +3185,7 @@ EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, const SceGxmFr
 EXPORT(bool, sceGxmFragmentProgramIsEnabled, const SceGxmFragmentProgram *fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramIsEnabled, fragmentProgram);
     assert(fragmentProgram);
-    return UNIMPLEMENTED();
+    return fragmentProgram->is_enabled;
 }
 
 EXPORT(int, sceGxmGetContextType, const SceGxmContext *context, SceGxmContextType *type) {
@@ -4883,6 +4882,23 @@ static bool is_blending(const SceGxmBlendInfo &blend) {
     return blend.colorMask != SCE_GXM_COLOR_MASK_ALL || !passes(blend.colorFunc, blend.colorSrc, blend.colorDst) || !passes(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
 }
 
+// Whether the color of the surface is needed for the result
+static bool reads_surface_color(const SceGxmBlendInfo &blend) {
+    const auto reads = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        return func != SCE_GXM_BLEND_FUNC_NONE && (src > SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || dst != SCE_GXM_BLEND_FACTOR_ZERO);
+    };
+    return blend.colorMask != SCE_GXM_COLOR_MASK_ALL || reads(blend.colorFunc, blend.colorSrc, blend.colorDst) || reads(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
+}
+
+// Whether the surface has the same color afterwards
+static bool keeps_surface_color(const SceGxmBlendInfo &blend) {
+    const auto keeps = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        return (func == SCE_GXM_BLEND_FUNC_ADD || func == SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT) && src == SCE_GXM_BLEND_FACTOR_ZERO && dst == SCE_GXM_BLEND_FACTOR_ONE;
+    };
+    return (!(blend.colorMask & ~SCE_GXM_COLOR_MASK_A) || keeps(blend.colorFunc, blend.colorSrc, blend.colorDst))
+        && (!(blend.colorMask & SCE_GXM_COLOR_MASK_A) || keeps(blend.alphaFunc, blend.alphaSrc, blend.alphaDst));
+}
+
 // Where each of the first nine texture coordinates of the vertex program goes, 0 to 9 in order without a vertex program
 static std::array<uint8_t, 10> vertex_output_mapping(const SceGxmProgram *vertex_program) {
     std::array<uint8_t, 10> mapping = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
@@ -4929,6 +4945,16 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
     fp->is_maskupdate = false;
     fp->program = programId->program;
+    if (program.is_depth_replace_used())
+        fp->pass_type = SCE_GXM_PASS_TYPE_DEPTH_REPLACE;
+    else if (program.is_discard_used())
+        fp->pass_type = SCE_GXM_PASS_TYPE_DISCARD;
+    else if (program.is_frag_color_used() || (blendInfo && reads_surface_color(*blendInfo)))
+        fp->pass_type = SCE_GXM_PASS_TYPE_TRANSLUCENT;
+    else
+        fp->pass_type = SCE_GXM_PASS_TYPE_OPAQUE;
+    fp->is_enabled = !blendInfo || !keeps_surface_color(*blendInfo) || program.is_depth_replace_used() || program.is_discard_used()
+        || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE);
 
     if (!renderer::create(fp->renderer_data, *emuenv.renderer, program, blendInfo, emuenv.renderer->gxp_ptr_map)) {
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
@@ -4953,6 +4979,8 @@ EXPORT(int, sceGxmShaderPatcherCreateMaskUpdateFragmentProgram, SceGxmShaderPatc
 
     SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
     fp->is_maskupdate = true;
+    fp->pass_type = SCE_GXM_PASS_TYPE_MASK_UPDATE;
+    fp->is_enabled = false;
     fp->program = Ptr<const SceGxmProgram>(alloc_callbacked(emuenv, thread_id, shaderPatcher->params, size_mask_gxp));
     if (!fp->program) {
         free_callbacked(emuenv, thread_id, shaderPatcher, *fragmentProgram);

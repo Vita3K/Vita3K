@@ -338,7 +338,7 @@ get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
 gxm_begin_scene_scale_mode      pass
-gxm_blend_infos                 fail     # every fragment program is opaque and disabled, and blend infos that don't exist are taken
+gxm_blend_infos                 fail     # blend infos with values that don't exist are taken, and MIN and MAX with any factor
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    pass
 gxm_color_surface_set_clip_null skip     # libgxm internals, a NULL surface crashes Vita3K, not only the app
@@ -1040,7 +1040,7 @@ render_partial_depth            skip     # GPU internals, a scene with many draw
 render_points                   fail     # the size of points is not scaled and OpenGL ignores it, and sprite coordinates start at the wrong side
 render_precomputed_draw         pass
 render_precomputed_state        pass
-render_program_blend_info       fail     # the pass type is always the opaque one, and no fragment program counts as enabled
+render_program_blend_info       pass
 render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
 render_sample_alpha_surfaces    pass

@@ -277,6 +277,9 @@ struct SceGxmFragmentProgram {
     // only necessary with async compilation
     std::atomic<uint32_t> compile_threads_on = 0;
     bool is_maskupdate;
+    SceGxmPassType pass_type;
+    // false if it changes neither the color nor the depth of the pixels that it draws, then it doesn't run
+    bool is_enabled;
     std::unique_ptr<renderer::FragmentProgram> renderer_data;
 };
 
