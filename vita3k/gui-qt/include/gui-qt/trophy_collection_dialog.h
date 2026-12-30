@@ -94,6 +94,10 @@ public:
         AC_Name,
         AC_Progress,
         AC_Trophies,
+        AC_Platinum,
+        AC_Gold,
+        AC_Silver,
+        AC_Bronze,
         AC_Count
     };
 

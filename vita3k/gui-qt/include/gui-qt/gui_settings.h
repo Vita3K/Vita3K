@@ -71,7 +71,8 @@ const GuiSave gw_roundedCorners = GuiSave(game_window, QStringLiteral("roundedCo
 
 const GuiSave tr_geometry = GuiSave(trophy, QStringLiteral("geometry"), QByteArray());
 const GuiSave tr_splitterState = GuiSave(trophy, QStringLiteral("splitterState"), QByteArray());
-const GuiSave tr_appHeaderState = GuiSave(trophy, QStringLiteral("appHeaderStateV2"), QByteArray());
+const GuiSave tr_legacyAppHeaderState = GuiSave(trophy, QStringLiteral("appHeaderStateV2"), QByteArray());
+const GuiSave tr_appHeaderState = GuiSave(trophy, QStringLiteral("appHeaderStateV3"), QByteArray());
 const GuiSave tr_trophyHeaderState = GuiSave(trophy, QStringLiteral("trophyHeaderStateV2"), QByteArray());
 const GuiSave tr_iconHeight = GuiSave(trophy, QStringLiteral("iconHeight"), 64);
 const GuiSave tr_showLocked = GuiSave(trophy, QStringLiteral("showLocked"), true);
