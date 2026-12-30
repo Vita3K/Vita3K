@@ -1645,16 +1645,7 @@ struct SceGxmRenderTarget {
     SceUID driver_block;
 };
 
-static int destroy_gxm_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *render_target, const Address render_target_addr, const bool force_backend_destroy) {
-    if (!render_target) {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    const auto tracked_render_target = emuenv.gxm.render_targets.find(render_target);
-    if (tracked_render_target == emuenv.gxm.render_targets.end() || tracked_render_target->second != render_target_addr) {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
+static void free_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *render_target, const Address address, const bool force_backend_destroy) {
     if (force_backend_destroy) {
         renderer::destroy_render_target_during_shutdown(*emuenv.renderer, render_target->renderer);
     } else {
@@ -1665,31 +1656,15 @@ static int destroy_gxm_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *re
         if (render_target->driverMemBlock == -1)
             free_block_by_uid(emuenv.kernel, emuenv.mem, *emuenv.kernel.obj_store.get<SysmemState>(), render_target->driver_block, 0);
     }
-
-    emuenv.gxm.render_targets.erase(tracked_render_target);
-    deallocate(emuenv.mem, Ptr<SceGxmRenderTarget>(render_target_addr));
-    return 0;
-}
-
-static int destroy_gxm_render_target(EmuEnvState &emuenv, Ptr<SceGxmRenderTarget> render_target, const bool force_backend_destroy) {
-    if (!render_target) {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    return destroy_gxm_render_target(emuenv, render_target.get(emuenv.mem), render_target.address(), force_backend_destroy);
+    deallocate(emuenv.mem, Ptr<SceGxmRenderTarget>(address));
 }
 
 namespace gxm {
 
 void destroy_all_render_targets(EmuEnvState &emuenv, const bool force_backend_destroy) {
-    while (!emuenv.gxm.render_targets.empty()) {
-        const auto [render_target, render_target_addr] = *emuenv.gxm.render_targets.begin();
-        const int result = destroy_gxm_render_target(emuenv, render_target, render_target_addr, force_backend_destroy);
-        if (result < 0) {
-            LOG_WARN("Failed to destroy render target during cleanup: {}", log_hex(result));
-            emuenv.gxm.render_targets.erase(render_target);
-        }
-    }
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.render_targets_mutex);
+    for (const auto &[render_target, address] : std::exchange(emuenv.gxm.render_targets, {}))
+        free_render_target(emuenv, render_target, address, force_backend_destroy);
 }
 
 } // namespace gxm
@@ -2530,6 +2505,9 @@ EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Pt
     return 0;
 }
 
+// How many render targets a process can have at once
+static constexpr size_t MAX_RENDER_TARGETS = 48;
+
 EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Ptr<SceGxmRenderTarget> *renderTarget) {
     TRACY_FUNC(sceGxmCreateRenderTarget, params, renderTarget);
     if (!params)
@@ -2571,7 +2549,10 @@ EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Pt
     // The driver makes a render target in main memory only
     Ptr<SceGxmRenderTarget> target;
     int error = 0;
-    if (cdram) {
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.render_targets_mutex);
+    if (emuenv.gxm.render_targets.size() >= MAX_RENDER_TARGETS) {
+        error = SCE_GXM_ERROR_OUT_OF_RENDER_TARGETS;
+    } else if (cdram) {
         error = SCE_GXM_ERROR_DRIVER;
     } else if (!(target = alloc<SceGxmRenderTarget>(emuenv.mem, __FUNCTION__))) {
         error = SCE_GXM_ERROR_OUT_OF_MEMORY;
@@ -2583,6 +2564,7 @@ EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Pt
         unregister_memblock(emuenv, driver_block);
         if (owned)
             free_block_by_uid(emuenv.kernel, emuenv.mem, sysmem, driver_block, thread_id);
+        renderTarget->reset();
         return RET_ERROR(error);
     }
 
@@ -2779,7 +2761,18 @@ EXPORT(int, sceGxmDestroyDeferredContext, SceGxmContext *deferredContext) {
 
 EXPORT(int, sceGxmDestroyRenderTarget, Ptr<SceGxmRenderTarget> renderTarget) {
     TRACY_FUNC(sceGxmDestroyRenderTarget, renderTarget);
-    return destroy_gxm_render_target(emuenv, renderTarget, false);
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!renderTarget)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const std::lock_guard<std::mutex> guard(emuenv.gxm.render_targets_mutex);
+    SceGxmRenderTarget *const target = renderTarget.get(emuenv.mem);
+    // It may have been destroyed before
+    if (emuenv.gxm.render_targets.erase(target) == 0)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    free_render_target(emuenv, target, renderTarget.address(), false);
+    return 0;
 }
 
 EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<SceGxmSyncObject> newBuffer, Ptr<const void> callbackData) {
@@ -4049,8 +4042,10 @@ EXPORT(int, sceGxmProgramCheck, const SceGxmProgram *program) {
     TRACY_FUNC(sceGxmProgramCheck, program);
     if (!program)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (memcmp(&program->magic, "GXP", 4) != 0)
-        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    if (Ptr<const SceGxmProgram>(program, emuenv.mem).address() % 4 != 0)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    if (memcmp(&program->magic, "GXP", 4) != 0 || program->major_version != 1 || (program->minor_version != 4 && program->minor_version != 5))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     return 0;
 }
@@ -4086,7 +4081,8 @@ EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramFindParameterBySemantic, Ptr<co
     auto parameters = program->program_parameters();
     for (uint32_t i = 0; i < program->parameter_count; ++i) {
         auto parameter = &parameters[i];
-        if ((parameter->semantic == semantic) && (parameter->semantic_index == index)) {
+        // Only attributes have a semantic
+        if (parameter->category == SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE && parameter->semantic == semantic && parameter->semantic_index == index) {
             return Ptr<SceGxmProgramParameter>(program_ptr.address() + int(size_t(parameter) - size_t(program)));
         }
     }
@@ -5449,10 +5445,18 @@ EXPORT(int, sceGxmShaderPatcherUnregisterProgram, SceGxmShaderPatcher *shaderPat
     return 0;
 }
 
+// How many sync objects a process can have at once
+static constexpr size_t MAX_SYNC_OBJECTS = 48;
+
 EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     TRACY_FUNC(sceGxmSyncObjectCreate, syncObject);
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!syncObject)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
 
     *syncObject = alloc<SceGxmSyncObject>(emuenv.mem, __FUNCTION__);
     if (!*syncObject) {
@@ -5460,26 +5464,28 @@ EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
     }
 
     renderer::create(syncObject->get(emuenv.mem), *emuenv.renderer);
-    {
-        std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-        emuenv.gxm.sync_objects.emplace(syncObject->get(emuenv.mem));
-    }
+    emuenv.gxm.sync_objects.emplace(syncObject->get(emuenv.mem));
 
     return 0;
 }
 
+static void free_sync_object(EmuEnvState &emuenv, SceGxmSyncObject *sync_object) {
+    renderer::destroy(sync_object, *emuenv.renderer);
+    deallocate(emuenv.mem, Ptr<SceGxmSyncObject>(sync_object, emuenv.mem));
+}
+
 EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
     TRACY_FUNC(sceGxmSyncObjectDestroy, syncObject);
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!syncObject)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    {
-        std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-        emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem));
-    }
-    renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer);
-    deallocate(emuenv.mem, syncObject);
-
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+    // It may have been destroyed before
+    if (emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem)) == 0)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    free_sync_object(emuenv, syncObject.get(emuenv.mem));
     return 0;
 }
 
@@ -5512,6 +5518,10 @@ EXPORT(int, sceGxmTerminate) {
     if (emuenv.renderer->render_abort.load(std::memory_order_relaxed))
         return 0;
     give_back_memory(emuenv, thread_id);
+    // Held until the end, so no other thread creates a sync object that stays behind
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
+    for (SceGxmSyncObject *const sync_object : std::exchange(emuenv.gxm.sync_objects, {}))
+        free_sync_object(emuenv, sync_object);
     emuenv.gxm.initialized = false;
     return 0;
 }
