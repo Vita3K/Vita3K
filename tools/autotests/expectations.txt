@@ -342,8 +342,8 @@ gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
 gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
-gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
-gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
+gxm_context_checks              pass
+gxm_context_memory              pass
 gxm_context_slots               pass
 gxm_deferred_callback_memory    pass
 gxm_deferred_callback_recorder  fail     # draws need no memory of the fragment memory callback without fragment uniforms, so it isn't called during B's draws

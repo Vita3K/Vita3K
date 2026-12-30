@@ -970,6 +970,8 @@ static void free_commands(renderer::CommandList &commands) {
 }
 
 static constexpr uint32_t SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE = 2048;
+// The smallest ring buffers for commands, vertices, fragments and fragment USSE code, in the order of their checks
+static constexpr std::array<uint32_t, 4> MINIMUM_RING_BUFFER_SIZES = { KiB(4), KiB(32), KiB(32), KiB(4) };
 static constexpr uint32_t SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE = 1024;
 
 // Each immediate context has a slot in the driver block, with a word for each of its four ring buffers
@@ -1077,7 +1079,7 @@ struct SceGxmContext {
     renderer::Command *allocate_new_command(const MemState &mem) {
         renderer::Command *new_command = nullptr;
 
-        if (command_allocator_size > 0 && command_next_free_pos <= command_last_free_pos.load(std::memory_order_acquire)) {
+        if (command_next_free_pos <= command_last_free_pos.load(std::memory_order_acquire)) {
             size_t offset = command_next_free_pos % command_allocator_size;
             command_next_free_pos++;
             new_command = command_ring.get(mem) + offset;
@@ -1180,15 +1182,33 @@ static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContex
     return Ptr<void>(memory.next);
 }
 
+// Checks memory that an app gives a context
+static int check_context_memory(Ptr<void> mem, uint32_t size, uint32_t minimum_size) {
+    if (!mem)
+        return SCE_GXM_ERROR_INVALID_POINTER;
+    if (mem.address() % 4 != 0)
+        return SCE_GXM_ERROR_INVALID_ALIGNMENT;
+    if (size < minimum_size)
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    return size % 4 == 0 ? 0 : SCE_GXM_ERROR_INVALID_ALIGNMENT;
+}
+
 // Checks memory that an app gives a deferred context, which can be none
 static int check_deferred_memory(Ptr<void> mem, uint32_t size) {
     if (!mem)
         return size == 0 ? 0 : SCE_GXM_ERROR_INVALID_VALUE;
-    if (mem.address() % 4 != 0)
-        return SCE_GXM_ERROR_INVALID_ALIGNMENT;
-    if (size < SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE)
-        return SCE_GXM_ERROR_INVALID_VALUE;
-    return size % 4 == 0 ? 0 : SCE_GXM_ERROR_INVALID_ALIGNMENT;
+    return check_context_memory(mem, size, SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE);
+}
+
+// Whether two of the memories share bytes
+static bool is_any_overlapping(std::span<const std::pair<Ptr<void>, uint32_t>> memories) {
+    for (auto a = memories.begin(); a != memories.end(); ++a) {
+        for (auto b = memories.begin(); b != a; ++b) {
+            if (a->first.address() < b->first.address() + b->second && b->first.address() < a->first.address() + a->second)
+                return true;
+        }
+    }
+    return false;
 }
 
 // Takes the first context slot that is free
@@ -1230,15 +1250,19 @@ static void free_context(EmuEnvState &emuenv, SceGxmContext *context, const bool
     context->~SceGxmContext();
 }
 
-static int destroy_gxm_context(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context) {
+static int destroy_gxm_context(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, SceGxmContextType type) {
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (context->state.type != type)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     {
         const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
         if (!emuenv.gxm.contexts.contains(context))
             return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
         if (context->state.active)
-            return RET_ERROR(context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? SCE_GXM_ERROR_WITHIN_SCENE : SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
+            return RET_ERROR(type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? SCE_GXM_ERROR_WITHIN_SCENE : SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
         emuenv.gxm.contexts.erase(context);
     }
     free_context(emuenv, context, false);
@@ -2351,17 +2375,30 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     TRACY_FUNC(sceGxmCreateContext, params, context);
     if (!emuenv.gxm.initialized)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (!params || !context || !params->hostMem)
+    if (!params)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (const int error = check_context_memory(params->hostMem, params->hostMemSize, SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE))
+        return RET_ERROR(error);
 
-    if (params->hostMemSize < sizeof(SceGxmContext)) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    const std::array<std::pair<Ptr<void>, uint32_t>, 4> ring_buffers = { {
+        { params->vdmRingBufferMem, params->vdmRingBufferMemSize },
+        { params->vertexRingBufferMem, params->vertexRingBufferMemSize },
+        { params->fragmentRingBufferMem, params->fragmentRingBufferMemSize },
+        { params->fragmentUsseRingBufferMem, params->fragmentUsseRingBufferMemSize },
+    } };
+    for (size_t i = 0; i < ring_buffers.size(); i++) {
+        if (const int error = check_context_memory(ring_buffers[i].first, ring_buffers[i].second, MINIMUM_RING_BUFFER_SIZES[i]))
+            return RET_ERROR(error);
     }
 
     // The fragment USSE ring buffer has the offset of a fragment USSE mapping, whose top byte is one
     // of the four banks of that heap, or the bank that sceGxmMapFragmentUsseMemoryInternal maps into
     const uint32_t bank = params->fragmentUsseRingBufferOffset >> 24;
     if (bank - FRAGMENT_USSE_FIRST_BANK >= USSE_HEAP_BANKS && bank != FRAGMENT_USSE_INTERNAL_BANK)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (is_any_overlapping(ring_buffers))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     const std::optional<int> slot = take_context_slot(emuenv.gxm);
@@ -2393,11 +2430,9 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     }
 
     // The commands go into the VDM ring buffer
-    if (params->vdmRingBufferMem) {
-        ctx->command_ring = params->vdmRingBufferMem.cast<renderer::Command>();
-        ctx->command_allocator_size = params->vdmRingBufferMemSize / sizeof(renderer::Command);
-        ctx->command_last_free_pos = ctx->command_allocator_size - 1;
-    }
+    ctx->command_ring = params->vdmRingBufferMem.cast<renderer::Command>();
+    ctx->command_allocator_size = params->vdmRingBufferMemSize / sizeof(renderer::Command);
+    ctx->command_last_free_pos = ctx->command_allocator_size - 1;
 
     // Set command allocate functions
     ctx->renderer->alloc_func = [ctx, mem = &emuenv.mem]() {
@@ -2414,19 +2449,28 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
 
 EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Ptr<SceGxmContext> *deferredContext) {
     TRACY_FUNC(sceGxmCreateDeferredContext, params, deferredContext);
-    if (!params || !params->hostMem || !params->vdmCallback || !params->vertexCallback || !params->fragmentCallback || !deferredContext)
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!params)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (const int error = check_context_memory(params->hostMem, params->hostMemSize, SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE))
+        return RET_ERROR(error);
+    if (!params->vdmCallback || !params->vertexCallback || !params->fragmentCallback)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (params->hostMem.address() % 4 != 0 || params->hostMemSize % 4 != 0)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
-    if (params->hostMemSize < SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE)
+    const std::array<std::pair<Ptr<void>, uint32_t>, 3> buffers = { {
+        { params->vdmBufferMem, params->vdmBufferMemSize },
+        { params->vertexBufferMem, params->vertexBufferMemSize },
+        { params->fragmentBufferMem, params->fragmentBufferMemSize },
+    } };
+    for (const auto &[mem, size] : buffers) {
+        if (const int error = check_deferred_memory(mem, size))
+            return RET_ERROR(error);
+    }
+    if (is_any_overlapping(buffers))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    if (const int error = check_deferred_memory(params->vdmBufferMem, params->vdmBufferMemSize))
-        return RET_ERROR(error);
-    if (const int error = check_deferred_memory(params->vertexBufferMem, params->vertexBufferMemSize))
-        return RET_ERROR(error);
-    if (const int error = check_deferred_memory(params->fragmentBufferMem, params->fragmentBufferMemSize))
-        return RET_ERROR(error);
+    if (!deferredContext)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     *deferredContext = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
     SceGxmContext *ctx = deferredContext->get(emuenv.mem);
@@ -2695,12 +2739,12 @@ EXPORT(void, sceGxmDepthStencilSurfaceSetForceStoreMode, SceGxmDepthStencilSurfa
 
 EXPORT(int, sceGxmDestroyContext, SceGxmContext *context) {
     TRACY_FUNC(sceGxmDestroyContext, context);
-    return destroy_gxm_context(emuenv, export_name, thread_id, context);
+    return destroy_gxm_context(emuenv, export_name, thread_id, context, SCE_GXM_CONTEXT_TYPE_IMMEDIATE);
 }
 
 EXPORT(int, sceGxmDestroyDeferredContext, SceGxmContext *deferredContext) {
     TRACY_FUNC(sceGxmDestroyDeferredContext, deferredContext);
-    return destroy_gxm_context(emuenv, export_name, thread_id, deferredContext);
+    return destroy_gxm_context(emuenv, export_name, thread_id, deferredContext, SCE_GXM_CONTEXT_TYPE_DEFERRED);
 }
 
 EXPORT(int, sceGxmDestroyRenderTarget, Ptr<SceGxmRenderTarget> renderTarget) {
