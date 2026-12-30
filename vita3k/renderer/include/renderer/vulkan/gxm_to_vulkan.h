@@ -17,15 +17,8 @@
 
 #pragma once
 
-#ifdef __APPLE__
-#define VK_ENABLE_BETA_EXTENSIONS
-#endif
-#define VK_NO_PROTOTYPES
-#define VULKAN_HPP_NO_CONSTRUCTORS
-#define VULKAN_HPP_NO_SPACESHIP_OPERATOR
-#include <vulkan/vulkan.hpp>
-
 #include <gxm/types.h>
+#include <vkutil/vkutil.h>
 
 namespace renderer::vulkan {
 
