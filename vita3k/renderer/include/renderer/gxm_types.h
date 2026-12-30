@@ -344,9 +344,8 @@ struct SceGxmPrecomputedDraw {
     uint32_t instance_count;
 };
 
-struct SceGxmPrecomputedFragmentState {
-    Ptr<const SceGxmFragmentProgram> program;
-
+// What the precomputed states of vertex and fragment programs have in common
+struct PrecomputedState {
     Ptr<TextureData> textures;
     uint16_t texture_count;
 
@@ -354,14 +353,12 @@ struct SceGxmPrecomputedFragmentState {
     Ptr<UniformBuffer> uniform_buffers;
 };
 
-struct SceGxmPrecomputedVertexState {
+struct SceGxmPrecomputedFragmentState : PrecomputedState {
+    Ptr<const SceGxmFragmentProgram> program;
+};
+
+struct SceGxmPrecomputedVertexState : PrecomputedState {
     Ptr<const SceGxmVertexProgram> program;
-
-    Ptr<TextureData> textures;
-    uint16_t texture_count;
-
-    uint16_t buffer_count;
-    Ptr<UniformBuffer> uniform_buffers;
 };
 
 static_assert(SCE_GXM_PRECOMPUTED_DRAW_WORD_COUNT * sizeof(uint32_t) >= sizeof(SceGxmPrecomputedDraw), "Precomputed Draw Size Too Big");

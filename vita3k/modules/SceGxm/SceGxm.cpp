@@ -2908,7 +2908,6 @@ static void use_reserved_uniform_buffers(SceGxmContext &context, const SceGxmPro
 }
 
 // Sends the uniform buffers and textures of a program to the renderer, those of the precomputed state if there is one
-template <typename PrecomputedState>
 static void gxmSetProgramInputs(EmuEnvState &emuenv, SceGxmContext *context, const SceGxmProgram &gxp, const renderer::ShaderProgram &program,
     const PrecomputedState *state, std::span<UniformBuffer> buffers, std::span<const TextureData> textures, gxp::TextureInfo &dirty_textures) {
     gxp::TextureInfo units = program.textures_used;
@@ -3675,6 +3674,66 @@ EXPORT(int, sceGxmPrecomputedDrawSetVertexStream, SceGxmPrecomputedDraw *state, 
     return 0;
 }
 
+// The functions for precomputed states of vertex and fragment programs do the same
+static void init_precomputed_state(PrecomputedState &state, const renderer::ShaderProgram &program, Ptr<void> memory) {
+    state.textures = memory.cast<TextureData>();
+    state.texture_count = program.texture_count;
+    state.uniform_buffers = (state.textures + state.texture_count).cast<UniformBuffer>();
+    state.buffer_count = program.buffer_count;
+}
+
+static int set_precomputed_texture(const MemState &mem, const char *export_name, PrecomputedState *state, uint32_t index, const SceGxmTexture *texture) {
+    if (!state)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (index >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (!texture)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (index < state->texture_count)
+        state->textures.get(mem)[index] = *texture;
+    return 0;
+}
+
+static int set_precomputed_textures(const MemState &mem, const char *export_name, PrecomputedState *state, Ptr<const SceGxmTexture> textures) {
+    if (!state || !textures)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    std::ranges::copy_n(textures.get(mem), state->texture_count, state->textures.get(mem));
+    return 0;
+}
+
+static int set_precomputed_uniform_buffer(const MemState &mem, const char *export_name, PrecomputedState *state, uint32_t index, Ptr<const void> buffer) {
+    if (!state)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (index >= SCE_GXM_MAX_UNIFORM_BUFFERS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (!buffer)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (index + SCE_GXM_UNIFORM_BUFFER_OFFSET < state->buffer_count)
+        state->uniform_buffers.get(mem)[index + SCE_GXM_UNIFORM_BUFFER_OFFSET] = buffer;
+    return 0;
+}
+
+static int set_precomputed_uniform_buffers(const MemState &mem, const char *export_name, PrecomputedState *state, const Ptr<const void> *buffers) {
+    if (!state || !buffers)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    for (uint32_t i = SCE_GXM_UNIFORM_BUFFER_OFFSET; i < state->buffer_count; i++)
+        state->uniform_buffers.get(mem)[i] = buffers[i - SCE_GXM_UNIFORM_BUFFER_OFFSET];
+    return 0;
+}
+
+static int set_precomputed_default_uniforms(const MemState &mem, const char *export_name, PrecomputedState *state, Ptr<const void> buffer) {
+    if (!state || !buffer)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (state->buffer_count != 0)
+        state->uniform_buffers.get(mem)[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
+    return 0;
+}
+
 EXPORT(Ptr<const void>, sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, const SceGxmPrecomputedFragmentState *state) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, state);
     UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
@@ -3691,17 +3750,8 @@ EXPORT(int, sceGxmPrecomputedFragmentStateInit, SceGxmPrecomputedFragmentState *
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    SceGxmPrecomputedFragmentState new_state;
-    new_state.program = program;
-
-    auto &renderer_data = program.get(emuenv.mem)->renderer_data;
-    new_state.texture_count = renderer_data->texture_count;
-    new_state.buffer_count = renderer_data->buffer_count;
-
-    new_state.textures = extra_data.cast<TextureData>();
-    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
-
-    *state = new_state;
+    state->program = program;
+    init_precomputed_state(*state, *program.get(emuenv.mem)->renderer_data, extra_data);
 
     return 0;
 }
@@ -3713,87 +3763,27 @@ EXPORT(int, sceGxmPrecomputedFragmentStateSetAllAuxiliarySurfaces) {
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllTextures, SceGxmPrecomputedFragmentState *state, Ptr<const SceGxmTexture> textures) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllTextures, state, textures);
-    if (!state || !textures) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    const auto state_textures = state->textures.get(emuenv.mem);
-    for (int i = 0; i < state->texture_count; ++i) {
-        state_textures[i] = textures.get(emuenv.mem)[i];
-    }
-
-    return 0;
+    return set_precomputed_textures(emuenv.mem, export_name, state, textures);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllUniformBuffers, SceGxmPrecomputedFragmentState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    if (!precomputedState || !precomputedState->uniform_buffers || !bufferDataArray)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-    if (!uniform_buffers)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    for (int i = 0; i + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count; i++)
-        uniform_buffers[i + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferDataArray[i];
-
-    return 0;
+    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, SceGxmPrecomputedFragmentState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, state, buffer);
-    if (!state || !buffer) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (state->buffer_count == 0)
-        return 0;
-
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
-
-    return 0;
+    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetTexture, SceGxmPrecomputedFragmentState *state, uint32_t index, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetTexture, state, index, texture);
-    if (!state)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (index >= SCE_GXM_MAX_TEXTURE_UNITS)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    if (!texture)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (index < state->texture_count) {
-        const auto state_textures = state->textures.get(emuenv.mem);
-        state_textures[index] = *texture;
-    }
-
-    return 0;
+    return set_precomputed_texture(emuenv.mem, export_name, state, index, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetUniformBuffer, SceGxmPrecomputedFragmentState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    if (!precomputedState) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (!bufferData) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count) {
-        UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-        uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
-    }
-
-    return 0;
+    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
 EXPORT(Ptr<const void>, sceGxmPrecomputedVertexStateGetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state) {
@@ -3812,104 +3802,35 @@ EXPORT(int, sceGxmPrecomputedVertexStateInit, SceGxmPrecomputedVertexState *stat
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    SceGxmPrecomputedVertexState new_state;
-    new_state.program = program;
-
-    auto &renderer_data = program.get(emuenv.mem)->renderer_data;
-    new_state.texture_count = renderer_data->texture_count;
-    new_state.buffer_count = renderer_data->buffer_count;
-
-    new_state.textures = extra_data.cast<TextureData>();
-    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
-
-    *state = new_state;
+    state->program = program;
+    init_precomputed_state(*state, *program.get(emuenv.mem)->renderer_data, extra_data);
 
     return 0;
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetAllTextures, SceGxmPrecomputedVertexState *precomputedState, Ptr<const SceGxmTexture> textureArray) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetAllTextures, precomputedState, textureArray);
-    if (!precomputedState || !textureArray) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    const auto state_textures = precomputedState->textures.get(emuenv.mem);
-    for (int i = 0; i < precomputedState->texture_count; ++i) {
-        state_textures[i] = textureArray.get(emuenv.mem)[i];
-    }
-
-    return 0;
+    return set_precomputed_textures(emuenv.mem, export_name, precomputedState, textureArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetAllUniformBuffers, SceGxmPrecomputedVertexState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    if (!precomputedState || !precomputedState->uniform_buffers || !bufferDataArray)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-    if (!uniform_buffers)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    for (int i = 0; i + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count; i++)
-        uniform_buffers[i + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferDataArray[i];
-
-    return 0;
+    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, state, buffer);
-    if (!state || !buffer) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (state->buffer_count == 0)
-        return 0;
-
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
-
-    return 0;
+    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetTexture, SceGxmPrecomputedVertexState *precomputedState, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetTexture, precomputedState, textureIndex, texture);
-    if (!precomputedState)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (textureIndex >= SCE_GXM_MAX_TEXTURE_UNITS)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    if (!texture)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (textureIndex < precomputedState->texture_count) {
-        const auto state_textures = precomputedState->textures.get(emuenv.mem);
-        state_textures[textureIndex] = *texture;
-    }
-
-    return 0;
+    return set_precomputed_texture(emuenv.mem, export_name, precomputedState, textureIndex, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetUniformBuffer, SceGxmPrecomputedVertexState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    if (!precomputedState) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (!bufferData) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count) {
-        UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-        uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
-    }
-
-    return 0;
+    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
 EXPORT(int, sceGxmProgramCheck, const SceGxmProgram *program) {
