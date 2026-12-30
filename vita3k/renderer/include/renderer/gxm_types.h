@@ -351,6 +351,8 @@ struct PrecomputedState {
 
     uint16_t buffer_count;
     Ptr<UniformBuffer> uniform_buffers;
+    // The one that was set, even if the program has no default uniforms
+    UniformBuffer default_uniform_buffer;
 };
 
 struct SceGxmPrecomputedFragmentState : PrecomputedState {

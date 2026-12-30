@@ -492,7 +492,7 @@ gxm_object_threads              pass
 gxm_parameter_buffer_block      skip     # libgxm internals
 gxm_parameter_buffer_threshold  pass
 gxm_patcher_pairs               pass
-gxm_precomputed_checks          crash    # a list of vertex streams that is NULL is read, and some checks of precomputed states are missing
+gxm_precomputed_checks          pass
 gxm_program_queries             pass
 gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
@@ -1039,7 +1039,7 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_points                   fail     # the size of points is not scaled and OpenGL ignores it, and sprite coordinates start at the wrong side
 render_precomputed_draw         pass
-render_precomputed_state        fail     # sceGxmPrecomputedFragmentStateInit takes a program for mask updates
+render_precomputed_state        pass
 render_program_blend_info       fail     # programs that write no color or the native one are blended, and the pass type is always the opaque one
 render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
