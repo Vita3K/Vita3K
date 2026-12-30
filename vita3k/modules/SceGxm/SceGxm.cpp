@@ -1018,6 +1018,14 @@ struct RecordedCommands {
     renderer::CommandList commands;
 };
 
+// Where the default uniforms of the current program are
+enum class DefaultUniforms : uint8_t {
+    None,
+    Reserved, // in memory of the context that no draw has used yet
+    Used,
+    App, // in memory that the app has set, which stays for other programs and scenes
+};
+
 struct SceGxmContext {
     GxmContextState state;
 
@@ -1051,8 +1059,8 @@ struct SceGxmContext {
     gxp::TextureInfo is_vert_texture_dirty;
     gxp::TextureInfo is_frag_texture_dirty;
 
-    bool was_vert_default_uniform_reserved = false;
-    bool was_frag_default_uniform_reserved = false;
+    DefaultUniforms vertex_default_uniforms = DefaultUniforms::None;
+    DefaultUniforms fragment_default_uniforms = DefaultUniforms::None;
 
     // Adds the new commands to the list. They take the memory up to end, so what was recorded there before is freed
     void keep_commands(Address end) {
@@ -2901,14 +2909,6 @@ static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext
     return true;
 }
 
-// A draw keeps the default uniform buffers that were reserved for it
-static void use_reserved_uniform_buffers(SceGxmContext &context, const SceGxmProgram &vertex_program, const SceGxmProgram &fragment_program) {
-    if (std::exchange(context.was_vert_default_uniform_reserved, false))
-        context.vertex_memory.next += vertex_program.default_uniform_buffer_count * 4;
-    if (std::exchange(context.was_frag_default_uniform_reserved, false))
-        context.fragment_memory.next += fragment_program.default_uniform_buffer_count * 4;
-}
-
 // Sends the uniform buffers and textures of a program to the renderer, those of the precomputed state if there is one
 static void gxmSetProgramInputs(EmuEnvState &emuenv, SceGxmContext *context, const SceGxmProgram &gxp, const renderer::ShaderProgram &program,
     const PrecomputedState *state, std::span<UniformBuffer> buffers, std::span<const TextureData> textures, gxp::TextureInfo &dirty_textures) {
@@ -2933,6 +2933,22 @@ static void gxmSetProgramInputs(EmuEnvState &emuenv, SceGxmContext *context, con
     }
 }
 
+// Uses up the memory reserved for the default uniforms of a program. Returns false if it needs some and has none
+static bool use_default_uniforms(DefaultUniforms &uniforms, ContextMemory &memory, const SceGxmProgram &program) {
+    if (uniforms == DefaultUniforms::Reserved) {
+        memory.next += program.default_uniform_buffer_count * 4;
+        uniforms = DefaultUniforms::Used;
+    }
+    return uniforms != DefaultUniforms::None || program.default_uniform_buffer_count == 0;
+}
+
+// Default uniforms in memory of the context belong to one program in one scene.
+// When the same program is set again, it keeps the ones that a draw has used
+static void drop_default_uniforms(DefaultUniforms &uniforms, bool is_same_program = false) {
+    if (uniforms == DefaultUniforms::Reserved || (uniforms == DefaultUniforms::Used && !is_same_program))
+        uniforms = DefaultUniforms::None;
+}
+
 // Every draw goes through here. It takes the vertex streams of the context if it has none of its own.
 static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
     const MemState &mem = emuenv.mem;
@@ -2949,16 +2965,30 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
     if (!state.fragment_program || !state.vertex_program)
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
 
+    const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
+    const SceGxmFragmentProgram &fragment_program = *state.fragment_program.get(mem);
+    const SceGxmProgram &vertex_gxp = *vertex_program.program.get(mem);
+    const SceGxmProgram &fragment_gxp = *fragment_program.program.get(mem);
+
+    // A program that doesn't run needs no uniforms, and a precomputed state has its own.
+    // The fragment program uses its uniforms first, even if the draw is refused because the vertex program has none
+    const bool runs_in_front = state.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_ENABLED;
+    const bool runs_in_back = state.two_sided == SCE_GXM_TWO_SIDED_ENABLED && state.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_ENABLED;
+    if (fragment_program.is_enabled && (runs_in_front || runs_in_back) && !state.precomputed_fragment_state) {
+        if (!use_default_uniforms(context->fragment_default_uniforms, context->fragment_memory, fragment_gxp))
+            return RET_ERROR(SCE_GXM_ERROR_UNIFORM_BUFFER_NOT_RESERVED);
+    }
+    if (!state.precomputed_vertex_state) {
+        if (!use_default_uniforms(context->vertex_default_uniforms, context->vertex_memory, vertex_gxp))
+            return RET_ERROR(SCE_GXM_ERROR_UNIFORM_BUFFER_NOT_RESERVED);
+    }
+
     if (!use_draw_memory(emuenv, thread_id, *context))
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
 
     if (draw->vertex_count == 0 || draw->instance_count == 0)
         return 0;
 
-    const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
-    const SceGxmFragmentProgram &fragment_program = *state.fragment_program.get(mem);
-    const SceGxmProgram &vertex_gxp = *vertex_program.program.get(mem);
-    const SceGxmProgram &fragment_gxp = *fragment_program.program.get(mem);
     gxmSetProgramInputs(emuenv, context, vertex_gxp, *vertex_program.renderer_data, state.precomputed_vertex_state.get(mem),
         state.vertex_uniform_buffers, std::span(state.textures).last(SCE_GXM_MAX_TEXTURE_UNITS), context->is_vert_texture_dirty);
     gxmSetProgramInputs(emuenv, context, fragment_gxp, *fragment_program.renderer_data, state.precomputed_fragment_state.get(mem),
@@ -3004,8 +3034,6 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
     }
 
     renderer::draw(*emuenv.renderer, context->renderer.get(), draw->type, index_format, draw->index_data, draw->vertex_count, draw->instance_count, base_vertex);
-
-    use_reserved_uniform_buffers(*context, vertex_gxp, fragment_gxp);
 
     return 0;
 }
@@ -3074,6 +3102,8 @@ EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandL
 
     // Reset active state
     deferredContext->state.active = false;
+    drop_default_uniforms(deferredContext->vertex_default_uniforms);
+    drop_default_uniforms(deferredContext->fragment_default_uniforms);
 
     return 0;
 }
@@ -3114,6 +3144,8 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     renderer::reset_command_list(context->renderer->command_list);
 
     context->state.active = false;
+    drop_default_uniforms(context->vertex_default_uniforms);
+    drop_default_uniforms(context->fragment_default_uniforms);
     emuenv.gxm.scene_open = false;
     return 0;
 }
@@ -3525,9 +3557,6 @@ EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, uint32_t *
 
 EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
     TRACY_FUNC(sceGxmMidSceneFlush, immediateContext, flags, vertexSyncObject, vertexNotification);
-    if (flags != 0)
-        STUBBED("Flags ignored");
-
     if (!immediateContext)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
@@ -3539,6 +3568,9 @@ EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags
 
     if (!immediateContext->state.active)
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+
+    if (!(flags & SCE_GXM_MIDSCENE_PRESERVE_DEFAULT_UNIFORM_BUFFERS))
+        drop_default_uniforms(immediateContext->vertex_default_uniforms);
 
     if (vertexNotification)
         flush_scene(emuenv, *immediateContext, *vertexNotification);
@@ -4132,12 +4164,14 @@ static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *expor
 
     const Ptr<const SceGxmProgram> program = is_vertex ? context->state.vertex_program.get(emuenv.mem)->program : context->state.fragment_program.get(emuenv.mem)->program;
     const uint32_t size = program.get(emuenv.mem)->default_uniform_buffer_count * 4;
+    DefaultUniforms &uniforms = is_vertex ? context->vertex_default_uniforms : context->fragment_default_uniforms;
+    uniforms = DefaultUniforms::None;
     Ptr<void> buffer;
     if (size != 0) {
         buffer = find_memory(emuenv, thread_id, *context, is_vertex ? context->vertex_memory : context->fragment_memory, size);
         if (!buffer)
             return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        (is_vertex ? context->was_vert_default_uniform_reserved : context->was_frag_default_uniform_reserved) = true;
+        uniforms = DefaultUniforms::Reserved;
     }
 
     *uniform_buffer = buffer;
@@ -4318,6 +4352,7 @@ EXPORT(int, sceGxmSetFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<c
     }
 
     context->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context->fragment_default_uniforms = DefaultUniforms::App;
     return 0;
 }
 
@@ -4326,6 +4361,7 @@ EXPORT(void, sceGxmSetFragmentProgram, SceGxmContext *context, Ptr<const SceGxmF
     if (!context)
         return;
 
+    drop_default_uniforms(context->fragment_default_uniforms, context->state.fragment_program == fragmentProgram);
     context->state.fragment_program = fragmentProgram;
     if (fragmentProgram)
         renderer::set_program(*emuenv.renderer, context->renderer.get(), fragmentProgram, true);
@@ -4622,6 +4658,7 @@ EXPORT(int, sceGxmSetVertexDefaultUniformBuffer, SceGxmContext *context, Ptr<con
     }
 
     context->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context->vertex_default_uniforms = DefaultUniforms::App;
     return 0;
 }
 
@@ -4630,6 +4667,7 @@ EXPORT(void, sceGxmSetVertexProgram, SceGxmContext *context, Ptr<const SceGxmVer
     if (!context)
         return;
 
+    drop_default_uniforms(context->vertex_default_uniforms, context->state.vertex_program == vertexProgram);
     context->state.vertex_program = vertexProgram;
     if (vertexProgram)
         renderer::set_program(*emuenv.renderer, context->renderer.get(), vertexProgram, false);

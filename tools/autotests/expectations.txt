@@ -422,7 +422,7 @@ gxm_deferred_reserve_vertex_no_list pass
 gxm_deferred_reserve_vertex_no_list_no_program pass
 gxm_deferred_reserve_vertex_no_program pass
 gxm_deferred_reserve_vertex_no_programs pass
-gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, a draw without the default uniform reserve succeeds, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_scene_calls        pass
 gxm_deferred_set_immediate      pass
@@ -966,7 +966,7 @@ render_clip_planes              pass
 render_color_over_stored_depth  pass
 render_color_precision          pass
 render_command_list_checks      fail     # scenes execute command lists that they have to refuse
-render_command_list_empty_states fail     # draws work without the default uniforms of their program
+render_command_list_empty_states pass
 render_command_list_long        pass
 render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
 render_command_list_refused_begin pass
@@ -1017,7 +1017,7 @@ render_depth_valid_region       pass
 render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
 render_draw_instanced           pass
 render_draw_without_program     pass
-render_draw_without_uniforms    crash opengl:fail # draws work without the default uniforms of their program, and lavapipe reads address 0 for them
+render_draw_without_uniforms    pass
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
 render_first_draw_disabled      pass
 render_guard_band               pass
@@ -1196,7 +1196,7 @@ render_transfer_yuv             fail     # YUV formats are not converted, and fi
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
 render_uniform_memory_full      pass
-render_used_uniforms            fail     # draws work without the default uniforms of their program, or with a stencil test but no stencil
+render_used_uniforms            fail     # draws with a stencil test work without stencil
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
