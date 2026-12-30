@@ -428,7 +428,7 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
 SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color) {
     const SurfaceDesc surface = describe_color_surface(*color);
     vk::Format vk_format = color::translate_surface_format(surface.format,
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.native_surface_formats, state.features.support_shader_interlock);
 
     const bool is_srgb = color->gamma != 0;
     if (is_srgb) {
@@ -553,7 +553,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     ColorSurfaceCacheInfo &info = *ite->second;
     const bool same_format = base_format == info.surface.base_format();
     vk::Format vk_format = color::translate_surface_format(same_format ? info.surface.format : static_cast<SceGxmColorFormat>(base_format),
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.native_surface_formats, state.features.support_shader_interlock);
 
     const bool is_srgb = gxm_texture.gamma_mode != 0;
     if (is_srgb) {
