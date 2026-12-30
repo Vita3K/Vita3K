@@ -40,6 +40,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTableView>
@@ -946,8 +947,10 @@ void TrophyCollectionDialog::restore_persistent_state() {
             QStandardItemModel legacy_model(0, AC_Platinum);
             QHeaderView legacy_header(Qt::Horizontal);
             legacy_header.setModel(&legacy_model);
-            if (legacy_header.restoreState(legacy_state))
+            if (legacy_header.restoreState(legacy_state)) {
                 restore_sort(m_app_table, AC_Name, &legacy_header);
+                m_migrate_app_header_state = true;
+            }
         }
     }
 
@@ -976,6 +979,17 @@ void TrophyCollectionDialog::save_persistent_state() const {
     m_gui_settings->set_value(gui::tr_showGold, filter_proxy->show_gold, false);
     m_gui_settings->set_value(gui::tr_showPlatinum, filter_proxy->show_platinum, false);
     m_gui_settings->sync();
+}
+
+void TrophyCollectionDialog::showEvent(QShowEvent *event) {
+    QDialog::showEvent(event);
+    if (m_migrate_app_header_state) {
+        // Let the expanded header settle at the initial dialog size before allowing manual resizing.
+        update_app_column_layout();
+        enable_app_column_resizing();
+        m_has_saved_app_header_state = true;
+        m_migrate_app_header_state = false;
+    }
 }
 
 void TrophyCollectionDialog::resizeEvent(QResizeEvent *event) {
