@@ -22,6 +22,7 @@
 #include <vkutil/vkutil.h>
 
 #include <array>
+#include <atomic>
 #include <limits>
 #include <map>
 #include <set>
@@ -113,7 +114,7 @@ private:
 
 public:
     // if not 0, next time the pipeline cache should be saved (in seconds since epoch)
-    uint64_t next_pipeline_cache_save = std::numeric_limits<uint64_t>::max();
+    std::atomic<uint64_t> next_pipeline_cache_save{ std::numeric_limits<uint64_t>::max() };
 
     // modified by the surface cache, estimates if it is safe to use async pipeline compilation
     // (i.e that it does not causes permanent graphical issues)
