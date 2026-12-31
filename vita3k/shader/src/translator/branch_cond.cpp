@@ -206,7 +206,7 @@ inline static bool is_sub_opcode(Opcode test_op) {
     return (test_op == Opcode::VSUB) || (test_op == Opcode::VF16SUB) || (test_op == Opcode::ISUB8) || (test_op == Opcode::ISUB16) || (test_op == Opcode::ISUB32) || (test_op == Opcode::ISUBU8) || (test_op == Opcode::ISUBU16) || (test_op == Opcode::ISUBU32) || (test_op == Opcode::FPSUB8);
 }
 
-spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, bool test_crcomb_and, Imm4 load_mask, bool mask) {
+spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, bool test_crcomb_and, Imm4 load_mask, bool mask, spv::Id *tested_value) {
     // Usually we would expect this to have a compare behavior
     // Comparison is done by subtracting the first src by the second src, and compare the result value.
     // We currently optimize for that case first
@@ -251,16 +251,22 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
 
     const spv::Id pred_type = utils::make_vector_or_scalar_type(m_b, m_b.makeBoolType(), has_4_comp ? 4 : 1);
 
-    if (zero_test == 0) {
+    // "zero or negative" is <=, "zero or not negative" is >=, "not zero and negative" is < and "not zero and not negative" is >.
+    // The hardware also combines the two tests the other way around (e.g. "zero and negative"), those have no comparison.
+    const bool is_comparison = (zero_test != 0) && (test_crcomb_and == (zero_test == 2 || sign_test == 0));
+
+    if (!is_comparison) {
         // ZERO_TRUE combined with the sign test is a sign-bit test, not a
         // numeric comparison. In particular, zero has its sign bit clear,
         // and a uint with bit 31 set must not pass SIGN_POSITIVE.
         m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
-        if (!test_crcomb_and || sign_test == 0) {
+        // A test that is off always passes, so it decides alone if one is enough
+        const bool always = test_crcomb_and ? (zero_test == 0 && sign_test == 0) : (zero_test == 0 || sign_test == 0);
+        if (always && !tested_value) {
             const spv::Id value = m_b.makeBoolConstant(true);
             return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
         }
-        if (sign_test != 1 && sign_test != 2) {
+        if (!always && sign_test != 1 && sign_test != 2) {
             LOG_ERROR("Invalid sign-bit test: {}", sign_test);
             return spv::NoResult;
         }
@@ -278,6 +284,13 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         if (result == spv::NoResult)
             return spv::NoResult;
 
+        if (tested_value)
+            *tested_value = result;
+        if (always) {
+            const spv::Id value = m_b.makeBoolConstant(true);
+            return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
+        }
+
         const spv::Id uint_type = utils::make_vector_or_scalar_type(m_b, type_ui32, has_4_comp ? 4 : 1);
         const spv::Id bits = m_b.getTypeId(result) == uint_type ? result : m_b.createUnaryOp(spv::OpBitcast, uint_type, result);
         // Floating ALU results are represented as F32, including F16 operations.
@@ -286,7 +299,24 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         const spv::Id sign_bit = m_b.createBinOp(spv::OpBitwiseAnd, uint_type, bits, sign_mask);
         const spv::Id zero = utils::make_uniform_vector_from_type(m_b, uint_type, std::uint32_t{ 0 });
         LOG_DISASM("{:016x}: {}{}.sign_bit_{}", m_instr, disasm::e_predicate_str(pred), disasm::opcode_str(inst.opcode), sign_test == 2 ? "clear" : "set");
-        return m_b.createBinOp(sign_test == 2 ? spv::OpIEqual : spv::OpINotEqual, pred_type, sign_bit, zero);
+        spv::Id sign_passes = m_b.createBinOp(sign_test == 2 ? spv::OpIEqual : spv::OpINotEqual, pred_type, sign_bit, zero);
+        if (is_float_data_type(load_data_type)) {
+            // A NaN is neither negative nor not negative
+            const spv::Id is_number = m_b.createUnaryOp(spv::OpLogicalNot, pred_type, m_b.createUnaryOp(spv::OpIsNan, pred_type, result));
+            sign_passes = m_b.createBinOp(spv::OpLogicalAnd, pred_type, sign_passes, is_number);
+        }
+        if (zero_test == 0)
+            return sign_passes;
+
+        spv::Id zero_passes;
+        if (is_float_data_type(load_data_type)) {
+            const spv::Id float_zero = utils::make_uniform_vector_from_type(m_b, m_b.getTypeId(result), 0.0f);
+            // A NaN is not zero
+            zero_passes = m_b.createBinOp(zero_test == 1 ? spv::OpFOrdEqual : spv::OpFUnordNotEqual, pred_type, result, float_zero);
+        } else {
+            zero_passes = m_b.createBinOp(zero_test == 1 ? spv::OpIEqual : spv::OpINotEqual, pred_type, bits, zero);
+        }
+        return m_b.createBinOp(test_crcomb_and ? spv::OpLogicalAnd : spv::OpLogicalOr, pred_type, zero_passes, sign_passes);
     }
 
     // Zero test number:
