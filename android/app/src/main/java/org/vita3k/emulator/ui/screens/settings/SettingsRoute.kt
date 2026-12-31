@@ -54,7 +54,6 @@ import androidx.compose.ui.window.Dialog
 import org.vita3k.emulator.MainActivity
 import org.vita3k.emulator.R
 import org.vita3k.emulator.data.CustomDriverLoadStatus
-import org.vita3k.emulator.ui.screens.settings.HardwareProfileStore
 import org.vita3k.emulator.data.RestartRequiredSetting
 import org.vita3k.emulator.overlay.OverlayConfig
 import org.vita3k.emulator.overlay.OverlayStore
@@ -103,12 +102,11 @@ fun SettingsRoute(
     val connectedGamepads = rememberConnectedGamepads(context)
     val controllerConnected = connectedGamepads.isNotEmpty()
     val overlayDirty = overlayState != originalOverlayState
-    val hardwareProfileDirty = !isPerApp && selectedHardwareProfile != originalHardwareProfile
-    val hasPendingChanges = viewModel.isDirty || overlayDirty || hardwareProfileDirty
-
     var selectedCategory by rememberSaveable(titleId) { mutableStateOf(if (titleId == null) SettingsCategory.HardwareProfile else SettingsCategory.Core) }
     var selectedHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfile.Moderate) }
     var originalHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfile.Moderate) }
+    val hardwareProfileDirty = !isPerApp && selectedHardwareProfile != originalHardwareProfile
+    val hasPendingChanges = viewModel.isDirty || overlayDirty || hardwareProfileDirty
     var searchQuery by rememberSaveable(titleId) { mutableStateOf("") }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showResetDefaultsDialog by remember { mutableStateOf(false) }
@@ -158,12 +156,15 @@ fun SettingsRoute(
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
-    LaunchedEffect(settingsLoaded, titleId, viewModel.hasCustomConfig) {
+    LaunchedEffect(settingsLoaded, titleId) {
         if (settingsLoaded && !isPerApp) {
             val storedProfile = HardwareProfileStore.load(context)
             selectedHardwareProfile = storedProfile
             originalHardwareProfile = storedProfile
         }
+    }
+
+    LaunchedEffect(settingsLoaded, titleId, viewModel.hasCustomConfig) {
         if (settingsLoaded) {
             val loaded = OverlayStore.resolveState(
                 context = context,
