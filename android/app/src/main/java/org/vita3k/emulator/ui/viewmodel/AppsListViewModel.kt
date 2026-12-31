@@ -89,6 +89,10 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
                     startCompatibilitySync()
                     startUpdateCheckIfEnabled()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
             }
@@ -106,6 +110,10 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
                 }
                 firmwareInstallState = AppRepository.getFirmwareInstallState()
                 loadApps()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
             }
@@ -119,6 +127,10 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
             try {
                 firmwareInstallState = AppRepository.getFirmwareInstallState()
                 loadApps()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
             }
