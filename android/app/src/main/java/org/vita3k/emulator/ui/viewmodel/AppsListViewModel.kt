@@ -59,7 +59,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
         private set
     var sortOption by mutableStateOf(SortOption.TITLE)
         private set
-    var viewMode by mutableStateOf(ViewMode.LIST)
+    var viewMode by mutableStateOf(ViewMode.GRID)
         private set
     var appVersion by mutableStateOf("")
         private set
