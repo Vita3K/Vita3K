@@ -115,9 +115,7 @@ bool USSETranslatorVisitor::vmad(
         inst.opr.src0.flags |= RegisterFlags::Absolute;
     }
 
-    if (gpi0_neg) {
-        inst.opr.src0.flags |= RegisterFlags::Negative;
-    }
+    // gpi0_neg does not negate on the hardware, what the bit does is unknown
 
     if (gpi1_abs) {
         inst.opr.src2.flags |= RegisterFlags::Absolute;
