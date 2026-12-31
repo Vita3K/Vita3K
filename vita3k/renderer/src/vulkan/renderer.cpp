@@ -204,7 +204,12 @@ static bool detect_patch_bcn(bool *support_dxt) {
     VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(instance.get(), "vkDestroyInstance"));
 
     // assume there is only one gpu
-    vk::PhysicalDevice gpu = instance->enumeratePhysicalDevices().front();
+    const std::vector<vk::PhysicalDevice> physical_devices = instance->enumeratePhysicalDevices();
+    if (physical_devices.empty()) {
+        LOG_ERROR("BCn capability detection found no Vulkan physical device");
+        return false;
+    }
+    vk::PhysicalDevice gpu = physical_devices.front();
     vk::PhysicalDeviceProperties properties = gpu.getProperties();
 
     const auto type = adrenotools_get_bcn_type(VK_VERSION_MAJOR(properties.driverVersion), VK_VERSION_MINOR(properties.driverVersion), properties.vendorID);
