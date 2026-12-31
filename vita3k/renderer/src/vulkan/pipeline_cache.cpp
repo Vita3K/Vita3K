@@ -377,7 +377,11 @@ void PipelineCache::save_pipeline_cache() {
     }
     renderer::save_shaders_cache_hashs(state, shader_cache_copy);
 
-    const std::vector<uint8_t> pipeline_data = state.device.getPipelineCacheData(pipeline_cache);
+    std::vector<uint8_t> pipeline_data;
+    {
+        std::lock_guard<std::mutex> guard(pipeline_cache_mutex);
+        pipeline_data = state.device.getPipelineCacheData(pipeline_cache);
+    }
     if (pipeline_data.empty())
         // No pipeline was created
         return;
@@ -1087,7 +1091,12 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .subpass = 0
     };
 
-    const auto result = state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
+    vk::ResultValue<vk::Pipeline> result;
+    {
+        // Multiple shader workers share this VkPipelineCache; Vulkan requires host synchronization.
+        std::lock_guard<std::mutex> guard(pipeline_cache_mutex);
+        result = state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
+    }
     if (result.result != vk::Result::eSuccess) {
         LOG_CRITICAL("Failed to create pipeline.");
         return nullptr;
