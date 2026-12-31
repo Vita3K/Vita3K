@@ -1354,7 +1354,7 @@ private fun AppMenuRow(
 
 @Composable
 internal fun AppIcon(app: AppInfo, size: Int, modifier: Modifier = Modifier) {
-    val iconFile = app.iconFile
+    val iconFile = remember(app.iconPath) { app.iconFile }
     if (iconFile != null) {
         AsyncImage(
             model = iconFile,
