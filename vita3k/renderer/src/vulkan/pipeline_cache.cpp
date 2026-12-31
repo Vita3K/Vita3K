@@ -1091,12 +1091,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .subpass = 0
     };
 
-    vk::ResultValue<vk::Pipeline> result;
-    {
+    const auto result = [&] {
         // Multiple shader workers share this VkPipelineCache; Vulkan requires host synchronization.
         std::lock_guard<std::mutex> guard(pipeline_cache_mutex);
-        result = state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
-    }
+        return state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
+    }();
     if (result.result != vk::Result::eSuccess) {
         LOG_CRITICAL("Failed to create pipeline.");
         return nullptr;
