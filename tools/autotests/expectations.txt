@@ -342,22 +342,127 @@ gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
 gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
 gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
-gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
-gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
-gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
-gxm_deferred_callback_memory    crash    # a draw of a deferred context whose callbacks give no memory writes to address 0
-gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
-gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
-gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
-gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
+gxm_context_checks              pass
+gxm_context_destroy_after_callback pass
+gxm_context_destroy_checks      pass
+gxm_context_destroy_null        pass
+gxm_context_destroy_terminated  pass
+gxm_context_memory              pass
+gxm_context_slots               pass
+gxm_context_threads             pass
+gxm_create_failed_outputs       fail     # there is no limit for render targets and sync objects
+gxm_deferred_begin_null_context pass
+gxm_deferred_begin_twice        pass
+gxm_deferred_callback_begin_none pass
+gxm_deferred_callback_begin_too_little pass
+gxm_deferred_callback_draws     pass
+gxm_deferred_callback_memory    pass
+gxm_deferred_callback_none_fragment pass
+gxm_deferred_callback_none_vertex pass
+gxm_deferred_callback_recorder  fail     # draws need no memory of the fragment memory callback without fragment uniforms, so it isn't called during B's draws
+gxm_deferred_callback_threads   pass
+gxm_deferred_callback_too_little_fragment pass
+gxm_deferred_callback_too_little_vertex pass
+gxm_deferred_context_checks     pass
+gxm_deferred_context_destroy_checks pass
+gxm_deferred_context_destroy_null pass
+gxm_deferred_context_destroy_scenes pass
+gxm_deferred_context_destroy_terminated pass
+gxm_deferred_context_no_host_memory pass
+gxm_deferred_context_null_commands_callback pass
+gxm_deferred_context_null_commands_callback_checks pass
+gxm_deferred_context_null_commands_callback_own_memory pass
+gxm_deferred_context_null_commands_memory pass
+gxm_deferred_context_null_commands_memory_checks pass
+gxm_deferred_context_null_fragment_callback pass
+gxm_deferred_context_null_fragment_callback_checks pass
+gxm_deferred_context_null_fragment_callback_own_memory pass
+gxm_deferred_context_null_fragment_memory pass
+gxm_deferred_context_null_fragment_memory_checks pass
+gxm_deferred_context_null_host_memory pass
+gxm_deferred_context_null_host_memory_own_memory pass
+gxm_deferred_context_null_output pass
+gxm_deferred_context_null_output_overlap pass
+gxm_deferred_context_null_output_own_memory pass
+gxm_deferred_context_null_params pass
+gxm_deferred_context_null_vertex_callback pass
+gxm_deferred_context_null_vertex_callback_checks pass
+gxm_deferred_context_null_vertex_callback_own_memory pass
+gxm_deferred_context_null_vertex_memory pass
+gxm_deferred_context_null_vertex_memory_checks pass
+gxm_deferred_context_terminated pass
+gxm_deferred_context_terminated_checks pass
+gxm_deferred_context_uninitialized pass
+gxm_deferred_context_uninitialized_checks pass
+gxm_deferred_end_null_context   pass
+gxm_deferred_end_null_list      pass
+gxm_deferred_end_twice          pass
+gxm_deferred_get_null_context_commands pass
+gxm_deferred_get_null_context_fragment pass
+gxm_deferred_get_null_context_vertex pass
+gxm_deferred_get_null_output_commands pass
+gxm_deferred_get_null_output_fragment pass
+gxm_deferred_get_null_output_vertex pass
+gxm_deferred_reserve_fragment_after_list pass
+gxm_deferred_reserve_fragment_no_list pass
+gxm_deferred_reserve_fragment_no_list_no_program pass
+gxm_deferred_reserve_fragment_no_program pass
+gxm_deferred_reserve_fragment_no_programs pass
+gxm_deferred_reserve_null_output_fragment pass
+gxm_deferred_reserve_null_output_fragment_no_list pass
+gxm_deferred_reserve_null_output_fragment_no_memory pass
+gxm_deferred_reserve_null_output_fragment_no_program pass
+gxm_deferred_reserve_null_output_vertex pass
+gxm_deferred_reserve_null_output_vertex_no_list pass
+gxm_deferred_reserve_null_output_vertex_no_memory pass
+gxm_deferred_reserve_null_output_vertex_no_program pass
+gxm_deferred_reserve_vertex_after_list pass
+gxm_deferred_reserve_vertex_no_list pass
+gxm_deferred_reserve_vertex_no_list_no_program pass
+gxm_deferred_reserve_vertex_no_program pass
+gxm_deferred_reserve_vertex_no_programs pass
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, a draw without the default uniform reserve succeeds, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_scene_calls        pass
-gxm_deferred_set_memory         crash    # sceGxmEndCommandList reads a NULL context, and the memory that an app sets for a deferred context is not checked
+gxm_deferred_set_immediate      pass
+gxm_deferred_set_in_list        pass
+gxm_deferred_set_memory         pass
+gxm_deferred_set_null_commands_after_callback pass
+gxm_deferred_set_null_commands_memory pass
+gxm_deferred_set_null_context_commands pass
+gxm_deferred_set_null_context_fragment pass
+gxm_deferred_set_null_context_vertex pass
+gxm_deferred_set_null_fragment_after_callback pass
+gxm_deferred_set_null_fragment_memory pass
+gxm_deferred_set_null_vertex_after_callback pass
+gxm_deferred_set_null_vertex_memory pass
+gxm_deferred_set_small_commands_after_callback pass
+gxm_deferred_set_small_commands_memory pass
+gxm_deferred_set_small_fragment_after_callback pass
+gxm_deferred_set_small_fragment_memory pass
+gxm_deferred_set_small_vertex_after_callback pass
+gxm_deferred_set_small_vertex_memory pass
+gxm_deferred_set_unaligned_commands_after_callback pass
+gxm_deferred_set_unaligned_commands_memory pass
+gxm_deferred_set_unaligned_fragment_after_callback pass
+gxm_deferred_set_unaligned_fragment_memory pass
+gxm_deferred_set_unaligned_size_commands_after_callback pass
+gxm_deferred_set_unaligned_size_commands_memory pass
+gxm_deferred_set_unaligned_size_fragment_after_callback pass
+gxm_deferred_set_unaligned_size_fragment_memory pass
+gxm_deferred_set_unaligned_size_vertex_after_callback pass
+gxm_deferred_set_unaligned_size_vertex_memory pass
+gxm_deferred_set_unaligned_vertex_after_callback pass
+gxm_deferred_set_unaligned_vertex_memory pass
+gxm_deferred_smallest_memory    pass
 gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
 gxm_draw_depth_stencil_parts    fail     # draws with a depth, stencil or mask test work without a surface that has one
 gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
 gxm_initialize_blocks           skip     # libgxm internals
+gxm_initialize_checks           pass
+gxm_initialize_large_buffer     pass
 gxm_initialize_main_memory      skip     # libgxm internals
 gxm_initialize_twice            pass
 gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
@@ -383,6 +488,7 @@ gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
 gxm_parameter_buffer_block      skip     # libgxm internals
+gxm_parameter_buffer_threshold  fail     # sceGxmGetParameterBufferThreshold is not implemented
 gxm_patcher_pairs               pass
 gxm_precomputed_checks          crash    # a list of vertex streams that is NULL is read, and some checks of precomputed states are missing
 gxm_program_queries             fail     # sceGxmProgramFindParameterBySemantic also finds parameters that are no attributes, sceGxmProgramCheck does not check the alignment and gives another error for zeros
@@ -392,11 +498,18 @@ gxm_render_target_create_checks fail     # sceGxmDestroyRenderTarget(NULL) after
 gxm_render_target_limits        fail     # render targets have no limit, 128 are created and not 47
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
+gxm_reserve_fragment_no_scene   pass
+gxm_reserve_fragment_no_scene_no_program pass
+gxm_reserve_null_context_fragment pass
+gxm_reserve_null_context_vertex pass
+gxm_reserve_vertex_no_scene     pass
+gxm_reserve_vertex_no_scene_no_program pass
 gxm_set_uniform_data            fail     # arrays of single halves, integers of 8 and 16 bits and parts of vectors get another layout, and counts are not checked
 gxm_shader_patcher_counts       fail     # the shader patcher reports no host memory, checks no owner and lets shaders go that programs still use
 gxm_shader_patcher_memory       pass
 gxm_surface_memory              pass
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
+gxm_sync_objects_left           pass
 gxm_terminate_wait              pass
 gxm_terminate_wait_between      skip     # libgxm internals
 gxm_texture_data_alignment      pass
@@ -843,12 +956,19 @@ render_blend                    pass
 render_blend_order              pass
 render_blend_precision          pass
 render_blend_quantization       fail     # blending is off by 1 in some channels
+render_calls_within_scene       pass
 render_clear                    pass
 render_clip_planes              pass
 render_color_over_stored_depth  pass
 render_color_precision          pass
 render_command_list_checks      fail     # scenes execute command lists that they have to refuse
+render_command_list_long        pass
 render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
+render_command_list_refused_begin pass
+render_command_list_refused_end pass
+render_command_list_refused_reserve_fragment pass
+render_command_list_refused_reserve_vertex pass
+render_command_list_refused_set pass
 render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
 render_command_list_twice       pass
 render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context, draws ignore precomputed states
@@ -900,6 +1020,8 @@ render_line_clip                pass
 render_line_coverage            pass
 render_mask_load                fail     # the mask bits of DF32M and DF32M_S8 are not loaded
 render_mask_update              fail     # a mask update ignores a stencil function that was set before its program, and depth writes stay on after it
+render_mid_scene_flush          pass
+render_mid_scene_flush_frames   pass
 render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
 render_msaa_all_samples         pass
 render_msaa_change_downscale    fail     # the host image of the depth has other samples with and without downscale, and is not converted
@@ -1063,7 +1185,7 @@ render_transfer_textures        pass
 render_transfer_yuv             fail     # YUV formats are not converted, and fills write the color as it is
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
-render_uniform_memory_full      fail     # uniforms are overwritten before the GPU has read them
+render_uniform_memory_full      pass
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
@@ -1071,6 +1193,7 @@ render_vertex_streams           pass
 render_viewport_rows            pass
 render_visibility               fail     # each scene counts from 0 again, a multisampled pixel counts once, and the test of the back is ignored
 render_visibility_buffer        skip opengl:fail # a buffer keeps the size and stride of its first use, and Vulkan uses one that was unmapped, and what that does depends on the host
+render_visibility_flush         pass
 render_w_buffer                 fail     # W buffering and W clamping are not implemented
 requeue_lower_same              pass
 restart_callback_new_run        pass

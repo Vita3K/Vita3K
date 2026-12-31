@@ -101,7 +101,6 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification) 
         // a notification waits for this part of the scene
         context.stop_recording(notification.address.address() != 0);
         context.start_recording();
-        context.scene_timestamp++;
     }
 }
 
