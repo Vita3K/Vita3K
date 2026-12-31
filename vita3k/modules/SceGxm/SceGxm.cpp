@@ -1146,25 +1146,14 @@ static int check_deferred_memory(Ptr<void> mem, uint32_t size) {
     return size % 4 == 0 ? 0 : SCE_GXM_ERROR_INVALID_ALIGNMENT;
 }
 
-static int destroy_gxm_context(EmuEnvState &emuenv, SceGxmContext *context, const Address context_addr, const bool force_backend_destroy) {
-    if (!context) {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-    }
+static void add_context(GxmState &gxm, SceGxmContext *context) {
+    const std::lock_guard<std::mutex> guard(gxm.contexts_mutex);
+    gxm.contexts.insert(context);
+}
 
+// Frees what a context has, after it was taken out of the set of contexts
+static void free_context(EmuEnvState &emuenv, SceGxmContext *context, const bool force_backend_destroy) {
     if (context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-        const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
-        if (immediate_context == emuenv.gxm.immediate_contexts.end()) {
-            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-        }
-
-        if (context_addr != 0 && immediate_context->second != context_addr) {
-            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-        }
-
-        if (context->state.active && !force_backend_destroy) {
-            return static_cast<int>(SCE_GXM_ERROR_WITHIN_SCENE);
-        }
-
         destroy_pending_immediate_commands(context);
 
         if (force_backend_destroy) {
@@ -1172,65 +1161,43 @@ static int destroy_gxm_context(EmuEnvState &emuenv, SceGxmContext *context, cons
         } else {
             renderer::destroy_context(*emuenv.renderer, context->renderer);
         }
-
-        emuenv.gxm.immediate_contexts.erase(immediate_context);
-    } else if (context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-        const auto deferred_context = emuenv.gxm.deferred_contexts.find(context);
-        if (deferred_context == emuenv.gxm.deferred_contexts.end()) {
-            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-        }
-
-        if (context_addr != 0 && deferred_context->second != context_addr) {
-            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
-        }
-
-        if (context->state.active && !force_backend_destroy) {
-            return static_cast<int>(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-        }
-
-        destroy_pending_deferred_commands(context);
-        emuenv.gxm.deferred_contexts.erase(deferred_context);
     } else {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_VALUE);
+        destroy_pending_deferred_commands(context);
     }
 
     context->~SceGxmContext();
-    return 0;
 }
 
-static int destroy_gxm_context(EmuEnvState &emuenv, Ptr<SceGxmContext> context_ptr, const bool force_backend_destroy) {
-    if (!context_ptr) {
-        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+static int destroy_gxm_context(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context) {
+    if (!context)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
+        if (!emuenv.gxm.contexts.contains(context))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (context->state.active)
+            return RET_ERROR(context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? SCE_GXM_ERROR_WITHIN_SCENE : SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
+        emuenv.gxm.contexts.erase(context);
     }
-
-    return destroy_gxm_context(emuenv, context_ptr.get(emuenv.mem), context_ptr.address(), force_backend_destroy);
+    free_context(emuenv, context, false);
+    return 0;
 }
 
 namespace gxm {
 
 void destroy_all_contexts(EmuEnvState &emuenv, const bool force_backend_destroy) {
-    for (auto immediate_context = emuenv.gxm.immediate_contexts.begin(); immediate_context != emuenv.gxm.immediate_contexts.end();) {
-        // destroy_gxm_context erases this entry on success, so advance the iterator first.
-        const auto current_context = immediate_context++;
-        const auto [context, context_addr] = *current_context;
-        // A scene that is still open ends with its context
-        context->state.active = false;
-        const int result = destroy_gxm_context(emuenv, context, context_addr, force_backend_destroy);
-        if (result < 0) {
-            LOG_WARN("Failed to destroy immediate GXM context during cleanup: {}", log_hex(result));
-        }
+    std::vector<SceGxmContext *> contexts;
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
+        contexts.assign(emuenv.gxm.contexts.begin(), emuenv.gxm.contexts.end());
+        emuenv.gxm.contexts.clear();
     }
-
+    // A scene or a command list that is still open ends with its context. Such a scene can have the commands of deferred
+    // contexts, so the immediate contexts go first
+    std::ranges::partition(contexts, [](const SceGxmContext *context) { return context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE; });
+    for (SceGxmContext *context : contexts)
+        free_context(emuenv, context, force_backend_destroy);
     emuenv.gxm.scene_open = false;
-
-    while (!emuenv.gxm.deferred_contexts.empty()) {
-        const auto [context, context_addr] = *emuenv.gxm.deferred_contexts.begin();
-        const int result = destroy_gxm_context(emuenv, context, context_addr, force_backend_destroy);
-        if (result < 0) {
-            LOG_WARN("Failed to destroy deferred GXM context during cleanup: {}", log_hex(result));
-            emuenv.gxm.deferred_contexts.erase(context);
-        }
-    }
 }
 
 void invalidate_sync_objects(GxmState &gxm) {
@@ -2366,7 +2333,7 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
         return ctx->free_new_command(cmd);
     };
 
-    emuenv.gxm.immediate_contexts.emplace(ctx, context->address());
+    add_context(emuenv.gxm, ctx);
     return 0;
 }
 
@@ -2410,8 +2377,7 @@ EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Pt
     ctx->renderer->free_func = [](renderer::Command *cmd) {
         // do not delete here, commands will be deleted when they are overwritten
     };
-    emuenv.gxm.deferred_contexts.emplace(ctx, deferredContext->address());
-
+    add_context(emuenv.gxm, ctx);
     return 0;
 }
 
@@ -2652,14 +2618,14 @@ EXPORT(void, sceGxmDepthStencilSurfaceSetForceStoreMode, SceGxmDepthStencilSurfa
     surface->force_store = static_cast<bool>(forceStore);
 }
 
-EXPORT(int, sceGxmDestroyContext, Ptr<SceGxmContext> context) {
+EXPORT(int, sceGxmDestroyContext, SceGxmContext *context) {
     TRACY_FUNC(sceGxmDestroyContext, context);
-    return destroy_gxm_context(emuenv, context, false);
+    return destroy_gxm_context(emuenv, export_name, thread_id, context);
 }
 
 EXPORT(int, sceGxmDestroyDeferredContext, SceGxmContext *deferredContext) {
     TRACY_FUNC(sceGxmDestroyDeferredContext, deferredContext);
-    return destroy_gxm_context(emuenv, deferredContext, 0, false);
+    return destroy_gxm_context(emuenv, export_name, thread_id, deferredContext);
 }
 
 EXPORT(int, sceGxmDestroyRenderTarget, Ptr<SceGxmRenderTarget> renderTarget) {
@@ -3158,11 +3124,13 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (emuenv.gxm.deferred_contexts.contains(context))
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
+        if (!emuenv.gxm.contexts.contains(context))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    if (!emuenv.gxm.immediate_contexts.contains(context))
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     if (thread_id == emuenv.gxm.display_queue.thread)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);

@@ -141,10 +141,11 @@ struct GxmState {
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
-    std::unordered_map<SceGxmContext *, Address> immediate_contexts;
+    // The contexts that exist, under this mutex
+    std::mutex contexts_mutex;
+    std::unordered_set<SceGxmContext *> contexts;
     // Whether a context has a scene open, only one at a time can
     std::atomic<bool> scene_open = false;
-    std::unordered_map<SceGxmContext *, Address> deferred_contexts;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
 
     void deinit() {
@@ -161,8 +162,10 @@ struct GxmState {
         gpu_mem_blocks.clear();
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
-        immediate_contexts.clear();
-        deferred_contexts.clear();
+        {
+            const std::lock_guard<std::mutex> lock(contexts_mutex);
+            contexts.clear();
+        }
         render_targets.clear();
     }
 };
