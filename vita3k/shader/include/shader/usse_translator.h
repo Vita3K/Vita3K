@@ -214,6 +214,9 @@ private:
     bool is_predicated_per_component() const;
     // Replace the components of source whose predicate is not set with the present ones of dest
     spv::Id select_per_component(Operand dest, spv::Id source, std::uint8_t dest_mask, int shift_offset);
+    // The same for half floats in registers: stores source without touching the bits of the other halves
+    void store_halves_per_component(Operand dest, spv::Id source, std::uint8_t dest_mask, int shift_offset);
+    spv::Id load_component_predicate(int component);
     spv::Id swizzle_to_spv_comp(spv::Id composite, spv::Id type, SwizzleChannel swizzle);
 
     // TODO: Separate file for translator helpers?
