@@ -487,6 +487,7 @@ gxm_map_thread_stack_delete     pass
 gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
+gxm_object_threads              pass
 gxm_parameter_buffer_block      skip     # libgxm internals
 gxm_parameter_buffer_threshold  pass
 gxm_patcher_pairs               pass
@@ -495,6 +496,7 @@ gxm_program_queries             pass
 gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
 gxm_render_target_create_checks pass
+gxm_render_target_destroy_twice pass
 gxm_render_target_limits        pass
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
@@ -508,6 +510,7 @@ gxm_set_uniform_data            fail     # arrays of single halves, integers of 
 gxm_shader_patcher_counts       fail     # the shader patcher reports no host memory, checks no owner and lets shaders go that programs still use
 gxm_shader_patcher_memory       pass
 gxm_surface_memory              pass
+gxm_sync_object_destroy_twice   pass
 gxm_sync_objects                pass
 gxm_sync_objects_left           pass
 gxm_terminate_wait              pass
