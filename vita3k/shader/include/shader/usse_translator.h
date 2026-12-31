@@ -210,6 +210,10 @@ private:
     }
 
     void store(Operand dest, spv::Id source, std::uint8_t dest_mask = 0xFF, int shift_offset = 0);
+    // With the predicate pn, each component is only written if its own predicate is set: x by p0, y by p1, z by p2 and w by p3
+    bool is_predicated_per_component() const;
+    // Replace the components of source whose predicate is not set with the present ones of dest
+    spv::Id select_per_component(Operand dest, spv::Id source, std::uint8_t dest_mask, int shift_offset);
     spv::Id swizzle_to_spv_comp(spv::Id composite, spv::Id type, SwizzleChannel swizzle);
 
     // TODO: Separate file for translator helpers?

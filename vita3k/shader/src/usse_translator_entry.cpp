@@ -897,7 +897,7 @@ spv::Id USSERecompiler::get_condition_value(const std::uint8_t pred, const bool 
 
     bool do_neg = neg;
 
-    // PN has no scalar predicate register in the current translator, lower it as unpredicated.
+    // PN is a predicate for each component, the instruction itself always runs: see USSETranslatorVisitor::store
     if (predicator == ExtPredicate::PN)
         return b.makeBoolConstant(!do_neg);
 
