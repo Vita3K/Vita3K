@@ -49,6 +49,7 @@ struct EmulatorConfigFields {
     jfieldID resolutionMultiplier = nullptr;
     jfieldID disableSurfaceSync = nullptr;
     jfieldID screenFilter = nullptr;
+    jfieldID fsrSharpness = nullptr;
     jfieldID memoryMapping = nullptr;
     jfieldID vSync = nullptr;
     jfieldID anisotropicFiltering = nullptr;
@@ -134,6 +135,7 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.resolutionMultiplier = env->GetFieldID(fields.cls, "resolutionMultiplier", "F");
     fields.disableSurfaceSync = env->GetFieldID(fields.cls, "disableSurfaceSync", "Z");
     fields.screenFilter = env->GetFieldID(fields.cls, "screenFilter", "Ljava/lang/String;");
+    fields.fsrSharpness = env->GetFieldID(fields.cls, "fsrSharpness", "F");
     fields.memoryMapping = env->GetFieldID(fields.cls, "memoryMapping", "Ljava/lang/String;");
     fields.vSync = env->GetFieldID(fields.cls, "vSync", "Z");
     fields.anisotropicFiltering = env->GetFieldID(fields.cls, "anisotropicFiltering", "I");
@@ -305,6 +307,7 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     env->SetBooleanField(obj, fields.highAccuracy, current_config.high_accuracy);
     env->SetFloatField(obj, fields.resolutionMultiplier, current_config.resolution_multiplier);
     env->SetBooleanField(obj, fields.disableSurfaceSync, current_config.disable_surface_sync);
+    env->SetFloatField(obj, fields.fsrSharpness, current_config.fsr_sharpness);
     {
         jstring value = env->NewStringUTF(current_config.screen_filter.c_str());
         env->SetObjectField(obj, fields.screenFilter, value);
@@ -443,6 +446,7 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     current_config.high_accuracy = env->GetBooleanField(obj, fields.highAccuracy) != JNI_FALSE;
     current_config.resolution_multiplier = env->GetFloatField(obj, fields.resolutionMultiplier);
     current_config.disable_surface_sync = env->GetBooleanField(obj, fields.disableSurfaceSync) != JNI_FALSE;
+    current_config.fsr_sharpness = std::clamp(env->GetFloatField(obj, fields.fsrSharpness), 0.0f, 2.0f);
     {
         auto *value = reinterpret_cast<jstring>(env->GetObjectField(obj, fields.screenFilter));
         if (value) {
