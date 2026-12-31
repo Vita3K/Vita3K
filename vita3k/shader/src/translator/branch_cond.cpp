@@ -392,6 +392,9 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         return spv::NoResult;
     }
 
+    if (tested_value)
+        *tested_value = is_sub_opcode(inst.opcode) ? m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(lhs), lhs, rhs) : lhs;
+
     return m_b.createOp(used_comp_op, pred_type, { lhs, rhs });
 }
 
@@ -471,7 +474,17 @@ bool USSETranslatorVisitor::vtst(
     pred_op.num = pdst_n;
     inst.opr.dest = pred_op;
 
-    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false);
+    // The result of the operation can go to a register as well, to the tested component. Compilers use this for max(x, 0)
+    const bool write_value = test_wben && (alu_sel == 0);
+    spv::Id value = spv::NoResult;
+    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false, write_value ? &value : nullptr);
+
+    if (value != spv::NoResult) {
+        Operand value_op{};
+        value_op = decode_dest(value_op, dest_n, dest_bank, dest_ext, use_double_reg, bits_max, m_second_program);
+        value_op.type = load_data_type;
+        store(value_op, value, load_mask);
+    }
 
     store(inst.opr.dest, pred_result);
     return true;
