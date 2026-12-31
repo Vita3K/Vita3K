@@ -18,10 +18,13 @@ download_android_strings android/app/src/main/res
 
 chmod +x android/gradlew
 
-if [[ -e "${SIGNING_STORE_PATH:-}" ]]; then
-    BUILD_TYPE="Release"
-else
-    BUILD_TYPE="Reldebug"
+# Signing availability must not decide whether the native code is optimized.
+# Release is the default for distributable APKs; opt into Reldebug explicitly
+# when debugging native code is more important than runtime performance.
+BUILD_TYPE="${VITA3K_BUILD_TYPE:-Release}"
+if [[ "$BUILD_TYPE" != "Release" && "$BUILD_TYPE" != "Reldebug" ]]; then
+    echo "Unsupported VITA3K_BUILD_TYPE: $BUILD_TYPE (use Release or Reldebug)" >&2
+    exit 1
 fi
 
 pushd android > /dev/null
