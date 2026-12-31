@@ -48,14 +48,16 @@ static constexpr size_t TextureCacheSize = 1024;
 
 typedef std::array<uint32_t, 4> TextureGxmDataRepr;
 struct TextureCacheInfo {
+    // used for the file names of imported and exported textures
     uint64_t hash = 0;
-    // hash_generation of the texture cache when hash was computed
+    // hash of the memory that isn't watched for writes
+    uint64_t memory_hash = 0;
+    // hash_generation of the texture cache when memory_hash was computed
     uint64_t hashed_generation = 0;
     SceGxmTexture texture;
     int index = 0;
     uint32_t texture_size = 0;
-    bool use_hash = false;
-    // set by the thread that writes to the texture
+    // whether the watched memory was written to since the last upload, set by the thread that writes to it
     std::atomic<bool> dirty = false;
     // used for texture importation
     bool is_imported = false;
@@ -145,8 +147,6 @@ public:
     bool support_astc = false;
     // some smartphone GPUs do not support linear filtering on depth surfaces
     bool support_depth_linear_filtering = true;
-    // powerVR only
-    bool support_pvrt = false;
     // ETC1/ETC2 support
     bool support_etc = false;
 

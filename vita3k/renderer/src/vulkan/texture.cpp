@@ -24,9 +24,13 @@
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/functions.h>
+#include <renderer/texture_layout.h>
 #include <shader/gxp_parser.h>
 #include <util/align.h>
 #include <vkutil/vkutil.h>
+
+#include <algorithm>
+#include <span>
 
 namespace renderer::vulkan {
 
@@ -284,9 +288,6 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
     const vk::FormatProperties depth_linear = state.physical_device.getFormatProperties(state.deep_stencil_use);
     support_depth_linear_filtering = static_cast<bool>(depth_linear.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
 
-    // TODO: PVRTC is mapped to RGBA8, so keep software decoding until native PVRTC formats are mapped.
-    support_pvrt = false;
-
     // check for dxt support
     const vk::FormatProperties dxt_support = state.physical_device.getFormatProperties(vk::Format::eBc1RgbaSrgbBlock);
     // support_dxt might have already been set by the bcn patch on android
@@ -349,35 +350,17 @@ static vk::Format bcn_to_rgba8(const vk::Format format) {
     }
 }
 
-// get an upper bound on the amount of memory needed to upload this texture
-// the bound is only for one face and the base mip
-static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, const vk::Format vk_format, const SceGxmTextureBaseFormat base_format) {
-    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
-    // aligning to 8 takes care of the default stride values
-    uint32_t stride = std::max(next_power_of_two(gxm::get_width(gxm_texture)), 8U);
-    uint32_t height = std::max(next_power_of_two(gxm::get_height(gxm_texture)), 8U);
-
-    if (gxm_texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        const uint32_t bpp = (gxm::bits_per_pixel(base_format) + 7) / 8;
-        // the max is to handle the case of P4 textures
-        stride = std::max<uint32_t>(stride, gxm::get_stride_in_bytes(gxm_texture) / bpp);
-    }
-
-    return ((stride * height) / vk::texelsPerBlock(vk_format)) * vk::blockSize(vk_format);
-}
-
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(format);
 
-    const bool is_cube = (gxm_texture.texture_type() == SCE_GXM_TEXTURE_CUBE || gxm_texture.texture_type() == SCE_GXM_TEXTURE_CUBE_ARBITRARY);
-
-    uint32_t width = gxm::get_width(gxm_texture);
-    uint32_t height = gxm::get_height(gxm_texture);
-
-    const uint16_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
+    const renderer::texture::TextureLayout texture_layout = renderer::texture::get_texture_layout(gxm_texture);
+    const bool is_cube = texture_layout.face_count > 1;
+    const uint32_t width = texture_layout.levels[0].width;
+    const uint32_t height = texture_layout.levels[0].height;
+    const uint16_t mip_count = texture_layout.level_count;
 
     vk::Format vk_format = texture::translate_format(base_format);
     if (gxm::is_bcn_format(base_format) && !support_dxt)
@@ -391,18 +374,11 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    // the stride is in texels of the guest format
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, gxm::get_base_format(gxm::get_format(gxm_texture)));
-    if (mip_count > 1)
-        // using mips, the overall memory needed will be 4/3 of the base memory
-        // round up to 3/2
-        memory_needed += memory_needed / 2;
-    if (mip_count > 1 && vk::texelsPerBlock(vk_format) > 1)
-        // the smallest mips still take one whole block, which the estimate above does not cover for small textures
-        memory_needed += 2 * vk::blockSize(vk_format);
-    if (is_cube)
-        memory_needed *= 6;
-    current_texture->memory_needed = align(memory_needed, 16);
+    uint32_t face_size = 0;
+    for (const auto &level : std::span(texture_layout.levels).first(mip_count))
+        // rows that are wider than their stride are uploaded with their width
+        face_size += std::max(level.stride, level.width) * level.rows / vk::texelsPerBlock(vk_format) * vk::blockSize(vk_format);
+    current_texture->memory_needed = align(face_size * texture_layout.face_count, 16);
     vkutil::Image &image = current_texture->texture;
 
     // In case the cache is full, no need to put the previous image in the destroy queue

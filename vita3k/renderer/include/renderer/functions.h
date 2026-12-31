@@ -227,62 +227,15 @@ void yuv420_texture_to_rgb(YUVConversionCache &cache, uint8_t *dst, const uint8_
 void yuv422_texture_to_rgba(uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t height, SceGxmTextureFormat fmt);
 const uint32_t *get_texture_palette(const SceGxmTexture &texture, const MemState &mem);
 
-// Assume fmt is a bcn format
+// The format of the texels of a block compressed texture
 SceGxmTextureBaseFormat get_matching_decompressed_format(SceGxmTextureBaseFormat fmt);
 
 bool is_astc_format(SceGxmTextureBaseFormat base_format);
 
-/**
- * \brief Try to resolve Z-order of block compressed texture
- *
- * \param fmt    Texture base format.
- * \param dest   Destination texture data. Size must be sufficient enough of align(width, 4) * align(height,4) * 4 (bytes).
- * \param data   Source data to solve.
- * \param width  Texture width.
- * \param height Texture height.
- *
- * \return Void.
- */
-void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height);
-
-/**
- * \brief Try to decompress texture to 32-bit RGBA.
- *
- * \param fmt    Texture base format.
- * \param dest   Destination texture data. Size must be sufficient enough of align(width, 4) * align(height,4) * 4 (bytes).
- * \param data   Source data to decompress.
- * \param width  Texture width.
- * \param height Texture height.
- *
- * \return Size of source taken.
- */
-uint32_t decompress_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height);
-
-/**
- * \brief Decompresses all the blocks of a block compressed texture and stores the resulting pixels in 'image'.
- *
- * Output results is in format RGBA, with each channel being 8 bits.
- *
- * \param width             Texture width.
- * \param height            Texture height.
- * \param block_storage     Pointer to compressed blocks.
- * \param image             Pointer to the image where the decompressed pixels will be stored.
- * \param format_id         Id of the compressed format, in order: BC1 (DXT1), BC2 (DXT3), BC3 (DXT5), BC4U (RGTC1), BC4S (RGTC1), BC5U (RGTC2) or BC5S (RGTC2).
- */
-void decompress_bc_image(uint32_t width, uint32_t height, const uint8_t *block_storage, uint32_t *image, const uint8_t format_id);
-
-/**
- * \brief Solves Z-order on all the blocks of a block compressed texture and stores the resulting pixels in 'dest'.
- *
- * Output results is in format RGBA, with each channel being 8 bits.
- *
- * \param width         Texture width.
- * \param height        Texture height.
- * \param src           Pointer to compressed blocks.
- * \param dest          Pointer to the image where the decompressed pixels will be stored.
- * \param block_size    The size of a compressed block in (8 bytes or 16 bytes)
- */
-void resolve_z_order_compressed_image(uint32_t width, uint32_t height, const uint8_t *src, uint8_t *dest, const uint32_t block_size);
+// Puts the blocks of a swizzled texture in rows. The size is in texels and has whole blocks.
+void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat format, void *dest, const void *data, uint32_t width, uint32_t height);
+// Decodes rows of blocks to get_matching_decompressed_format(). The rest of the last blocks is written too.
+void decompress_compressed_texture(SceGxmTextureBaseFormat format, void *dest, const void *data, uint32_t width, uint32_t height);
 
 // Convert x8u24 (or u24x8) format to f32 (only keep the u24 part)
 // Do not use a depth-stencil format as x8d24 is not supported on all GPUs for Vulkan
@@ -309,17 +262,11 @@ bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
 SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
 void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
-uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uint16_t height);
-// whether more than one mip level gets uploaded for this texture
-bool has_uploaded_mipmaps(const SceGxmTexture &texture);
-// get the size of the guest memory read when uploading every mip of every face
-uint32_t texture_source_size(const SceGxmTexture &texture);
 // Waits until guest memory holds what the scenes and transfers before wrote to the texture and its palette
 void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture);
 
 bool can_texture_be_unswizzled_without_decode(SceGxmTextureBaseFormat fmt, bool is_vulkan);
 uint32_t get_compressed_size(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height);
-uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, const MemState &mem);
 // hash texture used for texture replacement such that byte in the stride are not hashed
 // this prevent texture duplication in case there are random bytes in the stride
 uint64_t hash_texture_nostride(const SceGxmTexture &texture, const MemState &mem);

@@ -17,6 +17,7 @@
 
 #include "renderer/functions.h"
 #include "renderer/texture_cache.h"
+#include "renderer/texture_layout.h"
 
 #include "gxm/functions.h"
 #include "util/align.h"
@@ -74,7 +75,7 @@ void TextureCache::set_replacement_state(bool import_textures, bool export_textu
     // invalidate all the current textures, will force all of them to be re-uploaded next frame
     for (auto &queue_item : texture_queue.items) {
         queue_item.content.hash = 0;
-        queue_item.content.dirty = true;
+        queue_item.content.memory_hash = 0;
     }
     // and rehash them on their next bind, even within the current generation
     invalidate_hashes();
@@ -112,7 +113,7 @@ void TextureCache::export_select(const SceGxmTexture &texture) {
             dxgi_format = dxgi_apply_srgb(dxgi_format);
         const uint32_t width = gxm::get_width(texture);
         const uint32_t height = gxm::get_height(texture);
-        const uint32_t mipcount = texture::get_upload_mip(texture.true_mip_count(), width, height);
+        const uint32_t mipcount = texture::get_level_count(texture);
         const uint32_t array_size = is_cube ? 6 : 1;
         ddspp::TextureType texture_type = is_cube ? ddspp::Cubemap : ddspp::Texture2D;
         ddspp::Header header = {};

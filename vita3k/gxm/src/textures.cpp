@@ -16,10 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <gxm/types.h>
-#include <util/align.h>
 
-#include <algorithm>
-#include <bit>
 #include <cassert>
 #include <map>
 
@@ -266,74 +263,6 @@ std::pair<uint32_t, uint32_t> get_block_size(SceGxmTextureBaseFormat base_format
     default:
         return { 1, 1 };
     }
-}
-
-uint32_t texture_size_first_mip(const SceGxmTexture &texture) {
-    SceGxmTextureType type = texture.texture_type();
-    const SceGxmTextureBaseFormat format = get_base_format(get_format(texture));
-
-    if (format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 || format == SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
-        // multiplane formats must be handled differently
-        assert(type == SCE_GXM_TEXTURE_LINEAR);
-
-        uint32_t width = align(get_width(texture), 8);
-        uint32_t height = get_height(texture);
-
-        if (texture.mip_count != 0xF) {
-            // offset between planes is by rounding the width and height
-            width = next_power_of_two(width);
-            height = next_power_of_two(height);
-        }
-
-        // YUV420 is 12bpp
-        return (width * height * 3) / 2;
-    }
-
-    if (type == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        // block compressed formats are read by whole block rows
-        const uint32_t block_height = get_block_size(format).second;
-        const uint32_t height = (get_height(texture) + block_height - 1) / block_height * block_height;
-        const uint32_t stride = get_stride_in_bytes(texture);
-        if (block_height > 1)
-            return stride * height;
-        // The last row ends past the stride if the texture is wider than it
-        return stride * (height - 1) + std::max(stride, get_width(texture) * bits_per_pixel(format) / 8);
-    }
-
-    uint32_t width = get_width(texture);
-    uint32_t height = get_height(texture);
-
-    switch (type) {
-    case SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY:
-    case SCE_GXM_TEXTURE_CUBE_ARBITRARY:
-        // turn arbitrary types into non-arbitrary with their width/height rounded up
-        // that's how they are stored in memory anyway
-        width = next_power_of_two(width);
-        height = next_power_of_two(height);
-        break;
-    case SCE_GXM_TEXTURE_TILED:
-        width = align(width, 32);
-        height = align(height, 32);
-        break;
-    case SCE_GXM_TEXTURE_LINEAR:
-        width = align(width, 8);
-        break;
-    default:
-        break;
-    }
-
-    auto [block_width, block_height] = get_block_size(format);
-    width = align(width, block_width);
-    height = align(height, block_height);
-
-    const uint32_t bpp = bits_per_pixel(format);
-    // block size in bytes
-    const uint32_t block_size = (block_width * block_height * bpp) / 8;
-
-    // from the number of pixels in a mipmap, we can get the number of blocks by shifting to the right by block_shift
-    const uint32_t block_shift = std::bit_width(block_width * block_height) - 1;
-
-    return ((width * height) >> block_shift) * block_size;
 }
 
 bool is_paletted_format(SceGxmTextureBaseFormat base_format) {

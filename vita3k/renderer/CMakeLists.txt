@@ -32,9 +32,10 @@ add_library(
 	src/vulkan/texture.cpp
 
 	src/texture/cache.cpp
+	src/texture/decompress.cpp
 	src/texture/format.cpp
+	src/texture/layout.cpp
 	src/texture/palette.cpp
-	src/texture/pvrt-dec.cpp
 	src/texture/replacement.cpp
 	src/texture/yuv.cpp
 
