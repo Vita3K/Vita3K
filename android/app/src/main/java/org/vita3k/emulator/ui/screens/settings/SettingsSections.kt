@@ -486,6 +486,22 @@ private fun GpuSettingsSection(
                 help = screenFilterHelp,
                 onShowHelp = onShowHelp
             )
+            if (isVulkan && cfg.screenFilter == "FSR") {
+                val sharpnessTitle = stringResource(R.string.settings_gpu_fsr_sharpness)
+                SettingsSliderRow(
+                    title = sharpnessTitle,
+                    valueLabel = "${"%.2f".format(cfg.fsrSharpness)} stops",
+                    value = cfg.fsrSharpness.coerceIn(0f, 2f),
+                    onValueChange = { value -> onUpdate { fsrSharpness = value.coerceIn(0f, 2f) } },
+                    valueRange = 0f..2f,
+                    steps = 39,
+                    help = SettingsHelpEntry(
+                        title = sharpnessTitle,
+                        body = stringResource(R.string.settings_gpu_fsr_sharpness_desc)
+                    ),
+                    onShowHelp = onShowHelp
+                )
+            }
             if (isVulkan) {
                 val accuracyTitle = stringResource(R.string.settings_gpu_accuracy)
                 val accuracyHelp = helpEntry(accuracyTitle, stringResource(R.string.settings_gpu_accuracy_desc))
