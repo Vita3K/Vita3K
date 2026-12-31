@@ -1307,6 +1307,9 @@ void shutdown(EmuEnvState &emuenv) {
         // A thread that just checked these flags must not miss the wake-up
         const std::lock_guard<std::mutex> lock(emuenv.renderer->notification_mutex);
     }
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.renderer->command_finish_one_mutex);
+    }
     emuenv.renderer->notification_ready.notify_all();
     invalidate_sync_objects(emuenv.gxm);
     emuenv.renderer->command_finish_one.notify_all();
