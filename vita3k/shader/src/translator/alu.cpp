@@ -42,6 +42,17 @@ static spv::Id postprocess_dot_result_for_store(spv::Builder &b, spv::Id dot_res
     return b.createCompositeConstruct(type_result, comps);
 }
 
+// A 32-bit operand of the short vector instructions has two registers: z and w are 0 on the hardware, unless it is an internal register
+static void clear_missing_components(Operand &op) {
+    if (op.type != DataType::F32 || op.bank == RegisterBank::FPINTERNAL)
+        return;
+
+    for (auto &channel : op.swizzle) {
+        if (channel == SwizzleChannel::C_Z || channel == SwizzleChannel::C_W)
+            channel = SwizzleChannel::C_0;
+    }
+}
+
 bool USSETranslatorVisitor::vmad(
     ExtVecPredicate pred,
     Imm1 skipinv,
@@ -248,6 +259,10 @@ bool USSETranslatorVisitor::vmad2(
     inst.opr.src0.swizzle = tb_decode_src0_swiz[src0_swiz];
     inst.opr.src1.swizzle = tb_decode_src1_swiz[src1_swiz];
     inst.opr.src2.swizzle = tb_decode_src2_swiz[src2_swiz];
+
+    clear_missing_components(inst.opr.src0);
+    clear_missing_components(inst.opr.src1);
+    clear_missing_components(inst.opr.src2);
 
     // Decode modifiers
     if (src0_abs) {
@@ -585,6 +600,10 @@ bool USSETranslatorVisitor::v32nmad(
     const auto src1_swizzle_enc = src1_swiz_0_6 | src1_swiz_7_8 << 7 | src1_swiz_9 << 9 | src1_swiz_10_11 << 10;
     inst.opr.src1.swizzle = decode_swizzle4(src1_swizzle_enc);
     inst.opr.src2.swizzle = decode_vec34_swizzle(src2_swiz, false, 2);
+
+    // Source 1 has all four components
+    if (inst.opcode != Opcode::VDP)
+        clear_missing_components(inst.opr.src2);
 
     // TODO: source modifiers
     Imm4 source_mask = dest_mask;
