@@ -636,6 +636,8 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
+    emuenv.display.trigger_tilt_enabled = emuenv.cfg.android_trigger_tilt;
+    emuenv.display.trigger_tilt_sensitivity = emuenv.cfg.android_trigger_tilt_sensitivity;
 
     if (!emuenv.overlay_manager)
         emuenv.overlay_manager = std::make_unique<overlay::display_manager>();
@@ -728,6 +730,8 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
+    emuenv.display.trigger_tilt_enabled = emuenv.cfg.android_trigger_tilt;
+    emuenv.display.trigger_tilt_sensitivity = emuenv.cfg.android_trigger_tilt_sensitivity;
     r.sys_date_format = cc.sys_date_format;
     r.sys_lang = cc.sys_lang;
     r.sys_button = cc.sys_button;

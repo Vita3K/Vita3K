@@ -18,9 +18,6 @@
 #include <display/functions.h>
 
 #include <cheat/functions.h>
-#ifdef __ANDROID__
-#include <config/state.h>
-#endif
 #include <ctrl/functions.h>
 #include <dialog/state.h>
 #include <display/state.h>
@@ -93,10 +90,10 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
                 touch_vsync_update(emuenv);
                 std::optional<float> trigger_acceleration;
 #ifdef __ANDROID__
-                if (emuenv.cfg.android_trigger_tilt) {
+                if (display.trigger_tilt_enabled.load()) {
                     trigger_acceleration = ctrl_get_trigger_balance(emuenv);
                     if (trigger_acceleration) {
-                        const float sensitivity = std::clamp(emuenv.cfg.android_trigger_tilt_sensitivity, 10, 100) / 100.0f;
+                        const float sensitivity = std::clamp(display.trigger_tilt_sensitivity.load(), 10, 100) / 100.0f;
                         *trigger_acceleration *= sensitivity;
                     }
                 }

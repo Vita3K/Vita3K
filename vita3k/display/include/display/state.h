@@ -68,6 +68,9 @@ struct DisplayState {
     static constexpr int MAX_VBLANK_RATE = 6000;
     // emulated vblank rate in Hz, 0 follows the refresh rate of the host screen
     std::atomic<int> vblank_rate{ 60 };
+    // runtime snapshot of the trigger-tilt settings, written by the UI thread
+    std::atomic<bool> trigger_tilt_enabled{ false };
+    std::atomic<int> trigger_tilt_sensitivity{ 100 };
     // refresh rate of the screen the game window is on, only the Qt frontend updates it
     std::atomic<int> host_refresh_rate{ 60 };
     // the rate the vblank thread is running at right now, in Hz
