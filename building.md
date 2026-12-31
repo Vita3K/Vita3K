@@ -168,7 +168,7 @@ Note: The CMake preset `linux-ninja-clang` makes use of the LLD linker, which wi
 - Building can be done with Android studio: select the Vita3K Android folder and click on the build icon or by command line:
   ```sh
   cd android
-  ./gradlew --stacktrace assembleReldebug
+  sh ./gradlew --stacktrace assembleReldebug
   ```
 
 ## Note
