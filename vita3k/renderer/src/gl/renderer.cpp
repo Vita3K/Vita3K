@@ -439,6 +439,10 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
 
     render_target->attachments.init(glGenTextures, glDeleteTextures);
 
+    // a scene can be open, it still needs what is bound
+    GLint previous_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+
     glBindTexture(GL_TEXTURE_2D, render_target->attachments[0]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, render_target->width, render_target->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -461,13 +465,16 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, render_target->mask_width, render_target->mask_height);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        GLint previous_framebuffer = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, render_target->maskbuffer[0]);
         glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, render_target->masktexture[0], 0);
         GLenum drawbuffers[1] = { GL_COLOR_ATTACHMENT0 };
         glDrawBuffers(1, drawbuffers);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, previous_framebuffer);
     }
 
+    glBindTexture(GL_TEXTURE_2D, previous_texture);
     return true;
 }
 

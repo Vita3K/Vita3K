@@ -1173,9 +1173,6 @@ static int destroy_gxm_context(EmuEnvState &emuenv, SceGxmContext *context, cons
             renderer::destroy_context(*emuenv.renderer, context->renderer);
         }
 
-        if (emuenv.gxm.last_immediate_context == immediate_context->second) {
-            emuenv.gxm.last_immediate_context = 0;
-        }
         emuenv.gxm.immediate_contexts.erase(immediate_context);
     } else if (context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
         const auto deferred_context = emuenv.gxm.deferred_contexts.find(context);
@@ -2370,8 +2367,6 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     };
 
     emuenv.gxm.immediate_contexts.emplace(ctx, context->address());
-    if (emuenv.gxm.last_immediate_context == 0)
-        emuenv.gxm.last_immediate_context = context->address();
     return 0;
 }
 
@@ -2701,18 +2696,8 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
     queue.write_index++;
     set_event_flag(emuenv.kernel, queue.ready_event, 1);
 
-    // TODO: I do this because the sync function does not have access to the display state, but this is not great
-    renderer::Context *active_renderer_context = nullptr;
-    if (emuenv.gxm.last_immediate_context != 0) {
-        const auto immediate_context = std::ranges::find_if(emuenv.gxm.immediate_contexts, [&](const auto &entry) {
-            return entry.second == emuenv.gxm.last_immediate_context;
-        });
-        if (immediate_context != emuenv.gxm.immediate_contexts.end())
-            active_renderer_context = immediate_context->first->renderer.get();
-    }
-
     renderer::end_frame(*emuenv.renderer);
-    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context);
+    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false);
 
     return 0;
 }
@@ -3135,10 +3120,6 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     // Submit our command list
     renderer::submit_command_list(*emuenv.renderer, context->renderer.get(), context->renderer->command_list);
     renderer::reset_command_list(context->renderer->command_list);
-
-    const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
-    if (immediate_context != emuenv.gxm.immediate_contexts.end())
-        emuenv.gxm.last_immediate_context = immediate_context->second;
 
     context->state.active = false;
     emuenv.gxm.scene_open = false;

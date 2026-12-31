@@ -142,7 +142,6 @@ struct GxmState {
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
-    Address last_immediate_context = 0;
     // Whether a context has a scene open, only one at a time can
     std::atomic<bool> scene_open = false;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;
@@ -163,7 +162,6 @@ struct GxmState {
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
         immediate_contexts.clear();
-        last_immediate_context = 0;
         deferred_contexts.clear();
         render_targets.clear();
     }

@@ -366,7 +366,7 @@ struct VKContext : public renderer::Context {
     // TODO: properly destroy the context
     ~VKContext() override;
 
-    void start_recording(bool first_in_scene = false);
+    void start_recording();
     void start_render_pass(bool create_descriptor_set = true, bool maskupdate = false);
     void stop_render_pass();
     void begin_visibility_query();
