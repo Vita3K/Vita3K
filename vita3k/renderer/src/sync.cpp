@@ -99,18 +99,16 @@ static void frame_vertices_read(State &state) {
 
 COMMAND(new_frame) {
     TRACY_FUNC_COMMANDS(new_frame);
-    // With memory mapping the GPU reads the vertices itself, otherwise the draws already copied them
-    if (features.enable_memory_mapping)
-        renderer.completions.push(HostWork{ [&renderer]() { frame_vertices_read(renderer); } });
-    else
+    // Without memory mapping the draws already copied the vertices
+    if (!features.enable_memory_mapping)
         frame_vertices_read(renderer);
 
-    if (renderer.current_backend == Backend::Vulkan) {
-        renderer::Context *active_context = helper.pop<renderer::Context *>();
-        if (active_context) {
-            vulkan::new_frame(*reinterpret_cast<vulkan::VKContext *>(active_context));
-        }
-    }
+    if (renderer.current_backend == Backend::Vulkan)
+        vulkan::new_frame(static_cast<vulkan::VKState &>(renderer));
+
+    // With it the GPU reads them itself, for a scene that is still open only since new_frame() submitted its draws
+    if (features.enable_memory_mapping)
+        renderer.completions.push(HostWork{ [&renderer]() { frame_vertices_read(renderer); } });
 }
 
 // Client side function
