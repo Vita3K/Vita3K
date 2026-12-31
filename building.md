@@ -156,7 +156,7 @@ Note: The CMake preset `linux-ninja-clang` makes use of the LLD linker, which wi
 
 ## Android
 
-- Building the Android version requires both the [Android SDK](https://developer.android.com/ndk/downloads) and [Android NDK](https://developer.android.com/ndk/downloads), both can be installed from Android Studio. You will need to set the environment variable ANDROID_NDK_HOME (and ANDROID_SDK_HOME when not using Android Studio) to their proper location.
+- Building the Android version requires both the [Android SDK](https://developer.android.com/ndk/downloads) and [Android NDK](https://developer.android.com/ndk/downloads), both can be installed from Android Studio. You will need to set the environment variable ANDROID_NDK_HOME (and ANDROID_HOME when not using Android Studio) to their proper location.
 
 - The Android version of Vita3K relies on [vcpkg](https://vcpkg.io/en/) to build some of its dependencies.
   ```sh
@@ -167,6 +167,7 @@ Note: The CMake preset `linux-ninja-clang` makes use of the LLD linker, which wi
 
 - Building can be done with Android studio: select the Vita3K Android folder and click on the build icon or by command line:
   ```sh
+  cd android
   ./gradlew --stacktrace assembleReldebug
   ```
 
