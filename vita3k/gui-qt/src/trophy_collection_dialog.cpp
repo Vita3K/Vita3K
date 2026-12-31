@@ -40,6 +40,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTableView>
@@ -97,11 +98,12 @@ public:
 // Sorts by the column in the restored header state. A state saved before the table could be sorted has no sort
 // indicator and gets the default sort. Call it once no column resizes to its contents: showing the indicator
 // would resize those columns while the table is still empty.
-void restore_sort(QTableView *table, int default_col) {
+void restore_sort(QTableView *table, int default_col, const QHeaderView *saved_header = nullptr) {
     auto *hdr = table->horizontalHeader();
-    const bool had_sort = hdr->isSortIndicatorShown();
-    const int col = hdr->sortIndicatorSection();
-    const Qt::SortOrder order = hdr->sortIndicatorOrder();
+    const auto *source = saved_header ? saved_header : hdr;
+    const bool had_sort = source->isSortIndicatorShown();
+    const int col = source->sortIndicatorSection();
+    const Qt::SortOrder order = source->sortIndicatorOrder();
     hdr->setSortIndicatorShown(true);
     // Column 0 is the icon, which has no order
     if (had_sort && col > 0 && col < hdr->count())
@@ -168,7 +170,7 @@ bool AppSortProxy::lessThan(const QModelIndex &left, const QModelIndex &right) c
         return QString::localeAwareCompare(a, b) < 0;
     }
 
-    if (col == TrophyCollectionDialog::AC_Progress || col == TrophyCollectionDialog::AC_Trophies) {
+    if (col >= TrophyCollectionDialog::AC_Progress && col <= TrophyCollectionDialog::AC_Bronze) {
         return left.data(RoleRawValue).toInt() < right.data(RoleRawValue).toInt();
     }
 
@@ -195,7 +197,8 @@ TrophyCollectionDialog::TrophyCollectionDialog(EmuEnvState &emuenv,
     setWindowIcon(QIcon(QStringLiteral(":/org.vita3k.vita3k.svg")));
 
     m_app_model = new QStandardItemModel(0, AC_Count, this);
-    m_app_model->setHorizontalHeaderLabels({ tr("Icon"), tr("App"), tr("Progress"), tr("Trophies") });
+    m_app_model->setHorizontalHeaderLabels({ tr("Icon"), tr("App"), tr("Progress"), tr("Trophies"),
+        tr("Platinum"), tr("Gold"), tr("Silver"), tr("Bronze") });
 
     m_app_proxy = new AppSortProxy(this);
     m_app_proxy->setSourceModel(m_app_model);
@@ -225,8 +228,8 @@ TrophyCollectionDialog::TrophyCollectionDialog(EmuEnvState &emuenv,
     m_app_table->horizontalHeader()->setStretchLastSection(false);
     m_app_table->horizontalHeader()->setSectionResizeMode(AC_Icon, QHeaderView::Fixed);
     m_app_table->horizontalHeader()->setSectionResizeMode(AC_Name, QHeaderView::Stretch);
-    m_app_table->horizontalHeader()->setSectionResizeMode(AC_Progress, QHeaderView::ResizeToContents);
-    m_app_table->horizontalHeader()->setSectionResizeMode(AC_Trophies, QHeaderView::ResizeToContents);
+    for (int col = AC_Progress; col < AC_Count; ++col)
+        m_app_table->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
     m_app_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_app_table->setItemDelegateForColumn(AC_Icon, new CenteredIconDelegate(m_app_table));
 
@@ -465,7 +468,16 @@ void TrophyCollectionDialog::populate_app_table() {
         progress_item->setData(pct, RoleRawValue);
         trophy_item->setData(g.total, RoleRawValue);
 
-        m_app_model->appendRow({ icon_item, name_item, progress_item, trophy_item });
+        using G = np::trophy::SceNpTrophyGrade;
+        const auto grade_item = [&g](G grade) {
+            const int count = g.grade_unlocked[static_cast<int>(grade)];
+            auto *item = new QStandardItem(QString::number(count));
+            item->setData(count, RoleRawValue);
+            return item;
+        };
+        m_app_model->appendRow({ icon_item, name_item, progress_item, trophy_item,
+            grade_item(G::SCE_NP_TROPHY_GRADE_PLATINUM), grade_item(G::SCE_NP_TROPHY_GRADE_GOLD),
+            grade_item(G::SCE_NP_TROPHY_GRADE_SILVER), grade_item(G::SCE_NP_TROPHY_GRADE_BRONZE) });
 
         load_app_icon_async(i, QString::fromUtf8(g.icon_path.c_str()));
     }
@@ -649,8 +661,8 @@ void TrophyCollectionDialog::update_app_column_layout() {
         return;
 
     if (!m_has_saved_app_header_state) {
-        m_app_table->resizeColumnToContents(AC_Progress);
-        m_app_table->resizeColumnToContents(AC_Trophies);
+        for (int col = AC_Progress; col < AC_Count; ++col)
+            m_app_table->resizeColumnToContents(col);
     }
 
     m_app_table->horizontalHeader()->resizeSection(AC_Icon, m_app_icon_size.width());
@@ -677,8 +689,8 @@ void TrophyCollectionDialog::enable_app_column_resizing() {
 
     header->setSectionResizeMode(AC_Icon, QHeaderView::Fixed);
     header->setSectionResizeMode(AC_Name, QHeaderView::Interactive);
-    header->setSectionResizeMode(AC_Progress, QHeaderView::Interactive);
-    header->setSectionResizeMode(AC_Trophies, QHeaderView::Interactive);
+    for (int col = AC_Progress; col < AC_Count; ++col)
+        header->setSectionResizeMode(col, QHeaderView::Interactive);
 }
 
 void TrophyCollectionDialog::enable_trophy_column_resizing() {
@@ -782,6 +794,26 @@ void TrophyCollectionDialog::show_trophy_context_menu(const QPoint &pos) {
                 trophy_entry->timestamp = ctx.unlock_timestamps[trophy_id];
                 game.unlocked++;
                 game.grade_unlocked[grade]++;
+            }
+            // The app list remains alive while the individual trophy list is open.
+            // Update its numeric sort roles as well as its displayed counts.
+            const int pct = game.total > 0 ? (game.unlocked * 100 / game.total) : 0;
+            auto *progress_item = m_app_model->item(db_idx, AC_Progress);
+            progress_item->setText(tr("%1% (%2/%3)").arg(pct).arg(game.unlocked).arg(game.total));
+            progress_item->setData(pct, RoleRawValue);
+            const auto grade_column = [grade] {
+                switch (static_cast<G>(grade)) {
+                case G::SCE_NP_TROPHY_GRADE_PLATINUM: return AC_Platinum;
+                case G::SCE_NP_TROPHY_GRADE_GOLD: return AC_Gold;
+                case G::SCE_NP_TROPHY_GRADE_SILVER: return AC_Silver;
+                case G::SCE_NP_TROPHY_GRADE_BRONZE: return AC_Bronze;
+                default: return AC_Count;
+                }
+            }();
+            if (grade_column != AC_Count) {
+                auto *item = m_app_model->item(db_idx, grade_column);
+                item->setText(QString::number(game.grade_unlocked[grade]));
+                item->setData(game.grade_unlocked[grade], RoleRawValue);
             }
             populate_trophy_table(db_idx);
         });
@@ -903,11 +935,23 @@ void TrophyCollectionDialog::restore_persistent_state() {
         resize(1024, 640);
 
     const QByteArray app_header_state = m_gui_settings->get_value(gui::tr_appHeaderState).toByteArray();
-    if (!app_header_state.isEmpty()) {
-        m_app_table->horizontalHeader()->restoreState(app_header_state);
+    if (!app_header_state.isEmpty() && m_app_table->horizontalHeader()->restoreState(app_header_state)) {
         enable_app_column_resizing();
         restore_sort(m_app_table, AC_Name);
         m_has_saved_app_header_state = true;
+    } else {
+        // The old four-column header state cannot be restored onto the expanded model.
+        // Keep its sort order, but size the new layout to fit the available space.
+        const QByteArray legacy_state = m_gui_settings->get_value(gui::tr_legacyAppHeaderState).toByteArray();
+        if (!legacy_state.isEmpty()) {
+            QStandardItemModel legacy_model(0, AC_Platinum);
+            QHeaderView legacy_header(Qt::Horizontal);
+            legacy_header.setModel(&legacy_model);
+            if (legacy_header.restoreState(legacy_state)) {
+                restore_sort(m_app_table, AC_Name, &legacy_header);
+                m_migrate_app_header_state = true;
+            }
+        }
     }
 
     const QByteArray trophy_header_state = m_gui_settings->get_value(gui::tr_trophyHeaderState).toByteArray();
@@ -935,6 +979,17 @@ void TrophyCollectionDialog::save_persistent_state() const {
     m_gui_settings->set_value(gui::tr_showGold, filter_proxy->show_gold, false);
     m_gui_settings->set_value(gui::tr_showPlatinum, filter_proxy->show_platinum, false);
     m_gui_settings->sync();
+}
+
+void TrophyCollectionDialog::showEvent(QShowEvent *event) {
+    QDialog::showEvent(event);
+    if (m_migrate_app_header_state) {
+        // Let the expanded header settle at the initial dialog size before allowing manual resizing.
+        update_app_column_layout();
+        enable_app_column_resizing();
+        m_has_saved_app_header_state = true;
+        m_migrate_app_header_state = false;
+    }
 }
 
 void TrophyCollectionDialog::resizeEvent(QResizeEvent *event) {

@@ -38,6 +38,7 @@ class QTableView;
 class QSlider;
 class QWidget;
 class QResizeEvent;
+class QShowEvent;
 
 using TrophyEntry = np::trophy::TrophyRecord;
 using TrophyAppData = np::trophy::CollectionSnapshot;
@@ -94,6 +95,10 @@ public:
         AC_Name,
         AC_Progress,
         AC_Trophies,
+        AC_Platinum,
+        AC_Gold,
+        AC_Silver,
+        AC_Bronze,
         AC_Count
     };
 
@@ -145,6 +150,7 @@ private:
 
     static QString format_timestamp(quint64 unix_sec);
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void restore_persistent_state();
     void save_persistent_state() const;
@@ -174,5 +180,6 @@ private:
     int m_trophy_slider_pos = 25;
     int m_selected_app_idx = -1;
     bool m_has_saved_app_header_state = false;
+    bool m_migrate_app_header_state = false;
     bool m_has_saved_trophy_header_state = false;
 };
