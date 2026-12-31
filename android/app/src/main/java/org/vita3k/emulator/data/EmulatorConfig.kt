@@ -17,7 +17,7 @@ class EmulatorConfig {
     @JvmField var backendRenderer: String = "Vulkan"
     @JvmField var highAccuracy: Boolean = false
     @JvmField var resolutionMultiplier: Float = 1.0f
-    @JvmField var disableSurfaceSync: Boolean = true
+    @JvmField var disableSurfaceSync: Boolean = false
     @JvmField var screenFilter: String = "Bilinear"
     @JvmField var memoryMapping: String = "double-buffer"
     @JvmField var vSync: Boolean = true
@@ -25,7 +25,7 @@ class EmulatorConfig {
     @JvmField var asyncPipelineCompilation: Boolean = true
     @JvmField var exportTextures: Boolean = false
     @JvmField var importTextures: Boolean = false
-    @JvmField var exportAsPng: Boolean = true
+    @JvmField var exportAsPng: Boolean = false
     @JvmField var vblankRate: Int = 60
     @JvmField var turboMode: Boolean = false
     @JvmField var shaderCache: Boolean = true
