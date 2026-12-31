@@ -523,4 +523,9 @@ uint8_t get_texture_component_count(SceGxmTextureFormat format) {
     }
 }
 
+bool has_low_byte_halves(SceGxmTextureFormat format) {
+    const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
+    return (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U16 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S16) && !(format & REPLACED_TEXTURE);
+}
+
 } // namespace shader

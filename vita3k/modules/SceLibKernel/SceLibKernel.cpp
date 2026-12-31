@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <span>
 #include <type_traits>
+#include <unordered_map>
 
 enum class TimerFlags : uint32_t {
     FIFO_THREAD = 0x00000000,
@@ -311,18 +312,26 @@ EXPORT(Ptr<void>, sceClibMspaceCalloc, Ptr<void> space, uint32_t elements, uint3
     return Ptr<void>(address, emuenv.mem);
 }
 
+// Bytes dlmalloc reports in use for each mspace right after creation (its own
+// bookkeeping). A heap is empty when no allocation has raised usage above it.
+static std::unordered_map<Address, size_t> mspace_empty_baseline;
+
 EXPORT(Ptr<void>, sceClibMspaceCreate, Ptr<void> base, uint32_t capacity) {
     TRACY_FUNC(sceClibMspaceCreate, base, capacity);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
 
     mspace space = create_mspace_with_base(base.get(emuenv.mem), capacity, 0);
-    return Ptr<void>(space, emuenv.mem);
+    const Ptr<void> result(space, emuenv.mem);
+    if (space)
+        mspace_empty_baseline[result.address()] = mspace_mallinfo(space).uordblks;
+    return result;
 }
 
 EXPORT(uint32_t, sceClibMspaceDestroy, Ptr<void> space) {
     TRACY_FUNC(sceClibMspaceDestroy, space);
     const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
 
+    mspace_empty_baseline.erase(space.address());
     return static_cast<uint32_t>(destroy_mspace(space.get(emuenv.mem)));
 }
 
@@ -333,9 +342,16 @@ EXPORT(void, sceClibMspaceFree, Ptr<void> space, Ptr<void> address) {
     mspace_free(space.get(emuenv.mem), address.get(emuenv.mem));
 }
 
-EXPORT(int, sceClibMspaceIsHeapEmpty) {
-    TRACY_FUNC(sceClibMspaceIsHeapEmpty);
-    return UNIMPLEMENTED();
+EXPORT(int, sceClibMspaceIsHeapEmpty, Ptr<void> space) {
+    TRACY_FUNC(sceClibMspaceIsHeapEmpty, space);
+    const std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+
+    if (!space)
+        return 0;
+    const auto baseline = mspace_empty_baseline.find(space.address());
+    if (baseline == mspace_empty_baseline.end())
+        return 0;
+    return mspace_mallinfo(space.get(emuenv.mem)).uordblks == baseline->second ? 1 : 0;
 }
 
 EXPORT(Ptr<void>, sceClibMspaceMalloc, Ptr<void> space, uint32_t size) {
@@ -1238,14 +1254,11 @@ EXPORT(SceInt32, sceKernelCancelEventFlag, SceUID event_id, SceUInt pattern, Ptr
 
 EXPORT(SceInt32, sceKernelCancelEventWithSetPattern, SceUID eventId, SceUInt32 setPattern, SceUInt64 userData, Ptr<SceUInt32> pNumWaitThreads) {
     TRACY_FUNC(sceKernelCancelEventWithSetPattern, eventId, setPattern, userData, pNumWaitThreads);
-    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
-
-    Ptr<SceKernelCancelEventWithSetPattern_opt> options = Ptr<SceKernelCancelEventWithSetPattern_opt>(thread->cpu->stack_alloc(sizeof(SceKernelCancelEventWithSetPattern_opt)));
-    options.get(emuenv.mem)->userData = userData;
-    options.get(emuenv.mem)->pNumWaitThreads = pNumWaitThreads;
-    const SceInt32 res = CALL_EXPORT(_sceKernelCancelEventWithSetPattern, eventId, setPattern, options);
-    thread->cpu->stack_free(sizeof(SceKernelCancelEventWithSetPattern_opt));
-    return res;
+    const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, sizeof(SceKernelCancelEventWithSetPattern_opt));
+    const SceKernelCancelEventWithSetPattern_opt options{ userData, pNumWaitThreads };
+    if (!copy_to_guest(emuenv.mem, block.address(), &options, sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    return CALL_EXPORT(_sceKernelCancelEventWithSetPattern, eventId, setPattern, Ptr<SceKernelCancelEventWithSetPattern_opt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelCancelMsgPipe, SceUID msgPipeId, Ptr<SceUInt32> pNumSendWaitThreads, Ptr<SceUInt32> pNumReceiveWaitThreads) {
@@ -2066,14 +2079,18 @@ EXPORT(SceInt32, sceKernelWaitCondCB, SceUID condId, Ptr<SceUInt32> pTimeout) {
 EXPORT(SceInt32, sceKernelWaitEvent, SceUID event_id, SceUInt32 bit_pattern, Ptr<SceUInt32> result_pattern, Ptr<SceUInt64> user_data, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(sceKernelWaitEvent, event_id, bit_pattern, result_pattern, user_data, timeout);
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, WAIT_BLOCK_SIZE);
-    *Ptr<SceKernelWaitEventOpt>(block.address()).get(emuenv.mem) = { user_data, timeout };
+    const SceKernelWaitEventOpt options{ user_data, timeout };
+    if (!copy_to_guest(emuenv.mem, block.address(), &options, sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return CALL_EXPORT(_sceKernelWaitEvent, event_id, bit_pattern, result_pattern, Ptr<const SceKernelWaitEventOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelWaitEventCB, SceUID event_id, SceUInt32 bit_pattern, Ptr<SceUInt32> result_pattern, Ptr<SceUInt64> user_data, Ptr<SceUInt32> timeout) {
     TRACY_FUNC(sceKernelWaitEventCB, event_id, bit_pattern, result_pattern, user_data, timeout);
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, WAIT_BLOCK_SIZE);
-    *Ptr<SceKernelWaitEventOpt>(block.address()).get(emuenv.mem) = { user_data, timeout };
+    const SceKernelWaitEventOpt options{ user_data, timeout };
+    if (!copy_to_guest(emuenv.mem, block.address(), &options, sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return CALL_EXPORT(_sceKernelWaitEventCB, event_id, bit_pattern, result_pattern, Ptr<const SceKernelWaitEventOpt>(block.address()));
 }
 
@@ -2081,14 +2098,18 @@ EXPORT(SceInt32, sceKernelWaitEventCB, SceUID event_id, SceUInt32 bit_pattern, P
 EXPORT(SceInt32, sceKernelWaitEventFlag, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<SceUInt32> pResultPat, Ptr<SceUInt32> pTimeout) {
     TRACY_FUNC(sceKernelWaitEventFlag, evfId, bitPattern, waitMode, pResultPat, pTimeout);
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, WAIT_BLOCK_SIZE);
-    *Ptr<SceKernelWaitEventFlagOpt>(block.address()).get(emuenv.mem) = { pResultPat, pTimeout };
+    const SceKernelWaitEventFlagOpt options{ pResultPat, pTimeout };
+    if (!copy_to_guest(emuenv.mem, block.address(), &options, sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return CALL_EXPORT(_sceKernelWaitEventFlag, evfId, bitPattern, waitMode, Ptr<const SceKernelWaitEventFlagOpt>(block.address()));
 }
 
 EXPORT(SceInt32, sceKernelWaitEventFlagCB, SceUID evfId, SceUInt32 bitPattern, SceUInt32 waitMode, Ptr<SceUInt32> pResultPat, Ptr<SceUInt32> pTimeout) {
     TRACY_FUNC(sceKernelWaitEventFlagCB, evfId, bitPattern, waitMode, pResultPat, pTimeout);
     const GuestStackAlloc block(*emuenv.kernel.get_thread(thread_id)->cpu, WAIT_BLOCK_SIZE);
-    *Ptr<SceKernelWaitEventFlagOpt>(block.address()).get(emuenv.mem) = { pResultPat, pTimeout };
+    const SceKernelWaitEventFlagOpt options{ pResultPat, pTimeout };
+    if (!copy_to_guest(emuenv.mem, block.address(), &options, sizeof(options)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
     return CALL_EXPORT(_sceKernelWaitEventFlagCB, evfId, bitPattern, waitMode, Ptr<const SceKernelWaitEventFlagOpt>(block.address()));
 }
 

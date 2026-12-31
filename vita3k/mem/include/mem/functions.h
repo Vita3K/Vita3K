@@ -58,6 +58,10 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
 void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size);
 // Whether a protection holds the page at addr
 bool is_protecting(MemState &state, Address addr);
+// Whether that protection also stops reads
+bool is_protecting_reads(MemState &state, Address addr);
+// The pages from begin to end, and all of the protections an access there can end
+std::pair<Address, Address> get_protected_range(MemState &state, Address begin, Address end);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 // Whether the guest may write all of the len bytes at addr

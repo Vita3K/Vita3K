@@ -1711,6 +1711,18 @@ SceInt32 Semaphore::check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max
     return SCE_KERNEL_OK;
 }
 
+SceInt32 Semaphore::check_create_16xx(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, SceSize opt_size) {
+    // This create also takes SUSPEND_ENDS_WAITS and a maximum of 0, and checks the option size before
+    // the counts
+    if (attr & ~(SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE | SCE_KERNEL_ATTR_SUSPEND_ENDS_WAITS))
+        return SCE_KERNEL_ERROR_ILLEGAL_ATTR;
+    if (opt_size > sizeof(SceKernelSemaOptParam))
+        return SCE_KERNEL_ERROR_ILLEGAL_SIZE;
+    if (init_val < 0 || max_val < 0 || init_val > max_val)
+        return SCE_KERNEL_ERROR_ILLEGAL_COUNT;
+    return SCE_KERNEL_OK;
+}
+
 void Semaphore::end_waits(SceUID, std::unique_lock<std::mutex> &) {
     wake_all(SCE_KERNEL_ERROR_WAIT_DELETE);
 }

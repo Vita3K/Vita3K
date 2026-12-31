@@ -38,6 +38,13 @@
 #include <gxm/functions.h>
 #include <util/log.h>
 
+#ifdef __ANDROID__
+#include <util/android_driver.h>
+#ifdef USE_ADRENO_TOOLS
+#include <adrenotools/driver.h>
+#endif
+#endif
+
 namespace renderer {
 
 // The higher on this list the higher the priority of input
@@ -214,6 +221,16 @@ void State::init_overlay_font_dirs() {
         LOG_DEBUG("  system font dir: {}", d);
 }
 
+#ifdef __ANDROID__
+void State::set_turbo_mode(bool set) {
+#ifdef USE_ADRENO_TOOLS
+    if (android_driver::can_adrenotools_use_kgsl()) {
+        adrenotools_set_turbo(set);
+    }
+#endif
+}
+#endif
+
 void set_depth_bias(State &state, Context *ctx, bool is_front, int factor, int units) {
     renderer::add_state_set_command(ctx, renderer::GXMState::DepthBias, is_front, factor, units);
 }
@@ -275,8 +292,13 @@ void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_
     renderer::add_state_set_command(ctx, renderer::GXMState::FragmentProgramEnable, is_front, mode);
 }
 
-void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface) {
-    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface);
+void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface,
+    SceGxmDepthStencilSurface *load_surface, SceGxmValidRegion valid_region) {
+    for (SceGxmDepthStencilSurface *surface : { depth_stencil_surface, load_surface }) {
+        if (surface)
+            surface->drop_unused_data();
+    }
+    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface, load_surface, valid_region);
 }
 
 void set_vertex_stream(State &state, Context *ctx, const std::size_t index, const std::size_t data_len, const Ptr<const void> stream) {
@@ -313,36 +335,27 @@ bool is_renderer_thread() {
     return renderer_thread;
 }
 
-static thread_local int cpu_read_sync_suppressed = 0;
+static thread_local int cpu_sync_suppressed = 0;
 
-NoCpuReadSync::NoCpuReadSync() {
-    ++cpu_read_sync_suppressed;
+NoCpuSync::NoCpuSync() {
+    ++cpu_sync_suppressed;
 }
 
-NoCpuReadSync::~NoCpuReadSync() {
-    --cpu_read_sync_suppressed;
+NoCpuSync::~NoCpuSync() {
+    --cpu_sync_suppressed;
 }
 
-void sync_surface_for_cpu_read(State &state, Address address) {
-    if (is_renderer_thread() || cpu_read_sync_suppressed > 0 || state.current_backend != Backend::Vulkan
-        || !state.features.enable_memory_mapping || state.disable_surface_sync || state.render_abort.load(std::memory_order_relaxed))
+bool can_wait_for_renderer(const State &state) {
+    return !is_renderer_thread() && cpu_sync_suppressed == 0 && !state.render_abort.load(std::memory_order_relaxed);
+}
+
+void sync_surface_for_cpu(State &state, Address address) {
+    if (!can_wait_for_renderer(state))
         return;
 
-    // The command and the callback it pushes share the promise, so it outlives this call when it stops
-    // waiting because of an abort. The command owns the holder, which only exists to pass the pointer, once
-    // it is submitted: its handler frees it, or destroy_command_payload if it is never handled.
-    auto promise = std::make_shared<std::promise<void>>();
-    std::future<void> done = promise->get_future();
-    auto *holder = new std::shared_ptr<std::promise<void>>(promise);
-    const int result = renderer::send_single_command(state, nullptr, renderer::CommandOpcode::SyncSurfaceForCpuRead, true, address, holder);
-    if (result < 0) {
-        // Only a command that wasn't submitted still belongs to this call
-        if (result == CommandErrorArgumentsTooLarge)
-            delete holder;
-        return;
-    }
-
-    // The command only starts the sync, which ends when the wait thread gets to the callback it pushed
+    // Not a command, since the next one in the queue may wait for this thread
+    const std::future<void> done = state.cpu_read_watch.request_store(address);
+    state.command_buffer_queue.wake();
     while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
         if (state.render_abort.load(std::memory_order_relaxed))
             return;

@@ -26,7 +26,7 @@ concurrency:
 
 env:
   BUILD_CONFIG: Release
-  QT_VERSION: '6.11.0'
+  QT_VERSION: '6.11.2'
 
 jobs:
   analyze:

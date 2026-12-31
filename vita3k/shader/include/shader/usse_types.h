@@ -70,6 +70,21 @@ enum class ShortPredicate : uint8_t {
     NEGP0,
 };
 
+// Two-bit vector predicate used by VMAD2 and VDUAL: none, p0, !p0, pn.
+// Note that this differs from ShortPredicate (none, p0, p1, !p0).
+inline ExtPredicate short_vec_predicate_to_ext(const uint8_t pred) {
+    switch (pred & 0b11) {
+    case 1:
+        return ExtPredicate::P0;
+    case 2:
+        return ExtPredicate::NEGP0;
+    case 3:
+        return ExtPredicate::PN;
+    default:
+        return ExtPredicate::NONE;
+    }
+}
+
 inline ExtPredicate short_predicate_to_ext(ShortPredicate pred) {
     switch (pred) {
     case ShortPredicate::NONE:

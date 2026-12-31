@@ -74,6 +74,8 @@ struct VKState : public renderer::State {
     vk::PhysicalDeviceMemoryProperties physical_device_memory;
     std::vector<vk::QueueFamilyProperties> physical_device_queue_families;
     vk::Format deep_stencil_use;
+    // Whether images of this format can be scaled with a blit
+    bool can_scale_depth = false;
 
     vma::Allocator allocator;
 
@@ -100,7 +102,7 @@ struct VKState : public renderer::State {
     std::array<FrameObject, MAX_FRAMES_RENDERING> frames;
     // shared by all the contexts, like the frame objects
     uint64_t frame_timestamp = 1;
-    // start at 1 because last_frame_waited is set to 0
+    // frame_timestamp % MAX_FRAMES_RENDERING
     int current_frame_idx = 1;
 
     // vector of descriptor pools used for the frame descriptor, they are not really used anywhere
@@ -113,14 +115,6 @@ struct VKState : public renderer::State {
     BufferTrapping buffer_trapping;
     // modify the behavior of trapping on vertex buffers if there are shader stores
     bool has_shader_store = false;
-
-    // queue where we put requests that need to wait for the GPU
-    Queue<WaitThreadRequest> request_queue;
-    // only used if memory mapping is enabled, one thread for all the contexts as they share the queue
-    std::thread gpu_request_wait_thread;
-    std::mutex new_frame_mutex;
-    std::condition_variable new_frame_condv;
-    uint64_t last_frame_waited = 0;
 
     vkutil::Image default_image;
     // bound in place of the mask of the render targets which have none
@@ -146,7 +140,11 @@ struct VKState : public renderer::State {
     bool create(std::unique_ptr<renderer::State> &state, const Config &config);
     void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) override;
     void cleanup() override;
-    void wait_thread_function(const MemState &mem);
+    void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
+    bool can_store_samples(bool depth) const override;
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
+    void store_surface(const SurfaceDesc &surface) override;
+    bool wait_fence(uint64_t fence, bool wait) override;
 
     TextureCache *get_texture_cache() override {
         return &texture_cache;
@@ -168,12 +166,10 @@ struct VKState : public renderer::State {
     void unmap_memory(MemState &mem, Ptr<void> address) override;
     // return the matching buffer and offset for the memory location
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
+    // return where the CPU sees size bytes of the GPU copy of the memory location, only with the DoubleBuffer method
+    const uint8_t *get_mapped_pointer(Address address, uint32_t size);
     // return the GPU buffer device address matching this one
     uintptr_t get_matching_device_address(const Address address);
-#ifdef __ANDROID__
-    bool support_custom_drivers() override;
-    void set_turbo_mode(bool set) override;
-#endif
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 

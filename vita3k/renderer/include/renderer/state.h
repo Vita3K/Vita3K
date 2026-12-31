@@ -19,7 +19,9 @@
 
 #include <features/state.h>
 #include <renderer/commands.h>
+#include <renderer/completion.h>
 #include <renderer/frame_host.h>
+#include <renderer/surface_tracking.h>
 #include <renderer/types.h>
 #include <threads/queue.h>
 
@@ -117,6 +119,18 @@ struct State {
 
     std::condition_variable notification_ready;
     std::mutex notification_mutex;
+    // How many frames the game ended, and of how many the vertices were read, see wait_for_vertices().
+    // Protected by notification_mutex, they wrap around.
+    uint32_t frames_ended = 0;
+    uint32_t frames_read = 0;
+
+    // What the guest sees once the GPU is done
+    CompletionQueue completions;
+    ReadbackBufferPool readback_buffers;
+    CpuReadWatch cpu_read_watch;
+    SurfaceWrites surface_writes;
+    // Whether the CPU accesses to the surfaces can be seen, by protecting their memory
+    bool can_protect_memory = true;
 
     std::vector<ShadersHash> shaders_cache_hashs;
     // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
@@ -221,7 +235,7 @@ struct State {
     virtual void set_anisotropic_filtering(int anisotropic_filtering) = 0;
     virtual int get_max_2d_texture_width() = 0;
     virtual void set_async_compilation(bool enable) {}
-    void set_surface_sync_state(bool disable) {
+    virtual void set_surface_sync_state(bool disable) {
         disable_surface_sync = disable;
     }
     void set_vsync_state(bool enable) {
@@ -241,22 +255,22 @@ struct State {
     }
     virtual void unmap_memory(MemState &mem, Ptr<void> address) {}
 #ifdef __ANDROID__
-    virtual bool support_custom_drivers() {
-        return false;
-    }
-    virtual void set_turbo_mode(bool set) {}
+    void set_turbo_mode(bool set);
 #endif
 
-    // Surface readbacks may complete after later commands; anything observing guest memory must complete them first
-    virtual bool has_pending_readbacks() const {
-        return false;
-    }
-    virtual void complete_readbacks(MemState &mem, bool wait) {}
-    virtual void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) {}
-    // signals the notifications once the pending readbacks complete, returns false if none is pending
-    virtual bool defer_notifications(const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
-        return false;
-    }
+    // Ends the scene of context on the GPU and queues what the guest sees of it, but for its notifications: the results
+    // of its visibility tests, and the pixels of surface if store is true. With watch_reads, the CPU reads of the surface
+    // are watched once its pages hold them.
+    virtual void end_scene(Context &context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) = 0;
+    // Whether depth and stencil samples can be stored to guest memory and loaded from it
+    virtual bool can_store_samples(bool depth) const = 0;
+    // Copies depth and stencil samples from guest memory to the image of surface, before the first draw of the scene. The ones
+    // that loaded doesn't have become the background values.
+    virtual void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) = 0;
+    // Queues the store of the last pixels or samples drawn to surface, outside of its scene
+    virtual void store_surface(const SurfaceDesc &surface) = 0;
+    // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
+    virtual bool wait_fence(uint64_t fence, bool wait) = 0;
 
     virtual uint32_t get_gpu_version() {
         return 0;

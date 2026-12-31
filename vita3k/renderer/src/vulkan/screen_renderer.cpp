@@ -193,26 +193,37 @@ bool ScreenRenderer::setup() {
         // vk::Format::eD16UnormS8Uint didn't support in Android
         state.deep_stencil_use = vk::Format::eD16Unorm;
     }
+    constexpr vk::FormatFeatureFlags blit = vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst;
+    state.can_scale_depth = (state.physical_device.getFormatProperties(state.deep_stencil_use).optimalTilingFeatures & blit) == blit;
+    if (!state.can_scale_depth)
+        LOG_WARN_ONCE("The GPU can't scale depth and stencil, so they are not stored to memory with another resolution");
 
     // preferred order : mailbox > fifo_relaxed > fifo > whatever
     // the only drawback for mailbox is that it draws more power, so maybe on a portable device use something else
     // this one should always be available
     present_mode = vk::PresentModeKHR::eImmediate;
-    const auto present_modes = state.physical_device.getSurfacePresentModesKHR(surface);
-    for (const auto &mode : present_modes) {
-        if (mode == vk::PresentModeKHR::eMailbox) {
-            present_mode = mode;
-            break;
-        }
+    if (state.is_adreno_stock) {
+        // Stock Adreno drivers (notably Adreno 610/685) can stay at ~100% GPU
+        // with mailbox and freeze the device. FIFO is guaranteed by the Vulkan
+        // spec and throttles presentation to the display refresh rate.
+        present_mode = vk::PresentModeKHR::eFifo;
+    } else {
+        const auto present_modes = state.physical_device.getSurfacePresentModesKHR(surface);
+        for (const auto &mode : present_modes) {
+            if (mode == vk::PresentModeKHR::eMailbox) {
+                present_mode = mode;
+                break;
+            }
 
-        if (mode == vk::PresentModeKHR::eFifoRelaxed) {
-            present_mode = mode;
-        }
-        if (present_mode == vk::PresentModeKHR::eFifoRelaxed)
-            continue;
+            if (mode == vk::PresentModeKHR::eFifoRelaxed) {
+                present_mode = mode;
+            }
+            if (present_mode == vk::PresentModeKHR::eFifoRelaxed)
+                continue;
 
-        if (mode == vk::PresentModeKHR::eFifo) {
-            present_mode = mode;
+            if (mode == vk::PresentModeKHR::eFifo) {
+                present_mode = mode;
+            }
         }
     }
     LOG_INFO("Present mode: {}", vk::to_string(present_mode));

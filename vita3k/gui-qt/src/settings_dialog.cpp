@@ -23,6 +23,7 @@
 #include <compat/state.h>
 #include <config/functions.h>
 #include <config/settings.h>
+#include <display/state.h>
 #include <emuenv/state.h>
 #include <gui-qt/gui_language.h>
 #include <gui-qt/gui_settings.h>
@@ -66,6 +67,9 @@
 #include <algorithm>
 
 namespace {
+
+// In Hz, what dragging the vblank rate slider snaps to
+constexpr int VBLANK_RATE_SNAP = 30;
 
 int first_visible_category(const QListWidget *list, int preferred) {
     const int count = list->count();
@@ -176,6 +180,7 @@ SettingsDialog::SettingsDialog(EmuEnvState &emuenv,
 
         m_ui->gb_theme_music_section->setVisible(false);
         m_ui->boot_apps_fullscreen->setVisible(false);
+        m_ui->pause_on_focus_loss->setVisible(false);
         m_ui->show_live_area_screen->setVisible(false);
         m_ui->show_compile_shaders->setVisible(false);
         m_ui->label_check_for_updates_mode->setVisible(false);
@@ -369,13 +374,16 @@ void SettingsDialog::load_config() {
         static_cast<int>(log2f(static_cast<float>(m_config.anisotropic_filtering))));
     update_aniso_label();
 
-    m_ui->vblank_rate_slider->setMinimum(60);
-    m_ui->vblank_rate_slider->setMaximum(240);
+    m_ui->vblank_rate_slider->setMinimum(DisplayState::MIN_VBLANK_RATE);
+    m_ui->vblank_rate_slider->setMaximum(DisplayState::MAX_VBLANK_RATE);
     m_ui->vblank_rate_slider->setSingleStep(1);
-    m_ui->vblank_rate_slider->setTickInterval(30);
-    m_ui->vblank_rate_slider->setValue(m_config.vblank_rate > 0 ? std::clamp(m_config.vblank_rate, 60, 240) : 60);
+    m_ui->vblank_rate_slider->setPageStep(VBLANK_RATE_SNAP);
+    m_ui->vblank_rate_slider->setTickInterval(600);
+    m_ui->vblank_rate_slider->setValue(m_config.vblank_rate > 0 ? m_config.vblank_rate : DisplayState::MIN_VBLANK_RATE);
     m_ui->vblank_rate_follow_screen->setChecked(m_config.vblank_rate <= 0);
     update_vblank_label();
+    // Only the custom config of an app can change it
+    m_ui->gb_vblank_rate->setEnabled(!m_app_path.empty());
 
     m_ui->export_textures->setChecked(m_config.export_textures);
     m_ui->import_textures->setChecked(m_config.import_textures);
@@ -420,6 +428,7 @@ void SettingsDialog::load_config() {
     m_ui->demo_mode->setChecked(emuenv.cfg.demo_mode);
 
     m_ui->boot_apps_fullscreen->setChecked(emuenv.cfg.boot_apps_full_screen);
+    m_ui->pause_on_focus_loss->setChecked(emuenv.cfg.pause_on_focus_loss);
     m_ui->show_live_area_screen->setChecked(emuenv.cfg.show_live_area_screen);
     m_ui->show_compile_shaders->setChecked(emuenv.cfg.show_compile_shaders);
     m_ui->check_for_updates_mode->clear();
@@ -664,6 +673,7 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     desired.show_mode = m_ui->show_mode->isChecked();
     desired.demo_mode = m_ui->demo_mode->isChecked();
     desired.boot_apps_full_screen = m_ui->boot_apps_fullscreen->isChecked();
+    desired.pause_on_focus_loss = m_ui->pause_on_focus_loss->isChecked();
     desired.show_live_area_screen = m_ui->show_live_area_screen->isChecked();
     desired.show_compile_shaders = m_ui->show_compile_shaders->isChecked();
     desired.check_for_updates_mode = m_ui->check_for_updates_mode->currentData().toInt();
@@ -1043,13 +1053,17 @@ void SettingsDialog::setup_connections() {
         m_ui->anisotropic_filter->setValue(0); // 1x
     });
 
-    connect(m_ui->vblank_rate_slider, &QSlider::valueChanged,
-        this, &SettingsDialog::update_vblank_label);
+    // A pixel of the slider is several Hz wide, so dragging it snaps to round rates. The keyboard still moves it by 1 Hz
+    connect(m_ui->vblank_rate_slider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_ui->vblank_rate_slider->isSliderDown())
+            m_ui->vblank_rate_slider->setValue((val + VBLANK_RATE_SNAP / 2) / VBLANK_RATE_SNAP * VBLANK_RATE_SNAP);
+        update_vblank_label();
+    });
     connect(m_ui->vblank_rate_follow_screen, &QCheckBox::toggled,
         this, &SettingsDialog::update_vblank_label);
     connect(m_ui->vblank_rate_reset, &QPushButton::clicked, this, [this] {
         m_ui->vblank_rate_follow_screen->setChecked(false);
-        m_ui->vblank_rate_slider->setValue(60);
+        m_ui->vblank_rate_slider->setValue(DisplayState::MIN_VBLANK_RATE);
     });
 
     connect(m_ui->audio_volume, &QSlider::valueChanged, this, [this](int val) {
@@ -1262,6 +1276,7 @@ void SettingsDialog::setup_connections() {
         { m_ui->ime_langs_list, tr("IME Languages"), m_tooltips->ime_langs },
         // Emulator
         { m_ui->boot_apps_fullscreen, tr("Boot Games in Fullscreen"), m_tooltips->boot_fullscreen },
+        { m_ui->pause_on_focus_loss, tr("Pause Emulation on Focus Loss"), m_tooltips->pause_on_focus_loss },
         { m_ui->show_live_area_screen, tr("Show Live Area Before Booting"), m_tooltips->show_live_area },
         { m_ui->show_compile_shaders, tr("Show Shader Compilation Hint"), m_tooltips->show_compile_shaders },
         { m_ui->check_for_updates_mode, tr("Update Check Mode"), m_tooltips->check_for_updates },
@@ -1505,7 +1520,6 @@ void SettingsDialog::update_gpu_visibility() {
 
     // OpenGL-only widgets
     m_ui->gb_opengl_options->setVisible(!is_vulkan);
-    m_ui->spirv_shader->setVisible(!is_vulkan);
 
     // Shown for both backends: the OpenGL renderer compiles asynchronously too, using its
     // own worker threads. The wording follows the backend because OpenGL has no pipelines.

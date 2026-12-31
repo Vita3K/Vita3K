@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/functions.h>
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
@@ -97,11 +98,9 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification) 
         vk::DependencyFlags(), barrier, {}, {});
 
     if (restart_render_pass) {
-        SceGxmNotification empty_notification = { Ptr<uint32_t>(0), 0 };
-        const bool submit = notification.address.address() != 0;
-        context.stop_recording(notification, empty_notification, submit);
+        // a notification waits for this part of the scene
+        context.stop_recording(notification.address.address() != 0);
         context.start_recording();
-        context.scene_timestamp++;
     }
 }
 
@@ -180,6 +179,16 @@ bool get_repacked_stream_layout(const SceGxmVertexProgram &program, uint32_t str
         stride += align(attribute_fetch_size(attribute, vkvert->attribute_infos.at(attribute.regIndex)), 4) + 4;
     }
     return true;
+}
+
+static bool has_repacked_stream(const SceGxmVertexProgram &program) {
+    std::vector<uint32_t> offsets;
+    uint32_t stride;
+    for (uint32_t stream_index = 0; stream_index < program.streams.size() && stream_index < SCE_GXM_MAX_VERTEX_STREAMS; stream_index++) {
+        if (get_repacked_stream_layout(program, stream_index, offsets, stride))
+            return true;
+    }
+    return false;
 }
 
 static std::vector<uint8_t> repack_stream(const SceGxmVertexProgram &program, uint32_t stream_index, const uint8_t *src, uint32_t src_size, const std::vector<uint32_t> &offsets, uint32_t stride) {
@@ -354,14 +363,29 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     }
     max_stream_idx++;
 
-    if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
+    // with memory mapping, the streams the GPU cannot fetch in place are copied like without it
+    uint32_t repacked_streams = 0;
+    if (context.state.features.enable_memory_mapping) {
+        std::vector<uint32_t> offsets;
+        uint32_t stride;
+        for (int i = 0; i < max_stream_idx; i++) {
+            if (state.vertex_streams[i].data && get_repacked_stream_layout(vertex_program, i, offsets, stride))
+                repacked_streams |= 1u << i;
+        }
+    }
+
+    const bool is_double_buffer = context.state.mapping_method == MappingMethod::DoubleBuffer;
+    if (is_double_buffer || repacked_streams) {
         for (int i = 0; i < max_stream_idx; i++)
             state.vertex_streams[i].size = 0;
 
         // same as in SceGxm.cpp
         for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
             const SceGxmAttributeFormat attribute_format = static_cast<SceGxmAttributeFormat>(attribute.format);
-            const size_t attribute_size = gxm::attribute_format_size(attribute_format) * attribute.componentCount;
+            size_t attribute_size = gxm::attribute_format_size(attribute_format) * attribute.componentCount;
+            // a copied stream must hold everything the pipeline fetches, which is more for a matrix input
+            if ((repacked_streams & (1u << attribute.streamIndex)) && vkvert->attribute_infos.contains(attribute.regIndex))
+                attribute_size = attribute_fetch_size(attribute, vkvert->attribute_infos.at(attribute.regIndex));
             const SceGxmVertexStream &stream = vertex_program.streams[attribute.streamIndex];
             const SceGxmIndexSource index_source = static_cast<SceGxmIndexSource>(stream.indexSource);
             const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((instance_count - 1) * stream.stride) : (max_index * stream.stride);
@@ -370,9 +394,16 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         }
 
         for (int i = 0; i < max_stream_idx; i++) {
-            if (state.vertex_streams[i].data)
+            const bool is_repacked = repacked_streams & (1u << i);
+            if (!state.vertex_streams[i].data || !(is_double_buffer || is_repacked))
+                continue;
+            const Address data = state.vertex_streams[i].data.address();
+            const uint32_t size = static_cast<uint32_t>(state.vertex_streams[i].size);
+            // handle_draw() only looked at the first vertex
+            finish_writes_to(context.state, mem, data, data + size);
+            if (!is_repacked)
                 // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
-                context.state.buffer_trapping.access_buffer(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), mem, context.state.has_shader_store);
+                context.state.buffer_trapping.access_buffer(data, size, mem, context.state.has_shader_store);
         }
     }
 
@@ -381,15 +412,26 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
 
     // bit i is set when stream i was copied into the ring
     uint32_t uploaded = 0;
+    // bit i is set when stream i is read in place
+    uint32_t mapped = 0;
     bool fits = true;
     for (int i = 0; i < max_stream_idx; i++) {
         if (state.vertex_streams[i].data) {
-            if (context.state.features.enable_memory_mapping) {
+            if (context.state.features.enable_memory_mapping && !(repacked_streams & (1u << i))) {
                 auto [buffer, offset] = context.state.get_matching_mapping(state.vertex_streams[i].data.cast<void>());
+
+                // the draw fetches its vertices from base_index, see draw
+                if (base_index != 0 && !gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(vertex_program.streams[i].indexSource)))
+                    offset += base_index * vertex_program.streams[i].stride;
 
                 context.vertex_stream_offsets[i] = offset;
                 context.vertex_stream_buffers[i] = buffer;
+                mapped |= 1u << i;
             } else {
+                // with memory mapping the ring is only needed for the repacked streams
+                if (!context.vertex_stream_ring_buffer.handle())
+                    context.vertex_stream_ring_buffer.create();
+
                 const uint8_t *stream = state.vertex_streams[i].data.get(mem);
                 uint32_t stream_size = state.vertex_streams[i].size;
                 if (base_index != 0 && !gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(vertex_program.streams[i].indexSource))) {
@@ -431,14 +473,18 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     if (!fits)
         return false;
 
-    if (!context.state.features.enable_memory_mapping) {
-        for (int i = 0; i < max_stream_idx; i++) {
-            if (!(uploaded & (1u << i))) {
-                // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
-                // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
-                // every stream is uploaded, as an upload may replace the ring.
-                context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
-            }
+    for (int i = 0; i < max_stream_idx; i++) {
+        if ((uploaded | mapped) & (1u << i))
+            continue;
+        // a stream no attribute reads still needs a valid buffer: the one it was bound to may be a
+        // ring replaced by a larger one (RingBuffer::grow) and already destroyed. This is done once
+        // every stream is uploaded, as an upload may replace the ring.
+        if (context.state.features.enable_memory_mapping) {
+            // the ring may not exist, and the guest memory it was bound to may have been unmapped
+            context.vertex_stream_buffers[i] = context.state.default_buffer.buffer;
+            context.vertex_stream_offsets[i] = 0;
+        } else {
+            context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
         }
     }
 
@@ -617,6 +663,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         // restart the render pass to act as a barrier
         context.end_visibility_query();
         context.render_cmd.endRenderPass();
+        // the interlock writes of the shader and the attachment accesses of the other kind of pass are not ordered by the render pass dependencies
+        const vk::MemoryBarrier pass_barrier{
+            .srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite
+                | vk::AccessFlagBits::eInputAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentRead | vk::AccessFlagBits::eDepthStencilAttachmentWrite
+        };
+        const auto fragment_stages = vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader
+            | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+        context.render_cmd.pipelineBarrier(fragment_stages, fragment_stages, vk::DependencyFlags(), pass_barrier, {}, {});
 
         if (uses_interlock && !context.current_color_base_image->has_storage && context.state.surface_cache.add_storage_to_rendered_surface()) {
             context.refresh_scene_framebuffers();
@@ -675,8 +730,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         return;
 
     if (config.log_active_shaders) {
-        const std::string hash_text_f = hex_string(context.record.fragment_program.get(mem)->renderer_data->hash);
-        const std::string hash_text_v = hex_string(context.record.vertex_program.get(mem)->renderer_data->hash);
+        const std::string hash_text_f = hex_string(context.record.fragment_program_hash);
+        const std::string hash_text_v = hex_string(context.record.vertex_program_hash);
 
         LOG_DEBUG("\nVertex  : {}\nFragment: {}", hash_text_v, hash_text_f);
         LOG_DEBUG("Vertex default uniform buffer: {}\n", spdlog::to_hex(context.ubo_data[0], 16));
@@ -701,13 +756,34 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
 
     auto &vert_ublock = context.curr_vert_ublock.base_block;
-    vert_ublock.viewport_flip = context.record.viewport_flip;
+    // the surface is twice as large with MSAA and no downscale
+    const bool has_msaa = context.render_target->multisample_mode;
+    const bool has_downscale = context.record.color_surface.downscale;
+    const float units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
+    vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
+    vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
+    // the viewport of Vulkan flips: the shader only shrinks to it, as it is larger by the guard band, and mirrors
+    const vk::PhysicalDeviceLimits &limits = context.state.physical_device_properties.limits;
+    const renderer::HostViewportLimits viewport_limits{
+        .max_size = { static_cast<float>(limits.maxViewportDimensions[0]), static_cast<float>(limits.maxViewportDimensions[1]) },
+        .bounds = { limits.viewportBoundsRange[0], limits.viewportBoundsRange[1] }
+    };
+    const float guard_band = renderer::get_host_guard_band(context.record, units_per_pixel, context.state.res_multiplier, vert_ublock.screen_width, vert_ublock.screen_height, viewport_limits);
+    vert_ublock.viewport_flip = { (context.record.viewport_flat ? 1.0f : context.record.viewport_flip[0]) / guard_band, 1.0f / guard_band, 1.0f, 1.0f };
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.viewport_x_offset = context.record.viewport_xy[0];
+    vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
+    vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
+    vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
+    vert_ublock.units_per_pixel = units_per_pixel;
+    // without large points the size of a point has to be 1
+    const float corner_size = context.state.physical_device_features.largePoints ? static_cast<float>(context.record.line_width) * context.state.res_multiplier : 1.0f;
+    // the polygon mode is only for triangles
+    const bool draws_corners = context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_POINT && type != SCE_GXM_PRIMITIVE_LINES && type != SCE_GXM_PRIMITIVE_POINTS;
+    vert_ublock.corner_size = draws_corners ? corner_size : 0.0f;
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
-    vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
-    vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
     if (context.info_blocks_stale || context.curr_vert_ublock.changed || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
         // TODO: this intermediate step can be avoided
@@ -720,8 +796,6 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     frag_ublock.writing_mask = context.record.writing_mask;
     frag_ublock.res_multiplier = context.state.res_multiplier;
     frag_ublock.surface_lod = std::log2(context.state.res_multiplier);
-    const bool has_msaa = context.render_target->multisample_mode;
-    const bool has_downscale = context.record.color_surface.downscale;
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)
@@ -770,6 +844,32 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             // the vertices are fetched at index + base_vertex
             max_index = trapped_buffer->extra + static_cast<uint32_t>(std::max(base_vertex, 0));
+        }
+        const SceGxmVertexProgram &gxm_vertex_program = *context.record.vertex_program.get(mem);
+        if (count && has_repacked_stream(gxm_vertex_program)) {
+            // The streams copied to be repacked need their size, and are only copied from the first vertex of
+            // the draw: the indices are read in place, so the draw is rebased on that vertex instead, and the
+            // streams read in place start there too (see bind_vertex_streams).
+            // The shader reads the original index when it uses the INDEX semantic, the draw is not rebased then.
+            const bool index_used = gxm_vertex_program.program.get(mem)->program_flags & SCE_GXM_PROGRAM_FLAG_INDEX_USED;
+            const bool rebase = instance_count == 1 && !index_used;
+            uint32_t highest = 0;
+            uint32_t lowest = UINT32_MAX;
+            const auto scan = [&](const auto *data) {
+                for (size_t i = 0; i < count; i++) {
+                    highest = std::max<uint32_t>(highest, data[i]);
+                    lowest = std::min<uint32_t>(lowest, data[i]);
+                }
+            };
+            if (format == SCE_GXM_INDEX_FORMAT_U16)
+                scan(indices.cast<uint16_t>().get(mem));
+            else
+                scan(indices.cast<uint32_t>().get(mem));
+            if (context.state.mapping_method != MappingMethod::DoubleBuffer)
+                max_index = highest + static_cast<uint32_t>(std::max(base_vertex, 0));
+            // the first vertex fetched, the base vertex is never negative
+            if (rebase)
+                min_index = lowest + static_cast<uint32_t>(base_vertex);
         }
         context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
     } else if (!ordered_indices) {
@@ -845,6 +945,37 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.fragment_uniform_storage_allocated = false;
         return;
     }
+
+    if (guard_band != context.viewport_growth) {
+        vk::Viewport viewport = context.viewport;
+        viewport.x -= viewport.width * (guard_band - 1.0f) * 0.5f;
+        viewport.y -= viewport.height * (guard_band - 1.0f) * 0.5f;
+        viewport.width *= guard_band;
+        viewport.height *= guard_band;
+        context.render_cmd.setViewport(0, viewport);
+        context.viewport_growth = guard_band;
+    }
+
+    // the viewport may reach past the band, the scissor ends the draw at its pixels
+    vk::Rect2D scissor = context.scissor;
+    if (std::array<int32_t, 4> band; renderer::get_guard_band_pixels(context.record, units_per_pixel, context.state.res_multiplier, band)) {
+        const int64_t left = std::max<int64_t>(scissor.offset.x, band[0]);
+        const int64_t top = std::max<int64_t>(scissor.offset.y, band[1]);
+        const int64_t right = std::min<int64_t>(static_cast<int64_t>(scissor.offset.x) + scissor.extent.width, band[2]);
+        const int64_t bottom = std::min<int64_t>(static_cast<int64_t>(scissor.offset.y) + scissor.extent.height, band[3]);
+        scissor = vk::Rect2D{
+            { static_cast<int32_t>(left), static_cast<int32_t>(top) },
+            { static_cast<uint32_t>(std::max<int64_t>(right - left, 0)), static_cast<uint32_t>(std::max<int64_t>(bottom - top, 0)) }
+        };
+    }
+    if (scissor != context.scissor_set) {
+        context.render_cmd.setScissor(0, scissor);
+        context.scissor_set = scissor;
+    }
+
+    // with memory mapping the indices are not rebased on min_index, the draw is (min_index includes base_vertex there)
+    if (use_memory_mapping)
+        base_vertex -= static_cast<int32_t>(min_index);
 
     if (ordered_fetch) {
         if (ordered_indices) {

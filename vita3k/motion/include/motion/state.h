@@ -67,6 +67,7 @@ struct MotionState {
 
     bool has_device_motion_support = false;
     std::atomic<bool> is_sampling{ false };
+    bool gamepad_motion_inverted = false; // invert setting the gamepad gyro bias was learned with
 
     void init();
     void clear_device_motion_support();

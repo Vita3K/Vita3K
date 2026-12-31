@@ -333,15 +333,19 @@ bool ScreenRenderer::init_fsr(const fs::path &static_assets) {
                          "#define packHalf2x16(v) 0u\n";
 #ifdef __ANDROID__
     // GLSL ES 3.0 has neither textureGather nor the bitfield functions (the library only
-    // uses the latter in helpers we do not call), and defaults to mediump integers
+    // uses the latter in helpers we do not call), and defaults to mediump integers.
+    // Some drivers (Adreno) still declare the bitfield functions in GLSL ES 3.0 and refuse
+    // a redefinition, so the replacements get their own names.
     config += "precision highp int;\n"
               "precision highp sampler2D;\n"
               "#define FSR_EMULATE_GATHER 1\n"
-              "uint bitfieldExtract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
-              "uint bitfieldInsert(uint base, uint insert, int offset, int bits) {\n"
+              "uint fsr_bitfield_extract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
+              "uint fsr_bitfield_insert(uint base, uint insert, int offset, int bits) {\n"
               "    uint mask = ((1u << uint(bits)) - 1u) << uint(offset);\n"
               "    return (base & ~mask) | ((insert << uint(offset)) & mask);\n"
-              "}\n";
+              "}\n"
+              "#define bitfieldExtract fsr_bitfield_extract\n"
+              "#define bitfieldInsert fsr_bitfield_insert\n";
 #endif
 
     const std::string library = std::string(ffx_a.data(), ffx_a.size()) + std::string(ffx_fsr1.data(), ffx_fsr1.size());
@@ -456,8 +460,8 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
     GLint last_polygon_mode[2];
     glGetIntegerv(GL_POLYGON_MODE, last_polygon_mode);
 #endif
-    GLint last_viewport[4];
-    glGetIntegerv(GL_VIEWPORT, last_viewport);
+    GLfloat last_viewport[4];
+    glGetFloatv(GL_VIEWPORT, last_viewport);
     GLboolean last_enable_blend = glIsEnabled(GL_BLEND);
     GLboolean last_enable_cull_face = glIsEnabled(GL_CULL_FACE);
     GLboolean last_enable_depth_test = glIsEnabled(GL_DEPTH_TEST);
@@ -643,8 +647,12 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         glDisable(GL_STENCIL_TEST);
 #ifndef __ANDROID__
     glPolygonMode(GL_FRONT_AND_BACK, (GLenum)last_polygon_mode[0]);
+    // the viewport of the game can be between two pixels
+    glViewportIndexedf(0, last_viewport[0], last_viewport[1], last_viewport[2], last_viewport[3]);
+#else
+    glViewport(static_cast<GLint>(last_viewport[0]), static_cast<GLint>(last_viewport[1]),
+        static_cast<GLsizei>(last_viewport[2]), static_cast<GLsizei>(last_viewport[3]));
 #endif
-    glViewport(last_viewport[0], last_viewport[1], (GLsizei)last_viewport[2], (GLsizei)last_viewport[3]);
     glColorMask(last_color_mask[0], last_color_mask[1], last_color_mask[2], last_color_mask[3]);
 }
 

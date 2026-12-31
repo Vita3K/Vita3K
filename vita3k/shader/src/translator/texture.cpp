@@ -16,6 +16,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <shader/gxp_parser.h>
 #include <shader/spirv_recompiler.h>
 #include <shader/uniform_block.h>
 #include <shader/usse_decoder_helpers.h>
@@ -32,27 +33,19 @@
 using namespace shader;
 using namespace usse;
 
-// Return the uv coefficients (a v4f32), each in [0,1]
+// Return the uv coefficients (a v2f32), each in [0,1], for the texels of one level
 // coords are the normalized coordinates in the sampled image
-static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::Id sampled_image, spv::Id coords, spv::Id lod = spv::NoResult) {
+static spv::Id get_uv_coeffs(spv::Builder &b, const spv::Id std_builtins, spv::Id sampled_image, spv::Id coords, spv::Id level) {
     // https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#textures-texel-filtering
     const spv::Id f32 = b.makeFloatType(32);
     const spv::Id v2f32 = b.makeVectorType(f32, 2);
     const spv::Id i32 = b.makeIntType(32);
     const spv::Id v2i32 = b.makeVectorType(i32, 2);
 
-    if (lod == spv::NoResult) {
-        // compute the lod here
-        const spv::Id query_lod = b.createOp(spv::OpImageQueryLod, v2f32, { sampled_image, coords });
-        lod = b.createOp(spv::OpVectorExtractDynamic, f32, { query_lod, b.makeIntConstant(0) });
-    }
-
-    const spv::Id layer = b.createUnaryOp(spv::OpConvertFToS, i32, lod);
-
     // first we need to get the image size
     const spv::Id image_type = b.makeImageType(f32, spv::Dim2D, false, false, false, 1, spv::ImageFormatUnknown);
     const spv::Id image = b.createUnaryOp(spv::OpImage, image_type, sampled_image);
-    spv::Id image_size = b.createOp(spv::OpImageQuerySizeLod, v2i32, { image, layer });
+    spv::Id image_size = b.createOp(spv::OpImageQuerySizeLod, v2i32, { image, level });
     image_size = b.createUnaryOp(spv::OpConvertSToF, v2f32, image_size);
 
     // un-normalize the coordinates
@@ -153,7 +146,7 @@ static spv::Id sample_upscaled_surface(spv::Builder &b, const spv::Id std_builti
     return b.createLoad(result, spv::NoPrecision);
 }
 
-spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex, int texture_index, const int dim, const Coord &coord, const DataType dest_type, const int lod_mode, const spv::Id extra1, const spv::Id extra2, const int gather4_comp) {
+spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex, int texture_index, const int dim, const Coord &coord, const DataType dest_type, const int lod_mode, const spv::Id extra1, const spv::Id extra2, const int gather4_comp, const bool full_precision) {
     auto coord_id = coord.first;
 
     if (coord.second != static_cast<int>(DataType::F32)) {
@@ -263,13 +256,51 @@ spv::Id shader::usse::USSETranslatorVisitor::do_fetch_texture(const spv::Id tex,
         image_sample = m_b.createOp(op, type_f32_v[4], params);
     }
 
-    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16)
+    if (get_data_type_size(dest_type) < 4 && dest_type != DataType::UINT16 && dest_type != DataType::INT16 && !full_precision)
         m_b.setPrecision(image_sample, spv::DecorationRelaxedPrecision);
 
     if (is_integer_data_type(dest_type))
         image_sample = utils::convert_to_int(m_b, m_util_funcs, image_sample, dest_type, true);
 
     return image_sample;
+}
+
+spv::Id shader::usse::USSETranslatorVisitor::to_low_byte(spv::Id sample, const SceGxmTextureFormat format) {
+    const spv::Id i32 = m_b.makeIntType(32);
+    const spv::Id i32_v4 = m_b.makeVectorType(i32, 4);
+    const auto splat = [&](spv::Id type, spv::Id value) {
+        return m_b.makeCompositeConstant(type, { value, value, value, value });
+    };
+
+    // the host sampled the 16 bits normalized
+    const bool is_signed = gxm::get_base_format(format) == SCE_GXM_TEXTURE_BASE_FORMAT_S16;
+    spv::Id value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], sample, splat(type_f32_v[4], m_b.makeFloatConstant(is_signed ? 32767.0f : 65535.0f)));
+    value = m_b.createUnaryOp(spv::OpConvertFToS, i32_v4, m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450Round, { value }));
+    if (is_signed) {
+        // -32768 cannot be told from -32767, both are sampled as -1
+        value = m_b.createTriOp(spv::OpBitFieldSExtract, i32_v4, value, m_b.makeIntConstant(0), m_b.makeIntConstant(8));
+        value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value), splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 127.0f)));
+        value = m_b.createBuiltinCall(type_f32_v[4], std_builtins, GLSLstd450FMax, { value, splat(type_f32_v[4], m_b.makeFloatConstant(-1.0f)) });
+
+        // a constant 1 of the swizzle stays 1
+        const uint32_t swizzle = format & SCE_GXM_TEXTURE_SWIZZLE_MASK;
+        const uint32_t ones = (swizzle == SCE_GXM_TEXTURE_SWIZZLE1_111R) ? 0b1110
+            : (swizzle == SCE_GXM_TEXTURE_SWIZZLE1_1RRR)                 ? 0b1000
+            : (swizzle == SCE_GXM_TEXTURE_SWIZZLE1_R111)                 ? 0b0111
+                                                                         : 0;
+        if (ones != 0) {
+            std::vector<spv::IdImmediate> operands = { { true, value }, { true, splat(type_f32_v[4], m_b.makeFloatConstant(1.0f)) } };
+            for (uint32_t i = 0; i < 4; i++)
+                operands.push_back({ false, (ones & (1U << i)) ? 4 + i : i });
+            value = m_b.createOp(spv::OpVectorShuffle, type_f32_v[4], operands);
+        }
+    } else {
+        // the constant 0 and 1 of the swizzle stay the same
+        value = m_b.createBinOp(spv::OpBitwiseAnd, i32_v4, value, splat(i32_v4, m_b.makeIntConstant(0xFF)));
+        value = m_b.createBinOp(spv::OpFMul, type_f32_v[4], m_b.createUnaryOp(spv::OpConvertSToF, type_f32_v[4], value), splat(type_f32_v[4], m_b.makeFloatConstant(1.0f / 255.0f)));
+    }
+
+    return m_b.setPrecision(value, spv::DecorationRelaxedPrecision);
 }
 
 void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentTextureQueryCallInfos &texture_queries) {
@@ -293,7 +324,10 @@ void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentT
             proj = true;
         }
 
-        spv::Id fetch_result = do_fetch_texture(m_b.createLoad(texture_query.sampler, spv::NoPrecision), texture_query.sampler_index, texture_query.dim, coord_inst, store_op.type, proj ? 4 : 0, 0);
+        const bool low_byte = m_program.is_fragment() && store_op.type == DataType::F16 && has_low_byte_halves(texture_query.format);
+        spv::Id fetch_result = do_fetch_texture(m_b.createLoad(texture_query.sampler, spv::NoPrecision), texture_query.sampler_index, texture_query.dim, coord_inst, store_op.type, proj ? 4 : 0, 0, spv::NoResult, -1, low_byte);
+        if (low_byte)
+            fetch_result = to_low_byte(fetch_result, texture_query.format);
         store_op.num = texture_query.dest_offset;
 
         const Imm4 mask = (1U << texture_query.component_count) - 1;
@@ -435,7 +469,7 @@ bool USSETranslatorVisitor::smp(
         const spv::Id lod = m_b.createBinOp(spv::OpVectorExtractDynamic, type_f32, query_lod, m_b.makeIntConstant(0));
 
         // xy are the uv coefficients
-        spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, lod);
+        spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, m_b.createUnaryOp(spv::OpConvertFToS, m_b.makeIntType(32), lod));
         // z is the trilinear fraction, w the LOD
         spv::Id tri_frac = m_b.createBuiltinCall(type_f32, std_builtins, GLSLstd450Fract, { lod });
         m_b.setPrecision(tri_frac, spv::DecorationRelaxedPrecision);
@@ -526,7 +560,10 @@ bool USSETranslatorVisitor::smp(
                 if (tb_dest_fmt[fconv_type] == DataType::UNK)
                     inst.opr.dest.type = smp->component_type;
 
-                spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1);
+                const bool low_byte = m_program.is_fragment() && inst.opr.dest.type == DataType::F16 && has_low_byte_halves(smp->format);
+                spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, spv::NoResult, -1, low_byte);
+                if (low_byte)
+                    result = to_low_byte(result, smp->format);
                 const Imm4 dest_mask = (1U << smp->component_count) - 1;
                 store(inst.opr.dest, result, dest_mask);
 
@@ -534,7 +571,10 @@ bool USSETranslatorVisitor::smp(
             }
             m_b.endSwitch(segment_blocks);
         } else if (sb_mode == 0) {
-            spv::Id result = do_fetch_texture(image_sampler, sampler.index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2);
+            const bool low_byte = m_program.is_fragment() && inst.opr.dest.type == DataType::F16 && has_low_byte_halves(sampler.format);
+            spv::Id result = do_fetch_texture(image_sampler, sampler.index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2, -1, low_byte);
+            if (low_byte)
+                result = to_low_byte(result, sampler.format);
             const Imm4 dest_mask = (1U << sampler.component_count) - 1;
             store(inst.opr.dest, result, dest_mask);
         } else {
@@ -575,8 +615,8 @@ bool USSETranslatorVisitor::smp(
             }
 
             if (sb_mode == 3) {
-                // compute and save bilinear coefficients
-                const spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords);
+                // compute and save bilinear coefficients, the texels of a gather are always the ones of level 0
+                const spv::Id uv = get_uv_coeffs(m_b, std_builtins, image_sampler, coords, m_b.makeIntConstant(0));
                 // the pixels returned by gather4 are in the following order : (0,1) (1,1) (1,0) (0,0)
                 // so at the end we want (1-u)v uv u(1-v) (1-u)(1-v)
                 // however, looking at the generated shader code in some games, it looks like the coefficients are

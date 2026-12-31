@@ -38,7 +38,6 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
-#include <list>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -126,7 +125,9 @@ struct VertexProgramOutputProperties {
     std::uint32_t component_count{};
     std::uint32_t location{};
 };
-using VertexProgramOutputPropertiesMap = std::map<SceGxmVertexProgramOutputs, VertexProgramOutputProperties>;
+
+// Not ordered by enum value: FOG must come after COLOR
+using VertexProgramOutputPropertiesMap = std::vector<std::pair<SceGxmVertexProgramOutputs, VertexProgramOutputProperties>>;
 
 // ******************************
 // * Functions (implementation) *
@@ -380,6 +381,18 @@ static spv::Id create_builtin_sampler(spv::Builder &b, const FeatureState &featu
     if (name == "f_mask")
         // f_mask is always rgba8
         format = spv::ImageFormat::ImageFormatRgba8;
+
+    switch (format) {
+    case spv::ImageFormat::ImageFormatRgba8:
+    case spv::ImageFormat::ImageFormatRgba8Snorm:
+    case spv::ImageFormat::ImageFormatRgba16f:
+    case spv::ImageFormat::ImageFormatR32f:
+    case spv::ImageFormat::ImageFormatUnknown:
+        break;
+    default:
+        b.addCapability(spv::CapabilityStorageImageExtendedFormats);
+        break;
+    }
 
     spv::Id image_type = b.makeImageType(sampled_type, spv::Dim2D, false, false, false, sampled, format);
     spv::Id sampler = b.createVariable(spv::NoPrecision, spv::StorageClassUniformConstant, image_type, name.c_str());
@@ -672,6 +685,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             const SceGxmTextureFormat texture_format = translation_state.is_fragment ? translation_state.hints->fragment_textures[sampler_resource_index] : translation_state.hints->vertex_textures[sampler_resource_index];
             tex_query_info.component_type = get_texture_component_type(texture_format);
             tex_query_info.component_count = get_texture_component_count(texture_format);
+            tex_query_info.format = texture_format;
 
             // Size of this extra pa occupied
             // Force this to be PRIVATE
@@ -689,12 +703,13 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 b.addDecoration(tex_query_info.sampler, spv::DecorationBinding, sampler_resource_index);
                 if (translation_state.is_vulkan)
                     b.addDecoration(tex_query_info.sampler, spv::DecorationDescriptorSet, program.is_vertex() ? 2 : 3);
-                samplers[sampler_resource_index] = { tex_query_info.sampler, sampler_resource_index, tex_query_info.component_type, tex_query_info.component_count, (dim_type == spv::DimCube) };
+                samplers[sampler_resource_index] = { tex_query_info.sampler, sampler_resource_index, tex_query_info.component_type, tex_query_info.component_count, (dim_type == spv::DimCube), texture_format };
             } else {
                 tex_query_info.sampler = samplers[sampler_resource_index].id;
             }
 
-            if (store_type == DataType::F16)
+            // the low byte needs all the bits of the texel
+            if (store_type == DataType::F16 && !(program.is_fragment() && has_low_byte_halves(texture_format)))
                 b.setPrecision(tex_query_info.sampler, spv::DecorationRelaxedPrecision);
             tex_query_infos.push_back(tex_query_info);
 
@@ -912,24 +927,29 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
 }
 
 // For uniform buffer resigned in registers
-static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_bank, spv::Id block, spv::Id ite, const int start, const int vec4_count) {
+static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_bank, spv::Id block, const int start, const int vec4_count, const int block_vec4_count) {
     int start_in_vec4_granularity = start / 4;
 
-    utils::make_for_loop(builder, ite, builder.makeIntConstant(0), builder.makeIntConstant(vec4_count), [&]() {
-        spv::Id to_copy = utils::create_access_chain(builder, builder.getStorageClass(block), block, { builder.createLoad(ite, spv::NoPrecision) });
+    // Unrolled, so that the registers are only indexed by constants: a register bank indexed by a variable
+    // is kept in memory by some drivers (Adreno OpenGL ES), which makes every access to it slow.
+    // A constant index past the bank, or past the block (whose size comes from the uniforms declared in it,
+    // which can end before the registers of its container), does not compile, so what is past either is left out.
+    constexpr int sa_vec4_count = REG_SA_COUNT / 4;
+    const int copy_count = std::min(vec4_count, block_vec4_count);
+    for (int i = 0; i < copy_count && i + start_in_vec4_granularity < sa_vec4_count; i++) {
+        spv::Id to_copy = utils::create_access_chain(builder, builder.getStorageClass(block), block, { builder.makeIntConstant(i) });
         to_copy = builder.createLoad(to_copy, spv::NoPrecision);
-        const spv::Id ite_loaded = builder.createLoad(ite, spv::NoPrecision);
-        const spv::Id ite_type = builder.getTypeId(ite_loaded);
-        spv::Id dest = utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.createBinOp(spv::OpIAdd, ite_type, ite_loaded, builder.makeIntConstant(start_in_vec4_granularity)) });
+        spv::Id dest = utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.makeIntConstant(i + start_in_vec4_granularity) });
         spv::Id dest_friend = spv::NoResult;
 
         if (start % 4 == 0) {
             builder.createStore(to_copy, dest);
         } else {
-            dest_friend = utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.createBinOp(spv::OpIAdd, ite_type, ite_loaded, builder.makeIntConstant(start_in_vec4_granularity + 1)) });
+            const bool has_friend = i + start_in_vec4_granularity + 1 < sa_vec4_count;
+            dest_friend = has_friend ? utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.makeIntConstant(i + start_in_vec4_granularity + 1) }) : spv::NoResult;
 
             std::vector<spv::IdImmediate> ops_copy_1 = { { true, builder.createLoad(dest, spv::NoPrecision) }, { true, to_copy } };
-            std::vector<spv::IdImmediate> ops_copy_2 = { { true, builder.createLoad(dest_friend, spv::NoPrecision) }, { true, to_copy } };
+            std::vector<spv::IdImmediate> ops_copy_2 = { { true, has_friend ? builder.createLoad(dest_friend, spv::NoPrecision) : to_copy }, { true, to_copy } };
 
             for (int i = 0; i < start % 4; i++) {
                 ops_copy_1.push_back({ false, (unsigned)i });
@@ -945,9 +965,10 @@ static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_ban
             spv::Id to_copy_2 = builder.createOp(spv::OpVectorShuffle, builder.getTypeId(to_copy), ops_copy_2);
 
             builder.createStore(to_copy, dest);
-            builder.createStore(to_copy_2, dest_friend);
+            if (has_friend)
+                builder.createStore(to_copy_2, dest_friend);
         }
-    });
+    }
 }
 
 static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProgram &program, utils::SpirvUtilFunctions &utils,
@@ -970,18 +991,19 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     spv::Id o_arr_type = b.makeArrayType(f32_v4_type, b.makeIntConstant(REG_O_COUNT / 4), 0);
 
     // Create register banks
-    spv_params.ins = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, pa_arr_type, "pa");
-    spv_params.uniforms = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, sa_arr_type, "sa");
-    // programs may read them before writing them, which some GPUs (RDNA4) give garbage for
-    spv_params.internals = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, i_arr_type, "internals", b.makeNullConstant(i_arr_type));
-    spv_params.temps = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, temp_arr_type, "r");
-    spv_params.predicates = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, pred_arr_type, "p");
-    spv_params.indexes = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, index_arr_type, "idx");
-    spv_params.outs = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, o_arr_type, "outs");
+    // programs may read a register before writing it, which some GPUs (RDNA4) give garbage for: they all start at zero
+    const auto create_bank = [&b](spv::Id type, const char *name) {
+        return b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, type, name, b.makeNullConstant(type));
+    };
+    spv_params.ins = create_bank(pa_arr_type, "pa");
+    spv_params.uniforms = create_bank(sa_arr_type, "sa");
+    spv_params.internals = create_bank(i_arr_type, "internals");
+    spv_params.temps = create_bank(temp_arr_type, "r");
+    spv_params.predicates = create_bank(pred_arr_type, "p");
+    spv_params.indexes = create_bank(index_arr_type, "idx");
+    spv_params.outs = create_bank(o_arr_type, "outs");
 
     SamplerMap samplers;
-
-    spv::Id ite_copy = b.createVariable(spv::NoPrecision, spv::StorageClassFunction, i32_type, "i");
 
     using literal_pair = std::pair<std::uint32_t, spv::Id>;
 
@@ -1086,7 +1108,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1111,6 +1133,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
         ADD_VERT_UNIFORM_MEMBER(unclamped_depth);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_offset);
+        ADD_VERT_UNIFORM_MEMBER(viewport_x_scale);
+        ADD_VERT_UNIFORM_MEMBER(viewport_y_scale);
+        ADD_VERT_UNIFORM_MEMBER(units_per_pixel);
+        ADD_VERT_UNIFORM_MEMBER(corner_size);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1213,9 +1241,10 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
                 usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
             } else {
                 const uint32_t reg_block_size_in_f32v = std::min<uint32_t>(buffer.reg_block_size + 3, REG_SA_COUNT) / 4;
+                const SpirvUniformBufferInfo &buffer_info = spv_params.buffers.at(host_idx);
                 const auto spv_buffer = utils::create_access_chain(b, b.getStorageClass(spv_params.buffer_container), spv_params.buffer_container,
-                    { b.makeIntConstant(spv_params.buffers.at(host_idx).index_in_container) });
-                copy_uniform_block_to_register(b, spv_params.uniforms, spv_buffer, ite_copy, buffer.reg_start_offset, reg_block_size_in_f32v);
+                    { b.makeIntConstant(buffer_info.index_in_container) });
+                copy_uniform_block_to_register(b, spv_params.uniforms, spv_buffer, buffer.reg_start_offset, reg_block_size_in_f32v, static_cast<int>(buffer_info.size / 16));
             }
         }
     }
@@ -1339,7 +1368,8 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             sampler.index,
             get_texture_component_type(texture_format),
             get_texture_component_count(texture_format),
-            sampler.is_cube
+            sampler.is_cube,
+            texture_format
         };
 
         if (translation_state.is_vulkan) {
@@ -1834,50 +1864,42 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
         return length;
     };
 
-    VertexProgramOutputPropertiesMap vertex_properties_map;
-    // list is used here to gurantee the vertex outputs are written in right order
-    std::list<SceGxmVertexProgramOutputs> vertex_outputs_list;
-    const auto add_vertex_output_info = [&](SceGxmVertexProgramOutputs vo, const char *name, std::uint32_t component_count, std::uint32_t location) {
-        vertex_properties_map.emplace(vo, VertexProgramOutputProperties{ name, component_count, location });
-        vertex_outputs_list.push_back(vo);
+    const VertexProgramOutputPropertiesMap vertex_properties_map{
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION, { "v_Position", 4, 0 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0, { "v_Color0", 4, 1 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1, { "v_Color1", 4, 2 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_FOG, { "v_Fog", 2, 3 } },
+
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD0, { "v_TexCoord0", calculate_copy_comp_count(coord_infos[0]), 4 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD1, { "v_TexCoord1", calculate_copy_comp_count(coord_infos[1]), 5 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD2, { "v_TexCoord2", calculate_copy_comp_count(coord_infos[2]), 6 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD3, { "v_TexCoord3", calculate_copy_comp_count(coord_infos[3]), 7 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD4, { "v_TexCoord4", calculate_copy_comp_count(coord_infos[4]), 8 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD5, { "v_TexCoord5", calculate_copy_comp_count(coord_infos[5]), 9 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD6, { "v_TexCoord6", calculate_copy_comp_count(coord_infos[6]), 10 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD7, { "v_TexCoord7", calculate_copy_comp_count(coord_infos[7]), 11 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD8, { "v_TexCoord8", calculate_copy_comp_count(coord_infos[8]), 12 } },
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD9, { "v_TexCoord9", calculate_copy_comp_count(coord_infos[9]), 13 } },
+
+        { SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE, { "v_Psize", 1, 14 } },
+        // TODO: these should be translated to gl_ClipDistance
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP0, { "v_Clip0", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP1, { "v_Clip1", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP2, { "v_Clip2", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP3, { "v_Clip3", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP4, { "v_Clip4", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP5, { "v_Clip5", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP6, { "v_Clip6", 1 } },
+        // { SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP7, { "v_Clip7", 1 } },
     };
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION, "v_Position", 4, 0);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0, "v_Color0", 4, 1);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1, "v_Color1", 4, 2);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_FOG, "v_Fog", 2, 3);
-
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD0, "v_TexCoord0", calculate_copy_comp_count(coord_infos[0]), 4);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD1, "v_TexCoord1", calculate_copy_comp_count(coord_infos[1]), 5);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD2, "v_TexCoord2", calculate_copy_comp_count(coord_infos[2]), 6);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD3, "v_TexCoord3", calculate_copy_comp_count(coord_infos[3]), 7);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD4, "v_TexCoord4", calculate_copy_comp_count(coord_infos[4]), 8);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD5, "v_TexCoord5", calculate_copy_comp_count(coord_infos[5]), 9);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD6, "v_TexCoord6", calculate_copy_comp_count(coord_infos[6]), 10);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD7, "v_TexCoord7", calculate_copy_comp_count(coord_infos[7]), 11);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD8, "v_TexCoord8", calculate_copy_comp_count(coord_infos[8]), 12);
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_TEXCOORD9, "v_TexCoord9", calculate_copy_comp_count(coord_infos[9]), 13);
-
-    add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE, "v_Psize", 1, 14);
-    // TODO: these should be translated to gl_ClipDistance
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP0, "v_Clip0", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP1, "v_Clip1", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP2, "v_Clip2", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP3, "v_Clip3", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP4, "v_Clip4", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP5, "v_Clip5", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP6, "v_Clip6", 1);
-    // add_vertex_output_info(SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP7, "v_Clip7", 1);
 
     Operand o_op;
     o_op.bank = RegisterBank::OUTPUT;
     o_op.num = 0;
     o_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
 
-    for (const auto vo : vertex_outputs_list) {
+    for (const auto &[vo, properties] : vertex_properties_map) {
         if (vertex_outputs & vo) {
-            const auto vo_typed = static_cast<SceGxmVertexProgramOutputs>(vo);
-            const VertexProgramOutputProperties &properties = vertex_properties_map.at(vo_typed);
-
             // TODO: use real component_count, for now only force PSIZE to have a component count of 1 and other to 4
             const int32_t used_component_count = (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) ? 1 : 4;
             const spv::Id out_type = utils::make_vector_or_scalar_type(b, b.makeFloatType(32), used_component_count);
@@ -1919,9 +1941,45 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     screen_offset = b.makeCompositeConstant(v4, { neg_one, one, zero, zero });
                 }
 
+                // A Vita snaps the x and y of a vertex on the surface to a sixteenth of a pixel
+                const spv::Id v2 = b.makeVectorType(f32, 2);
+                const spv::Id sixteen = b.makeCompositeConstant(v2, { b.makeFloatConstant(16.0f), b.makeFloatConstant(16.0f) });
+                const auto snap_to_subpixel = [&](spv::Id screen_xy) {
+                    // halves go up
+                    const spv::Id half = b.makeFloatConstant(0.5f);
+                    const spv::Id halves = b.makeCompositeConstant(v2, { half, half });
+                    const spv::Id shifted = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, screen_xy, sixteen), halves);
+                    const spv::Id scaled = b.createBuiltinCall(v2, utils.std_builtins, GLSLstd450Floor, { shifted });
+                    return b.createBinOp(spv::OpFDiv, v2, scaled, sixteen);
+                };
+                const auto with_xy = [&](spv::Id xy, spv::Id position) {
+                    return b.createOp(spv::OpVectorShuffle, v4, { { true, xy }, { true, position }, { false, 0 }, { false, 1 }, { false, 4 }, { false, 5 } });
+                };
+                // A Vita draws the corner of a triangle in point mode as a square around it, and of two pixels as far from
+                // the corner it takes the one to the left, or above. A host does not: the corner is moved by less than the
+                // sixteenth it was snapped to, which leaves no two pixels as far
+                const auto move_corner = [&](spv::Id screen_xy) {
+                    if (translation_state.render_info_id == spv::NoResult)
+                        return screen_xy;
+                    spv::Id corner_size = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_corner_size) });
+                    corner_size = b.createLoad(corner_size, spv::NoPrecision);
+                    const spv::Id is_corner = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), corner_size, b.makeFloatConstant(0.0f));
+                    const spv::Id move = b.createTriOp(spv::OpSelect, f32, is_corner, b.makeFloatConstant(1.0f / 32.0f), b.makeFloatConstant(0.0f));
+                    return b.createBinOp(spv::OpFSub, v2, screen_xy, b.createCompositeConstruct(v2, { move, move }));
+                };
+                const auto load_vertex_uniform = [&](VertUniformFieldId field) {
+                    return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(field) }), spv::NoPrecision);
+                };
+
                 const spv::Id viewport_flag = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flag) });
                 const spv::Id pred = b.createOp(spv::OpFOrdLessThan, b.makeBoolType(), { b.createLoad(viewport_flag, spv::NoPrecision), half });
                 spv::Builder::If cond_builder(pred, spv::SelectionControlMaskNone, b);
+
+                // the vertex is on the surface already, in the units of screen_width
+                const spv::Id units_per_pixel = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                const spv::Id window_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                const spv::Id window_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, window_xy, b.createCompositeConstruct(v2, { units_per_pixel, units_per_pixel })));
+                const spv::Id window_position = with_xy(b.createBinOp(spv::OpVectorTimesScalar, v2, move_corner(window_snapped), units_per_pixel), o_val);
 
                 spv::Id screen_width = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_screen_width) });
                 screen_width = b.createLoad(screen_width, spv::NoPrecision);
@@ -1931,7 +1989,7 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 // o_val2 = (x,y,z,w) * (2/width, -2/height, 1, 1) + (-1,1,0,0)
                 const spv::Id screen_coords = b.createCompositeConstruct(v4, { screen_width, screen_height, one, one });
                 const spv::Id scale = b.createBinOp(spv::OpFDiv, v4, screen_scale, screen_coords);
-                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, o_val, scale);
+                spv::Id o_val2 = b.createBinOp(spv::OpFMul, v4, window_position, scale);
                 o_val2 = b.createBinOp(spv::OpFAdd, v4, o_val2, screen_offset);
 
                 // Window X/Y bypass perspective division on the Vita. Encode them
@@ -1978,8 +2036,30 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
                 cond_builder.makeBeginElse();
 
-                // Apply the viewport flip if opengl
-                if (!translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult) {
+                if (translation_state.render_info_id != spv::NoResult) {
+                    // through the viewport to the surface, snapped, and back
+                    const spv::Id w = b.createCompositeExtract(o_val, f32, 3);
+                    const spv::Id w_v2 = b.createCompositeConstruct(v2, { w, w });
+                    const spv::Id units = load_vertex_uniform(VERT_UNIFORM_units_per_pixel);
+                    const spv::Id units_v2 = b.createCompositeConstruct(v2, { units, units });
+                    const spv::Id viewport_offset = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_offset), load_vertex_uniform(VERT_UNIFORM_viewport_y_offset) });
+                    const spv::Id viewport_scale = b.createCompositeConstruct(v2, { load_vertex_uniform(VERT_UNIFORM_viewport_x_scale), load_vertex_uniform(VERT_UNIFORM_viewport_y_scale) });
+                    const spv::Id clip_xy = b.createOp(spv::OpVectorShuffle, v2, { { true, o_val }, { true, o_val }, { false, 0 }, { false, 1 } });
+                    spv::Id surface_xy = b.createBinOp(spv::OpFDiv, v2, clip_xy, w_v2);
+                    surface_xy = b.createBinOp(spv::OpFAdd, v2, b.createBinOp(spv::OpFMul, v2, surface_xy, viewport_scale), viewport_offset);
+                    const spv::Id surface_snapped = snap_to_subpixel(b.createBinOp(spv::OpFDiv, v2, surface_xy, units_v2));
+                    spv::Id snapped_xy = b.createBinOp(spv::OpFSub, v2, b.createBinOp(spv::OpFMul, v2, move_corner(surface_snapped), units_v2), viewport_offset);
+                    snapped_xy = b.createBinOp(spv::OpFMul, v2, b.createBinOp(spv::OpFDiv, v2, snapped_xy, viewport_scale), w_v2);
+                    // a vertex behind the eye is clipped, and a flat viewport has no pixels
+                    spv::Id can_snap = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), w, zero);
+                    const spv::Id area = b.createBinOp(spv::OpFMul, f32, b.createCompositeExtract(viewport_scale, f32, 0), b.createCompositeExtract(viewport_scale, f32, 1));
+                    can_snap = b.createBinOp(spv::OpLogicalAnd, b.makeBoolType(), can_snap, b.createBinOp(spv::OpFUnordNotEqual, b.makeBoolType(), area, zero));
+                    can_snap = b.createCompositeConstruct(b.makeVectorType(b.makeBoolType(), 2), { can_snap, can_snap });
+                    o_val = with_xy(b.createTriOp(spv::OpSelect, v2, can_snap, snapped_xy, clip_xy), o_val);
+                }
+
+                // shrink to the viewport of the host, which is larger by the guard band, and flip on OpenGL
+                if (translation_state.render_info_id != spv::NoResult) {
                     spv::Id flip_vec_id = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_viewport_flip) });
                     flip_vec_id = b.createLoad(flip_vec_id, spv::NoPrecision);
                     o_val = b.createBinOp(spv::OpFMul, out_type, o_val, flip_vec_id);
@@ -2033,6 +2113,18 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
             o_op.num += properties.component_count;
         }
+    }
+
+    // The corners of triangles drawn as points are squares as wide as the points and lines (see
+    // RenderVertUniformBlock::corner_size). OpenGL takes it from glPointSize
+    if (translation_state.is_vulkan && translation_state.render_info_id != spv::NoResult && !(vertex_outputs & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE)) {
+        const spv::Id f32 = b.makeFloatType(32);
+        const spv::Id point_size = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, f32, "corner_point_size");
+        b.addDecoration(point_size, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+        translation_state.interfaces.push_back(point_size);
+        spv::Id corner_size = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_corner_size) });
+        corner_size = b.createLoad(corner_size, spv::NoPrecision);
+        b.createStore(b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { corner_size, b.makeFloatConstant(1.0f) }), point_size);
     }
 
     b.makeReturn(false);
@@ -2350,16 +2442,14 @@ void spirv_disasm_print(const usse::SpirvCode &spirv_binary, std::string *spirv_
     LOG_DEBUG("SPIR-V Disassembly:\n{}", spirv_dump ? *spirv_dump : spirv_disasm.str());
 }
 
-static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat format) {
+static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat format, const bool is_vulkan) {
     switch (format) {
-    case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
-        return spv::ImageFormat::ImageFormatRgba8;
-
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
         return spv::ImageFormat::ImageFormatRgba8Snorm;
 
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return spv::ImageFormat::ImageFormatRgba16f;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
@@ -2368,8 +2458,42 @@ static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat forma
     case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return spv::ImageFormat::ImageFormatR11fG11fB10f;
 
+    case SCE_GXM_COLOR_BASE_FORMAT_U8:
+        return spv::ImageFormat::ImageFormatR8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+        return spv::ImageFormat::ImageFormatRg8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F16:
+        return spv::ImageFormat::ImageFormatR16f;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
+        return spv::ImageFormat::ImageFormatRg16f;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F32:
+        return spv::ImageFormat::ImageFormatR32f;
+
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
         return spv::ImageFormat::ImageFormatRg32f;
+
+    // The images of the next ones are RGBA8 on OpenGL
+    case SCE_GXM_COLOR_BASE_FORMAT_S8:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR8Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S8S8:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg8Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR16 : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_U16U16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg16 : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatR16Snorm : spv::ImageFormat::ImageFormatRgba8;
+
+    case SCE_GXM_COLOR_BASE_FORMAT_S16S16:
+        return is_vulkan ? spv::ImageFormat::ImageFormatRg16Snorm : spv::ImageFormat::ImageFormatRgba8;
 
     default:
         return spv::ImageFormat::ImageFormatRgba8;
@@ -2390,8 +2514,8 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     translation_state.hints = &hints;
 
     if (!features.support_unknown_format) {
-        // take the color format of the current surface, hoping the shader is not used on two surfaces with different formats (this should be the case)
-        translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format));
+        // The format is part of the shader hash, see renderer::update_shader_hashes
+        translation_state.image_storage_format = translate_color_format(gxm::get_base_format(hints.color_format), translation_state.is_vulkan);
     }
 
     // OpenGL SPIR-V has no Float16 capability: pack halves with packHalf2x16 there, also when the renderer turned the

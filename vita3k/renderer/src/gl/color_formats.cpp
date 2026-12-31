@@ -19,6 +19,7 @@
 #include <gxm/types.h>
 
 #include <gxm/functions.h>
+#include <renderer/color_store.h>
 #include <util/log.h>
 
 namespace renderer::color {
@@ -38,9 +39,11 @@ static const GLint swizzle_bgr[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ONE };
 static const GLint swizzle_gr[4] = { GL_RED, GL_GREEN, GL_ZERO, GL_ONE };
 static const GLint swizzle_rg[4] = { GL_GREEN, GL_RED, GL_ZERO, GL_ONE };
 static const GLint swizzle_ar[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_GREEN };
-static const GLint swizzle_ra[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_GREEN };
+static const GLint swizzle_ra[4] = { GL_GREEN, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint swizzle_r[4] = { GL_RED, GL_ZERO, GL_ZERO, GL_ONE };
+static const GLint swizzle_g[4] = { GL_ZERO, GL_RED, GL_ZERO, GL_ONE };
+static const GLint swizzle_a[4] = { GL_ZERO, GL_ZERO, GL_ZERO, GL_RED };
 
 static const GLint *translate_swizzle(SceGxmColorSwizzle4Mode mode) {
     switch (mode) {
@@ -90,8 +93,7 @@ static const GLint *translate_swizzle(SceGxmColorSwizzle1Mode mode) {
     case SCE_GXM_COLOR_SWIZZLE1_R:
         return swizzle_r;
     case SCE_GXM_COLOR_SWIZZLE1_G:
-        LOG_ERROR("unimplemented swizzle1 mode {}", log_hex(mode));
-        break;
+        return swizzle_g;
     }
 
     return swizzle_r;
@@ -106,6 +108,8 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
     // GL_RGBA4 cannot be bound as an image for programmable blending
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+    // There is no format with its component sizes
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
         return GL_RGBA8;
 
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
@@ -129,6 +133,9 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
         return GL_R16F;
 
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
+        return GL_RG16F;
+
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
         return GL_R8;
 
@@ -136,7 +143,8 @@ GLenum translate_internal_format(SceGxmColorBaseFormat base_format) {
         return GL_RG8;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
-        // Not supported on modern GPUs, give something bigger
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
+        // Modern GPUs don't have the first one and can't draw to the second one, give something bigger
         return GL_RGBA16F;
 
     default:
@@ -157,6 +165,7 @@ GLenum translate_format(SceGxmColorBaseFormat base_format) {
         return GL_RGBA;
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
         return GL_RG;
 
@@ -198,7 +207,9 @@ GLenum translate_type(SceGxmColorBaseFormat base_format) {
         return GL_FLOAT;
 
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return GL_HALF_FLOAT;
 
     default:
@@ -221,27 +232,45 @@ const GLint *translate_swizzle(SceGxmColorFormat fmt) {
             return swizzle_abgr;
         }
 
-    // 1 Component.
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
+    case SCE_GXM_COLOR_BASE_FORMAT_U8U3U3U2:
     case SCE_GXM_COLOR_BASE_FORMAT_S8S8S8S8:
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
-    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
         return translate_swizzle(static_cast<SceGxmColorSwizzle4Mode>(swizzle));
+
+    // The alpha is always in the highest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_U2U10U10U10:
+        return translate_swizzle(with_high_alpha(static_cast<SceGxmColorSwizzle4Mode>(swizzle)));
 
     case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8U8:
-    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
         return translate_swizzle(static_cast<SceGxmColorSwizzle3Mode>(swizzle));
 
+    // Red is always in the lowest bits of the image
+    case SCE_GXM_COLOR_BASE_FORMAT_F11F11F10:
+        return translate_swizzle(SCE_GXM_COLOR_SWIZZLE3_BGR);
+
+    case SCE_GXM_COLOR_BASE_FORMAT_F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
     case SCE_GXM_COLOR_BASE_FORMAT_U8U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_S8S8:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16U16:
+    case SCE_GXM_COLOR_BASE_FORMAT_S16S16:
         return translate_swizzle(static_cast<SceGxmColorSwizzle2Mode>(swizzle));
 
     case SCE_GXM_COLOR_BASE_FORMAT_U8:
+    case SCE_GXM_COLOR_BASE_FORMAT_S8:
+        if (swizzle == SCE_GXM_COLOR_SWIZZLE1_A)
+            return swizzle_a;
+        return swizzle_r;
+
     case SCE_GXM_COLOR_BASE_FORMAT_F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32:
+    case SCE_GXM_COLOR_BASE_FORMAT_U16:
+    case SCE_GXM_COLOR_BASE_FORMAT_S16:
         return translate_swizzle(static_cast<SceGxmColorSwizzle1Mode>(swizzle));
 
     default:
@@ -272,6 +301,7 @@ size_t bytes_per_pixel_in_gl_storage(SceGxmColorBaseFormat base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16:
     case SCE_GXM_COLOR_BASE_FORMAT_F32F32:
     case SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10:
+    case SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9:
         return 8;
     default:
         break;

@@ -105,13 +105,26 @@ struct GpuMemBlock {
     SceUInt32 restoreMapping;
 };
 
+// The bits of GxmState::compat_mask, which apps built for an older system software have
+
+// Before 2.00: a depth stride only has to hold the pixels of the valid region, not its tiles
+inline constexpr SceUInt32 COMPAT_DEPTH_STRIDE_PIXELS = 0x400;
+// Before 2.50: the scale mode and the type of a color surface aren't checked
+inline constexpr SceUInt32 COMPAT_NO_SURFACE_MODE_CHECKS = 0x2000;
+// Before 3.10: a color surface is enabled if it has data, whatever its flag is
+inline constexpr SceUInt32 COMPAT_COLOR_ENABLED_BY_DATA = 0x8000;
+// Before 3.10: the U8S8S8U8 color surface format is allowed
+inline constexpr SceUInt32 COMPAT_OLD_COLOR_FORMATS = 0x10000;
+// Before 3.10: the size of a USSE map isn't checked
+inline constexpr SceUInt32 COMPAT_USSE_ANY_SIZE = 0x20000;
+
 struct GxmState {
     SceGxmInitializeParams params;
     SceUInt32 compat_mask = 0;
 
     DisplayQueue display_queue;
 
-    // The 1 MiB "SceGxmDriver" block libgxm takes at initialize, and the notification region in it
+    // The 1 MiB "SceGxmDriver" block libgxm takes at initialize, with the context slots and the notification region in it
     SceUID driver_block_uid = 0;
     // The "SceGxmParamBuffer" block libgxm takes at initialize
     SceUID parameter_buffer_uid = 0;
@@ -121,6 +134,8 @@ struct GxmState {
     // The ones of a heap in order of base. Mappings of a heap that have a size never overlap, and
     // those of size 0 stack at one base before the one with a size.
     std::vector<MemoryMapInfo> memory_mapped_regions;
+    // The slots of the immediate contexts, which tell how far their ring buffers were read
+    Ptr<uint32_t> context_slots;
     Ptr<uint32_t> notification_region;
     // Set by sceGxmInitialize and cleared by sceGxmTerminate
     bool initialized = false;
@@ -128,10 +143,12 @@ struct GxmState {
     std::mutex sync_objects_mutex;
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
-    std::mutex callback_lock;
-    std::unordered_map<SceGxmContext *, Address> immediate_contexts;
-    Address last_immediate_context = 0;
-    std::unordered_map<SceGxmContext *, Address> deferred_contexts;
+    // The contexts that exist, and a bit for each context slot in use, under this mutex
+    std::mutex contexts_mutex;
+    std::unordered_set<SceGxmContext *> contexts;
+    uint64_t used_context_slots = 0;
+    // Whether a context has a scene open, only one at a time can
+    std::atomic<bool> scene_open = false;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
 
     void deinit() {
@@ -146,11 +163,14 @@ struct GxmState {
         driver_block_uid = 0;
         parameter_buffer_uid = 0;
         gpu_mem_blocks.clear();
+        context_slots = Ptr<uint32_t>(0);
         notification_region = Ptr<uint32_t>(0);
         initialized = false;
-        immediate_contexts.clear();
-        last_immediate_context = 0;
-        deferred_contexts.clear();
+        {
+            const std::lock_guard<std::mutex> lock(contexts_mutex);
+            contexts.clear();
+            used_context_slots = 0;
+        }
         render_targets.clear();
     }
 };

@@ -38,6 +38,7 @@ class QTableView;
 class QSlider;
 class QWidget;
 class QResizeEvent;
+class QShowEvent;
 
 using TrophyEntry = np::trophy::TrophyRecord;
 using TrophyAppData = np::trophy::CollectionSnapshot;
@@ -65,6 +66,16 @@ public:
 
 protected:
     bool filterAcceptsRow(int src_row, const QModelIndex &) const override;
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+};
+
+class AppSortProxy : public QSortFilterProxyModel {
+public:
+    explicit AppSortProxy(QObject *parent = nullptr)
+        : QSortFilterProxyModel(parent) {}
+
+protected:
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 };
 
 class TrophyCollectionDialog : public QDialog {
@@ -78,6 +89,29 @@ public:
     void jump_to_trophy(const QString &np_com_id, int trophy_id);
 
     void refresh_app(const QString &np_com_id);
+
+    enum AppCol {
+        AC_Icon = 0,
+        AC_Name,
+        AC_Progress,
+        AC_Trophies,
+        AC_Platinum,
+        AC_Gold,
+        AC_Silver,
+        AC_Bronze,
+        AC_Count
+    };
+
+    enum TrophyCol {
+        TC_Icon = 0,
+        TC_Name,
+        TC_Detail,
+        TC_Grade,
+        TC_Status,
+        TC_Id,
+        TC_Time,
+        TC_Count
+    };
 
 public Q_SLOTS:
     void on_trophy_unlocked(const QString &np_com_id);
@@ -116,6 +150,7 @@ private:
 
     static QString format_timestamp(quint64 unix_sec);
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void restore_persistent_state();
     void save_persistent_state() const;
@@ -136,6 +171,7 @@ private:
 
     QStandardItemModel *m_app_model = nullptr;
     QStandardItemModel *m_trophy_model = nullptr;
+    QSortFilterProxyModel *m_app_proxy = nullptr;
     QSortFilterProxyModel *m_trophy_proxy = nullptr;
 
     QSize m_app_icon_size{ 104, 104 };
@@ -144,24 +180,6 @@ private:
     int m_trophy_slider_pos = 25;
     int m_selected_app_idx = -1;
     bool m_has_saved_app_header_state = false;
+    bool m_migrate_app_header_state = false;
     bool m_has_saved_trophy_header_state = false;
-
-    enum TrophyCol {
-        TC_Icon = 0,
-        TC_Name,
-        TC_Detail,
-        TC_Grade,
-        TC_Status,
-        TC_Id,
-        TC_Time,
-        TC_Count
-    };
-
-    enum AppCol {
-        AC_Icon = 0,
-        AC_Name,
-        AC_Progress,
-        AC_Trophies,
-        AC_Count
-    };
 };

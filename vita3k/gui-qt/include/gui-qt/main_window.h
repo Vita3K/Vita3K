@@ -124,6 +124,7 @@ private slots:
     void resize_icons(int index);
 
 private:
+    void sync_focus_pause_state(Qt::ApplicationState state);
     void refresh_emulation_actions();
     void initialize();
     void init_current_user();

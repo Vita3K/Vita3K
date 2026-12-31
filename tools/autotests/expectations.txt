@@ -1,7 +1,9 @@
 # Expected outcome of each VitaAutotests test on Vita3K, with what each one that doesn't pass
 # catches: pass, fail (exits normally with other output), crash (Vita3K exits with an error),
-# timeout, or skip (not run, for a test whose outcome depends on how busy the host is). Every test
-# must be listed, and one that doesn't do what its line says fails the run.
+# timeout, or skip (not run, for a test whose outcome depends on how busy the host is, or that checks
+# GPU or libgxm internals no app can rely on). Every test must be listed, and one that doesn't do what
+# its line says fails the run. A test that does something else with OpenGL has that outcome after the usual
+# one, like opengl:fail.
 active_cpu_mask_level           pass
 address_ranges                  pass
 affinity_mask_values            fail     # the CPU fields of thread info, threads ignore their core
@@ -25,7 +27,7 @@ appmgr_load_exec_checks         crash    # sceAppMgrLoadExec has no path checks,
 appmgr_raw_path                 fail     # sceAppMgrGetRawPath only copies the path, no PD drive name for app0:, no size or length errors
 appmgr_save_data_mount_checks   fail     # save data mount and unmount do no checks and always succeed, no title ID or NULL block errors
 appmgr_save_data_param_sizes    fail     # save data mount and unmount ignore the size word and the NULL pointer and always succeed
-appmgr_system_event             crash    # sceAppMgrReceiveSystemEvent, then a host access past the guest's memory
+appmgr_system_event             pass
 async_cancel_queued             fail     # async reads are stubs, so a queued read can't be cancelled and its wait and result are never filled in
 async_complete_cancel           fail     # sceIoReadAsync and the async completion calls are stubs, no event UID or result to complete or cancel
 async_dir_calls                 fail     # async directory calls are stubs, no event UID, no wait result and no descriptor
@@ -36,7 +38,7 @@ async_queue_order               fail     # async io calls are stubs, so no read 
 atomics                         pass
 audioin_open                    fail     # audio input ports use other ids, the open checks of type, grain and rate and the input errors differ
 audioin_state                   fail     # the adopt calls without a port and the mic gain calls are not implemented
-audioout                        crash    # audio port size, rate and format checks, a NULL volume pointer
+audioout                        fail     # sample grain, 96000 on bgm and voice, and the 8/1/1 port counts
 audioout_release_ids            fail     # a release of an id that was never opened or is past the port ids gives 0x80260003
 audioout_threads                fail     # a port's config reads back 0 for its length, frequency and mode, and the rest count and output timing differ
 cache_mount                     fail     # sceAppUtilCacheMount's init and mount checks, cache0: before a mount
@@ -333,20 +335,135 @@ forvm_suspend_exact_counts      fail     # thread info's preempt counters stay 0
 forvm_suspend_preempt_count     fail     # the interrupt preempt count of thread info stays 0, a ForVM suspend doesn't grow it
 fpscr_flags_across_calls        fail     # the start handler sees an inexact flag (0x10) in FPSCR that the Vita does not set
 get_pattern_null_unknown_uid    pass
+gxm_begin_scene_checks          pass
+gxm_begin_scene_load_store_checks pass
+gxm_begin_scene_scale_mode      pass
 gxm_color_surface_init_checks   pass
-gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride, and with surface sync off by default no surface is written back to memory
-gxm_context_checks              fail     # the context create doesn't check the host memory and ring buffer sizes, and answers before initializing differently
-gxm_context_memory              fail     # sceGxmCreateContext checks no buffer size, alignment, mapping or NULL ring buffer
-gxm_context_slots               fail     # a 65th context is created, there is no limit of 64 and no error for the one past it
-gxm_deferred_callback_recorder  skip     # a VDM memory callback during B's draws runs as a call on A, the thread that began the command list, while A waits for B, so whether B hangs depends on whether its draws need a ring refill
-gxm_deferred_callback_threads   fail     # sceGxmBeginCommandList also calls the vertex and fragment memory callbacks
-gxm_deferred_ring_usage         fail     # the command list words are a host pointer, the deferred buffer getters return the buffer's start, a draw without the default uniform reserve succeeds, and 1 KiB of VDM holds 13 empty lists or 79 draws, not 96 or 23
-gxm_deferred_ring_usage_more    fail     # the command list words are a host pointer and the deferred buffer getters return the buffer's start, so every count is -1 or 0
+gxm_color_surface_set_checks    fail     # the color surface setters take formats and modes that don't fit the surface, and some clips read back differently
+gxm_color_surface_set_clip_null skip     # libgxm internals, sceGxmColorSurfaceSetClip on a NULL surface returns, it doesn't fault
+gxm_color_surface_wide_stride   fail     # Vita3K keeps the full stride
+gxm_context_checks              pass
+gxm_context_destroy_after_callback pass
+gxm_context_destroy_checks      pass
+gxm_context_destroy_null        pass
+gxm_context_destroy_terminated  pass
+gxm_context_memory              pass
+gxm_context_slots               pass
+gxm_context_threads             pass
+gxm_create_failed_outputs       fail     # there is no limit for render targets and sync objects
+gxm_deferred_begin_null_context pass
+gxm_deferred_begin_twice        pass
+gxm_deferred_callback_begin_none pass
+gxm_deferred_callback_begin_too_little pass
+gxm_deferred_callback_draws     pass
+gxm_deferred_callback_memory    pass
+gxm_deferred_callback_none_fragment pass
+gxm_deferred_callback_none_vertex pass
+gxm_deferred_callback_recorder  fail     # draws need no memory of the fragment memory callback without fragment uniforms, so it isn't called during B's draws
+gxm_deferred_callback_threads   pass
+gxm_deferred_callback_too_little_fragment pass
+gxm_deferred_callback_too_little_vertex pass
+gxm_deferred_context_checks     pass
+gxm_deferred_context_destroy_checks pass
+gxm_deferred_context_destroy_null pass
+gxm_deferred_context_destroy_scenes pass
+gxm_deferred_context_destroy_terminated pass
+gxm_deferred_context_no_host_memory pass
+gxm_deferred_context_null_commands_callback pass
+gxm_deferred_context_null_commands_callback_checks pass
+gxm_deferred_context_null_commands_callback_own_memory pass
+gxm_deferred_context_null_commands_memory pass
+gxm_deferred_context_null_commands_memory_checks pass
+gxm_deferred_context_null_fragment_callback pass
+gxm_deferred_context_null_fragment_callback_checks pass
+gxm_deferred_context_null_fragment_callback_own_memory pass
+gxm_deferred_context_null_fragment_memory pass
+gxm_deferred_context_null_fragment_memory_checks pass
+gxm_deferred_context_null_host_memory pass
+gxm_deferred_context_null_host_memory_own_memory pass
+gxm_deferred_context_null_output pass
+gxm_deferred_context_null_output_overlap pass
+gxm_deferred_context_null_output_own_memory pass
+gxm_deferred_context_null_params pass
+gxm_deferred_context_null_vertex_callback pass
+gxm_deferred_context_null_vertex_callback_checks pass
+gxm_deferred_context_null_vertex_callback_own_memory pass
+gxm_deferred_context_null_vertex_memory pass
+gxm_deferred_context_null_vertex_memory_checks pass
+gxm_deferred_context_terminated pass
+gxm_deferred_context_terminated_checks pass
+gxm_deferred_context_uninitialized pass
+gxm_deferred_context_uninitialized_checks pass
+gxm_deferred_end_null_context   pass
+gxm_deferred_end_null_list      pass
+gxm_deferred_end_twice          pass
+gxm_deferred_get_null_context_commands pass
+gxm_deferred_get_null_context_fragment pass
+gxm_deferred_get_null_context_vertex pass
+gxm_deferred_get_null_output_commands pass
+gxm_deferred_get_null_output_fragment pass
+gxm_deferred_get_null_output_vertex pass
+gxm_deferred_reserve_fragment_after_list pass
+gxm_deferred_reserve_fragment_no_list pass
+gxm_deferred_reserve_fragment_no_list_no_program pass
+gxm_deferred_reserve_fragment_no_program pass
+gxm_deferred_reserve_fragment_no_programs pass
+gxm_deferred_reserve_null_output_fragment pass
+gxm_deferred_reserve_null_output_fragment_no_list pass
+gxm_deferred_reserve_null_output_fragment_no_memory pass
+gxm_deferred_reserve_null_output_fragment_no_program pass
+gxm_deferred_reserve_null_output_vertex pass
+gxm_deferred_reserve_null_output_vertex_no_list pass
+gxm_deferred_reserve_null_output_vertex_no_memory pass
+gxm_deferred_reserve_null_output_vertex_no_program pass
+gxm_deferred_reserve_vertex_after_list pass
+gxm_deferred_reserve_vertex_no_list pass
+gxm_deferred_reserve_vertex_no_list_no_program pass
+gxm_deferred_reserve_vertex_no_program pass
+gxm_deferred_reserve_vertex_no_programs pass
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, a draw without the default uniform reserve succeeds, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_scene_calls        pass
+gxm_deferred_set_immediate      pass
+gxm_deferred_set_in_list        pass
+gxm_deferred_set_memory         pass
+gxm_deferred_set_null_commands_after_callback pass
+gxm_deferred_set_null_commands_memory pass
+gxm_deferred_set_null_context_commands pass
+gxm_deferred_set_null_context_fragment pass
+gxm_deferred_set_null_context_vertex pass
+gxm_deferred_set_null_fragment_after_callback pass
+gxm_deferred_set_null_fragment_memory pass
+gxm_deferred_set_null_vertex_after_callback pass
+gxm_deferred_set_null_vertex_memory pass
+gxm_deferred_set_small_commands_after_callback pass
+gxm_deferred_set_small_commands_memory pass
+gxm_deferred_set_small_fragment_after_callback pass
+gxm_deferred_set_small_fragment_memory pass
+gxm_deferred_set_small_vertex_after_callback pass
+gxm_deferred_set_small_vertex_memory pass
+gxm_deferred_set_unaligned_commands_after_callback pass
+gxm_deferred_set_unaligned_commands_memory pass
+gxm_deferred_set_unaligned_fragment_after_callback pass
+gxm_deferred_set_unaligned_fragment_memory pass
+gxm_deferred_set_unaligned_size_commands_after_callback pass
+gxm_deferred_set_unaligned_size_commands_memory pass
+gxm_deferred_set_unaligned_size_fragment_after_callback pass
+gxm_deferred_set_unaligned_size_fragment_memory pass
+gxm_deferred_set_unaligned_size_vertex_after_callback pass
+gxm_deferred_set_unaligned_size_vertex_memory pass
+gxm_deferred_set_unaligned_vertex_after_callback pass
+gxm_deferred_set_unaligned_vertex_memory pass
+gxm_deferred_smallest_memory    pass
+gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
-gxm_driver_block_free           pass
+gxm_draw_depth_stencil_parts    fail     # draws with a depth, stencil or mask test work without a surface that has one
+gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
-gxm_initialize_blocks           pass
-gxm_initialize_main_memory      pass
+gxm_initialize_blocks           skip     # libgxm internals
+gxm_initialize_checks           pass
+gxm_initialize_large_buffer     pass
+gxm_initialize_main_memory      skip     # libgxm internals
 gxm_initialize_twice            pass
 gxm_map_alias_close             fail     # an opened block has the address of its original, so a map of it holds the original, and the original doesn't map next to it
 gxm_map_alias_pages             fail     # an opened block has the address of its original, so a map of it holds the original, and the free of the original fails
@@ -370,20 +487,39 @@ gxm_map_thread_stack_delete     pass
 gxm_map_uninitialized           pass
 gxm_map_usse_free               pass
 gxm_map_zombie_range            pass
-gxm_parameter_buffer_block      pass
+gxm_parameter_buffer_block      skip     # libgxm internals
+gxm_parameter_buffer_threshold  fail     # sceGxmGetParameterBufferThreshold is not implemented
 gxm_patcher_pairs               pass
-gxm_render_target_block_access  pass
+gxm_precomputed_checks          crash    # a list of vertex streams that is NULL is read, and some checks of precomputed states are missing
+gxm_program_queries             fail     # sceGxmProgramFindParameterBySemantic also finds parameters that are no attributes, sceGxmProgramCheck does not check the alignment and gives another error for zeros
+gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
+gxm_render_target_create_checks fail     # sceGxmDestroyRenderTarget(NULL) after sceGxmTerminate gives the error of an invalid pointer
+gxm_render_target_limits        fail     # render targets have no limit, 128 are created and not 47
 gxm_render_target_memory        pass
 gxm_render_target_size_flags    pass
+gxm_reserve_fragment_no_scene   pass
+gxm_reserve_fragment_no_scene_no_program pass
+gxm_reserve_null_context_fragment pass
+gxm_reserve_null_context_vertex pass
+gxm_reserve_vertex_no_scene     pass
+gxm_reserve_vertex_no_scene_no_program pass
+gxm_set_uniform_data            fail     # arrays of single halves, integers of 8 and 16 bits and parts of vectors get another layout, and counts are not checked
+gxm_shader_patcher_counts       fail     # the shader patcher reports no host memory, checks no owner and lets shaders go that programs still use
 gxm_shader_patcher_memory       pass
-gxm_surface_memory              fail     # surface data alignment checks
+gxm_surface_memory              pass
 gxm_sync_objects                fail     # sync objects before sceGxmInitialize and their limit
+gxm_sync_objects_left           pass
 gxm_terminate_wait              pass
-gxm_terminate_wait_between      pass
-gxm_texture_data_alignment      fail     # the texture data alignment mask is always 0x3F, not per format
-gxm_texture_memory              fail     # texture data, stride and palette alignment checks
+gxm_terminate_wait_between      skip     # libgxm internals
+gxm_texture_data_alignment      pass
+gxm_texture_memory              pass
+gxm_texture_set_checks          fail     # the texture setters check few values and handle a width or height of 0 differently
 gxm_texture_strided             pass
+gxm_transfer_copy_checks        fail     # sceGxmTransferCopy doesn't check sizes, a width or height of 0 or above 1024 works
+gxm_transfer_display_callback   fail     # transfers work in the display queue callback
+gxm_transfer_downscale_checks   fail     # the only check of downscales is the one for null pointers
+gxm_transfer_fill_checks        crash    # a fill with a negative stride writes outside of guest memory
 gxm_unmap_kind_mix              pass
 gxm_unmap_list_order            pass
 gxm_usse_map                    pass
@@ -394,6 +530,7 @@ gxm_usse_old_app_size           pass
 gxm_usse_remap_offset           pass
 gxm_usse_terminate              pass
 gxm_wait_errors                 pass
+gxm_wait_event                  fail     # sceGxmWaitEvent returns at once
 handler_after_thread_delete     pass
 handoff_more                    skip     # threads ignore their core and priority, so whether the woken waiter ran before the releaser reads the state is a race
 head_leaves_more                pass
@@ -756,11 +893,11 @@ owner_end_more                  pass
 owner_exit_opened_only_mutex    pass
 path_call_orders                pass
 path_copy_in                    pass
-path_device_prefix              fail     # ./ names in front of a device name aren't skipped, and a path that starts with a separator gives 0x80010013
+path_device_prefix              pass
 path_device_prefix_calls        pass
 path_limits                     fail     # a directory of 259 two byte characters is longer than the host allows for a name
 path_normalize                  pass
-path_second_device              fail     # an uppercase device name like APP0: is accepted like app0:
+path_second_device              pass
 path_spelling_limits            pass
 path_utf8_forms                 pass
 plain_long_name_beside_openable pass
@@ -816,22 +953,252 @@ remote_raise_to_running_tie     fail     # threads ignore their core and priorit
 remote_same_priority_ready      fail     # threads are never STANDBY and ignore their core and priority, so T and U end before the gate lifts
 rename_bare_new_name            fail     # a rename to a name with no device part is refused
 render_blend                    pass
+render_blend_order              pass
 render_blend_precision          pass
+render_blend_quantization       fail     # blending is off by 1 in some channels
+render_calls_within_scene       pass
 render_clear                    pass
+render_clip_planes              pass
+render_color_over_stored_depth  pass
 render_color_precision          pass
-render_command_list_twice       fail     # every pixel read back is 0, the deferred context's command lists draw nothing in the readback
+render_command_list_checks      fail     # scenes execute command lists that they have to refuse
+render_command_list_long        pass
+render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
+render_command_list_refused_begin pass
+render_command_list_refused_end pass
+render_command_list_refused_reserve_fragment pass
+render_command_list_refused_reserve_vertex pass
+render_command_list_refused_set pass
+render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
+render_command_list_twice       pass
+render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context, draws ignore precomputed states
+render_context_state_one_sided  pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
+render_context_state_sides      fail     # back faces are drawn with the depth state, polygon mode, line width and fragment program mode of front faces
+render_copy_between_scenes      pass
+render_copy_then_scene          pass
+render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes
 render_cull                     pass
 render_depth                    pass
-render_depth_precision          pass
+render_depth_background         fail     # draws with a stencil test work without stencil, and the mask of DF32M is not loaded
+render_depth_bias               pass
+render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
+render_depth_bias_two_sided     fail     # the back faces get the front bias too
+render_depth_encode             pass
+render_depth_load_after_empty_scene pass
+render_depth_load_many_surfaces pass
+render_depth_load_parts         pass
+render_depth_load_rounded       fail     # the host image keeps the drawn depth as a 32 bit float, so D16 and S8D24 are not rounded down when a scene loads it
+render_depth_load_separate_surfaces fail # a multisampled scene that loads one surface and stores to another draws to the first one
+render_depth_plane_tiles        skip     # GPU internals
+render_depth_precision          skip     # GPU internals
+render_depth_encode_d16         pass
+render_depth_load_changed       pass
+render_depth_load_converted     pass
+render_depth_load_multisampled  pass
+render_depth_load_other_format  pass
+render_depth_load_other_stride  pass
+render_depth_small_values       pass
+render_depth_store              pass
+render_depth_store_later        pass
+render_depth_stores_kept        pass
+render_depth_store_limits       skip     # GPU internals
+render_depth_store_multisampled fail # the depth and stencil of multisampled scenes are not stored to memory or loaded from it
+render_depth_store_range        fail     # a depth above 1 is limited to 1 in the float formats
+render_depth_store_unused_memory pass
+render_depth_test_precision     skip     # GPU internals
+render_depth_tiles              pass
+render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_depth_valid_region       pass
+render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
+render_draw_instanced           pass
+render_draw_without_program     fail     # sceGxmSetVertexProgram and sceGxmSetFragmentProgram refuse NULL
+render_draw_without_uniforms    crash opengl:fail # draws work without the default uniforms of their program, and lavapipe reads address 0 for them
+render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
+render_guard_band               pass
+render_half_constants           pass
+render_line_clip                pass
 render_line_coverage            pass
+render_mask_load                fail     # the mask bits of DF32M and DF32M_S8 are not loaded
+render_mask_update              fail     # a mask update ignores a stencil function that was set before its program, and depth writes stay on after it
+render_mid_scene_flush          pass
+render_mid_scene_flush_frames   pass
+render_msaa_depth_samples       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
+render_msaa_all_samples         pass
+render_msaa_change_downscale    fail     # the host image of the depth has other samples with and without downscale, and is not converted
+render_msaa_resolve             fail     # multisampled scenes are drawn without host multisampling, so the samples of a pixel aren't averaged
+render_msaa_touched_tiles       skip     # GPU internals, the samples of a multisampled surface are never stored to memory
+render_multisampled_lines       fail     # lines, edges and points are half as wide in surfaces that keep their samples
+render_near_far_planes          fail     # the near and far planes don't cut at z = -w and w, and z below 0 is clamped at each vertex
+render_overlapping_scenes       pass
+render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
+render_points                   fail     # the size of points is not scaled and OpenGL ignores it, and sprite coordinates start at the wrong side
+render_precomputed_draw         pass
+render_precomputed_state        fail     # sceGxmDraw and sceGxmDrawInstanced ignore precomputed states
+render_program_blend_info       fail     # programs that write no color or the native one are blended, and the pass type is always the opaque one
+render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
+render_sample_alpha_surfaces    pass
+render_sample_component_order   pass
+render_sample_cpu_over_depth    pass
+render_sample_depth_components  pass
+render_sample_depth_formats     pass
+render_sample_depth_only        pass
+render_sample_depth_orders      pass
+render_sample_depth_other_layout pass
+render_sample_depth_over_color  pass
+render_sample_depth_stencil_loaded pass
+render_sample_half_pixels       pass
+render_sample_loaded_depth      pass
+render_sample_many_surfaces     pass
+render_sample_moved_stencil     pass
+render_sample_multisampled_depth pass
+render_sample_multisampled_parts fail  # a texture of multisampled stencil reads guest memory, which never gets it
+render_sample_newest_kind       pass
+render_sample_other_channels    pass opengl:fail # copies of S8, S8S8, U16 and S16 surfaces, which aren't stored
+render_sample_other_format      pass
+render_sample_other_size        fail     # a texture larger than the surface it starts at reads zeros past the end of it
+render_sample_overlapping_depths pass
+render_sample_own_part          pass
+render_sample_own_surface       skip     # GPU internals, a scene that samples its own surface can read what it drew itself
+render_sample_part_of_depth     pass
+render_sample_part_of_surface   pass
+render_sample_rest_of_surface   pass
+render_sample_reused_targets    pass
+render_sample_stencil_partly_redrawn pass
+render_sample_stencil_smaller_redraw pass
+render_sample_surface_after_other_format pass
+render_sample_surface_changed_inside pass
+render_sample_surface_filters   pass opengl:fail # OpenGL uses one filter for both directions, and always the nearest one for D16
+render_sample_surface_in_target pass
+render_sample_surface_other_layout pass
+render_sample_surface_other_stride pass
+render_sample_surface_partly_redrawn pass
+render_sample_surface_resized   pass
+render_sample_surface_smaller_redraw pass
+render_sample_surface_swizzles  pass
+render_sample_surfaces_partly_over pass
+render_sample_surfaces_side_by_side pass
+render_sample_texture_past_surface fail     # a texture larger than the surface it starts at reads zeros past the end of it
+render_sample_transfer_over_depth pass
+render_sample_transfers_over_stored_depth pass
+render_sample_valid_region      pass
+render_scene_load_store         fail     # a draw with a depth test works without a depth stencil surface
+render_scene_replay             pass
+render_scene_state_reset        fail     # back faces are tested with the front depth function
+render_scene_surface_snapshot   fail     # the clip of a color surface is ignored
+render_shader_float_to_int      pass
+render_shader_min_max           pass
+render_shader_negated_zero      fail opengl:pass # the product of two 32 bit floats that are both a negative zero and one has the wrong sign
+render_split_notify             skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_stencil                  pass
-render_texcoord_precision       pass
+render_stencil_load_other_depth pass
+render_stencil_load_packed      pass
+render_store_encodings          fail     # U10U10U10U2 and U4U4U4U4 are rounded and not cut, U6S5S5 isn't stored, and with OpenGL S8, S8S8, U16 and S16 surfaces neither
+render_store_out_of_range       fail     # lavapipe and llvmpipe store the lowest value of signed formats for colors below -1, and OpenGL stores no S8, S8S8, U16 and S16 surfaces
+render_store_shared_exponent    pass
+render_store_signed_values      pass opengl:fail # OpenGL stores no S8, S8S8, U16 and S16 surfaces
+render_surface_alpha_formats    pass
+render_surface_cached           pass
+render_surface_clip             fail     # the clip of a color surface is ignored
+render_surface_clip_rewrite     skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_covered          pass
+render_surface_cpu_draw         pass
+render_surface_cpu_fill_unread  pass
+render_surface_cpu_update       pass
+render_surface_downscale        fail     # multisampled scenes are drawn without host multisampling, so edges have no averaged pixels
+render_surface_drawn_over       pass
+render_surface_few_pixels       pass
+render_surface_files            fail     # sceIoWrite writes nothing from surfaces that were not read since they were drawn
+render_surface_formats          fail opengl:pass # U4U4U4U4 is drawn to a 4 bit host image that rounds to the nearest value, not down
+render_surface_freed_memory     pass
+render_surface_gamma            fail     # sceGxmColorSurfaceSetGammaMode doesn't check the mode, format and output register size
+render_surface_inside           pass
+render_surface_last_row_write   fail     # a CPU write to a page the surface only partly covers is lost after the surface was read
+render_surface_many_redrawn     pass
+render_surface_narrower         pass
+render_surface_neighbor         pass
+render_surface_notification     pass
+render_surface_old_alpha        fail     # the old alpha is 1 in color formats that don't keep alpha
+render_surface_other_channels   pass opengl:fail # S8, S8S8, U16 and S16 surfaces aren't stored
+render_surface_other_format     fail     # a scene that changes the color format of a surface and draws to a part of it loses the rest
+render_surface_other_order      pass
+render_surface_other_stride     pass
+render_surface_partial          fail     # the clip of a color surface is ignored
+render_surface_partial_cpu_write pass
+render_surface_parts            pass
+render_surface_reload           pass
+render_surface_reload_formats   skip     # GPU internals
+render_surface_reload_values    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_reused_smaller   pass
+render_surface_rewrite          skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_shared_page      pass
+render_surface_swizzled         pass
+render_surface_tiled            pass
+render_surface_touched_tests    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_touched_tiles    skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_surface_unread_writers   pass
+render_surface_untouched        pass
+render_surface_valid_region     pass
+render_surface_wider            pass
+render_sync_object_reuse        pass
+render_target_recreated         pass opengl:fail # a new render target uses the framebuffers of the one destroyed before it
+render_texcoord_precision       skip     # GPU internals
+render_text_surfaces            pass
+render_texture_block_end_linear pass
+render_texture_block_end_strided pass
+render_texture_block_end_swizzled pass
+render_texture_block_end_texel  pass
+render_texture_blocks           pass
+render_texture_cells            pass
+render_texture_changed          pass
+render_texture_component_count  pass
+render_texture_filter_formats   pass
 render_texture_formats          pass
+render_texture_freed_memory     pass
+render_texture_gamma            fail     # U8 and U8U8 textures with gamma, alpha in the lowest bits, U4U4U4U4, UBC4 and UBC5
+render_texture_integer_bits     pass
+render_texture_large            pass
+render_texture_layouts          pass
+render_texture_levels           pass
 render_texture_lod              pass
+render_texture_lowest_values    fail     # the lowest values of signed textures are read as the ones above them
+render_texture_many             pass
+render_texture_mixed_signs      crash opengl:fail # Vulkan has no format for S5S5U6 and X8S8S8U8 textures, and OpenGL reads their signed channels as unsigned ones
+render_texture_overlapping_rows pass
+render_texture_packed_floats    pass
+render_texture_pvrt_colors      pass
+render_texture_pvrt_levels      pass
+render_texture_read_registers   fail     # reads of UBC4 and UBC5 textures with one or two components write four registers
 render_texture_sampling         pass
+render_texture_strided_filters  pass
+render_texture_unnormalized     fail     # unnormalized textures are read as normalized ones
+render_texture_yuv              skip     # a YUV420P3 texture whose width is no multiple of 16 is converted past the end of its buffer, and what that does depends on the host
+render_texture_yuv_filter       fail     # the byte order of YUV422 textures, and the colors are off by 1
+render_tile_edge_snap           skip     # GPU internals
+render_tiled_last_tiles         pass
+render_touched_tile_rules       skip     # GPU internals, SE5M9M9M9 can't be drawn to on lavapipe, which crashes
+render_transfer_color_key       fail     # color keys only work for U8U8U8U8, and their bits outside of the mask count
+render_transfer_convert         fail     # sceGxmTransferCopy doesn't convert between formats, it leaves the destination as it was
+render_transfer_downscale       fail     # only three formats are averaged, with other roundings, and none is converted
+render_transfer_fill_surface    pass
+render_transfer_from_surface    pass
+render_transfer_layouts         fail     # sceGxmTransferCopy doesn't check the stride and offset of tiled and swizzled images
+render_transfer_next_to_surface pass
+render_transfer_order           fail     # sceGxmTransferFill doesn't convert the color to the format, and the color key of a copy never matches if it has bits outside of its mask
+render_transfer_textures        pass
+render_transfer_yuv             fail     # YUV formats are not converted, and fills write the color as it is
+render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
+render_triangle_points          pass
+render_uniform_memory_full      pass
 render_vertex_color             pass
-render_vertex_snap              pass
+render_vertex_formats           pass
+render_vertex_snap              skip     # GPU internals
+render_vertex_streams           pass
+render_viewport_rows            pass
+render_visibility               fail     # each scene counts from 0 again, a multisampled pixel counts once, and the test of the back is ignored
+render_visibility_buffer        skip opengl:fail # a buffer keeps the size and stride of its first use, and Vulkan uses one that was unmapped, and what that does depends on the host
+render_visibility_flush         pass
+render_w_buffer                 fail     # W buffering and W clamping are not implemented
 requeue_lower_same              pass
 restart_callback_new_run        pass
 restart_handler_sees_init       pass

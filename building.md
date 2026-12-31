@@ -27,7 +27,7 @@ For convenience, the following building instructions are given as examples:
 
 - Install `git` to `clone` the project. Download and install `git` from [here](https://git-scm.com).
 
-- Install [Qt](https://www.qt.io/download) (6.11.x or later), and select the `MSVC 2022 64-bit` component during installation.
+- Install [Qt](https://www.qt.io/download) (6.11.2 or later), and select the `MSVC 2022 64-bit` component during installation.
 
 - Clone this repo.
 
@@ -62,7 +62,7 @@ If you aren't satisfied with the way the Visual Studio integrates CMake projects
 
 - Generate the project:
   ```cmd
-  set Qt6_ROOT=C:\Qt\6.11.0\msvc2022_64
+  set Qt6_ROOT=C:\Qt\6.11.2\msvc2022_64
   cmake --preset windows-vs2022
   ```
   The line above will generate a Visual Studio 2022 project inside a folder called `build/windows-vs2022`.
@@ -84,7 +84,7 @@ If you aren't satisfied with the way the Visual Studio integrates CMake projects
   brew install git cmake molten-vk openssl qt
   ```
 
-  Ensure `brew` provides Qt 6.11 or newer. If it does not, install the official Qt 6.11 package and set `Qt6_ROOT` before configuring.
+  Ensure `brew` provides Qt 6.11.2 or newer. If it does not, install the official Qt 6.11.2 package and set `Qt6_ROOT` before configuring.
 
 - Clone this repo.
 
@@ -131,7 +131,7 @@ If you aren't satisfied with the way the Visual Studio integrates CMake projects
   sudo pacman -Syu --needed dbus python qt6-base qt6-multimedia qt6-svg qt6-tools sdl3 boost boost-libs clang cmake git lld ninja pkgconf openssl which
   ```
 
-Note: Your Qt packages must provide Qt 6.11 or newer. If your distro ships an older Qt, install the official Qt 6.11 package and set `Qt6_ROOT` before running CMake.
+Note: Your Qt packages must provide Qt 6.11.2 or newer. If your distro ships an older Qt, install the official Qt 6.11.2 package and set `Qt6_ROOT` before running CMake.
 
 Note: The CMake preset `linux-ninja-clang` makes use of the LLD linker, which will need to be installed in your system along with Clang.
 

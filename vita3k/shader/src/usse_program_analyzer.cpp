@@ -68,10 +68,6 @@ bool does_write_to_predicate(const std::uint64_t inst, std::uint8_t &pred) {
 
 std::uint8_t get_predicate(const std::uint64_t inst) {
     switch (inst >> 59) {
-    // VMAD2
-    case 0b00000:
-        return ((inst >> 32) & ~0xFCFFFFFF) >> 24;
-
     // V32NMAD, V16NMAD, VMAD
     case 0b00001:
     case 0b00010:
@@ -80,23 +76,12 @@ std::uint8_t get_predicate(const std::uint64_t inst) {
         return static_cast<uint8_t>(ext_vec_predicate_to_ext(static_cast<ExtVecPredicate>(predicate)));
     }
 
-    // VMAD normal version, predicates only occupied two bits
+    // VMAD2 and VDUAL: predicates only occupy two bits (short vector predicate)
+    case 0b00000:
     case 0b00100:
     case 0b00101: {
-        uint8_t predicate = ((inst >> 32) & ~0xFCFFFFFF) >> 24;
-        // short vector predicate
-        switch (predicate) {
-        case 0:
-            return static_cast<uint8_t>(ExtPredicate::NONE);
-        case 1:
-            return static_cast<uint8_t>(ExtPredicate::P0);
-        case 2:
-            return static_cast<uint8_t>(ExtPredicate::NEGP0);
-        case 3:
-            return static_cast<uint8_t>(ExtPredicate::PN);
-        default:
-            return 0;
-        }
+        const uint8_t predicate = ((inst >> 32) & ~0xFCFFFFFF) >> 24;
+        return static_cast<uint8_t>(short_vec_predicate_to_ext(predicate));
     }
 
     // SOP2, SOP2M, SOP3, I8MAD, I16MAD, I32MAD
@@ -441,16 +426,23 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                     // Some ifs may be trying to jump to parent's merge point. It's also means there's no more content
                     // further in this block.
                     if (branch_from_result->second.pred == 0) {
-                        // Execution changed direction, follow it
+                        // Execution changed direction, follow it. The code before the branch is a node,
+                        // and the code from its destination starts a new one.
                         current_code->size = baddr - current_code->offset;
                         request.block_node->add_children(current_code_inst);
 
-                        baddr = branch_from_result->second.dest - 1;
+                        const USSEOffset follow_dest = branch_from_result->second.dest;
+                        if (follow_dest > request.end_offset) {
+                            current_code_inst = nullptr;
+                            break;
+                        }
 
-                        std::unique_ptr<USSEBaseNode> current_code_inst = std::make_unique<USSECodeNode>(request.block_node);
-                        USSECodeNode *current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
+                        baddr = follow_dest - 1;
 
-                        current_code->offset = baddr;
+                        current_code_inst = std::make_unique<USSECodeNode>(request.block_node);
+                        current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
+
+                        current_code->offset = follow_dest;
                     } else {
                         bool else_exist = false;
                         auto branch_from_else_result = branches_from.find(branch_from_result->second.dest - 1);
