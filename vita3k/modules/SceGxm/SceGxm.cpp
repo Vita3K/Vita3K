@@ -3161,11 +3161,7 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
     if (emuenv.gxm.deferred_contexts.contains(context))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    const Address context_addr = Ptr<SceGxmContext>(context, emuenv.mem).address();
-    const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
-    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE
-        || immediate_context == emuenv.gxm.immediate_contexts.end()
-        || immediate_context->second != context_addr)
+    if (!emuenv.gxm.immediate_contexts.contains(context))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     if (thread_id == emuenv.gxm.display_queue.thread)
