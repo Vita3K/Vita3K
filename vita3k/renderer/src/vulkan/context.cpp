@@ -39,6 +39,11 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const S
     if (store)
         color_store = surface_cache.prepare_color_store(surface);
     context.stop_recording(true, color_store ? &*color_store : nullptr);
+    if (context.render_target->multisample_mode && !context.record.color_surface.downscale) {
+        // revert changes made in set_context
+        context.render_target->width /= 2;
+        context.render_target->height /= 2;
+    }
     if (color_store) {
         color_store->watch_reads = watch_reads;
         completions.push(std::move(*color_store));
@@ -102,9 +107,7 @@ bool VKState::wait_fence(uint64_t fence, bool wait) {
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
     context.render_target = rt;
-    context.scene_timestamp++;
     context.gxm_scene_id++;
-    context.state.texture_cache.current_scene_timestamp = context.scene_timestamp;
 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
     // set these values for the pipeline cache
@@ -145,7 +148,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.scene_color_surface = color_surface_fin;
     context.scene_ds_surface = ds_surface_fin;
 
-    context.start_recording(true);
+    context.start_recording();
 
     if (features.use_mask_bit) {
         // the mask is only cleared if the scene uses it
@@ -193,7 +196,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.ignore_macroblock = false;
 }
 
-void VKContext::start_recording(bool first_in_scene) {
+void VKContext::start_recording() {
     if (is_recording) {
         LOG_ERROR("Attempt to start recording while already recording");
         return;
@@ -203,6 +206,8 @@ void VKContext::start_recording(bool first_in_scene) {
         LOG_ERROR("Recording started without a set command buffer");
         return;
     }
+
+    scene_timestamp++;
 
     if (render_target->last_used_frame != state.frame_timestamp) {
         // reset idx if we are in a new frame
@@ -224,19 +229,17 @@ void VKContext::start_recording(bool first_in_scene) {
         cmd_buffer_info.commandPool = state.frame().prerender_pool;
         render_target->pre_cmd_buffers[state.current_frame_idx].push_back(state.device.allocateCommandBuffers(cmd_buffer_info)[0]);
 
-        // we only use one fence per scene anyway
+        // the new fence is the next one to use, the ones after it can still belong to earlier frames
         vk::FenceCreateInfo fence_info{};
-        // make sure the next fence used is the one we created (but only if this is the first recording of the scene)
-        auto fence_insert_it = render_target->fences.begin() + render_target->fence_idx;
-        if (!first_in_scene)
-            fence_insert_it++;
-        render_target->fences.insert(fence_insert_it, state.device.createFence(fence_info));
+        render_target->fences.insert(render_target->fences.begin() + render_target->fence_idx, state.device.createFence(fence_info));
     }
 
     if (next_fence == nullptr) {
         next_fence = render_target->fences[render_target->fence_idx];
         // only increase the fence index if we used the previous one
         render_target->fence_idx = (render_target->fence_idx + 1) % render_target->fences.size();
+        // the texture uploads from now on wait for this fence
+        state.texture_cache.current_scene_timestamp = scene_timestamp;
     }
 
     render_cmd = render_target->cmd_buffers[state.current_frame_idx][render_target->cmd_buffer_idx];
@@ -660,12 +663,6 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     if (!submit)
         return;
 
-    if (render_target->multisample_mode && !record.color_surface.downscale) {
-        // revert changes made in set_context
-        render_target->width /= 2;
-        render_target->height /= 2;
-    }
-
     vk::Fence fence = next_fence;
     next_fence = nullptr;
 
@@ -730,7 +727,6 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
             } else {
                 stop_recording(false);
                 start_recording();
-                scene_timestamp++;
             }
         }
     }
@@ -758,8 +754,12 @@ bool VKContext::wait_oldest_submission() {
     return true;
 }
 
-void new_frame(VKContext &context) {
-    VKState &state = context.state;
+void new_frame(VKState &state) {
+    // a frame can end while a scene is open, what is recorded of the scene so far belongs to that frame
+    const auto open_scene = std::ranges::find(state.contexts, true, &VKContext::is_recording);
+    if (open_scene != state.contexts.end())
+        (*open_scene)->stop_recording();
+
     state.frame().completion_position = state.completions.position();
 
     state.frame_timestamp++;
@@ -805,10 +805,15 @@ void new_frame(VKContext &context) {
     // deferred destruction of the objects
     frame.destroy_queue.destroy_objects();
 
-    context.last_vert_texture_count = ~0;
-    context.last_frag_texture_count = ~0;
+    for (VKContext *context : state.contexts) {
+        context->last_vert_texture_count = ~0;
+        context->last_frag_texture_count = ~0;
+    }
 
     frame.frame_timestamp = state.frame_timestamp;
+
+    if (open_scene != state.contexts.end())
+        (*open_scene)->start_recording();
 }
 
 } // namespace renderer::vulkan
