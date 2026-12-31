@@ -172,12 +172,39 @@ TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
     const bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && staging_buffer->buffer.size >= static_cast<vk::DeviceSize>(staging_buffer->used_so_far) + size;
 
     if (!use_previous_buffer) {
-        staging_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
+        // Prefer a staging buffer that is already safe to reuse. The next slot
+        // in the ring may still be busy while a later slot is already available.
+        uint32_t reusable_idx = staging_idx;
+        uint64_t oldest_pending_scene = std::numeric_limits<uint64_t>::max();
+        uint32_t oldest_pending_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
+        bool found_reusable = false;
+
+        for (uint32_t offset = 1; offset <= NB_TEXTURE_STAGING_BUFFERS; ++offset) {
+            const uint32_t candidate_idx = (staging_idx + offset) % NB_TEXTURE_STAGING_BUFFERS;
+            const TextureStagingBuffer &candidate = staging_buffers[candidate_idx];
+            const bool candidate_needs_wait = is_frame_timestamp_in_flight(candidate.frame_timestamp, state.frame_timestamp)
+                && candidate.scene_timestamp > last_waited_scene;
+
+            if (!candidate_needs_wait) {
+                reusable_idx = candidate_idx;
+                found_reusable = true;
+                break;
+            }
+
+            if (candidate.scene_timestamp < oldest_pending_scene) {
+                oldest_pending_scene = candidate.scene_timestamp;
+                oldest_pending_idx = candidate_idx;
+            }
+        }
+
+        // If every slot is still in flight, wait for the oldest submitted
+        // scene first. Waiting on the same queue also retires earlier scenes.
+        staging_idx = found_reusable ? reusable_idx : oldest_pending_idx;
         staging_buffer = &staging_buffers[staging_idx];
     }
 
-    // if we are not using the previous buffer, we wait if the buffer was used at least once,
-    // less than MAX_FRAMES_RENDERING frames ago and we have not yet waited for its fence
+    // Wait only when the selected buffer is still in flight and its scene
+    // has not already been covered by a previous fence wait.
     const bool need_wait = !use_previous_buffer
         && is_frame_timestamp_in_flight(staging_buffer->frame_timestamp, state.frame_timestamp)
         && staging_buffer->scene_timestamp > last_waited_scene;
