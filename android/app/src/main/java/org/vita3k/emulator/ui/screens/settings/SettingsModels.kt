@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
@@ -29,6 +30,7 @@ internal enum class SettingsCategory(
     @StringRes val labelRes: Int,
     val icon: ImageVector
 ) {
+    HardwareProfile(R.string.settings_tab_hardware_profile, Icons.Default.Memory),
     Core(R.string.settings_tab_core, Icons.Default.Tune),
     Cpu(R.string.settings_tab_cpu, Icons.Default.Speed),
     Gpu(R.string.settings_tab_gpu, Icons.Default.GraphicEq),
@@ -44,7 +46,7 @@ internal enum class SettingsCategory(
 
 internal fun settingsCategories(isPerApp: Boolean): List<SettingsCategory> {
     return if (isPerApp) {
-        SettingsCategory.entries.filter { it != SettingsCategory.Camera && it != SettingsCategory.Interface }
+        SettingsCategory.entries.filter { it != SettingsCategory.HardwareProfile && it != SettingsCategory.Camera && it != SettingsCategory.Interface }
     } else {
         SettingsCategory.entries.toList()
     }

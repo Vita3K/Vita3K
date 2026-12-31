@@ -339,7 +339,17 @@
     <string name="settings_cd_show_info">Show setting details</string>
 
     <!-- Settings tabs -->
-    <string name="settings_tab_core">Core</string>
+    <string name="settings_tab_hardware_profile">Hardware Profile</string>
+    <string name="settings_hardware_profile_title">Choose a performance profile</string>
+    <string name="settings_hardware_profile_summary">Adjust internal resolution and texture filtering for your device.</string>
+    <string name="settings_hardware_profile_light">Light</string>
+    <string name="settings_hardware_profile_moderate">Moderate</string>
+    <string name="settings_hardware_profile_heavy">Heavy</string>
+    <string name="settings_hardware_profile_light_desc">Prioritizes FPS on weaker devices: 0.75x resolution, bilinear filtering and 1x anisotropic filtering.</string>
+    <string name="settings_hardware_profile_moderate_desc">Balanced default: 1x resolution, bilinear filtering and 1x anisotropic filtering. Keeps the current standard quality.</string>
+    <string name="settings_hardware_profile_heavy_desc">Prioritizes image quality: 2x resolution and 8x anisotropic filtering, with FSR on Vulkan or Bicubic on OpenGL. Can reduce FPS significantly.</string>
+    <string name="settings_hardware_profile_restart_note">Some profile changes, especially internal resolution, require restarting the game.</string>
+        <string name="settings_tab_core">Core</string>
     <string name="settings_tab_cpu">CPU</string>
     <string name="settings_tab_gpu">Graphics</string>
     <string name="settings_tab_audio">Audio</string>

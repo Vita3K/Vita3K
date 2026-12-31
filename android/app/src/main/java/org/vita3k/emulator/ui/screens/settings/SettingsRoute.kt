@@ -54,6 +54,7 @@ import androidx.compose.ui.window.Dialog
 import org.vita3k.emulator.MainActivity
 import org.vita3k.emulator.R
 import org.vita3k.emulator.data.CustomDriverLoadStatus
+import org.vita3k.emulator.ui.screens.settings.HardwareProfileStore
 import org.vita3k.emulator.data.RestartRequiredSetting
 import org.vita3k.emulator.overlay.OverlayConfig
 import org.vita3k.emulator.overlay.OverlayStore
@@ -102,9 +103,12 @@ fun SettingsRoute(
     val connectedGamepads = rememberConnectedGamepads(context)
     val controllerConnected = connectedGamepads.isNotEmpty()
     val overlayDirty = overlayState != originalOverlayState
-    val hasPendingChanges = viewModel.isDirty || overlayDirty
+    val hardwareProfileDirty = !isPerApp && selectedHardwareProfile != originalHardwareProfile
+    val hasPendingChanges = viewModel.isDirty || overlayDirty || hardwareProfileDirty
 
-    var selectedCategory by rememberSaveable(titleId) { mutableStateOf(SettingsCategory.Core) }
+    var selectedCategory by rememberSaveable(titleId) { mutableStateOf(if (titleId == null) SettingsCategory.HardwareProfile else SettingsCategory.Core) }
+    var selectedHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfile.Moderate) }
+    var originalHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfile.Moderate) }
     var searchQuery by rememberSaveable(titleId) { mutableStateOf("") }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showResetDefaultsDialog by remember { mutableStateOf(false) }
@@ -155,6 +159,11 @@ fun SettingsRoute(
     }
 
     LaunchedEffect(settingsLoaded, titleId, viewModel.hasCustomConfig) {
+        if (settingsLoaded && !isPerApp) {
+            val storedProfile = HardwareProfileStore.load(context)
+            selectedHardwareProfile = storedProfile
+            originalHardwareProfile = storedProfile
+        }
         if (settingsLoaded) {
             val loaded = OverlayStore.resolveState(
                 context = context,
@@ -195,8 +204,18 @@ fun SettingsRoute(
             persistOverlayStateChanges()
         }
         if (viewModel.isDirty) {
-            viewModel.save(forceCustomConfig = isPerApp, onSaved = onSaved)
+            viewModel.save(forceCustomConfig = isPerApp, onSaved = { restartRequired ->
+                if (!isPerApp) {
+                    HardwareProfileStore.save(context, selectedHardwareProfile)
+                    originalHardwareProfile = selectedHardwareProfile
+                }
+                onSaved(restartRequired)
+            })
         } else {
+            if (!isPerApp) {
+                HardwareProfileStore.save(context, selectedHardwareProfile)
+                originalHardwareProfile = selectedHardwareProfile
+            }
             onSaved(emptyList())
         }
     }
@@ -328,6 +347,11 @@ fun SettingsRoute(
                     isPerApp = isPerApp,
                     viewModel = viewModel,
                     overlayConfig = overlayState.config,
+                    hardwareProfile = selectedHardwareProfile,
+                    onHardwareProfileChange = { profile ->
+                        selectedHardwareProfile = profile
+                        viewModel.update { profile.applyTo(this, backendRenderer) }
+                    },
                     supportedMemoryMappingMask = viewModel.supportedMemoryMappingMask,
                     customDriverLoadStatus = viewModel.customDriverLoadStatus,
                     availableCameras = viewModel.availableCameras,
@@ -395,6 +419,7 @@ fun SettingsRoute(
                 showDiscardDialog = false
                 viewModel.discardChanges()
                 overlayState = originalOverlayState
+                selectedHardwareProfile = originalHardwareProfile
                 onBack()
             }
         )
@@ -413,6 +438,7 @@ fun SettingsRoute(
                     showResetDefaultsDialog = false
                     viewModel.resetToDefaults()
                     overlayState = OverlayStore.defaultState(context)
+                    selectedHardwareProfile = HardwareProfile.Moderate
                 }) {
                     Text(stringResource(R.string.settings_reset_defaults))
                 }
@@ -585,6 +611,8 @@ private fun SettingsContentPane(
     isPerApp: Boolean,
     viewModel: SettingsViewModel,
     overlayConfig: OverlayConfig,
+    hardwareProfile: HardwareProfile,
+    onHardwareProfileChange: (HardwareProfile) -> Unit,
     supportedMemoryMappingMask: Int,
     customDriverLoadStatus: CustomDriverLoadStatus,
     availableCameras: List<String>,
@@ -649,6 +677,8 @@ private fun SettingsContentPane(
                     category = selectedCategory,
                     cfg = viewModel.config,
                     overlayConfig = overlayConfig,
+                    hardwareProfile = hardwareProfile,
+                    onHardwareProfileChange = onHardwareProfileChange,
                     modulesList = viewModel.modulesList,
                     modulesSearch = viewModel.modulesSearch,
                     onModulesSearchChange = viewModel::onModulesSearchChange,

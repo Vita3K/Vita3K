@@ -191,6 +191,8 @@ private fun SettingsScrollableChoiceField(
 internal fun SettingsCategoryBody(
     category: SettingsCategory,
     cfg: EmulatorConfig,
+    hardwareProfile: HardwareProfile,
+    onHardwareProfileChange: (HardwareProfile) -> Unit,
     overlayConfig: OverlayConfig,
     modulesList: List<Pair<String, Boolean>>,
     modulesSearch: String,
@@ -228,6 +230,12 @@ internal fun SettingsCategoryBody(
     onShowHelp: (SettingsHelpEntry) -> Unit
 ) {
     when (category) {
+        SettingsCategory.HardwareProfile -> HardwareProfileSettingsSection(
+            profile = hardwareProfile,
+            onProfileSelected = onHardwareProfileChange,
+            onShowHelp = onShowHelp
+        )
+
         SettingsCategory.Core -> CoreSettingsSection(
             cfg = cfg,
             modulesList = modulesList,
