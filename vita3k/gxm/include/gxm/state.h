@@ -58,6 +58,8 @@ struct DisplayQueue {
     // How many entries were flipped and how many were added
     std::atomic<uint32_t> read_index{ 0 };
     std::atomic<uint32_t> write_index{ 0 };
+    // When the callback that runs now was called, in milliseconds of the steady clock. 0 while none runs
+    std::atomic<int64_t> callback_start{ 0 };
     uint32_t max_pending = 0;
     uint32_t mask = 0;
     std::array<DisplayQueueEntry, MAX_ENTRIES> entries;
