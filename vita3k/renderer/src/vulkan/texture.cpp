@@ -177,6 +177,7 @@ TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
         // Prefer a staging buffer that is already safe to reuse. The next slot
         // in the ring may still be busy while a later slot is already available.
         uint32_t reusable_idx = staging_idx;
+        vk::DeviceSize largest_reusable_size = 0;
         uint64_t oldest_pending_scene = std::numeric_limits<uint64_t>::max();
         uint32_t oldest_pending_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
         bool found_reusable = false;
@@ -188,9 +189,19 @@ TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
                 && candidate.scene_timestamp > last_waited_scene;
 
             if (!candidate_needs_wait) {
-                reusable_idx = candidate_idx;
+                // Prefer a safe buffer that already fits this upload. If none
+                // fits, retain the largest safe allocation to reduce resizing.
+                if (!found_reusable || candidate.buffer.size > largest_reusable_size) {
+                    reusable_idx = candidate_idx;
+                    largest_reusable_size = candidate.buffer.size;
+                }
                 found_reusable = true;
-                break;
+
+                if (candidate.buffer.size >= size) {
+                    reusable_idx = candidate_idx;
+                    break;
+                }
+                continue;
             }
 
             if (candidate.scene_timestamp < oldest_pending_scene) {
