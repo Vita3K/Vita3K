@@ -385,6 +385,7 @@ bool VKState::init() {
 }
 
 bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &config) {
+    fsr_sharpness = std::clamp(config.current_config.fsr_sharpness, 0.0f, 2.0f);
 #ifdef __ANDROID__
     const bool custom_driver_requested = !config.current_config.custom_driver_name.empty();
 #endif
