@@ -121,8 +121,8 @@ fun InitialSetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = 20.dp,
-                    end = 20.dp,
+                    start = 16.dp,
+                    end = 16.dp,
                     top = systemBars.calculateTopPadding() + 8.dp,
                     bottom = systemBars.calculateBottomPadding() + 20.dp
                 )
@@ -152,7 +152,7 @@ fun InitialSetupScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                shape = RoundedCornerShape(32.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = setupPanelColor,
                 contentColor = setupTextColor,
                 tonalElevation = 6.dp,
@@ -301,7 +301,7 @@ private fun FirmwareSetupPage(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = stringResource(R.string.initial_setup_firmware_title),
@@ -427,7 +427,7 @@ private fun FirmwareCard(
     val resolvedMissingStatusText = missingStatusText ?: stringResource(R.string.initial_setup_status_missing)
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(20.dp),
         color = setupCardColor,
         contentColor = setupTextColor,
         border = BorderStroke(
@@ -436,8 +436,8 @@ private fun FirmwareCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
