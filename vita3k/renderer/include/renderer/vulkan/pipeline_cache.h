@@ -77,6 +77,8 @@ private:
     static constexpr int pipeline_cache_save_delay = 15;
 
     vk::PipelineCache pipeline_cache;
+    // Vulkan requires external synchronization for host access to a pipeline cache.
+    std::mutex pipeline_cache_mutex;
 
     // first index: 0 if color is backed by memory, 1 otherwise
     // second index: 1 if depth-stencil is force loaded, 0 otherwise
