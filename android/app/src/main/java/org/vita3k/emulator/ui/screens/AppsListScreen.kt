@@ -1020,7 +1020,7 @@ private fun AppGridItem(
         }
     ) {
         Column {
-            AppIcon(app, size = null, modifier = Modifier.fillMaxWidth())
+            AppIcon(app, size = 144, modifier = Modifier.fillMaxWidth(), adaptive = true)
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
                     app.title,
@@ -1353,9 +1353,9 @@ private fun AppMenuRow(
 }
 
 @Composable
-internal fun AppIcon(app: AppInfo, size: Int?, modifier: Modifier = Modifier) {
+internal fun AppIcon(app: AppInfo, size: Int, modifier: Modifier = Modifier, adaptive: Boolean = false) {
     val iconFile = remember(app.iconPath) { app.iconFile }
-    val imageModifier = if (size == null) {
+    val imageModifier = if (adaptive) {
         Modifier.fillMaxWidth().aspectRatio(1f)
     } else {
         Modifier.size(size.dp)
