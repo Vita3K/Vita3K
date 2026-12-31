@@ -17,6 +17,8 @@
 
 #include <renderer/vulkan/functions.h>
 
+#include <limits>
+
 #include <renderer/vulkan/gxm_to_vulkan.h>
 
 #include <vulkan/vulkan_format_traits.hpp>
