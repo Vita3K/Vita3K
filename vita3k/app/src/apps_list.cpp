@@ -663,7 +663,7 @@ bool reset_last_time_app_used(EmuEnvState &emuenv, const std::string &app_path) 
     return save_app_times(emuenv);
 }
 
-void delete_app(EmuEnvState &emuenv, const std::string &app_path) {
+void delete_app(EmuEnvState &emuenv, const std::string &app_path, const bool keep_savedata) {
     AppEntry app_entry;
     {
         auto &state = emuenv.app.apps_list;
@@ -711,7 +711,9 @@ void delete_app(EmuEnvState &emuenv, const std::string &app_path) {
             fs_utils::remove_tree(patch);
 
         const auto savedata{ emuenv.vita_fs_path / "ux0/user" / emuenv.io.user_id / "savedata" / savedata_id };
-        if (shared_data.verified && savedata_id_valid && !shared_data.savedata && fs::exists(savedata))
+        if (keep_savedata)
+            LOG_INFO("Keeping savedata '{}' as requested.", savedata_id);
+        else if (shared_data.verified && savedata_id_valid && !shared_data.savedata && fs::exists(savedata))
             fs_utils::remove_tree(savedata);
         else if (!savedata_id_valid)
             LOG_WARN("Keeping savedata because '{}' contains an invalid app-data ID.", app_path);

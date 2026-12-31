@@ -88,7 +88,7 @@ void update_last_time_app_used(EmuEnvState &emuenv, const std::string &app_path)
 void continue_app_session(EmuEnvState &emuenv, const std::string &app_path);
 void update_app_time_used(EmuEnvState &emuenv, const std::string &app_path);
 bool reset_last_time_app_used(EmuEnvState &emuenv, const std::string &app_path);
-void delete_app(EmuEnvState &emuenv, const std::string &app_path);
+void delete_app(EmuEnvState &emuenv, const std::string &app_path, bool keep_savedata = false);
 std::vector<AppEntry> get_apps(const EmuEnvState &emuenv);
 std::map<std::string, AppTime> get_user_app_times(const EmuEnvState &emuenv);
 int get_supported_memory_mapping_mask(const EmuEnvState &emuenv, int gpu_idx = -1);
