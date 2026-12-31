@@ -393,6 +393,8 @@
     <string name="settings_gpu_async_pipeline_desc">Allow pipelines to be compiled concurrently on multiple concurrent threads.\nThis decreases pipeline compilation stutter at the cost of temporary graphical glitches.</string>
     <string name="settings_gpu_screen_filter">Screen Filter</string>
     <string name="settings_gpu_screen_filter_desc">Select the final image filter to apply.</string>
+    <string name="settings_gpu_fsr_sharpness">FSR sharpness</string>
+    <string name="settings_gpu_fsr_sharpness_desc">Adjust RCAS sharpening. 0 stops gives maximum sharpening; higher values reduce sharpening. The change requires restarting the game.</string>
     <string name="settings_gpu_resolution">Internal Resolution Upscaling</string>
     <string name="settings_gpu_resolution_desc">Scale the games resolution by a multiplier.\nExperimental: apps are not guaranteed to render properly at more than 1x.</string>
     <string name="settings_gpu_resolution_val">%1$d\u00D7%2$d (%3$s\u00D7)</string>
