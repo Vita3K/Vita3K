@@ -613,10 +613,8 @@ private fun SettingsContentPane(
     onShowHelp: (SettingsHelpEntry) -> Unit,
 ) {
     Column(
-        modifier = modifier
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
     ) {
         if (isPerApp && viewModel.hasCustomConfig) {
             Surface(
@@ -639,56 +637,64 @@ private fun SettingsContentPane(
             onCategorySelected = onSelectedCategoryChange
         )
 
-        if (searchQuery.isBlank()) {
-            SettingsCategoryBody(
-                category = selectedCategory,
-                cfg = viewModel.config,
-                overlayConfig = overlayConfig,
-                modulesList = viewModel.modulesList,
-                modulesSearch = viewModel.modulesSearch,
-                onModulesSearchChange = viewModel::onModulesSearchChange,
-                onToggleModule = viewModel::toggleModule,
-                supportedMemoryMappingMask = supportedMemoryMappingMask,
-                customDriverLoadStatus = customDriverLoadStatus,
-                availableCameras = availableCameras,
-                availableAdhocAddresses = availableAdhocAddresses,
-                currentStoragePath = currentStoragePath,
-                defaultStoragePath = viewModel.defaultStoragePath,
-                onChangeStorageFolder = onChangeStorageFolder,
-                onResetStorageFolder = onResetStorageFolder,
-                installedCustomDrivers = viewModel.installedCustomDrivers,
-                customDriverBusy = viewModel.customDriverBusy,
-                onInstallCustomDriver = onInstallCustomDriver,
-                onDownloadCustomDriver = onDownloadCustomDriver,
-                onPickCameraImage = onPickCameraImage,
-                onRequestRemoveCustomDriver = onRequestRemoveCustomDriver,
-                isPerApp = isPerApp,
-                showCustomDriverManagement = viewModel.showCustomDriverOptions,
-                showTurboModeOption = viewModel.showTurboModeOption,
-                onClearAllCustomConfigs = onClearAllCustomConfigs,
-                onSelectCustomDriver = viewModel::selectCustomDriver,
-                onUpdate = viewModel::update,
-                onOverlayConfigChange = onOverlayConfigChange,
-                onStartControlsEditor = onStartControlsEditor,
-                onResetControlsLayout = onResetControlsLayout,
-                controllerConnected = controllerConnected,
-                connectedGamepads = connectedGamepads,
-                onShowHelp = onShowHelp
-            )
-        } else {
-            SettingsSearchResults(
-                query = searchQuery,
-                entries = searchEntries,
-                onOpen = {
-                    onSelectedCategoryChange(it)
-                    onCloseSearch()
-                },
-                onShowHelp = onShowHelp
-            )
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(scrollState),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+        ) {
+            if (searchQuery.isBlank()) {
+                SettingsCategoryBody(
+                    category = selectedCategory,
+                    cfg = viewModel.config,
+                    overlayConfig = overlayConfig,
+                    modulesList = viewModel.modulesList,
+                    modulesSearch = viewModel.modulesSearch,
+                    onModulesSearchChange = viewModel::onModulesSearchChange,
+                    onToggleModule = viewModel::toggleModule,
+                    supportedMemoryMappingMask = supportedMemoryMappingMask,
+                    customDriverLoadStatus = customDriverLoadStatus,
+                    availableCameras = availableCameras,
+                    availableAdhocAddresses = availableAdhocAddresses,
+                    currentStoragePath = currentStoragePath,
+                    defaultStoragePath = viewModel.defaultStoragePath,
+                    onChangeStorageFolder = onChangeStorageFolder,
+                    onResetStorageFolder = onResetStorageFolder,
+                    installedCustomDrivers = viewModel.installedCustomDrivers,
+                    customDriverBusy = viewModel.customDriverBusy,
+                    onInstallCustomDriver = onInstallCustomDriver,
+                    onDownloadCustomDriver = onDownloadCustomDriver,
+                    onPickCameraImage = onPickCameraImage,
+                    onRequestRemoveCustomDriver = onRequestRemoveCustomDriver,
+                    isPerApp = isPerApp,
+                    showCustomDriverManagement = viewModel.showCustomDriverOptions,
+                    showTurboModeOption = viewModel.showTurboModeOption,
+                    onClearAllCustomConfigs = onClearAllCustomConfigs,
+                    onSelectCustomDriver = viewModel::selectCustomDriver,
+                    onUpdate = viewModel::update,
+                    onOverlayConfigChange = onOverlayConfigChange,
+                    onStartControlsEditor = onStartControlsEditor,
+                    onResetControlsLayout = onResetControlsLayout,
+                    controllerConnected = controllerConnected,
+                    connectedGamepads = connectedGamepads,
+                    onShowHelp = onShowHelp
+                )
+            } else {
+                SettingsSearchResults(
+                    query = searchQuery,
+                    entries = searchEntries,
+                    onOpen = {
+                        onSelectedCategoryChange(it)
+                        onCloseSearch()
+                    },
+                    onShowHelp = onShowHelp
+                )
+            }
 
-        if (titleId == null && (viewModel.isDirty || hasOverlayChanges)) {
-            Spacer(modifier = Modifier.width(1.dp))
+            if (titleId == null && (viewModel.isDirty || hasOverlayChanges)) {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
         }
     }
 }
