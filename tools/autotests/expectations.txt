@@ -1144,6 +1144,10 @@ render_sync_object_reuse        pass
 render_target_recreated         pass opengl:fail # a new render target uses the framebuffers of the one destroyed before it
 render_texcoord_precision       skip     # GPU internals
 render_text_surfaces            pass
+render_texture_block_end_linear pass
+render_texture_block_end_strided pass
+render_texture_block_end_swizzled pass
+render_texture_block_end_texel  pass
 render_texture_blocks           pass
 render_texture_cells            pass
 render_texture_changed          pass
