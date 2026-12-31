@@ -93,26 +93,32 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshAppsList(syncCompatibility: Boolean = false) {
-        if (!initialized) return
+        if (!initialized || loading) return
         viewModelScope.launch {
             loading = true
-            AppRepository.refreshAppsList()
-            if (syncCompatibility) {
-                syncCompatibilityDatabase()
+            try {
+                AppRepository.refreshAppsList()
+                if (syncCompatibility) {
+                    syncCompatibilityDatabase()
+                }
+                firmwareInstallState = AppRepository.getFirmwareInstallState()
+                loadApps()
+            } finally {
+                loading = false
             }
-            firmwareInstallState = AppRepository.getFirmwareInstallState()
-            loadApps()
-            loading = false
         }
     }
 
     fun reloadAppsList() {
-        if (!initialized) return
+        if (!initialized || loading) return
         viewModelScope.launch {
             loading = true
-            firmwareInstallState = AppRepository.getFirmwareInstallState()
-            loadApps()
-            loading = false
+            try {
+                firmwareInstallState = AppRepository.getFirmwareInstallState()
+                loadApps()
+            } finally {
+                loading = false
+            }
         }
     }
 
@@ -332,7 +338,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
         }
 
         val sorted = when (sortOption) {
-            SortOption.TITLE -> filtered.sortedBy { it.title.lowercase() }
+            SortOption.TITLE -> filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             SortOption.LAST_PLAYED -> filtered.sortedByDescending { it.lastPlayed }
             SortOption.COMPATIBILITY -> filtered.sortedByDescending { it.compatibility.value }
         }
