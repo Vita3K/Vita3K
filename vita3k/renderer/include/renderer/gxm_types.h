@@ -168,12 +168,6 @@ struct GxmStencilState {
     uint8_t ref = 0; // TODO What's the default value?
 };
 
-enum class SceGxmLastReserveStatus {
-    Available = 0, // No reservations have happened since last allocation
-    Reserved = 1, // A reservation succeeded and space needs to be allocated
-    AvailableAgain = 2 // TODO: Not sure what's the point of this third state (why libgxm doesn't set this back to Available)
-};
-
 struct SceGxmSyncObject {
     // timestamp_current is the timestamp for what has already been processed by the renderer
     std::atomic<uint32_t> timestamp_current;
@@ -215,17 +209,6 @@ struct GxmContextState {
     // Uniforms.
     UniformBuffers fragment_uniform_buffers;
     UniformBuffers vertex_uniform_buffers;
-    size_t fragment_ring_buffer_used = 0;
-    size_t vertex_ring_buffer_used = 0;
-    SceGxmLastReserveStatus fragment_last_reserve_status = SceGxmLastReserveStatus::Available;
-    SceGxmLastReserveStatus vertex_last_reserve_status = SceGxmLastReserveStatus::Available;
-
-    Ptr<void> vertex_ring_buffer;
-    uint32_t vertex_ring_buffer_size;
-    Ptr<void> fragment_ring_buffer;
-    uint32_t fragment_ring_buffer_size;
-    Ptr<void> vdm_buffer;
-    uint32_t vdm_buffer_size;
 
     // Vertex streams.
     std::array<StreamData, SCE_GXM_MAX_VERTEX_STREAMS> stream_data;
@@ -270,12 +253,6 @@ struct GxmContextState {
     // Precomputed
     Ptr<SceGxmPrecomputedVertexState> precomputed_vertex_state;
     Ptr<SceGxmPrecomputedFragmentState> precomputed_fragment_state;
-
-    // Deferred
-    Ptr<SceGxmDeferredContextCallback> vertex_memory_callback;
-    Ptr<SceGxmDeferredContextCallback> fragment_memory_callback;
-    Ptr<SceGxmDeferredContextCallback> vdm_memory_callback;
-    Ptr<void> memory_callback_userdata;
 
     // Visibility buffer
     Ptr<uint32_t> visibility_buffer;
