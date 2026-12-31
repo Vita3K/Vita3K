@@ -906,7 +906,11 @@ private fun AppsListView(
     modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier = modifier.fillMaxSize()) {
-        items(apps, key = { it.titleId }) { app ->
+        items(
+            items = apps,
+            key = { it.titleId },
+            contentType = { "app" }
+        ) { app ->
             val haptic = LocalHapticFeedback.current
             ListItem(
                 headlineContent = {
@@ -969,7 +973,11 @@ private fun AppsGridView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier.fillMaxSize()
     ) {
-        items(apps, key = { it.titleId }) { app ->
+        items(
+            items = apps,
+            key = { it.titleId },
+            contentType = { "app" }
+        ) { app ->
             AppGridItem(
                 app = app,
                 selected = selectedAppIds.contains(app.titleId),
