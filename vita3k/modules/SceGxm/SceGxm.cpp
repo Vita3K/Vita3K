@@ -1018,6 +1018,14 @@ struct RecordedCommands {
     renderer::CommandList commands;
 };
 
+// Where the default uniforms of the current program are
+enum class DefaultUniforms : uint8_t {
+    None,
+    Reserved, // in memory of the context that no draw has used yet
+    Used,
+    App, // in memory that the app has set, which stays for other programs and scenes
+};
+
 struct SceGxmContext {
     GxmContextState state;
 
@@ -1038,8 +1046,6 @@ struct SceGxmContext {
     uint32_t command_allocator_size = 0;
     Ptr<renderer::Command> command_ring;
 
-    bool last_precomputed = false;
-
     // this is used for deferred contexts
     ContextMemory command_memory{ .tail = COMMAND_MEMORY_TAIL };
     Ptr<void> memory_callback_data;
@@ -1053,12 +1059,8 @@ struct SceGxmContext {
     gxp::TextureInfo is_vert_texture_dirty;
     gxp::TextureInfo is_frag_texture_dirty;
 
-    bool was_vert_default_uniform_reserved = false;
-    bool was_frag_default_uniform_reserved = false;
-
-    void reset_recording() {
-        last_precomputed = false;
-    }
+    DefaultUniforms vertex_default_uniforms = DefaultUniforms::None;
+    DefaultUniforms fragment_default_uniforms = DefaultUniforms::None;
 
     // Adds the new commands to the list. They take the memory up to end, so what was recorded there before is freed
     void keep_commands(Address end) {
@@ -1865,6 +1867,8 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_point_line_width(state, context->renderer.get(), false, context->state.back_point_line_width);
     renderer::set_polygon_mode(state, context->renderer.get(), true, context->state.front_polygon_mode);
     renderer::set_polygon_mode(state, context->renderer.get(), false, context->state.back_polygon_mode);
+    renderer::set_side_fragment_program_enable(state, context->renderer.get(), true, context->state.front_side_fragment_program_mode);
+    renderer::set_side_fragment_program_enable(state, context->renderer.get(), false, context->state.back_side_fragment_program_mode);
     renderer::set_two_sided_enable(state, context->renderer.get(), context->state.two_sided);
     renderer::set_stencil_func(state, context->renderer.get(), true, context->state.front_stencil.func, context->state.front_stencil.stencil_fail,
         context->state.front_stencil.depth_fail, context->state.front_stencil.depth_pass, context->state.front_stencil.compare_mask,
@@ -2026,7 +2030,7 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
 
     // It's legal to set at client.
     context->state.active = true;
-    context->last_precomputed = false;
+    context->state.depth_stencil_surface = storeDepthStencilSurface ? *storeDepthStencilSurface : SceGxmDepthStencilSurface{};
 
     // set all textures as dirty, in case their content is modified (even though I really don't think it would)
     // or some texture is the current framebuffer
@@ -2906,265 +2910,193 @@ static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext
     return true;
 }
 
-// A draw keeps the default uniform buffers that were reserved for it
-static void use_reserved_uniform_buffers(SceGxmContext &context, const SceGxmProgram &vertex_program, const SceGxmProgram &fragment_program) {
-    if (std::exchange(context.was_vert_default_uniform_reserved, false))
-        context.vertex_memory.next += vertex_program.default_uniform_buffer_count * 4;
-    if (std::exchange(context.was_frag_default_uniform_reserved, false))
-        context.fragment_memory.next += fragment_program.default_uniform_buffer_count * 4;
+// Sends the uniform buffers and textures of a program to the renderer, those of the precomputed state if there is one
+static void gxmSetProgramInputs(EmuEnvState &emuenv, SceGxmContext *context, const SceGxmProgram &gxp, const renderer::ShaderProgram &program,
+    const PrecomputedState *state, std::span<UniformBuffer> buffers, std::span<const TextureData> textures, gxp::TextureInfo &dirty_textures) {
+    gxp::TextureInfo units = program.textures_used;
+    if (state) {
+        buffers = { state->uniform_buffers.get(emuenv.mem), state->buffer_count };
+        textures = { state->textures.get(emuenv.mem), state->texture_count };
+        // The next draw without the state needs the ones of the context again
+        dirty_textures |= units;
+    } else {
+        units &= dirty_textures;
+        dirty_textures &= ~units;
+    }
+
+    gxmSetUniformBuffers(*emuenv.renderer, emuenv.gxm, context, gxp, buffers, program.uniform_buffer_sizes, emuenv.mem);
+
+    const uint32_t first_unit = gxp.is_fragment() ? 0 : SCE_GXM_MAX_TEXTURE_UNITS;
+    for (uint32_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++) {
+        // The state of another program can have fewer textures
+        if (units[i] && i < textures.size())
+            renderer::set_texture(*emuenv.renderer, context->renderer.get(), first_unit + i, textures[i]);
+    }
 }
 
-static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, const SceUID thread_id, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t instanceCount) {
-    if (!context || !indexData)
+// Uses up the memory reserved for the default uniforms of a program. Returns false if it needs some and has none
+static bool use_default_uniforms(DefaultUniforms &uniforms, ContextMemory &memory, const SceGxmProgram &program) {
+    if (uniforms == DefaultUniforms::Reserved) {
+        memory.next += program.default_uniform_buffer_count * 4;
+        uniforms = DefaultUniforms::Used;
+    }
+    return uniforms != DefaultUniforms::None || program.default_uniform_buffer_count == 0;
+}
+
+// Default uniforms in memory of the context belong to one program in one scene.
+// When the same program is set again, it keeps the ones that a draw has used
+static void drop_default_uniforms(DefaultUniforms &uniforms, bool is_same_program = false) {
+    if (uniforms == DefaultUniforms::Reserved || (uniforms == DefaultUniforms::Used && !is_same_program))
+        uniforms = DefaultUniforms::None;
+}
+
+// Which parts of the depth stencil surface the tests and the mask update of a draw need, as bits of its format.
+// A draw may write depth or stencil without a surface for it
+static uint32_t get_needed_parts(const GxmContextState &state, const SceGxmFragmentProgram &fragment_program) {
+    const auto is_depth_test = [](SceGxmDepthFunc func) { return func != SCE_GXM_DEPTH_FUNC_NEVER && func != SCE_GXM_DEPTH_FUNC_ALWAYS; };
+    const auto is_stencil_test = [](SceGxmStencilFunc func) { return func != SCE_GXM_STENCIL_FUNC_NEVER && func != SCE_GXM_STENCIL_FUNC_ALWAYS; };
+    const bool two_sided = state.two_sided == SCE_GXM_TWO_SIDED_ENABLED;
+
+    uint32_t parts = 0;
+    if (is_depth_test(state.front_depth_func) || (two_sided && is_depth_test(state.back_depth_func)))
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_DF32;
+    if (is_stencil_test(state.front_stencil.func) || (two_sided && is_stencil_test(state.back_stencil.func)))
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_S8;
+    if (fragment_program.is_maskupdate)
+        parts |= SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M & ~SCE_GXM_DEPTH_STENCIL_FORMAT_DF32;
+    return parts;
+}
+
+// Every draw goes through here. It takes the vertex streams of the context if it has none of its own.
+static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
+    const MemState &mem = emuenv.mem;
+    GxmContextState &state = context->state;
+    if (!state.active) {
+        if (state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED)
+            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
+        return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+    }
+
+    if (!draw)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!context->state.active) {
-        if (context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
-        } else {
-            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
-        }
-    }
-
-    if (!context->state.fragment_program || !context->state.vertex_program) {
+    if (!state.fragment_program || !state.vertex_program)
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+
+    const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
+    const SceGxmFragmentProgram &fragment_program = *state.fragment_program.get(mem);
+    const SceGxmProgram &vertex_gxp = *vertex_program.program.get(mem);
+    const SceGxmProgram &fragment_gxp = *fragment_program.program.get(mem);
+
+    if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE && (get_needed_parts(state, fragment_program) & ~state.depth_stencil_surface.get_format()) != 0)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_DEPTH_STENCIL_CONFIGURATION);
+
+    // A program that doesn't run needs no uniforms, and a precomputed state has its own.
+    // The fragment program uses its uniforms first, even if the draw is refused because the vertex program has none
+    const bool runs_in_front = state.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_ENABLED;
+    const bool runs_in_back = state.two_sided == SCE_GXM_TWO_SIDED_ENABLED && state.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_ENABLED;
+    if (fragment_program.is_enabled && (runs_in_front || runs_in_back) && !state.precomputed_fragment_state) {
+        if (!use_default_uniforms(context->fragment_default_uniforms, context->fragment_memory, fragment_gxp))
+            return RET_ERROR(SCE_GXM_ERROR_UNIFORM_BUFFER_NOT_RESERVED);
+    }
+    if (!state.precomputed_vertex_state) {
+        if (!use_default_uniforms(context->vertex_default_uniforms, context->vertex_memory, vertex_gxp))
+            return RET_ERROR(SCE_GXM_ERROR_UNIFORM_BUFFER_NOT_RESERVED);
     }
 
-    if (!use_draw_memory(emuenv, thread_id, *context)) {
+    if (!use_draw_memory(emuenv, thread_id, *context))
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
+
+    if (draw->vertex_count == 0 || draw->instance_count == 0)
+        return 0;
+
+    gxmSetProgramInputs(emuenv, context, vertex_gxp, *vertex_program.renderer_data, state.precomputed_vertex_state.get(mem),
+        state.vertex_uniform_buffers, std::span(state.textures).last(SCE_GXM_MAX_TEXTURE_UNITS), context->is_vert_texture_dirty);
+    gxmSetProgramInputs(emuenv, context, fragment_gxp, *fragment_program.renderer_data, state.precomputed_fragment_state.get(mem),
+        state.fragment_uniform_buffers, std::span(state.textures).first(SCE_GXM_MAX_TEXTURE_UNITS), context->is_frag_texture_dirty);
+
+    // vitaGL packs an unsigned base vertex offset into the lower 24 bits of the index format.
+    // The upper 8 bits remain the real SceGxmIndexFormat value.
+    const uint32_t base_vertex = draw->index_format & 0x00FFFFFFu;
+    const SceGxmIndexFormat index_format = static_cast<SceGxmIndexFormat>(draw->index_format & 0xFF000000u);
+
+    // Without memory mapping the renderer copies the vertices, another scene may overwrite them before this one is drawn
+    const bool copy_streams = !emuenv.renderer->features.enable_memory_mapping;
+    uint32_t max_index = 0;
+    if (copy_streams) {
+        if (index_format == SCE_GXM_INDEX_FORMAT_U16)
+            max_index = std::ranges::max(std::span(draw->index_data.cast<const uint16_t>().get(mem), draw->vertex_count));
+        else
+            max_index = std::ranges::max(std::span(draw->index_data.cast<const uint32_t>().get(mem), draw->vertex_count));
+        max_index += base_vertex;
     }
 
-    // vitaGL packs an unsigned base vertex offset into the lower 24 bits of the indexType parameter
-    // (bits 25-32 remain the real SceGxmIndexFormat value).  The encoding is always non-negative.
-    const int32_t base_vertex = static_cast<int32_t>(static_cast<uint32_t>(indexType) & 0x00FFFFFFu);
-    const SceGxmIndexFormat actual_index_type = static_cast<SceGxmIndexFormat>(static_cast<uint32_t>(indexType) & 0xFF000000u);
+    std::array<uint32_t, SCE_GXM_MAX_VERTEX_STREAMS> stream_sizes{};
+    std::bitset<SCE_GXM_MAX_VERTEX_STREAMS> streams_used;
+    for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
+        streams_used.set(attribute.streamIndex);
+        if (!copy_streams)
+            continue;
 
-    const SceGxmFragmentProgram &gxm_fragment_program = *context->state.fragment_program.get(emuenv.mem);
-    const SceGxmVertexProgram &gxm_vertex_program = *context->state.vertex_program.get(emuenv.mem);
-
-    // Set uniforms
-    const SceGxmProgram &vertex_program_gxp = *gxm_vertex_program.program.get(emuenv.mem);
-    const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(emuenv.mem);
-
-    const void *indices_ptr = indexData.get(emuenv.mem);
-
-    gxmSetUniformBuffers(*emuenv.renderer, emuenv.gxm, context, vertex_program_gxp, context->state.vertex_uniform_buffers, gxm_vertex_program.renderer_data->uniform_buffer_sizes,
-        emuenv.mem);
-    gxmSetUniformBuffers(*emuenv.renderer, emuenv.gxm, context, fragment_program_gxp, context->state.fragment_uniform_buffers, gxm_fragment_program.renderer_data->uniform_buffer_sizes,
-        emuenv.mem);
-
-    if (context->last_precomputed) {
-        // Need to re-set the data
-
-        renderer::set_program(*emuenv.renderer, context->renderer.get(), context->state.vertex_program, false);
-        renderer::set_program(*emuenv.renderer, context->renderer.get(), context->state.fragment_program, true);
-
-        context->last_precomputed = false;
+        const SceGxmVertexStream &stream = vertex_program.streams[attribute.streamIndex];
+        const uint32_t last_element = gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(stream.indexSource)) ? draw->instance_count - 1 : max_index;
+        const uint32_t attribute_size = gxm::attribute_format_size(attribute.format) * attribute.componentCount;
+        uint32_t &size = stream_sizes[attribute.streamIndex];
+        size = std::max(size, attribute.offset + last_element * stream.stride + attribute_size);
     }
 
-    // set textures that are dirty
-    const gxp::TextureInfo vert_textures_sync = gxm_vertex_program.renderer_data->textures_used & context->is_vert_texture_dirty;
-    context->is_vert_texture_dirty &= ~vert_textures_sync;
-    const gxp::TextureInfo frag_textures_sync = gxm_fragment_program.renderer_data->textures_used & context->is_frag_texture_dirty;
-    context->is_frag_texture_dirty &= ~frag_textures_sync;
-    const auto &textures = context->state.textures;
-    for (uint16_t texture_index = 0; texture_index < SCE_GXM_MAX_TEXTURE_UNITS; texture_index++) {
-        if (vert_textures_sync[texture_index]) {
-            const uint16_t index_position = SCE_GXM_MAX_TEXTURE_UNITS + texture_index;
-            renderer::set_texture(*emuenv.renderer, context->renderer.get(), index_position, textures[index_position]);
-        }
-
-        if (frag_textures_sync[texture_index])
-            renderer::set_texture(*emuenv.renderer, context->renderer.get(), texture_index, textures[texture_index]);
+    std::span<const StreamData> streams = state.stream_data;
+    if (draw->stream_data)
+        streams = { draw->stream_data.get(mem), draw->stream_count };
+    for (uint32_t i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++) {
+        // The precomputed draw of another program can have fewer streams
+        if (streams_used[i] && i < streams.size())
+            renderer::set_vertex_stream(*emuenv.renderer, context->renderer.get(), i, stream_sizes[i], streams[i]);
     }
 
-    // Update vertex data. We should stores a copy of the data to pass it to GPU later, since another scene
-    // may start to overwrite stuff when this scene is being processed in our queue (in case of OpenGL).
-    size_t max_index = 0;
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        // we don't need to get the vertex buffer size with memory mapping
-        if (actual_index_type == SCE_GXM_INDEX_FORMAT_U16) {
-            const uint16_t *const data = static_cast<const uint16_t *>(indices_ptr);
-            max_index = *std::max_element(&data[0], &data[indexCount]);
-        } else {
-            const uint32_t *const data = static_cast<const uint32_t *>(indices_ptr);
-            max_index = *std::max_element(&data[0], &data[indexCount]);
-        }
-        // Account for base vertex offset when computing vertex buffer size
-        if (base_vertex > 0)
-            max_index += static_cast<size_t>(base_vertex);
-    }
-
-    size_t max_data_length[SCE_GXM_MAX_VERTEX_STREAMS] = {};
-    std::uint32_t stream_used = 0;
-    for (const SceGxmVertexAttribute &attribute : gxm_vertex_program.attributes) {
-        if (!emuenv.renderer->features.enable_memory_mapping) {
-            const size_t attribute_size = gxm::attribute_format_size(attribute.format) * attribute.componentCount;
-            const SceGxmVertexStream &stream = gxm_vertex_program.streams[attribute.streamIndex];
-            const SceGxmIndexSource index_source = static_cast<SceGxmIndexSource>(stream.indexSource);
-            const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((instanceCount - 1) * stream.stride) : (max_index * stream.stride);
-            const size_t data_length = attribute.offset + data_passed_length + attribute_size;
-            max_data_length[attribute.streamIndex] = std::max<size_t>(max_data_length[attribute.streamIndex], data_length);
-        }
-
-        stream_used |= (1 << attribute.streamIndex);
-    }
-
-    // Copy and queue upload
-    for (size_t stream_index = 0; stream_index < SCE_GXM_MAX_VERTEX_STREAMS; ++stream_index) {
-        // Upload it
-        if (stream_used & (1 << static_cast<std::uint16_t>(stream_index))) {
-            const size_t data_length = max_data_length[stream_index];
-            const Ptr<const void> data = context->state.stream_data[stream_index];
-
-            renderer::set_vertex_stream(*emuenv.renderer, context->renderer.get(), stream_index,
-                data_length, data);
-        }
-    }
-
-    renderer::draw(*emuenv.renderer, context->renderer.get(), primType, actual_index_type, indexData, indexCount, instanceCount, base_vertex);
-
-    use_reserved_uniform_buffers(*context, vertex_program_gxp, fragment_program_gxp);
+    renderer::draw(*emuenv.renderer, context->renderer.get(), draw->type, index_format, draw->index_data, draw->vertex_count, draw->instance_count, base_vertex);
 
     return 0;
+}
+
+// index_wrap is the number of indices of each instance
+static void set_draw_params(SceGxmPrecomputedDraw &draw, SceGxmPrimitiveType type, SceGxmIndexFormat index_format, Ptr<const void> index_data, uint32_t index_count, uint32_t index_wrap) {
+    if (index_wrap != 0 && index_count % index_wrap != 0)
+        LOG_WARN("Extra vertexes are requested to be drawn (ignored)");
+
+    draw.type = type;
+    draw.index_format = index_format;
+    draw.index_data = index_data;
+    draw.vertex_count = index_wrap;
+    draw.instance_count = index_wrap != 0 ? index_count / index_wrap : 0;
 }
 
 EXPORT(int, sceGxmDraw, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount) {
     TRACY_FUNC(sceGxmDraw, context, primType, indexType, indexData, indexCount);
-    return gxmDrawElementGeneral(emuenv, export_name, thread_id, context, primType, indexType, indexData, indexCount, 1);
+    if (!context || !indexData)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    SceGxmPrecomputedDraw draw{};
+    set_draw_params(draw, primType, indexType, indexData, indexCount, indexCount);
+    return gxmDraw(emuenv, export_name, thread_id, context, &draw);
 }
 
 EXPORT(int, sceGxmDrawInstanced, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t indexWrap) {
     TRACY_FUNC(sceGxmDrawInstanced, context, primType, indexType, indexData, indexCount, indexWrap);
-    if (indexCount % indexWrap != 0) {
-        LOG_WARN("Extra vertexes are requested to be drawn (ignored)");
-    }
+    if (!context || !indexData)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    return gxmDrawElementGeneral(emuenv, export_name, thread_id, context, primType, indexType, indexData, indexWrap, indexCount / indexWrap);
+    SceGxmPrecomputedDraw draw{};
+    set_draw_params(draw, primType, indexType, indexData, indexCount, indexWrap);
+    return gxmDraw(emuenv, export_name, thread_id, context, &draw);
 }
 
-EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, SceGxmPrecomputedDraw *draw) {
+EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
     TRACY_FUNC(sceGxmDrawPrecomputed, context, draw);
-    if (!context) {
+    if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
 
-    if (!context->state.active) {
-        if (context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
-            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
-        } else {
-            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
-        }
-    }
-
-    if (!draw) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    SceGxmPrecomputedVertexState *vertex_state = context->state.precomputed_vertex_state.cast<SceGxmPrecomputedVertexState>().get(emuenv.mem);
-    SceGxmPrecomputedFragmentState *fragment_state = context->state.precomputed_fragment_state.cast<SceGxmPrecomputedFragmentState>().get(emuenv.mem);
-
-    // not sure if precomputed uses current program... maybe it does?
-    // anyway states have to be made on a program to program basis so this should be safe
-    const Ptr<const SceGxmFragmentProgram> fragment_program_gptr = fragment_state ? fragment_state->program : context->state.fragment_program;
-    const Ptr<const SceGxmVertexProgram> vertex_program_gptr = vertex_state ? vertex_state->program : context->state.vertex_program;
-
-    const SceGxmFragmentProgram *fragment_program = fragment_program_gptr.get(emuenv.mem);
-    const SceGxmVertexProgram *vertex_program = vertex_program_gptr.get(emuenv.mem);
-
-    if (!vertex_program || !fragment_program) {
-        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
-    }
-
-    if (!use_draw_memory(emuenv, thread_id, *context)) {
-        return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-    }
-
-    renderer::set_program(*emuenv.renderer, context->renderer.get(), fragment_program_gptr, true);
-    renderer::set_program(*emuenv.renderer, context->renderer.get(), vertex_program_gptr, false);
-
-    // Set uniforms
-    const SceGxmProgram &vertex_program_gxp = *vertex_program->program.get(emuenv.mem);
-    const SceGxmProgram &fragment_program_gxp = *fragment_program->program.get(emuenv.mem);
-
-    std::span<UniformBuffer> vertex_buffers = vertex_state ? std::span(vertex_state->uniform_buffers.get(emuenv.mem), vertex_state->buffer_count) : context->state.vertex_uniform_buffers;
-    std::span<UniformBuffer> fragment_buffers = fragment_state ? std::span(fragment_state->uniform_buffers.get(emuenv.mem), fragment_state->buffer_count) : context->state.fragment_uniform_buffers;
-
-    gxmSetUniformBuffers(*emuenv.renderer, emuenv.gxm, context, vertex_program_gxp, vertex_buffers, vertex_program->renderer_data->uniform_buffer_sizes,
-        emuenv.mem);
-
-    gxmSetUniformBuffers(*emuenv.renderer, emuenv.gxm, context, fragment_program_gxp, fragment_buffers, fragment_program->renderer_data->uniform_buffer_sizes,
-        emuenv.mem);
-
-    // Update vertex data. We should stores a copy of the data to pass it to GPU later, since another scene
-    // may start to overwrite stuff when this scene is being processed in our queue (in case of OpenGL).
-    uint32_t max_index = 0;
-    if (!emuenv.renderer->features.enable_memory_mapping) {
-        // we don't need to get the vertex buffer size with memory mapping
-        if (draw->index_format == SCE_GXM_INDEX_FORMAT_U16) {
-            const uint16_t *const data = draw->index_data.cast<const uint16_t>().get(emuenv.mem);
-            max_index = *std::max_element(&data[0], &data[draw->vertex_count]);
-        } else {
-            const uint32_t *const data = draw->index_data.cast<const uint32_t>().get(emuenv.mem);
-            max_index = *std::max_element(&data[0], &data[draw->vertex_count]);
-        }
-        // Account for base vertex offset when computing vertex buffer size
-        if (draw->base_vertex > 0)
-            max_index += static_cast<uint32_t>(draw->base_vertex);
-    }
-
-    // set all textures that are used and mark them as dirty
-    const gxp::TextureInfo vert_textures_sync = vertex_program->renderer_data->textures_used;
-    context->is_vert_texture_dirty |= vert_textures_sync;
-    const gxp::TextureInfo frag_textures_sync = fragment_program->renderer_data->textures_used;
-    context->is_frag_texture_dirty |= frag_textures_sync;
-    const SceGxmTexture *frag_textures = fragment_state ? fragment_state->textures.get(emuenv.mem) : context->state.textures.data();
-    SceGxmTexture *vert_textures = vertex_state ? vertex_state->textures.get(emuenv.mem) : (context->state.textures.data() + SCE_GXM_MAX_TEXTURE_UNITS);
-    for (uint16_t texture_index = 0; texture_index < SCE_GXM_MAX_TEXTURE_UNITS; texture_index++) {
-        if (vert_textures_sync[texture_index]) {
-            const uint16_t index_position = SCE_GXM_MAX_TEXTURE_UNITS + texture_index;
-            renderer::set_texture(*emuenv.renderer, context->renderer.get(), index_position, vert_textures[texture_index]);
-        }
-
-        if (frag_textures_sync[texture_index])
-            renderer::set_texture(*emuenv.renderer, context->renderer.get(), texture_index, frag_textures[texture_index]);
-    }
-
-    size_t max_data_length[SCE_GXM_MAX_VERTEX_STREAMS] = {};
-    std::uint32_t stream_used = 0;
-    for (const SceGxmVertexAttribute &attribute : vertex_program->attributes) {
-        if (!emuenv.renderer->features.enable_memory_mapping) {
-            const size_t attribute_size = gxm::attribute_format_size(attribute.format) * attribute.componentCount;
-            const SceGxmVertexStream &stream = vertex_program->streams[attribute.streamIndex];
-            const SceGxmIndexSource index_source = static_cast<SceGxmIndexSource>(stream.indexSource);
-            const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((draw->instance_count - 1) * stream.stride) : (max_index * stream.stride);
-            const size_t data_length = attribute.offset + data_passed_length + attribute_size;
-            max_data_length[attribute.streamIndex] = std::max<size_t>(max_data_length[attribute.streamIndex], data_length);
-        }
-
-        stream_used |= (1 << attribute.streamIndex);
-    }
-
-    auto stream_data = draw->stream_data.get(emuenv.mem);
-    // Copy and queue upload
-    for (size_t stream_index = 0; stream_index < SCE_GXM_MAX_VERTEX_STREAMS; ++stream_index) {
-        // Upload it
-        if (stream_used & (1 << static_cast<std::uint16_t>(stream_index))) {
-            const size_t data_length = max_data_length[stream_index];
-            const Ptr<const void> data = stream_data[stream_index];
-
-            renderer::set_vertex_stream(*emuenv.renderer, context->renderer.get(), stream_index,
-                data_length, data);
-        }
-    }
-
-    renderer::draw(*emuenv.renderer, context->renderer.get(), draw->type, draw->index_format, draw->index_data, draw->vertex_count, draw->instance_count, draw->base_vertex);
-
-    // even in a precomputed draw, this is needed as some parts of the pipeline can be not precomputed
-    use_reserved_uniform_buffers(*context, vertex_program_gxp, fragment_program_gxp);
-
-    context->last_precomputed = true;
-    return 0;
+    return gxmDraw(emuenv, export_name, thread_id, context, draw);
 }
 
 EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandList *commandList) {
@@ -3191,7 +3123,8 @@ EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandL
 
     // Reset active state
     deferredContext->state.active = false;
-    deferredContext->reset_recording();
+    drop_default_uniforms(deferredContext->vertex_default_uniforms);
+    drop_default_uniforms(deferredContext->fragment_default_uniforms);
 
     return 0;
 }
@@ -3232,6 +3165,8 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     renderer::reset_command_list(context->renderer->command_list);
 
     context->state.active = false;
+    drop_default_uniforms(context->vertex_default_uniforms);
+    drop_default_uniforms(context->fragment_default_uniforms);
     emuenv.gxm.scene_open = false;
     return 0;
 }
@@ -3293,8 +3228,7 @@ EXPORT(int, sceGxmFinish, SceGxmContext *context) {
 EXPORT(SceGxmPassType, sceGxmFragmentProgramGetPassType, const SceGxmFragmentProgram *fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramGetPassType, fragmentProgram);
     assert(fragmentProgram);
-    STUBBED("SCE_GXM_PASS_TYPE_OPAQUE");
-    return SceGxmPassType::SCE_GXM_PASS_TYPE_OPAQUE;
+    return fragmentProgram->pass_type;
 }
 
 EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, const SceGxmFragmentProgram *fragmentProgram) {
@@ -3306,7 +3240,7 @@ EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, const SceGxmFr
 EXPORT(bool, sceGxmFragmentProgramIsEnabled, const SceGxmFragmentProgram *fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramIsEnabled, fragmentProgram);
     assert(fragmentProgram);
-    return UNIMPLEMENTED();
+    return fragmentProgram->is_enabled;
 }
 
 EXPORT(int, sceGxmGetContextType, const SceGxmContext *context, SceGxmContextType *type) {
@@ -3365,16 +3299,19 @@ EXPORT(int, sceGxmGetParameterBufferThreshold, uint32_t *parameterBufferSize) {
     return 0;
 }
 
+// A precomputed draw holds the vertex streams up to the last one that its program uses, and at least one
+static uint16_t get_stream_count(const SceGxmVertexProgram &program) {
+    uint16_t last_stream = 0;
+    for (const SceGxmVertexAttribute &attribute : program.attributes)
+        last_stream = std::max(last_stream, attribute.streamIndex);
+    return last_stream + 1;
+}
+
 EXPORT(uint32_t, sceGxmGetPrecomputedDrawSize, const SceGxmVertexProgram *vertexProgram) {
     TRACY_FUNC(sceGxmGetPrecomputedDrawSize, vertexProgram);
     assert(vertexProgram);
 
-    int max_stream_index = -1;
-    for (const SceGxmVertexAttribute &attribute : vertexProgram->attributes) {
-        max_stream_index = std::max<int>(attribute.streamIndex, max_stream_index);
-    }
-
-    return static_cast<uint32_t>((max_stream_index + 1) * sizeof(StreamData));
+    return static_cast<uint32_t>(get_stream_count(*vertexProgram) * sizeof(StreamData));
 }
 
 // Fallback value returned when computed size is zero.
@@ -3641,9 +3578,6 @@ EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, uint32_t *
 
 EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
     TRACY_FUNC(sceGxmMidSceneFlush, immediateContext, flags, vertexSyncObject, vertexNotification);
-    if (flags != 0)
-        STUBBED("Flags ignored");
-
     if (!immediateContext)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
@@ -3655,6 +3589,9 @@ EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags
 
     if (!immediateContext->state.active)
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+
+    if (!(flags & SCE_GXM_MIDSCENE_PRESERVE_DEFAULT_UNIFORM_BUFFERS))
+        drop_default_uniforms(immediateContext->vertex_default_uniforms);
 
     if (vertexNotification)
         flush_scene(emuenv, *immediateContext, *vertexNotification);
@@ -3720,34 +3657,21 @@ EXPORT(int, sceGxmPrecomputedDrawInit, SceGxmPrecomputedDraw *state, Ptr<const S
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    SceGxmPrecomputedDraw new_draw;
-
-    new_draw.program = program;
-
-    uint16_t max_stream_index = 0;
-    const auto &gxm_vertex_program = *program.get(emuenv.mem);
-    for (const SceGxmVertexAttribute &attribute : gxm_vertex_program.attributes) {
-        max_stream_index = std::max(attribute.streamIndex, max_stream_index);
-    }
-
-    new_draw.stream_count = max_stream_index + 1;
-    new_draw.stream_data = extra_data.cast<StreamData>();
-
-    *state = new_draw;
+    *state = {};
+    state->program = program;
+    state->stream_data = extra_data.cast<StreamData>();
+    state->stream_count = get_stream_count(*program.get(emuenv.mem));
 
     return 0;
 }
 
 EXPORT(int, sceGxmPrecomputedDrawSetAllVertexStreams, SceGxmPrecomputedDraw *state, const Ptr<const void> *stream_data) {
     TRACY_FUNC(sceGxmPrecomputedDrawSetAllVertexStreams, state, stream_data);
-    if (!state) {
+    if (!state || !stream_data) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const auto state_stream_data = state->stream_data.get(emuenv.mem);
-    for (int i = 0; i < state->stream_count; ++i) {
-        state_stream_data[i] = stream_data[i];
-    }
+    std::ranges::copy_n(stream_data, state->stream_count, state->stream_data.get(emuenv.mem));
 
     return 0;
 }
@@ -3758,12 +3682,7 @@ EXPORT(int, sceGxmPrecomputedDrawSetParams, SceGxmPrecomputedDraw *state, SceGxm
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    state->type = type;
-    state->base_vertex = static_cast<int32_t>(static_cast<uint32_t>(index_format) & 0x00FFFFFFu);
-    state->index_format = static_cast<SceGxmIndexFormat>(static_cast<uint32_t>(index_format) & 0xFF000000u);
-    state->index_data = index_data;
-    state->vertex_count = vertex_count;
-    state->instance_count = 1;
+    set_draw_params(*state, type, index_format, index_data, vertex_count, vertex_count);
 
     return 0;
 }
@@ -3774,17 +3693,7 @@ EXPORT(int, sceGxmPrecomputedDrawSetParamsInstanced, SceGxmPrecomputedDraw *prec
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    precomputedDraw->type = primType;
-    precomputedDraw->base_vertex = static_cast<int32_t>(static_cast<uint32_t>(indexType) & 0x00FFFFFFu);
-    precomputedDraw->index_format = static_cast<SceGxmIndexFormat>(static_cast<uint32_t>(indexType) & 0xFF000000u);
-    precomputedDraw->index_data = indexData;
-    if (indexWrap == 0) {
-        precomputedDraw->vertex_count = 0;
-        precomputedDraw->instance_count = 0;
-    } else {
-        precomputedDraw->vertex_count = indexWrap;
-        precomputedDraw->instance_count = indexCount / indexWrap;
-    }
+    set_draw_params(*precomputedDraw, primType, indexType, indexData, indexCount, indexWrap);
 
     return 0;
 }
@@ -3803,21 +3712,97 @@ EXPORT(int, sceGxmPrecomputedDrawSetVertexStream, SceGxmPrecomputedDraw *state, 
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const auto stream_data = state->stream_data.get(emuenv.mem);
-    stream_data[streamIndex] = streamData;
+    if (streamIndex < state->stream_count)
+        state->stream_data.get(emuenv.mem)[streamIndex] = streamData;
 
+    return 0;
+}
+
+// Vertex programs can't read YUV textures or textures with a palette
+static bool is_vertex_texture(const SceGxmTexture &texture) {
+    const SceGxmTextureBaseFormat format = gxm::get_base_format(gxm::get_format(texture));
+    return !gxm::is_yuv_format(format) && !gxm::is_paletted_format(format);
+}
+
+// The functions for precomputed states of vertex and fragment programs do the same
+static void init_precomputed_state(PrecomputedState &state, const renderer::ShaderProgram &program, Ptr<void> memory) {
+    state.textures = memory.cast<TextureData>();
+    state.texture_count = program.texture_count;
+    state.uniform_buffers = (state.textures + state.texture_count).cast<UniformBuffer>();
+    state.buffer_count = program.buffer_count;
+    state.default_uniform_buffer.reset();
+}
+
+static int set_precomputed_texture(const MemState &mem, const char *export_name, PrecomputedState *state, uint32_t index, const SceGxmTexture *texture) {
+    if (!state)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (index >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (!texture)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (index < state->texture_count)
+        state->textures.get(mem)[index] = *texture;
+    return 0;
+}
+
+static int set_precomputed_textures(const MemState &mem, const char *export_name, PrecomputedState *state, Ptr<const SceGxmTexture> textures) {
+    if (!state || !textures)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    std::ranges::copy_n(textures.get(mem), state->texture_count, state->textures.get(mem));
+    return 0;
+}
+
+static int set_precomputed_uniform_buffer(const MemState &mem, const char *export_name, PrecomputedState *state, uint32_t index, Ptr<const void> buffer) {
+    if (!state)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (index >= SCE_GXM_MAX_UNIFORM_BUFFERS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (!buffer)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (index + SCE_GXM_UNIFORM_BUFFER_OFFSET < state->buffer_count)
+        state->uniform_buffers.get(mem)[index + SCE_GXM_UNIFORM_BUFFER_OFFSET] = buffer;
+    return 0;
+}
+
+static int set_precomputed_uniform_buffers(const MemState &mem, const char *export_name, PrecomputedState *state, const Ptr<const void> *buffers) {
+    if (!state || !buffers)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    for (uint32_t i = SCE_GXM_UNIFORM_BUFFER_OFFSET; i < state->buffer_count; i++)
+        state->uniform_buffers.get(mem)[i] = buffers[i - SCE_GXM_UNIFORM_BUFFER_OFFSET];
+    return 0;
+}
+
+static int set_precomputed_default_uniforms(const MemState &mem, const char *export_name, PrecomputedState *state, Ptr<const void> buffer) {
+    if (!state || !buffer)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    state->default_uniform_buffer = buffer;
+    if (state->buffer_count != 0)
+        state->uniform_buffers.get(mem)[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
     return 0;
 }
 
 EXPORT(Ptr<const void>, sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, const SceGxmPrecomputedFragmentState *state) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, state);
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    return uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX];
+    return state->default_uniform_buffer;
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateInit, SceGxmPrecomputedFragmentState *state, Ptr<const SceGxmFragmentProgram> program, Ptr<void> extra_data) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateInit, state, program, extra_data);
-    if (!state || !program || !extra_data) {
+    if (!state || !program) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const SceGxmFragmentProgram &fragment_program = *program.get(emuenv.mem);
+    if (fragment_program.is_maskupdate) {
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
+
+    if (!extra_data) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
@@ -3825,17 +3810,8 @@ EXPORT(int, sceGxmPrecomputedFragmentStateInit, SceGxmPrecomputedFragmentState *
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    SceGxmPrecomputedFragmentState new_state;
-    new_state.program = program;
-
-    auto &renderer_data = program.get(emuenv.mem)->renderer_data;
-    new_state.texture_count = renderer_data->texture_count;
-    new_state.buffer_count = renderer_data->buffer_count;
-
-    new_state.textures = extra_data.cast<TextureData>();
-    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
-
-    *state = new_state;
+    state->program = program;
+    init_precomputed_state(*state, *fragment_program.renderer_data, extra_data);
 
     return 0;
 }
@@ -3847,93 +3823,32 @@ EXPORT(int, sceGxmPrecomputedFragmentStateSetAllAuxiliarySurfaces) {
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllTextures, SceGxmPrecomputedFragmentState *state, Ptr<const SceGxmTexture> textures) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllTextures, state, textures);
-    if (!state || !textures) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    const auto state_textures = state->textures.get(emuenv.mem);
-    for (int i = 0; i < state->texture_count; ++i) {
-        state_textures[i] = textures.get(emuenv.mem)[i];
-    }
-
-    return 0;
+    return set_precomputed_textures(emuenv.mem, export_name, state, textures);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllUniformBuffers, SceGxmPrecomputedFragmentState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    if (!precomputedState || !precomputedState->uniform_buffers || !bufferDataArray)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-    if (!uniform_buffers)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    for (int i = 0; i + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count; i++)
-        uniform_buffers[i + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferDataArray[i];
-
-    return 0;
+    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, SceGxmPrecomputedFragmentState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, state, buffer);
-    if (!state || !buffer) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (state->buffer_count == 0)
-        return 0;
-
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
-
-    return 0;
+    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetTexture, SceGxmPrecomputedFragmentState *state, uint32_t index, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetTexture, state, index, texture);
-    if (!state)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (index >= SCE_GXM_MAX_TEXTURE_UNITS)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    if (!texture)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (index < state->texture_count) {
-        const auto state_textures = state->textures.get(emuenv.mem);
-        state_textures[index] = *texture;
-    }
-
-    return 0;
+    return set_precomputed_texture(emuenv.mem, export_name, state, index, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetUniformBuffer, SceGxmPrecomputedFragmentState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    if (!precomputedState) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (!bufferData) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count) {
-        UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-        uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
-    }
-
-    return 0;
+    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
 EXPORT(Ptr<const void>, sceGxmPrecomputedVertexStateGetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateGetDefaultUniformBuffer, state);
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    return uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX];
+    return state->default_uniform_buffer;
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateInit, SceGxmPrecomputedVertexState *state, Ptr<const SceGxmVertexProgram> program, Ptr<void> extra_data) {
@@ -3946,104 +3861,49 @@ EXPORT(int, sceGxmPrecomputedVertexStateInit, SceGxmPrecomputedVertexState *stat
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    SceGxmPrecomputedVertexState new_state;
-    new_state.program = program;
-
-    auto &renderer_data = program.get(emuenv.mem)->renderer_data;
-    new_state.texture_count = renderer_data->texture_count;
-    new_state.buffer_count = renderer_data->buffer_count;
-
-    new_state.textures = extra_data.cast<TextureData>();
-    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
-
-    *state = new_state;
+    state->program = program;
+    init_precomputed_state(*state, *program.get(emuenv.mem)->renderer_data, extra_data);
 
     return 0;
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetAllTextures, SceGxmPrecomputedVertexState *precomputedState, Ptr<const SceGxmTexture> textureArray) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetAllTextures, precomputedState, textureArray);
-    if (!precomputedState || !textureArray) {
+    if (!precomputedState || !textureArray)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto &textures_used = precomputedState->program.get(emuenv.mem)->renderer_data->textures_used;
+    for (uint32_t i = 0; i < precomputedState->texture_count; i++) {
+        if (textures_used[i] && !is_vertex_texture(textureArray.get(emuenv.mem)[i]))
+            return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
     }
 
-    const auto state_textures = precomputedState->textures.get(emuenv.mem);
-    for (int i = 0; i < precomputedState->texture_count; ++i) {
-        state_textures[i] = textureArray.get(emuenv.mem)[i];
-    }
-
-    return 0;
+    return set_precomputed_textures(emuenv.mem, export_name, precomputedState, textureArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetAllUniformBuffers, SceGxmPrecomputedVertexState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    if (!precomputedState || !precomputedState->uniform_buffers || !bufferDataArray)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-    if (!uniform_buffers)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    for (int i = 0; i + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count; i++)
-        uniform_buffers[i + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferDataArray[i];
-
-    return 0;
+    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, state, buffer);
-    if (!state || !buffer) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (state->buffer_count == 0)
-        return 0;
-
-    UniformBuffer *uniform_buffers = state->uniform_buffers.get(emuenv.mem);
-    uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
-
-    return 0;
+    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetTexture, SceGxmPrecomputedVertexState *precomputedState, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetTexture, precomputedState, textureIndex, texture);
-    if (!precomputedState)
+    if (!precomputedState || !texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (textureIndex < SCE_GXM_MAX_TEXTURE_UNITS && !is_vertex_texture(*texture))
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
 
-    if (textureIndex >= SCE_GXM_MAX_TEXTURE_UNITS)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-
-    if (!texture)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (textureIndex < precomputedState->texture_count) {
-        const auto state_textures = precomputedState->textures.get(emuenv.mem);
-        state_textures[textureIndex] = *texture;
-    }
-
-    return 0;
+    return set_precomputed_texture(emuenv.mem, export_name, precomputedState, textureIndex, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetUniformBuffer, SceGxmPrecomputedVertexState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    if (!precomputedState) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (!bufferData) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET < precomputedState->buffer_count) {
-        UniformBuffer *uniform_buffers = precomputedState->uniform_buffers.get(emuenv.mem);
-        uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
-    }
-
-    return 0;
+    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
 EXPORT(int, sceGxmProgramCheck, const SceGxmProgram *program) {
@@ -4325,12 +4185,14 @@ static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *expor
 
     const Ptr<const SceGxmProgram> program = is_vertex ? context->state.vertex_program.get(emuenv.mem)->program : context->state.fragment_program.get(emuenv.mem)->program;
     const uint32_t size = program.get(emuenv.mem)->default_uniform_buffer_count * 4;
+    DefaultUniforms &uniforms = is_vertex ? context->vertex_default_uniforms : context->fragment_default_uniforms;
+    uniforms = DefaultUniforms::None;
     Ptr<void> buffer;
     if (size != 0) {
         buffer = find_memory(emuenv, thread_id, *context, is_vertex ? context->vertex_memory : context->fragment_memory, size);
         if (!buffer)
             return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
-        (is_vertex ? context->was_vert_default_uniform_reserved : context->was_frag_default_uniform_reserved) = true;
+        uniforms = DefaultUniforms::Reserved;
     }
 
     *uniform_buffer = buffer;
@@ -4388,7 +4250,11 @@ EXPORT(void, sceGxmSetBackDepthWriteEnable, SceGxmContext *context, SceGxmDepthW
 
 EXPORT(void, sceGxmSetBackFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetBackFragmentProgramEnable, context, enable);
-    renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), false, enable);
+    if (context->state.back_side_fragment_program_mode != enable) {
+        context->state.back_side_fragment_program_mode = enable;
+
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), false, enable);
+    }
 }
 
 EXPORT(void, sceGxmSetBackLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
@@ -4507,16 +4373,19 @@ EXPORT(int, sceGxmSetFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<c
     }
 
     context->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context->fragment_default_uniforms = DefaultUniforms::App;
     return 0;
 }
 
 EXPORT(void, sceGxmSetFragmentProgram, SceGxmContext *context, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmSetFragmentProgram, context, fragmentProgram);
-    if (!context || !fragmentProgram)
+    if (!context)
         return;
 
+    drop_default_uniforms(context->fragment_default_uniforms, context->state.fragment_program == fragmentProgram);
     context->state.fragment_program = fragmentProgram;
-    renderer::set_program(*emuenv.renderer, context->renderer.get(), fragmentProgram, true);
+    if (fragmentProgram)
+        renderer::set_program(*emuenv.renderer, context->renderer.get(), fragmentProgram, true);
 }
 
 EXPORT(int, sceGxmSetFragmentTexture, SceGxmContext *context, uint32_t textureIndex, const SceGxmTexture *texture) {
@@ -4578,7 +4447,11 @@ EXPORT(void, sceGxmSetFrontDepthWriteEnable, SceGxmContext *context, SceGxmDepth
 
 EXPORT(void, sceGxmSetFrontFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetFrontFragmentProgramEnable, context, enable);
-    renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), true, enable);
+    if (context->state.front_side_fragment_program_mode != enable) {
+        context->state.front_side_fragment_program_mode = enable;
+
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), true, enable);
+    }
 }
 
 EXPORT(void, sceGxmSetFrontLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
@@ -4806,16 +4679,19 @@ EXPORT(int, sceGxmSetVertexDefaultUniformBuffer, SceGxmContext *context, Ptr<con
     }
 
     context->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context->vertex_default_uniforms = DefaultUniforms::App;
     return 0;
 }
 
 EXPORT(void, sceGxmSetVertexProgram, SceGxmContext *context, Ptr<const SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmSetVertexProgram, context, vertexProgram);
-    if (!context || !vertexProgram)
+    if (!context)
         return;
 
+    drop_default_uniforms(context->vertex_default_uniforms, context->state.vertex_program == vertexProgram);
     context->state.vertex_program = vertexProgram;
-    renderer::set_program(*emuenv.renderer, context->renderer.get(), vertexProgram, false);
+    if (vertexProgram)
+        renderer::set_program(*emuenv.renderer, context->renderer.get(), vertexProgram, false);
 }
 
 EXPORT(int, sceGxmSetVertexStream, SceGxmContext *context, uint32_t streamIndex, Ptr<const void> streamData) {
@@ -4839,6 +4715,9 @@ EXPORT(int, sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureInde
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
+    if (!is_vertex_texture(*texture))
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+
     context->state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
     context->is_vert_texture_dirty[textureIndex] = true;
 
@@ -4847,7 +4726,20 @@ EXPORT(int, sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureInde
 
 EXPORT(int, _sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(_sceGxmSetVertexTexture, context, textureIndex, texture);
-    return CALL_EXPORT(sceGxmSetVertexTexture, context, textureIndex, texture);
+    if (!context || !texture)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    // This older one takes textures with a palette
+    if (gxm::is_yuv_format(gxm::get_base_format(gxm::get_format(*texture))))
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+
+    if (textureIndex >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    context->state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
+    context->is_vert_texture_dirty[textureIndex] = true;
+
+    return 0;
 }
 
 EXPORT(int, sceGxmSetVertexUniformBuffer, SceGxmContext *context, uint32_t bufferIndex, Ptr<const void> bufferData) {
@@ -5059,6 +4951,33 @@ static bool is_blending(const SceGxmBlendInfo &blend) {
     return blend.colorMask != SCE_GXM_COLOR_MASK_ALL || !passes(blend.colorFunc, blend.colorSrc, blend.colorDst) || !passes(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
 }
 
+// Whether all values of a blend exist. MIN and MAX need the factors ONE
+static bool is_valid_blend(const SceGxmBlendInfo &blend) {
+    const auto is_valid = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        if (func == SCE_GXM_BLEND_FUNC_MIN || func == SCE_GXM_BLEND_FUNC_MAX)
+            return src == SCE_GXM_BLEND_FACTOR_ONE && dst == SCE_GXM_BLEND_FACTOR_ONE;
+        return func < SCE_GXM_BLEND_FUNC_MIN && src <= SCE_GXM_BLEND_FACTOR_DST_ALPHA_SATURATE && dst <= SCE_GXM_BLEND_FACTOR_DST_ALPHA_SATURATE;
+    };
+    return blend.colorMask <= SCE_GXM_COLOR_MASK_ALL && is_valid(blend.colorFunc, blend.colorSrc, blend.colorDst) && is_valid(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
+}
+
+// Whether the color of the surface is needed for the result
+static bool reads_surface_color(const SceGxmBlendInfo &blend) {
+    const auto reads = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        return func != SCE_GXM_BLEND_FUNC_NONE && (src > SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || dst != SCE_GXM_BLEND_FACTOR_ZERO);
+    };
+    return blend.colorMask != SCE_GXM_COLOR_MASK_ALL || reads(blend.colorFunc, blend.colorSrc, blend.colorDst) || reads(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
+}
+
+// Whether the surface has the same color afterwards
+static bool keeps_surface_color(const SceGxmBlendInfo &blend) {
+    const auto keeps = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        return (func == SCE_GXM_BLEND_FUNC_ADD || func == SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT) && src == SCE_GXM_BLEND_FACTOR_ZERO && dst == SCE_GXM_BLEND_FACTOR_ONE;
+    };
+    return (!(blend.colorMask & ~SCE_GXM_COLOR_MASK_A) || keeps(blend.colorFunc, blend.colorSrc, blend.colorDst))
+        && (!(blend.colorMask & SCE_GXM_COLOR_MASK_A) || keeps(blend.alphaFunc, blend.alphaSrc, blend.alphaDst));
+}
+
 // Where each of the first nine texture coordinates of the vertex program goes, 0 to 9 in order without a vertex program
 static std::array<uint8_t, 10> vertex_output_mapping(const SceGxmProgram *vertex_program) {
     std::array<uint8_t, 10> mapping = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
@@ -5079,8 +4998,15 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     if (!shaderPatcher || !programId || !fragmentProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (blendInfo && !is_blending(*blendInfo))
+    // Programs with the native color don't blend, and the ones without a color output keep the color of the surface
+    static constexpr SceGxmBlendInfo KEEP_COLOR{ .colorMask = SCE_GXM_COLOR_MASK_NONE };
+    const SceGxmProgram &program = *programId->program.get(mem);
+    if (program.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
+        blendInfo = &KEEP_COLOR;
+    else if (blendInfo && (program.is_native_color() || !is_blending(*blendInfo)))
         blendInfo = nullptr;
+    if (blendInfo && !is_valid_blend(*blendInfo))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     FragmentProgramCacheKey key = { programId->program, vertex_output_mapping(vertexProgram.get(mem)), outputFormat };
     if (blendInfo)
@@ -5100,8 +5026,18 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
     fp->is_maskupdate = false;
     fp->program = programId->program;
+    if (program.is_depth_replace_used())
+        fp->pass_type = SCE_GXM_PASS_TYPE_DEPTH_REPLACE;
+    else if (program.is_discard_used())
+        fp->pass_type = SCE_GXM_PASS_TYPE_DISCARD;
+    else if (program.is_frag_color_used() || (blendInfo && reads_surface_color(*blendInfo)))
+        fp->pass_type = SCE_GXM_PASS_TYPE_TRANSLUCENT;
+    else
+        fp->pass_type = SCE_GXM_PASS_TYPE_OPAQUE;
+    fp->is_enabled = !blendInfo || !keeps_surface_color(*blendInfo) || program.is_depth_replace_used() || program.is_discard_used()
+        || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE);
 
-    if (!renderer::create(fp->renderer_data, *emuenv.renderer, *programId->program.get(mem), blendInfo, emuenv.renderer->gxp_ptr_map)) {
+    if (!renderer::create(fp->renderer_data, *emuenv.renderer, program, blendInfo, emuenv.renderer->gxp_ptr_map)) {
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 
@@ -5124,6 +5060,8 @@ EXPORT(int, sceGxmShaderPatcherCreateMaskUpdateFragmentProgram, SceGxmShaderPatc
 
     SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
     fp->is_maskupdate = true;
+    fp->pass_type = SCE_GXM_PASS_TYPE_MASK_UPDATE;
+    fp->is_enabled = false;
     fp->program = Ptr<const SceGxmProgram>(alloc_callbacked(emuenv, thread_id, shaderPatcher->params, size_mask_gxp));
     if (!fp->program) {
         free_callbacked(emuenv, thread_id, shaderPatcher, *fragmentProgram);

@@ -354,7 +354,7 @@ void DestroyQueue::destroy_objects() {
 
     int idx = 0;
     while (idx < destroy_list.size()) {
-        const vk ::ObjectType type = static_cast<vk::ObjectType>(destroy_list[idx++]);
+        const vk::ObjectType type = static_cast<vk::ObjectType>(destroy_list[idx++]);
         uint64_t el = destroy_list[idx++];
         switch (type) {
             // handle special cases apart

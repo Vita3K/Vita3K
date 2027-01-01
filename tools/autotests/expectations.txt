@@ -338,6 +338,7 @@ get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
 gxm_begin_scene_scale_mode      pass
+gxm_blend_infos                 pass
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    pass
 gxm_color_surface_set_clip_null skip     # libgxm internals, a NULL surface crashes Vita3K, not only the app
@@ -421,7 +422,7 @@ gxm_deferred_reserve_vertex_no_list pass
 gxm_deferred_reserve_vertex_no_list_no_program pass
 gxm_deferred_reserve_vertex_no_program pass
 gxm_deferred_reserve_vertex_no_programs pass
-gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, a draw without the default uniform reserve succeeds, and draws use no vertex or fragment memory besides their uniforms
+gxm_deferred_ring_usage         skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_ring_usage_more    skip     # libgxm internals, the command list words are a host pointer, and draws use no vertex or fragment memory besides their uniforms
 gxm_deferred_scene_calls        pass
 gxm_deferred_set_immediate      pass
@@ -457,7 +458,7 @@ gxm_deferred_set_unaligned_vertex_memory pass
 gxm_deferred_smallest_memory    pass
 gxm_depth_stencil_surface_init_checks pass
 gxm_display_queue_finish_wait   pass
-gxm_draw_depth_stencil_parts    fail     # draws with a depth, stencil or mask test work without a surface that has one
+gxm_draw_depth_stencil_parts    pass
 gxm_driver_block_free           skip     # libgxm internals
 gxm_fragment_program_cache      pass
 gxm_initialize_blocks           skip     # libgxm internals
@@ -491,7 +492,7 @@ gxm_object_threads              pass
 gxm_parameter_buffer_block      skip     # libgxm internals
 gxm_parameter_buffer_threshold  pass
 gxm_patcher_pairs               pass
-gxm_precomputed_checks          crash    # a list of vertex streams that is NULL is read, and some checks of precomputed states are missing
+gxm_precomputed_checks          pass
 gxm_program_queries             pass
 gxm_render_target_block_access  skip     # libgxm internals
 gxm_render_target_block_free    pass
@@ -965,6 +966,7 @@ render_clip_planes              pass
 render_color_over_stored_depth  pass
 render_color_precision          pass
 render_command_list_checks      fail     # scenes execute command lists that they have to refuse
+render_command_list_empty_states pass
 render_command_list_long        pass
 render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
 render_command_list_refused_begin pass
@@ -974,7 +976,7 @@ render_command_list_refused_reserve_vertex pass
 render_command_list_refused_set pass
 render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
 render_command_list_twice       pass
-render_context_state            fail     # command lists lose the viewport, the region clip and the fragment program mode of a context, draws ignore precomputed states
+render_context_state            fail     # command lists lose the viewport and the region clip of a context
 render_context_state_one_sided  pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
 render_context_state_sides      fail     # back faces are drawn with the depth state, polygon mode, line width and fragment program mode of front faces
 render_copy_between_scenes      pass
@@ -982,7 +984,7 @@ render_copy_then_scene          pass
 render_cpu_write_during_scene   skip     # GPU internals, the scene is done before the CPU writes
 render_cull                     pass
 render_depth                    pass
-render_depth_background         fail     # draws with a stencil test work without stencil, and the mask of DF32M is not loaded
+render_depth_background         fail     # the mask of DF32M is not loaded
 render_depth_bias               pass
 render_depth_bias_diagonal      fail     # a bias factor is times the larger of the changes of depth along x and y, not their sum
 render_depth_bias_two_sided     fail     # the back faces get the front bias too
@@ -1014,9 +1016,10 @@ render_discard_tiles            skip     # GPU internals, SE5M9M9M9 can't be dra
 render_depth_valid_region       pass
 render_draw_inputs              pass opengl:skip # sceGxmDraw counts the vertices from the indices when it is called, and the GPU may not have written them yet
 render_draw_instanced           pass
-render_draw_without_program     fail     # sceGxmSetVertexProgram and sceGxmSetFragmentProgram refuse NULL
-render_draw_without_uniforms    crash opengl:fail # draws work without the default uniforms of their program, and lavapipe reads address 0 for them
+render_draw_without_program     pass
+render_draw_without_uniforms    pass
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
+render_first_draw_disabled      pass
 render_guard_band               pass
 render_half_constants           pass
 render_line_clip                pass
@@ -1036,8 +1039,8 @@ render_overlapping_scenes       pass
 render_partial_depth            skip     # GPU internals, a scene with many draws isn't split, so its depth isn't stored and loaded in between
 render_points                   fail     # the size of points is not scaled and OpenGL ignores it, and sprite coordinates start at the wrong side
 render_precomputed_draw         pass
-render_precomputed_state        fail     # sceGxmDraw and sceGxmDrawInstanced ignore precomputed states
-render_program_blend_info       fail     # programs that write no color or the native one are blended, and the pass type is always the opaque one
+render_precomputed_state        pass
+render_program_blend_info       pass
 render_program_reads_surface    pass opengl:fail # OpenGL doesn't store S8, S8S8, U16 and S16 surfaces
 render_rasterization            pass
 render_sample_alpha_surfaces    pass
@@ -1085,7 +1088,7 @@ render_sample_texture_past_surface fail     # a texture larger than the surface 
 render_sample_transfer_over_depth pass
 render_sample_transfers_over_stored_depth pass
 render_sample_valid_region      pass
-render_scene_load_store         fail     # a draw with a depth test works without a depth stencil surface
+render_scene_load_store         pass
 render_scene_replay             pass
 render_scene_state_reset        fail     # back faces are tested with the front depth function
 render_scene_surface_snapshot   pass
@@ -1193,6 +1196,7 @@ render_transfer_yuv             fail     # YUV formats are not converted, and fi
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
 render_uniform_memory_full      pass
+render_used_uniforms            pass
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals

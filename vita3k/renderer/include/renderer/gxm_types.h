@@ -193,9 +193,8 @@ struct GxmContextState {
     // Constant after initialisation.
     SceGxmContextType type;
 
-    // Surfaces.
-    SceGxmColorSurface color_surface;
-    SceGxmDepthStencilSurface depth_stencil_surface;
+    // The one that the scene stores to
+    SceGxmDepthStencilSurface depth_stencil_surface{};
 
     // Clipping.
     SceGxmRegionClipMode region_clip_mode = SCE_GXM_REGION_CLIP_NONE;
@@ -277,6 +276,9 @@ struct SceGxmFragmentProgram {
     // only necessary with async compilation
     std::atomic<uint32_t> compile_threads_on = 0;
     bool is_maskupdate;
+    SceGxmPassType pass_type;
+    // false if it changes neither the color nor the depth of the pixels that it draws, then it doesn't run
+    bool is_enabled;
     std::unique_ptr<renderer::FragmentProgram> renderer_data;
 };
 
@@ -342,27 +344,25 @@ struct SceGxmPrecomputedDraw {
     Ptr<const void> index_data;
     uint32_t vertex_count;
     uint32_t instance_count;
-    int32_t base_vertex;
 };
 
-struct SceGxmPrecomputedFragmentState {
+// What the precomputed states of vertex and fragment programs have in common
+struct PrecomputedState {
+    Ptr<TextureData> textures;
+    uint16_t texture_count;
+
+    uint16_t buffer_count;
+    Ptr<UniformBuffer> uniform_buffers;
+    // The one that was set, even if the program has no default uniforms
+    UniformBuffer default_uniform_buffer;
+};
+
+struct SceGxmPrecomputedFragmentState : PrecomputedState {
     Ptr<const SceGxmFragmentProgram> program;
-
-    Ptr<TextureData> textures;
-    uint16_t texture_count;
-
-    uint16_t buffer_count;
-    Ptr<UniformBuffer> uniform_buffers;
 };
 
-struct SceGxmPrecomputedVertexState {
+struct SceGxmPrecomputedVertexState : PrecomputedState {
     Ptr<const SceGxmVertexProgram> program;
-
-    Ptr<TextureData> textures;
-    uint16_t texture_count;
-
-    uint16_t buffer_count;
-    Ptr<UniformBuffer> uniform_buffers;
 };
 
 static_assert(SCE_GXM_PRECOMPUTED_DRAW_WORD_COUNT * sizeof(uint32_t) >= sizeof(SceGxmPrecomputedDraw), "Precomputed Draw Size Too Big");
