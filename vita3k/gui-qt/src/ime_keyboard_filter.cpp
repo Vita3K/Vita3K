@@ -21,10 +21,8 @@
 #include <ime/functions.h>
 
 #include <QEvent>
-#include <QGuiApplication>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
-#include <QWindow>
 
 #include <mutex>
 
@@ -34,15 +32,27 @@ ImeKeyboardFilter::ImeKeyboardFilter(EmuEnvState &emuenv, QObject *parent)
 }
 
 bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::FocusOut) {
+        m_preedit_session.reset();
+        m_preedit_dialog.reset();
+    }
+
     if (event->type() != QEvent::InputMethod && event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease)
         return QObject::eventFilter(watched, event);
 
     const auto dialog_ime = get_ime_dialog_editor(m_emuenv);
     auto &ime = dialog_ime ? *dialog_ime : m_emuenv.ime;
-    if (!dialog_ime) {
-        std::lock_guard lock(ime.mutex);
-        if (!ime.state)
+    // The guest can switch editors without a Qt focus change. Track the
+    // host composition before the guest has polled its preedit event.
+    std::unique_lock lock(ime.mutex);
+    if (dialog_ime) {
+        m_preedit_session.reset();
+    } else {
+        m_preedit_dialog.reset();
+        if (!ime.state) {
+            m_preedit_session.reset();
             return QObject::eventFilter(watched, event);
+        }
     }
 
     switch (event->type()) {
@@ -50,8 +60,16 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
         auto *im_event = static_cast<QInputMethodEvent *>(event);
         const QString commit = im_event->commitString();
         const QString preedit = im_event->preeditString();
-
-        std::lock_guard lock(ime.mutex);
+        if (dialog_ime) {
+            if (preedit.isEmpty())
+                m_preedit_dialog.reset();
+            else
+                m_preedit_dialog = dialog_ime;
+        } else if (preedit.isEmpty()) {
+            m_preedit_session.reset();
+        } else {
+            m_preedit_session = ime.session_id;
+        }
 
         if (!commit.isEmpty()) {
             const std::u16string text(reinterpret_cast<const char16_t *>(commit.utf16()),
@@ -80,70 +98,66 @@ bool ImeKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
     case QEvent::KeyPress: {
         auto *ke = static_cast<QKeyEvent *>(event);
 
-        if (QGuiApplication::inputMethod()->isVisible()
-            && !ke->text().isEmpty()
-            && ke->key() != Qt::Key_Delete
-            && ke->key() != Qt::Key_Backspace
-            && ke->key() != Qt::Key_Return
-            && ke->key() != Qt::Key_Enter
-            && ke->key() != Qt::Key_Escape
-            && ke->key() != Qt::Key_Left
-            && ke->key() != Qt::Key_Right) {
-            return QObject::eventFilter(watched, event);
-        }
-
         switch (ke->key()) {
         case Qt::Key_Delete: {
-            std::lock_guard lock(ime.mutex);
             ime_delete_forward(ime);
             return true;
         }
         case Qt::Key_Backspace: {
-            std::lock_guard lock(ime.mutex);
             ime_backspace(ime);
             return true;
         }
 
         case Qt::Key_Return:
         case Qt::Key_Enter:
+            lock.unlock();
             submit_current_ime(m_emuenv);
             return true;
 
         case Qt::Key_Escape:
+            lock.unlock();
             dismiss_current_ime(m_emuenv);
             return true;
 
         case Qt::Key_Left: {
-            std::lock_guard lock(ime.mutex);
             ime_cursor_left(ime);
             return true;
         }
 
         case Qt::Key_Right: {
-            std::lock_guard lock(ime.mutex);
             ime_cursor_right(ime);
             return true;
         }
 
         default: {
-            const QString text = ke->text();
-            if (!text.isEmpty()) {
-                std::lock_guard lock(ime.mutex);
-                const std::u16string u16(reinterpret_cast<const char16_t *>(text.utf16()),
-                    static_cast<size_t>(text.size()));
-                ime_commit_text(ime, u16);
-                return true;
+            QString text = ke->text();
+            if (ke->key() == Qt::Key_Space && text.isEmpty()) {
+                if (ke->modifiers() != Qt::NoModifier)
+                    return QObject::eventFilter(watched, event);
+                text = QStringLiteral(" ");
             }
-            break;
-        }
-        }
+            if (text.isEmpty())
+                return true;
 
-        return true;
+            // Chinese IMEs can stay visible while passing digits and punctuation
+            // directly to Qt. Only defer to the candidate list during composition.
+            const auto modifiers = ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+#ifdef Q_OS_MACOS
+            // Option produces printable text on macOS.
+            const bool shortcut = modifiers && modifiers != Qt::AltModifier;
+#else
+            // AltGr can be reported as Ctrl+Alt on Windows.
+            const bool shortcut = modifiers && modifiers != (Qt::ControlModifier | Qt::AltModifier);
+#endif
+            const bool preediting = dialog_ime ? m_preedit_dialog.lock() == dialog_ime : m_preedit_session == ime.session_id;
+            if (preediting || shortcut || text.front().category() == QChar::Other_Control)
+                return QObject::eventFilter(watched, event);
+
+            ime_commit_text(ime, text.toStdU16String());
+            return true;
+        }
+        }
     }
-
-    case QEvent::KeyRelease:
-        // block key releases when ime active
-        return true;
 
     default:
         break;
