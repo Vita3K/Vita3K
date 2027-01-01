@@ -97,7 +97,7 @@
         <item quantity="other">Excluir %1$d aplicativos</item>
     </plurals>
     <plurals name="batch_delete_message">
-        <item quantity="one">Tem certeza de que deseja excluir o aplicativo selecionado?\n\nEssa ação não pode ser desfeita.</item>
+        <item quantity="one">Tem certeza de que deseja excluir %1$d aplicativo selecionado?\n\nEssa ação não pode ser desfeita.</item>
         <item quantity="other">Tem certeza de que deseja excluir os %1$d aplicativos selecionados?\n\nEssa ação não pode ser desfeita.</item>
     </plurals>
     <string name="confirm_delete_title">Excluir %1$s</string>
