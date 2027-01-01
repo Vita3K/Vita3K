@@ -619,6 +619,11 @@ bool late_init(EmuEnvState &state) {
     return true;
 }
 
+static void sync_trigger_tilt_config(EmuEnvState &emuenv) {
+    emuenv.display.trigger_tilt_enabled = emuenv.cfg.android_trigger_tilt;
+    emuenv.display.trigger_tilt_sensitivity = emuenv.cfg.android_trigger_tilt_sensitivity;
+}
+
 void apply_renderer_config(EmuEnvState &emuenv) {
     auto &r = *emuenv.renderer;
     const auto &cc = emuenv.cfg.current_config;
@@ -636,6 +641,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
+    sync_trigger_tilt_config(emuenv);
 
     if (!emuenv.overlay_manager)
         emuenv.overlay_manager = std::make_unique<overlay::display_manager>();
@@ -728,6 +734,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
     emuenv.display.vblank_rate = cc.vblank_rate;
+    sync_trigger_tilt_config(emuenv);
     r.sys_date_format = cc.sys_date_format;
     r.sys_lang = cc.sys_lang;
     r.sys_button = cc.sys_button;
@@ -782,6 +789,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
 
     if (!active_profile) {
         emuenv.cfg.current_config = previous_current;
+        sync_trigger_tilt_config(emuenv);
         result.active_source_is_custom = true;
         return result;
     }

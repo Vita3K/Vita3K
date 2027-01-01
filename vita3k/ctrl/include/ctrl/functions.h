@@ -23,6 +23,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 
 // An analog trigger counts as pressed above this value
 constexpr int16_t TRIGGER_THRESHOLD = 0x3FFF;
@@ -35,6 +36,9 @@ bool is_binding_pressed(SDL_Gamepad *gamepad, const ControllerBinding &binding);
 SceCtrlExternalInputMode get_type_of_controller(CtrlState &state, int port);
 // Reads the pad the way sceCtrlPeekBufferPositive does, without a guest call.
 SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port);
+#ifdef __ANDROID__
+std::optional<float> ctrl_get_trigger_balance(EmuEnvState &emuenv);
+#endif
 int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext);
 void refresh_controllers(CtrlState &state, EmuEnvState &emuenv);
 void update_keyboard_state(EmuEnvState &emuenv, const std::function<bool(input::PhysicalKeyCode)> &key_held);
