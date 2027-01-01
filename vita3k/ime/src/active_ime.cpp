@@ -67,17 +67,17 @@ void cancel_ime_dialog(EmuEnvState &emuenv) {
     dialog.result = SCE_COMMON_DIALOG_RESULT_USER_CANCELED;
 }
 
-bool submit_current_ime(EmuEnvState &emuenv) {
+ImeSubmitResult submit_current_ime(EmuEnvState &emuenv) {
     std::lock_guard dialog_lock(emuenv.common_dialog.mutex);
     if (is_ime_dialog_active(emuenv)) {
         if (!emuenv.common_dialog.active_ime)
-            return false;
+            return ImeSubmitResult::Failed;
         finish_ime_dialog(emuenv);
-        return true;
+        return ImeSubmitResult::Dialog;
     }
 
     std::lock_guard lock(emuenv.ime.mutex);
-    return emuenv.ime.queue_event(SCE_IME_EVENT_PRESS_ENTER)
+    return emuenv.ime.queue_event(SCE_IME_EVENT_PRESS_ENTER) ? ImeSubmitResult::Regular : ImeSubmitResult::Failed;
 }
 
 bool dismiss_current_ime(EmuEnvState &emuenv) {

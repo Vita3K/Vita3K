@@ -101,7 +101,9 @@ public class Emulator extends SDLActivity
     // Posted even from the UI thread, so an IME state update never runs before one queued earlier
     private final Handler imeStateHandler = new Handler(Looper.getMainLooper());
     private boolean restoreImeAfterPauseMenu;
+    private boolean imeRefreshPending;
     private long lastImeCompletionUptimeMs;
+    private int imeRequestId;
     private RelativeLayout.LayoutParams lastTextInputLayoutParams;
     private int lastTextInputType;
     private boolean hasLastTextInputState;
@@ -363,23 +365,19 @@ public class Emulator extends SDLActivity
     @Keep
     public void setKeyboardActive(boolean active) {
         runOnUiThread(() -> {
+            ++imeRequestId;
+            imeRefreshPending = false;
             nativeKeyboardRequested = active;
+            imeDismissedByUser = false;
+            restoreImeAfterPauseMenu = false;
+            suppressImeHiddenHandler = false;
+            imeWasVisibleSinceRequest = active && imeVisible;
             if (active) {
-                imeDismissedByUser = false;
-                restoreImeAfterPauseMenu = false;
-                suppressImeHiddenHandler = false;
-                imeWasVisibleSinceRequest = imeVisible;
-            } else {
-                imeDismissedByUser = false;
-                restoreImeAfterPauseMenu = false;
-                suppressImeHiddenHandler = false;
-                imeWasVisibleSinceRequest = false;
+                lastImeCompletionUptimeMs = 0;
             }
             applyKeyboardOverlayState(active);
             if (active) {
                 scheduleVitaTextEditSwap();
-            }
-            if (active) {
                 ensureOverlayUiOrder();
             }
         });
@@ -496,23 +494,46 @@ public class Emulator extends SDLActivity
 
             restoreImeAfterPauseMenu = false;
             suppressImeHiddenHandler = false;
-            if (!nativeKeyboardRequested || imeDismissedByUser || imeVisible || isFinishing()) {
+            if (!nativeKeyboardRequested || imeDismissedByUser || isFinishing() || (imeVisible && !imeRefreshPending)) {
                 return;
             }
 
             ensureOverlayUiOrder();
             View anchor = mSurface != null ? mSurface : getWindow().getDecorView();
+            final int request = imeRequestId;
             anchor.postDelayed(() -> {
-                if (nativeKeyboardRequested
-                        && !imeDismissedByUser
-                        && !imeVisible
-                        && sessionViewModel != null
-                        && !sessionViewModel.getUiState().getShowMenu()
-                        && !sessionViewModel.getUiState().isEditingControls()) {
+                if (request != imeRequestId || !nativeKeyboardRequested || imeDismissedByUser
+                        || isFinishing() || restoreImeAfterPauseMenu || sessionViewModel == null
+                        || sessionViewModel.getUiState().getShowMenu()
+                        || sessionViewModel.getUiState().isEditingControls()) {
+                    return;
+                }
+
+                // SDL may have shown the keyboard before we could replace or restart the editor.
+                if (imeRefreshPending && mTextEdit != null && mTextEdit.getVisibility() == View.VISIBLE) {
+                    refreshVitaTextEdit(request);
+                } else if (imeRefreshPending || !imeVisible) {
+                    imeRefreshPending = false;
                     restoreVitaTextInput();
                 }
             }, 32L);
         });
+    }
+
+    private View hideImeAndRestoreFocus(View source) {
+        View target = source != null ? source : (mSurface != null ? mSurface : getWindow().getDecorView());
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
+        }
+        target.clearFocus();
+        if (mTextEdit instanceof VitaTextEdit) {
+            ((VitaTextEdit) mTextEdit).clearConnectionState();
+        }
+        if (mSurface != null) {
+            mSurface.requestFocus();
+        }
+        return target;
     }
 
     public void completeImeFromKeyboard(View source) {
@@ -525,30 +546,34 @@ public class Emulator extends SDLActivity
             if (now - lastImeCompletionUptimeMs < 150L) {
                 return;
             }
+            final int submitted;
+            try {
+                submitted = NativeLib.INSTANCE.submitIme();
+                if (submitted == NativeLib.IME_SUBMIT_FAILED) {
+                    return;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "Failed to submit IME input", error);
+                return;
+            }
             lastImeCompletionUptimeMs = now;
+
+            // PRESS_ENTER can switch fields in the same sceIme session.
+            // Only the guest knows when it is finished with the keyboard.
+            if (submitted == NativeLib.IME_SUBMIT_REGULAR) {
+                if (mTextEdit instanceof VitaTextEdit) {
+                    ((VitaTextEdit) mTextEdit).clearConnectionState();
+                }
+                scheduleVitaTextEditSwap();
+                return;
+            }
 
             imeDismissedByUser = true;
             restoreImeAfterPauseMenu = false;
             suppressImeHiddenHandler = true;
             applyKeyboardOverlayState(false);
 
-            View target = source != null ? source : (mSurface != null ? mSurface : getWindow().getDecorView());
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
-            }
-            target.clearFocus();
-            if (mTextEdit instanceof VitaTextEdit) {
-                ((VitaTextEdit) mTextEdit).clearConnectionState();
-            }
-            if (mSurface != null) {
-                mSurface.requestFocus();
-            }
-
-            try {
-                NativeLib.INSTANCE.submitIme();
-            } catch (Throwable ignored) {
-            }
+            hideImeAndRestoreFocus(source);
         });
     }
 
@@ -564,18 +589,7 @@ public class Emulator extends SDLActivity
             }
             lastImeCompletionUptimeMs = now;
 
-            View target = source != null ? source : (mSurface != null ? mSurface : getWindow().getDecorView());
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
-            }
-            target.clearFocus();
-            if (mTextEdit instanceof VitaTextEdit) {
-                ((VitaTextEdit) mTextEdit).clearConnectionState();
-            }
-            if (mSurface != null) {
-                mSurface.requestFocus();
-            }
+            View target = hideImeAndRestoreFocus(source);
 
             NativeImeState imeState = sessionViewModel != null ? sessionViewModel.getImeState() : null;
             boolean dialogActive = imeState != null && imeState.getDialogActive();
@@ -754,14 +768,47 @@ public class Emulator extends SDLActivity
     public native void filedialogReturn(String result_path);
 
     private void scheduleVitaTextEditSwap() {
+        final int request = imeRequestId;
         final View anchor = mSurface != null ? mSurface : getWindow().getDecorView();
         anchor.post(() -> {
-            if (mTextEdit == null && nativeKeyboardRequested) {
-                anchor.post(this::ensureVitaTextEdit);
-                return;
+            if (mTextEdit == null) {
+                anchor.post(() -> refreshVitaTextEdit(request));
+            } else {
+                refreshVitaTextEdit(request);
             }
-            ensureVitaTextEdit();
         });
+    }
+
+    private void refreshVitaTextEdit(int request) {
+        if (request != imeRequestId || !nativeKeyboardRequested || imeDismissedByUser
+                || isFinishing()) {
+            return;
+        }
+        if (restoreImeAfterPauseMenu || (sessionViewModel != null
+                && (sessionViewModel.getUiState().getShowMenu()
+                || sessionViewModel.getUiState().isEditingControls()))) {
+            captureTextInputState(mTextEdit);
+            imeRefreshPending = true;
+            restoreImeAfterPauseMenu = true;
+            return;
+        }
+        imeRefreshPending = false;
+        if (!(mTextEdit instanceof VitaTextEdit)) {
+            ensureVitaTextEdit();
+            return;
+        }
+
+        // SDL reuses the editor across fields. A visible keyboard can still
+        // be attached to the previous input connection.
+        captureTextInputState(mTextEdit);
+        if (mTextEdit.getVisibility() != View.VISIBLE || !mTextEdit.requestFocus()) {
+            return;
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.restartInput(mTextEdit);
+            imm.showSoftInput(mTextEdit, 0);
+        }
     }
 
     private void ensureVitaTextEdit() {
