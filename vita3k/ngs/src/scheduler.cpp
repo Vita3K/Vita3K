@@ -133,6 +133,7 @@ bool VoiceScheduler::off(const MemState &mem, Voice *voice) {
 void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID thread_id) {
     std::unique_lock<std::recursive_mutex> scheduler_lock(mutex);
     is_updating = true;
+    updating_thread = std::this_thread::get_id();
 
     // make a copy of the queue, this way we have no issue if it is modified in a callback
     std::vector<ngs::Voice *> queue_copy = queue;
@@ -188,8 +189,9 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         switch (op.type) {
         case PendingType::ReleaseRack:
             release_rack(*op.release_data.state, mem, op.system, op.release_data.rack);
-            // run callback (we know it is defined)
-            kern.get_thread(thread_id)->call_guest(op.release_data.callback, { Ptr<void>(op.release_data.rack, mem).address() });
+            // A synchronous release deferred from an update callback has no callback to run.
+            if (op.release_data.callback)
+                kern.get_thread(thread_id)->call_guest(op.release_data.callback, { Ptr<void>(op.release_data.rack, mem).address() });
             break;
         }
 
@@ -197,6 +199,7 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
     }
 
     is_updating = false;
+    updating_thread = std::thread::id{};
     condvar.notify_all();
 }
 

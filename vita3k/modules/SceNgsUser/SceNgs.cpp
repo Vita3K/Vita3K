@@ -358,8 +358,20 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
     if (!rack)
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
-    std::unique_lock<std::recursive_mutex> lock(rack->system->voice_scheduler.mutex);
-    if (!rack->system->voice_scheduler.is_updating) {
+    ngs::VoiceScheduler &scheduler = rack->system->voice_scheduler;
+    std::unique_lock<std::recursive_mutex> lock(scheduler.mutex);
+    if (!callback && scheduler.is_updating && scheduler.updating_thread == std::this_thread::get_id()) {
+        // The guest callback runs on the update thread. Waiting for the current update to finish here
+        // would wait on ourselves, so release the rack at the end of this same update instead.
+        LOG_WARN("[NGS] sceNgsRackRelease called from an NGS update callback; deferring release to the end of the update");
+        ngs::OperationPending op;
+        op.type = ngs::PendingType::ReleaseRack;
+        op.system = rack->system;
+        op.release_data.state = &emuenv.ngs;
+        op.release_data.rack = rack;
+        op.release_data.callback = 0;
+        scheduler.operations_pending.push(op);
+    } else if (!scheduler.is_updating) {
         ngs::release_rack(emuenv.ngs, emuenv.mem, rack->system, rack);
     } else if (!callback) {
         // wait for the update to finish
@@ -367,7 +379,7 @@ EXPORT(SceInt32, sceNgsRackRelease, ngs::Rack *rack, Ptr<void> callback) {
         // but I don't think this is allowed (and if it is I don't know how to prevent this)
         LOG_WARN_ONCE("sceNgsRackRelease called in a synchronous way during a ngs update, contact devs if your game softlocks now.");
 
-        rack->system->voice_scheduler.condvar.wait(lock);
+        scheduler.condvar.wait(lock, [&scheduler] { return !scheduler.is_updating; });
         ngs::release_rack(emuenv.ngs, emuenv.mem, rack->system, rack);
     } else {
         // destroy rack asynchronously
@@ -429,11 +441,17 @@ EXPORT(SceInt32, sceNgsSystemRelease, ngs::System *system) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
 
     {
-        std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler.mutex);
-        if (system->voice_scheduler.is_updating) {
+        ngs::VoiceScheduler &scheduler = system->voice_scheduler;
+        std::unique_lock<std::recursive_mutex> lock(scheduler.mutex);
+        if (scheduler.is_updating && scheduler.updating_thread == std::this_thread::get_id()) {
+            // Releasing the system inside its own update callback would invalidate the update we are returning into.
+            LOG_ERROR("[NGS] sceNgsSystemRelease called from an NGS update callback; refusing to avoid a deadlock");
+            return RET_ERROR(SCE_NGS_ERROR_INVALID_STATE);
+        }
+        if (scheduler.is_updating) {
             LOG_WARN_ONCE("sceNgsSystemRelease called during a ngs update, contact devs if your game softlocks now.");
 
-            system->voice_scheduler.condvar.wait(lock);
+            scheduler.condvar.wait(lock, [&scheduler] { return !scheduler.is_updating; });
         }
     }
 
