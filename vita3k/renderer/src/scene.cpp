@@ -89,34 +89,36 @@ void destroy_command_payload(Command &cmd) {
     }
 }
 
-// The pixels of the render target that a scene can draw to
-static std::pair<uint32_t, uint32_t> get_pixels(const Context &context) {
-    return { context.valid_region.xMax + 1, context.valid_region.yMax + 1 };
-}
-
 uint32_t Context::get_surface_scale() const {
     return current_render_target->multisample_mode && !record.color_surface.downscale ? 2 : 1;
 }
 
 std::pair<uint32_t, uint32_t> Context::get_drawn_size() const {
-    const auto [width, height] = get_pixels(*this);
-    return { width * get_surface_scale(), height * get_surface_scale() };
+    uint32_t width = (valid_region.xMax + 1) * get_surface_scale();
+    uint32_t height = (valid_region.yMax + 1) * get_surface_scale();
+    // The color surface can be smaller than the render target
+    if (const SceGxmColorSurface &surface = record.color_surface; surface.data) {
+        width = std::min<uint32_t>(width, surface.width);
+        height = std::min<uint32_t>(height, surface.height);
+    }
+    return { width, height };
 }
 
-// The samples of these pixels
+// The depth and stencil samples of these pixels
 static std::pair<uint32_t, uint32_t> get_samples(const Context &context) {
     const SceGxmMultisampleMode multisample_mode = context.current_render_target->multisample_mode;
-    const auto [width, height] = get_pixels(context);
-    return { width * (multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1), height * (multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2) };
+    const uint32_t samples_x = multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    const uint32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
+    // With 2x, only scenes without a color surface have a scale of 2, so their width is even
+    const uint32_t scale = context.get_surface_scale();
+    const auto [width, height] = context.get_drawn_size();
+    return { width * samples_x / scale, height * samples_y / scale };
 }
 
-// The part of the surface a scene can draw to
-static SurfaceDesc describe_drawn_surface(const SceGxmColorSurface &color_surface, const Context &context) {
-    SurfaceDesc surface = describe_color_surface(color_surface);
-    // It has a pixel for each sample unless it is downscaled
-    const auto [drawn_width, drawn_height] = color_surface.downscale ? get_pixels(context) : get_samples(context);
-    const uint32_t width = std::min(surface.width, drawn_width);
-    const uint32_t height = std::min(surface.height, drawn_height);
+// The part of the color surface a scene can draw to
+static SurfaceDesc describe_drawn_surface(const Context &context) {
+    SurfaceDesc surface = describe_color_surface(context.record.color_surface);
+    const auto [width, height] = context.get_drawn_size();
     if (surface.layout != layout::Type::Swizzled) {
         surface.width = width;
         surface.height = height;
@@ -140,15 +142,13 @@ COMMAND(handle_set_context) {
     render_context->valid_region.xMax = std::min<uint32_t>(region.xMax | (layout::TILE_SIZE - 1), rt->guest_width - 1);
     render_context->valid_region.yMax = std::min<uint32_t>(region.yMax | (layout::TILE_SIZE - 1), rt->guest_height - 1);
 
-    const auto [width, height] = get_samples(*render_context);
-
     if (color_surface && !color_surface->disabled) {
         render_context->record.color_surface = *color_surface;
         const SurfaceDesc surface = describe_color_surface(*color_surface);
         // A new image is loaded from memory, so the last scenes there have to be stored first
         if (renderer.surface_writes.loads_new_image(surface))
             store_skipped_surfaces(renderer, mem, surface.address, surface.end());
-        const SurfaceDesc drawn = describe_drawn_surface(*color_surface, *render_context);
+        const SurfaceDesc drawn = describe_drawn_surface(*render_context);
         store_overwritten_surfaces(renderer, mem, drawn);
         renderer.surface_writes.next_scene(drawn);
     } else {
@@ -159,6 +159,8 @@ COMMAND(handle_set_context) {
         render_context->record.color_surface.downscale = false;
     }
 
+    // Depth and stencil can't be drawn past the color surface
+    const auto [width, height] = get_samples(*render_context);
     render_context->scene_has_draws = false;
     render_context->stored_samples = {};
     render_context->loaded_samples = {};
@@ -264,9 +266,9 @@ static void push_visibility_results(State &state, MemState &mem, Context &contex
         state.surface_writes.mark_written(begin, end, 0);
 
     // All samples of a multisampled scene count, while the host counts the pixels of its images
-    const auto [samples_x, samples_y] = get_samples(context);
     const auto [width, height] = context.get_drawn_size();
-    const float pixels_per_sample = state.res_multiplier * state.res_multiplier * width / samples_x * height / samples_y;
+    const uint32_t samples_per_pixel = context.record.color_surface.downscale ? 1 << context.current_render_target->multisample_mode : 1;
+    const float pixels_per_sample = static_cast<float>(state.scale_size(width) * state.scale_size(height)) / (width * height * samples_per_pixel);
     state.completions.push(HostWork{ [&state, &mem, pixels_per_sample, queries = std::exchange(context.visibility_queries, {})]() {
                                         for (const VisibilityQuery &query : queries) {
                                             const uint32_t pixels = query.query ? state.take_query_result(query.query) : 1;
@@ -274,7 +276,7 @@ static void push_visibility_results(State &state, MemState &mem, Context &contex
                                                 continue;
                                             // Without a count of its pixels, a visible draw counts as one sample
                                             const bool counted = query.query && state.counts_visible_pixels;
-                                            const uint32_t samples = counted ? static_cast<uint32_t>(std::ceil(pixels / pixels_per_sample)) : 1;
+                                            const uint32_t samples = counted ? std::max(static_cast<uint32_t>(std::round(pixels / pixels_per_sample)), 1u) : 1;
                                             uint32_t &counter = *query.counter.get(mem);
                                             counter = query.increment ? counter + samples : 1;
                                         }
@@ -288,7 +290,7 @@ COMMAND(handle_sync_surface_data) {
     const SceGxmNotification vertex_notification = helper.pop<SceGxmNotification>();
     const SceGxmNotification fragment_notification = helper.pop<SceGxmNotification>();
     // The scene leaves the rest of the memory as it was
-    const SurfaceDesc surface = describe_drawn_surface(render_context->record.color_surface, *render_context);
+    const SurfaceDesc surface = describe_drawn_surface(*render_context);
 
     const bool store = surface.address && renderer.cpu_read_watch.should_store(renderer, mem, surface);
     // The store writes to the pages it shares with other surfaces
