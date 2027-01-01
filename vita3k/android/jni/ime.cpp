@@ -43,7 +43,10 @@ void push_ime_state(JNIEnv *env, jobject activity, jclass clazz, EmuEnvState &em
     // Held from reading the state to handing it to Java, so threads publish in the order they read
     const std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
     const bool dialog_active = is_ime_dialog_active(emuenv);
-    const bool sce_ime_active = emuenv.ime.state;
+    const bool sce_ime_active = [&] {
+        std::lock_guard lock(emuenv.ime.mutex);
+        return emuenv.ime.state;
+    }();
 
     if (!sce_ime_active && !dialog_active) {
         clear_ime_state(env, activity, clazz);
@@ -57,15 +60,16 @@ void push_ime_state(JNIEnv *env, jobject activity, jclass clazz, EmuEnvState &em
     bool multiline = false;
     std::string enter_label;
     {
-        std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
-        text = emuenv.ime.str;
-        preedit_start = emuenv.ime.edit_text.preeditIndex;
-        preedit_length = emuenv.ime.edit_text.preeditLength;
-        caret_index = emuenv.ime.edit_text.caretIndex;
+        auto &ime = dialog_active ? *emuenv.common_dialog.active_ime : emuenv.ime;
+        std::lock_guard<std::mutex> ime_lock(ime.mutex);
+        text = ime.str;
+        preedit_start = ime.edit_text.preeditIndex;
+        preedit_length = ime.edit_text.preeditLength;
+        caret_index = ime.edit_text.caretIndex;
         multiline = dialog_active
             ? emuenv.common_dialog.ime.multiline
-            : ((emuenv.ime.param.option & SCE_IME_OPTION_MULTILINE) != 0);
-        enter_label = emuenv.ime.enter_label;
+            : ((ime.param.option & SCE_IME_OPTION_MULTILINE) != 0);
+        enter_label = ime.enter_label;
     }
 
     const jmethodID method_id = env->GetMethodID(
