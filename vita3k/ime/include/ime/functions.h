@@ -38,7 +38,14 @@ bool is_any_ime_active(const EmuEnvState &emuenv);
 void finish_ime_dialog(EmuEnvState &emuenv);
 // Closes the IME dialog without its text, if the guest made it cancelable
 void cancel_ime_dialog(EmuEnvState &emuenv);
-bool submit_current_ime(EmuEnvState &emuenv);
+// Also returned to Android by NativeLib.submitIme.
+enum class ImeSubmitResult {
+    Failed = 0,
+    Regular = 1,
+    Dialog = 2,
+};
+
+ImeSubmitResult submit_current_ime(EmuEnvState &emuenv);
 // Closes the active IME. Returns false if there is none, or it can't be closed.
 bool dismiss_current_ime(EmuEnvState &emuenv);
 
