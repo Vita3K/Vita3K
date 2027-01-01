@@ -193,6 +193,9 @@ struct KernelState {
     KernelObjects objects;
     // The objects the kernel made for itself, which no guest UID reaches
     KernelObjects kernel_objects;
+    // Stands in for the loader lock of a mono build that takes no mutex for it. Recursive, and in
+    // kernel_objects.
+    MutexRef mono_loader_mutex;
 
     ThreadStateRefs threads;
     void *jni_env;

@@ -50,6 +50,10 @@ struct GuestExit {
         stopped,
         // Guest code fetched from memory it may not run
         fault,
+        // Guest code entered mono_loader_lock or mono_loader_unlock of a mono build that takes no
+        // mutex there, so the kernel takes or frees one for it before the guest code goes on
+        mono_loader_lock,
+        mono_loader_unlock,
     };
     Kind kind;
     uint32_t value = 0;

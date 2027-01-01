@@ -108,6 +108,8 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     base_tick = { rtc_base_ticks() };
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
+    mono_loader_mutex = MutexRef::make(SCE_KERNEL_MUTEX_ATTR_RECURSIVE, "VitaMonoLoaderLock", 0, nullptr, SCE_KERNEL_LOWEST_PRIORITY_KERNEL);
+    kernel_objects.add(mono_loader_mutex, get_next_uid());
 
     // Generate halt instruction (NOP + WFI)
     halt_instruction = alloc(mem, 4, "halt_instruction");
@@ -304,6 +306,8 @@ void KernelState::deinit(MemState &mem) {
             thread_event_handlers.remove(thread_event_handlers.front());
     }
     objects.clear();
+    if (mono_loader_mutex)
+        kernel_objects.remove<Mutex>(std::exchange(mono_loader_mutex, nullptr)->uid, 0);
 
     loaded_modules.clear();
     sysmodules.records = {};

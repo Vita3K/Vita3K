@@ -447,6 +447,18 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
             cpu->clear_exclusive();
             after_kernel_call = true;
             break;
+        // Like a kernel call that returns nothing. The lock waits like sceKernelLockMutex does, so
+        // the thread shows as waiting meanwhile, and its end frees the mutex.
+        case GuestExit::Kind::mono_loader_lock:
+            // Only fails for a thread that is ending, which runs no more guest code
+            (void)kernel.mono_loader_mutex->acquire(*this, 1, nullptr, false);
+            after_kernel_call = true;
+            break;
+        case GuestExit::Kind::mono_loader_unlock:
+            // Only fails for a thread that doesn't hold the mutex, which has nothing to free
+            (void)kernel.mono_loader_mutex->release(*this, 1);
+            after_kernel_call = true;
+            break;
         case GuestExit::Kind::stopped:
             after_kernel_call = false;
             break;
