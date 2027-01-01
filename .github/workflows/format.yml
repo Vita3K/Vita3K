@@ -32,6 +32,6 @@ jobs:
           sparse-checkout: ${{ matrix.path }}
 
       - name: Format check
-        uses: jidicula/clang-format-action@v4.18.0
+        uses: jidicula/clang-format-action@v4.19.0
         with:
           check-path: ${{ matrix.path }}
