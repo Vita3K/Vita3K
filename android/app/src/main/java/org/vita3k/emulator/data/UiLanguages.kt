@@ -15,7 +15,8 @@ object UiLanguages {
 
     val options: List<UiLanguageOption> = listOf(
         UiLanguageOption("", "System Default"),
-        UiLanguageOption("en", "English")
+        UiLanguageOption("en", "English"),
+        UiLanguageOption("pt-BR", "Português (Brasil)")
     )
 
     fun currentTag(context: Context): String =
