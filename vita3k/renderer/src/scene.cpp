@@ -256,6 +256,9 @@ static void push_visibility_results(State &state, MemState &mem, Context &contex
     const Address end = last.counter.address() + sizeof(uint32_t);
     // The counters can share pages with surfaces
     store_skipped_surfaces(state, mem, begin, end);
+    // With surface sync, memory has every pixel of a surface, while its image doesn't have the counters
+    if (!state.disable_surface_sync)
+        state.surface_writes.mark_written(begin, end, 0);
 
     // All samples of a multisampled scene count, while the host counts the pixels of its images
     const auto [samples_x, samples_y] = get_samples(context);

@@ -131,7 +131,8 @@ public:
     bool begin_scene(State &state, MemState &mem, const SurfaceDesc &image, bool is_new);
     // The image of the surface at address was loaded from guest memory
     void mark_loaded(Address address);
-    // A transfer writes between begin and end. The image of the surface at filled gets the same pixels, 0 for none.
+    // A transfer or visibility results are written between begin and end. The image of the surface at filled gets the
+    // same pixels, 0 for none.
     void mark_written(Address begin, Address end, Address filled);
     // The depth or stencil samples of the last scene that drew to them are stored
     void mark_samples_stored(const SurfaceDesc &surface);
