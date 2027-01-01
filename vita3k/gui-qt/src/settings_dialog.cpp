@@ -635,6 +635,9 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     current.async_pipeline_compilation = m_ui->async_pipeline_compilation->isChecked();
     current.memory_mapping = m_ui->memory_mapping_box->currentData().toString().toStdString();
     current.screen_filter = m_ui->screen_filter_box->currentText().toStdString();
+    // Preserve the sharpness from the configuration selected in this dialog,
+    // rather than overwriting it with the currently active runtime value.
+    current.fsr_sharpness = m_config.fsr_sharpness;
     current.resolution_multiplier = static_cast<float>(m_ui->resolution_upscale->value()) / 4.0f;
     current.anisotropic_filtering = 1 << m_ui->anisotropic_filter->value();
     current.export_textures = m_ui->export_textures->isChecked();

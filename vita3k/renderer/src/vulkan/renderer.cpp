@@ -1138,6 +1138,11 @@ void VKState::cleanup() {
 
     context = nullptr;
 
+    // Initialization can fail before a logical device exists. In that case,
+    // only CPU-side state has been created and Vulkan cleanup calls are invalid.
+    if (!device)
+        return;
+
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         frames[i].rendered_fences.clear();
         for (auto &descriptor : frames[i].vert_descriptors)
