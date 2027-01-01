@@ -1138,10 +1138,27 @@ void VKState::cleanup() {
 
     context = nullptr;
 
-    // Initialization can fail before a logical device exists. In that case,
-    // only CPU-side state has been created and Vulkan cleanup calls are invalid.
-    if (!device)
+    // Initialization can fail after creating the instance and surface but before
+    // creating a logical device. Release instance-owned resources without making
+    // device-dependent cleanup calls.
+    if (!device) {
+        if (screen_renderer.surface && instance)
+            screen_renderer.destroy_surface();
+
+        if (instance) {
+            if (debug_messenger) {
+                instance.destroyDebugUtilsMessengerEXT(debug_messenger);
+                debug_messenger = nullptr;
+            }
+            if (debug_report) {
+                instance.destroyDebugReportCallbackEXT(debug_report);
+                debug_report = nullptr;
+            }
+            instance.destroy();
+            instance = nullptr;
+        }
         return;
+    }
 
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         frames[i].rendered_fences.clear();

@@ -1,7 +1,12 @@
 name: Build CI
 
 on:
-  # Desktop/combined CI is manual-only. Android has its own workflow.
+  push:
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 env:

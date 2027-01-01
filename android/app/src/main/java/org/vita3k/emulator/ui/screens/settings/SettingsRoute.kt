@@ -156,6 +156,12 @@ fun SettingsRoute(
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
+    LaunchedEffect(settingsLoaded, titleId) {
+        if (settingsLoaded && !isPerApp && selectedHardwareProfile != originalHardwareProfile) {
+            viewModel.update { selectedHardwareProfile.applyTo(this, backendRenderer) }
+        }
+    }
+
     LaunchedEffect(settingsLoaded, titleId, viewModel.hasCustomConfig) {
         if (settingsLoaded) {
             val loaded = OverlayStore.resolveState(
