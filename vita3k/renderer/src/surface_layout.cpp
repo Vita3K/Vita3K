@@ -34,16 +34,6 @@ static uint32_t spread_bits(uint32_t x) {
     return x;
 }
 
-// Gathers the even bits of x into the low 16 bits
-static uint32_t gather_bits(uint32_t x) {
-    x &= 0x55555555;
-    x = (x | (x >> 1)) & 0x33333333;
-    x = (x | (x >> 2)) & 0x0F0F0F0F;
-    x = (x | (x >> 4)) & 0x00FF00FF;
-    x = (x | (x >> 8)) & 0x0000FFFF;
-    return x;
-}
-
 uint32_t swizzled_index(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     assert(std::has_single_bit(width) && std::has_single_bit(height));
     const uint32_t side = std::min(width, height);
@@ -65,9 +55,37 @@ uint32_t pixel_index(const Image &image, uint32_t x, uint32_t y) {
     return 0;
 }
 
+// The next number that only has bits of mask
+static uint32_t next_masked(uint32_t value, uint32_t mask) {
+    return (value - mask) & mask;
+}
+
+// The index of a swizzled pixel has the bits of its column and the ones of its row at different places, so each of the two
+// is counted on its own
+template <bool ToLinear, uint32_t bpp, typename GuestPtr, typename LinearPtr>
+static void copy_swizzled(const Image &image, GuestPtr guest, LinearPtr linear, uint32_t linear_stride, const Rect &rect) {
+    const uint32_t column_mask = swizzled_index(image.width - 1, 0, image.width, image.height);
+    const uint32_t row_mask = swizzled_index(0, image.height - 1, image.width, image.height);
+    const uint32_t first_column = swizzled_index(rect.x, 0, image.width, image.height);
+    uint32_t row = swizzled_index(0, rect.y, image.width, image.height);
+    for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
+        LinearPtr pixel = linear + static_cast<size_t>(y) * linear_stride + static_cast<size_t>(rect.x) * bpp;
+        uint32_t column = first_column;
+        for (uint32_t x = 0; x < rect.width; x++) {
+            GuestPtr guest_pixel = guest + static_cast<size_t>(row | column) * bpp;
+            if constexpr (ToLinear)
+                std::memcpy(pixel, guest_pixel, bpp);
+            else
+                std::memcpy(guest_pixel, pixel, bpp);
+            pixel += bpp;
+            column = next_masked(column, column_mask);
+        }
+        row = next_masked(row, row_mask);
+    }
+}
+
 // Copies the pixels of rect between guest and linear, to linear when ToLinear is true. Linear rows
-// and the 32 pixel rows of a tile are contiguous in guest memory. Swizzled pixels are copied one at
-// a time in guest order, so only the first width * height pixels of guest are touched.
+// and the 32 pixel rows of a tile are contiguous in guest memory.
 template <bool ToLinear, typename GuestPtr, typename LinearPtr>
 static void copy(const Image &image, GuestPtr guest, LinearPtr linear, uint32_t linear_stride, const Rect &rect) {
     const uint32_t bpp = image.bytes_per_pixel;
@@ -80,26 +98,22 @@ static void copy(const Image &image, GuestPtr guest, LinearPtr linear, uint32_t 
             std::memcpy(guest + guest_offset, linear + linear_offset, static_cast<size_t>(count) * bpp);
     };
 
-    const uint32_t x_end = rect.x + rect.width;
-    const uint32_t y_end = rect.y + rect.height;
     if (image.type == Type::Swizzled) {
-        const uint32_t side = std::min(image.width, image.height);
-        const uint32_t bits = std::bit_width(side) - 1;
-        const uint32_t count = image.width * image.height;
-        for (uint32_t i = 0; i < count; i++) {
-            uint32_t x = gather_bits(i >> 1) & (side - 1);
-            uint32_t y = gather_bits(i) & (side - 1);
-            const uint32_t square = (i >> (2 * bits)) << bits;
-            if (image.width >= image.height)
-                x |= square;
-            else
-                y |= square;
-            if (x >= rect.x && x < x_end && y >= rect.y && y < y_end)
-                copy_pixels(i, x, y, 1);
+        // Copies of a constant size are faster
+        switch (bpp) {
+        case 1: return copy_swizzled<ToLinear, 1>(image, guest, linear, linear_stride, rect);
+        case 2: return copy_swizzled<ToLinear, 2>(image, guest, linear, linear_stride, rect);
+        case 3: return copy_swizzled<ToLinear, 3>(image, guest, linear, linear_stride, rect);
+        case 4: return copy_swizzled<ToLinear, 4>(image, guest, linear, linear_stride, rect);
+        case 8: return copy_swizzled<ToLinear, 8>(image, guest, linear, linear_stride, rect);
+        case 16: return copy_swizzled<ToLinear, 16>(image, guest, linear, linear_stride, rect);
         }
+        assert(false);
         return;
     }
 
+    const uint32_t x_end = rect.x + rect.width;
+    const uint32_t y_end = rect.y + rect.height;
     for (uint32_t y = rect.y; y < y_end; y++) {
         switch (image.type) {
         case Type::Linear:

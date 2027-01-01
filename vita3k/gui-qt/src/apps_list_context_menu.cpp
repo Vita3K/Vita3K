@@ -36,6 +36,7 @@
 #include <util/sysinfo.h>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDialog>
@@ -55,6 +56,7 @@
 #include <pugixml.hpp>
 
 #include <cmath>
+#include <optional>
 
 static const char *ISSUES_URL = "https://github.com/Vita3K/compatibility/issues";
 
@@ -100,6 +102,17 @@ static QString format_size(quint64 bytes) {
     if (bytes >= KB)
         return QString("%1 KB").arg(bytes / KB, 0, 'f', 2);
     return QString("%1 B").arg(bytes);
+}
+
+// Asks to confirm the deletion of apps. Empty when it is refused, otherwise whether their save data is kept.
+static std::optional<bool> confirm_app_deletion(QWidget *parent, const QString &title, const QString &text) {
+    QMessageBox box(QMessageBox::Question, title, text, QMessageBox::Yes | QMessageBox::No, parent);
+    box.setDefaultButton(QMessageBox::No);
+    auto *keep_save_data = new QCheckBox(AppsListContextMenu::tr("Keep save data"), &box);
+    box.setCheckBox(keep_save_data);
+    if (box.exec() != QMessageBox::Yes)
+        return std::nullopt;
+    return keep_save_data->isChecked();
 }
 
 AppsListContextMenu::AppsListContextMenu(EmuEnvState &emuenv,
@@ -157,17 +170,16 @@ void AppsListContextMenu::build_multi(const std::vector<const app::AppEntry *> &
     auto *delete_all = addAction(tr("Delete Selected Applications"));
     delete_all->setEnabled(!m_app_running);
     connect(delete_all, &QAction::triggered, this, [this, apps] {
-        const int result = QMessageBox::question(parentWidget(),
+        const auto keep_save_data = confirm_app_deletion(parentWidget(),
             tr("Delete Applications"),
             tr("Are you sure you want to delete %1 selected applications?\n\n"
                "This action cannot be undone.")
-                .arg(apps.size()),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (result != QMessageBox::Yes)
+                .arg(apps.size()));
+        if (!keep_save_data.has_value())
             return;
         for (const auto *app : apps) {
             if (app)
-                app::delete_app(m_emuenv, app->path);
+                app::delete_app(m_emuenv, app->path, *keep_save_data);
         }
         emit refresh_requested();
     });
@@ -491,15 +503,14 @@ void AppsListContextMenu::add_delete_actions(const app::AppEntry &app) {
     auto *delete_app = delete_menu->addAction(tr("Application"));
     delete_app->setEnabled(!m_app_running);
     connect(delete_app, &QAction::triggered, this, [this, &app] {
-        const int result = QMessageBox::question(parentWidget(),
+        const auto keep_save_data = confirm_app_deletion(parentWidget(),
             tr("Delete Application"),
             tr("Are you sure you want to delete %1 [%2]?\n\n"
                "This action cannot be undone.")
                 .arg(QString::fromStdString(app.title),
-                    QString::fromStdString(app.title_id)),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (result == QMessageBox::Yes) {
-            app::delete_app(m_emuenv, app.path);
+                    QString::fromStdString(app.title_id)));
+        if (keep_save_data.has_value()) {
+            app::delete_app(m_emuenv, app.path, *keep_save_data);
             emit refresh_requested();
         }
     });

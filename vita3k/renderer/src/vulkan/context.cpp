@@ -774,12 +774,21 @@ void new_frame(VKState &state) {
         // the completion thread may still use them
         state.completions.finish(frame.completion_position);
 
+        // Some Windows AMD drivers return VK_ERROR_UNKNOWN for more than 64 fences.
+        // Wait-all with an infinite timeout can be split safely.
+        constexpr size_t max_batch = 64;
+
         // it only waits for the fences of the scenes it has work for
-        auto result = device.waitForFences(frame.rendered_fences, VK_TRUE, std::numeric_limits<uint64_t>::max());
-        if (result != vk::Result::eSuccess) {
-            LOG_ERROR("Could not wait for fences.");
-            assert(false);
-            return;
+        const auto &fences = frame.rendered_fences;
+        for (size_t first = 0; first < fences.size(); first += max_batch) {
+            const auto count = static_cast<uint32_t>(std::min(max_batch, fences.size() - first));
+            const vk::ArrayProxy<const vk::Fence> batch(count, fences.data() + first);
+            const auto result = device.waitForFences(batch, VK_TRUE, std::numeric_limits<uint64_t>::max());
+            if (result != vk::Result::eSuccess) {
+                LOG_ERROR("Could not wait for fences.");
+                assert(false);
+                return;
+            }
         }
 
         // these submissions are done: release their ring data before their fences get reset and reused

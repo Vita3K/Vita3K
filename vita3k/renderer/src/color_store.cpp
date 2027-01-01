@@ -355,7 +355,6 @@ bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat
     const uint32_t surface_order = surface & SCE_GXM_COLOR_SWIZZLE_MASK;
     // Whether the smallest component is in the lowest bits
     bool surface_low, sampled_low;
-    SceGxmColorBaseFormat base_format;
     switch (gxm::get_base_format(sampled)) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10:
@@ -373,7 +372,7 @@ bool has_components_at_other_bits(SceGxmColorFormat surface, SceGxmTextureFormat
         return false;
     }
     // The bits of other component sizes are read with the smallest one in the highest bits
-    if (!texture::convert_base_texture_format_to_base_color_format(gxm::get_base_format(sampled), base_format) || base_format != gxm::get_base_format(surface))
+    if (gxm::get_color_format(gxm::get_base_format(sampled)) != gxm::get_base_format(surface))
         return sampled_low;
     return surface_low != sampled_low;
 }
@@ -879,13 +878,7 @@ void store_color_surface(const SurfaceDesc &surface, uint8_t *guest, HostPixels 
         else
             pack_row(dst, src, x_end - rect.x, base_format, swizzle, pixels);
 
-        if (surface.layout == layout::Type::Swizzled) {
-            // from_linear() goes over the whole image of a swizzled surface
-            for (uint32_t x = rect.x; x < x_end; x++)
-                std::memcpy(guest + layout::pixel_index(image, x, y) * guest_bytes, row.data() + x * guest_bytes, guest_bytes);
-        } else {
-            layout::from_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
-        }
+        layout::from_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
     }
 }
 
@@ -911,13 +904,7 @@ void load_color_surface(const SurfaceDesc &surface, const uint8_t *guest, HostPi
     std::array<uint8_t, MAX_ROW_PIXELS * MAX_PIXEL_BYTES> row;
     const uint32_t x_end = std::min(rect.x + rect.width, MAX_ROW_PIXELS);
     for (uint32_t y = rect.y; y < rect.y + rect.height; y++) {
-        if (surface.layout == layout::Type::Swizzled) {
-            // to_linear() goes over the whole image of a swizzled surface
-            for (uint32_t x = rect.x; x < x_end; x++)
-                std::memcpy(row.data() + x * guest_bytes, guest + layout::pixel_index(image, x, y) * guest_bytes, guest_bytes);
-        } else {
-            layout::to_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
-        }
+        layout::to_linear(image, guest, row.data(), 0, { rect.x, y, x_end - rect.x, 1 });
 
         const uint8_t *src = row.data() + rect.x * guest_bytes;
         uint8_t *dst = linear + static_cast<size_t>(y) * row_bytes + rect.x * host_bytes;

@@ -314,8 +314,7 @@ bool create(std::unique_ptr<FragmentProgram> &fp, VKState &state, const SceGxmPr
     VKFragmentProgram *fp_vk = reinterpret_cast<VKFragmentProgram *>(fp.get());
 
     // Translate blending.
-    // programs using native color can't use traditional blending
-    if (blend != nullptr && !program.is_native_color()) {
+    if (blend != nullptr) {
         vk::ColorComponentFlags color_mask{};
         if (blend->colorMask & SCE_GXM_COLOR_MASK_R)
             color_mask |= vk::ColorComponentFlagBits::eR;

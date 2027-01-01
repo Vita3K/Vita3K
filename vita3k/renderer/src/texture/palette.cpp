@@ -21,15 +21,9 @@
 namespace renderer::texture {
 
 void palette_texture_to_rgba_4(uint32_t *dst, const uint8_t *src, uint32_t width, uint32_t height, const uint32_t *palette) {
-    for (uint32_t y = 0; y < height; ++y) {
-        for (uint32_t x = 0; x < width; x += 2) {
-            const uint8_t lohi = src[y * (width / 2) + x / 2];
-            const uint8_t lo = lohi & 0xf;
-            const uint8_t hi = lohi >> 4;
-            dst[y * width + x] = palette[lo];
-            dst[y * width + x + 1] = palette[hi];
-        }
-    }
+    // The first of two texels has the low bits. A level of one texel only has these.
+    for (uint32_t i = 0; i < width * height; i++)
+        dst[i] = palette[src[i / 2] >> (i % 2 * 4) & 0xF];
 }
 
 void palette_texture_to_rgba_8(uint32_t *dst, const uint8_t *src, uint32_t width, uint32_t height, const uint32_t *palette) {
