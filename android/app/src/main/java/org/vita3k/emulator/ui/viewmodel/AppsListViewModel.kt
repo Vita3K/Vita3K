@@ -42,11 +42,14 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
     private var compatSyncInProgress = false
     private var startupUpdateCheckStarted = false
     private var pendingReloadAppsList = false
+    private var pendingSyncCompatibility = false
 
     private fun runPendingReloadIfNeeded() {
         if (pendingReloadAppsList && initialized && !loading) {
+            val syncCompatibility = pendingSyncCompatibility
             pendingReloadAppsList = false
-            reloadAppsList()
+            pendingSyncCompatibility = false
+            refreshAppsList(syncCompatibility)
         }
     }
 
@@ -109,7 +112,12 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshAppsList(syncCompatibility: Boolean = false) {
-        if (!initialized || loading) return
+        if (!initialized) return
+        if (loading) {
+            pendingReloadAppsList = true
+            pendingSyncCompatibility = pendingSyncCompatibility || syncCompatibility
+            return
+        }
         viewModelScope.launch {
             loading = true
             try {

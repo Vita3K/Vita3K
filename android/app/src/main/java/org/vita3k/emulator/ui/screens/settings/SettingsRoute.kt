@@ -196,18 +196,19 @@ fun SettingsRoute(
         if (overlayDirty) {
             persistOverlayStateChanges()
         }
+        val profileBeingSaved = selectedHardwareProfile
         if (viewModel.isDirty) {
             viewModel.save(forceCustomConfig = isPerApp, onSaved = { restartRequired ->
                 if (!isPerApp) {
-                    HardwareProfileStore.save(context, selectedHardwareProfile)
-                    originalHardwareProfile = selectedHardwareProfile
+                    HardwareProfileStore.save(context, profileBeingSaved)
+                    originalHardwareProfile = profileBeingSaved
                 }
                 onSaved(restartRequired)
             })
         } else {
             if (!isPerApp) {
-                HardwareProfileStore.save(context, selectedHardwareProfile)
-                originalHardwareProfile = selectedHardwareProfile
+                HardwareProfileStore.save(context, profileBeingSaved)
+                originalHardwareProfile = profileBeingSaved
             }
             onSaved(emptyList())
         }
