@@ -1019,7 +1019,7 @@ render_draw_instanced           pass
 render_draw_without_program     pass
 render_draw_without_uniforms    crash opengl:fail # draws work without the default uniforms of their program, and lavapipe reads address 0 for them
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
-render_first_draw_disabled      timeout opengl:pass # Vulkan runs fragment programs whose color is masked out, and lavapipe reads address 0 for their uniforms
+render_first_draw_disabled      pass
 render_guard_band               pass
 render_half_constants           pass
 render_line_clip                pass

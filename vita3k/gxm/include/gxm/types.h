@@ -1502,10 +1502,6 @@ struct SceGxmProgram {
     OFFSET_FUNCTION(SceGxmDependentSampler, texture_buffer_dependent_sampler, texture_buffer_dependent_sampler_offset)
     OFFSET_FUNCTION(SceGxmProgramParameterContainer, container, container_offset)
     // OFFSET_FUNCTION(uint8_t, sampler_query_info, sampler_query_info_offset)
-
-    bool has_no_effect() const {
-        return (program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) && !is_discard_used() && !is_depth_replace_used();
-    }
 };
 
 struct SceGxmProgramParameter {
