@@ -338,6 +338,7 @@ get_pattern_null_unknown_uid    pass
 gxm_begin_scene_checks          pass
 gxm_begin_scene_load_store_checks pass
 gxm_begin_scene_scale_mode      pass
+gxm_blend_infos                 fail     # every fragment program is opaque and disabled, and blend infos that don't exist are taken
 gxm_color_surface_init_checks   pass
 gxm_color_surface_set_checks    pass
 gxm_color_surface_set_clip_null skip     # libgxm internals, a NULL surface crashes Vita3K, not only the app
@@ -965,6 +966,7 @@ render_clip_planes              pass
 render_color_over_stored_depth  pass
 render_color_precision          pass
 render_command_list_checks      fail     # scenes execute command lists that they have to refuse
+render_command_list_empty_states fail     # draws work without the default uniforms of their program
 render_command_list_long        pass
 render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
 render_command_list_refused_begin pass
@@ -1017,6 +1019,7 @@ render_draw_instanced           pass
 render_draw_without_program     fail     # sceGxmSetVertexProgram and sceGxmSetFragmentProgram refuse NULL
 render_draw_without_uniforms    crash opengl:fail # draws work without the default uniforms of their program, and lavapipe reads address 0 for them
 render_f10_encode               skip     # GPU internals, the host changes the payload of NaN halves, which the 10 bit floats keep
+render_first_draw_disabled      timeout opengl:pass # Vulkan runs fragment programs whose color is masked out, and lavapipe reads address 0 for their uniforms
 render_guard_band               pass
 render_half_constants           pass
 render_line_clip                pass
@@ -1193,6 +1196,7 @@ render_transfer_yuv             fail     # YUV formats are not converted, and fi
 render_triangle_edges           fail     # the edge flags of SCE_GXM_PRIMITIVE_TRIANGLE_EDGES are ignored
 render_triangle_points          pass
 render_uniform_memory_full      pass
+render_used_uniforms            fail     # draws work without the default uniforms of their program, or with a stencil test but no stencil, and NULL doesn't take a program away
 render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
