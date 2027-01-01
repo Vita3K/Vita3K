@@ -19,7 +19,12 @@
 
 #include <QObject>
 
+#include <cstdint>
+#include <memory>
+#include <optional>
+
 struct EmuEnvState;
+struct Ime;
 
 class ImeKeyboardFilter : public QObject {
     Q_OBJECT
@@ -32,4 +37,6 @@ protected:
 
 private:
     EmuEnvState &m_emuenv;
+    std::optional<uint64_t> m_preedit_session;
+    std::weak_ptr<Ime> m_preedit_dialog;
 };
