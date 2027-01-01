@@ -721,4 +721,13 @@
     <string name="trophy_detail_earned_label">Conquistado</string>
     <string name="trophy_detail_description_label">Detalhes</string>
     <string name="trophy_not_yet_earned">Ainda não conquistado</string>
+
+    <string name="apps_list_app_title">Vita3K</string>
+    <string name="apps_list_custom_config_badge">CP</string>
+    <string name="app_menu_information">Informações</string>
+    <string name="app_menu_delete">Excluir…</string>
+    <string name="app_menu_custom_config">Configuração personalizada</string>
+    <string name="app_menu_create_shortcut">Criar atalho na tela inicial</string>
+    <string name="shortcut_create_requested">Solicitação de criação de atalho enviada.</string>
+    <string name="shortcut_create_unsupported">Não foi possível solicitar a criação de um atalho na tela inicial.</string>
 </resources>
