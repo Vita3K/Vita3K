@@ -60,7 +60,6 @@ void submit_ime_dialog(DialogState &dialog) {
         dialog.ime.entered_text = dialog.active_ime->str.substr(0, dialog.ime.max_length);
         const std::string utf8 = string_utils::utf16_to_utf8(dialog.active_ime->str);
         snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", utf8.c_str());
-        dialog.active_ime->events.push_back(SCE_IME_EVENT_PRESS_ENTER);
     }
 
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_ENTER;
@@ -69,11 +68,6 @@ void submit_ime_dialog(DialogState &dialog) {
 }
 
 void cancel_ime_dialog(DialogState &dialog) {
-    if (dialog.active_ime) {
-        std::lock_guard lock(dialog.active_ime->mutex);
-        dialog.active_ime->events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
-    }
-
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_CLOSE;
     dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
     dialog.result = SCE_COMMON_DIALOG_RESULT_USER_CANCELED;
@@ -358,7 +352,7 @@ bool common_dialog_overlay::poll_dialog(DialogState &dialog, int date_format, in
         }
     }
 
-    // Sync ime text, preedit and caret from the shared Ime struct.
+    // Sync ime text, preedit and caret from the dialog editor.
     if (m_active_type == IME_DIALOG && dialog.active_ime) {
         auto &aime = *dialog.active_ime;
         std::lock_guard lock(aime.mutex);

@@ -22,9 +22,8 @@
 #include <config/config.h>
 #include <config/state.h>
 #include <config/version.h>
-#include <dialog/state.h>
 #include <display/state.h>
-#include <ime/state.h>
+#include <ime/functions.h>
 #include <io/state.h>
 #include <renderer/state.h>
 #include <touch/state.h>
@@ -394,9 +393,7 @@ void GameWindow::ui_tick() {
     sync_native_window_preferences();
     update_window_title();
 
-    const bool dialog_ime_active = (m_emuenv.common_dialog.type == IME_DIALOG
-        && m_emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING);
-    const bool ime_active = m_emuenv.ime.state || dialog_ime_active;
+    const bool ime_active = is_any_ime_active(m_emuenv);
     auto *im = QGuiApplication::inputMethod();
 
     if (ime_active && !m_ime_was_active) {
@@ -462,10 +459,7 @@ bool GameWindow::event(QEvent *e) {
     }
     if (e->type() == QEvent::InputMethodQuery) {
         auto *query = static_cast<QInputMethodQueryEvent *>(e);
-        const bool any_ime = m_emuenv.ime.state
-            || (m_emuenv.common_dialog.type == IME_DIALOG
-                && m_emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING);
-        if (any_ime) {
+        if (is_any_ime_active(m_emuenv)) {
             if (query->queries() & Qt::ImEnabled)
                 query->setValue(Qt::ImEnabled, true);
             if (query->queries() & Qt::ImHints)

@@ -23,6 +23,7 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -114,7 +115,7 @@ struct DialogState {
     SceCommonDialogStatus substatus = SCE_COMMON_DIALOG_STATUS_NONE;
     SceCommonDialogResult result = SCE_COMMON_DIALOG_RESULT_OK;
     ImeState ime;
-    Ime *active_ime = nullptr; // non-owning
+    std::shared_ptr<Ime> active_ime;
     MsgState msg;
     NetcheckState netcheck;
     TrophyState trophy;
