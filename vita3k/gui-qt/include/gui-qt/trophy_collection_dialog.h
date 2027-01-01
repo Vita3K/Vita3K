@@ -110,6 +110,7 @@ public:
         TC_Status,
         TC_Id,
         TC_Time,
+        TC_Group,
         TC_Count
     };
 
@@ -182,4 +183,5 @@ private:
     bool m_has_saved_app_header_state = false;
     bool m_migrate_app_header_state = false;
     bool m_has_saved_trophy_header_state = false;
+    bool m_migrate_trophy_header_state = false;
 };

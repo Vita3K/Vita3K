@@ -23,6 +23,10 @@
 #include <fmt/format.h>
 #include <pugixml.hpp>
 
+#include <charconv>
+#include <optional>
+#include <string_view>
+
 namespace np::trophy {
 namespace {
 
@@ -50,6 +54,32 @@ int parse_grade(const char trophy_type) {
     case 'P': return static_cast<int>(G::SCE_NP_TROPHY_GRADE_PLATINUM);
     default: return static_cast<int>(G::SCE_NP_TROPHY_GRADE_UNKNOWN);
     }
+}
+
+// Group zero is the base game, and older ungrouped trophy sets omit gid.
+int parse_group_id(const pugi::xml_attribute &attribute) {
+    if (!attribute)
+        return 0;
+
+    const std::string_view value = attribute.value();
+    int group_id = -1;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), group_id);
+    if (error != std::errc{} || end != value.data() + value.size()
+        || group_id < 0 || group_id >= static_cast<int>(MAX_GROUPS))
+        return -1;
+
+    return group_id;
+}
+
+// Only complete decimal IDs can serve as join keys for group metadata.
+std::optional<size_t> parse_trophy_id(const pugi::xml_attribute &attribute) {
+    const std::string_view value = attribute.value();
+    unsigned int id = 0;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), id);
+    if (error != std::errc{} || end != value.data() + value.size() || id >= MAX_TROPHIES)
+        return std::nullopt;
+
+    return static_cast<size_t>(id);
 }
 
 bool is_valid_trophy_id(const int trophy_id) {
@@ -133,6 +163,17 @@ bool load_collection(const CollectionSource &source, const std::string &np_com_i
         ? fs_utils::path_to_utf8(conf_path / localized_icon)
         : fs_utils::path_to_utf8(conf_path / "ICON0.PNG");
 
+    // The non-localized configuration carries the trophy group IDs even when the
+    // localized description file omits them. Match by trophy ID, not row order.
+    std::array<std::optional<int>, MAX_TROPHIES> group_ids{};
+    pugi::xml_document conf;
+    if (conf.load_file((conf_path / "TROPCONF.SFM").c_str())) {
+        for (const auto &node : conf.child("trophyconf").children("trophy")) {
+            if (const auto id = parse_trophy_id(node.attribute("id")))
+                group_ids[*id] = parse_group_id(node.attribute("gid"));
+        }
+    }
+
     for (const auto &node : root.children("trophy")) {
         TrophyRecord trophy;
         trophy.id = node.attribute("id").as_int();
@@ -140,11 +181,14 @@ bool load_collection(const CollectionSource &source, const std::string &np_com_i
         trophy.name = node.child("name").text().as_string();
         trophy.detail = node.child("detail").text().as_string();
         trophy.grade = parse_grade(node.attribute("ttype").as_string()[0]);
+        trophy.group_id = parse_group_id(node.attribute("gid"));
         if (!is_valid_trophy_id(trophy.id)) {
             LOG_WARN("Ignoring out-of-range trophy id {} in {}", trophy.id, np_com_id);
             trophy.earned = false;
             trophy.timestamp = 0;
         } else {
+            if (const auto id = parse_trophy_id(node.attribute("id")))
+                trophy.group_id = group_ids[*id].value_or(trophy.group_id);
             trophy.earned = loaded.context.is_trophy_unlocked(static_cast<uint32_t>(trophy.id));
             trophy.timestamp = trophy.earned ? loaded.context.unlock_timestamps[static_cast<size_t>(trophy.id)] : 0;
         }
