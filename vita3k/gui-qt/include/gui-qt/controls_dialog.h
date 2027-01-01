@@ -133,6 +133,8 @@ private:
         QPushButton *btn_alt_pinch_out_alt = nullptr;
         QPushButton *btn_exit = nullptr;
         QPushButton *btn_exit_alt = nullptr;
+        QPushButton *btn_pause = nullptr;
+        QPushButton *btn_pause_alt = nullptr;
         QPushButton *btn_reset = nullptr;
     };
 

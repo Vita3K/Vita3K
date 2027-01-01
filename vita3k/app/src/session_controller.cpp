@@ -48,6 +48,10 @@ bool AppSessionController::is_paused() const {
     return active_pause_reasons.load(std::memory_order_acquire) != 0;
 }
 
+uint32_t AppSessionController::pause_reasons() const {
+    return active_pause_reasons.load(std::memory_order_acquire);
+}
+
 bool AppSessionController::begin_launch(const AppLaunchRequest &launch_request, const bool update_last_time_used) {
     std::lock_guard<std::mutex> lock(mutex);
     const AppSessionPhase phase = current_phase.load(std::memory_order_relaxed);
@@ -254,7 +258,8 @@ void AppSessionController::set_pause_state_changed_callback(std::function<void()
 }
 
 void AppSessionController::apply_runtime_state_locked() {
-    const bool paused = active_pause_reasons.load(std::memory_order_relaxed) != 0;
+    const uint32_t reasons = active_pause_reasons.load(std::memory_order_relaxed);
+    const bool paused = reasons != 0;
     emuenv.kernel.set_threads_paused(paused);
 
     if (emuenv.audio.adapter)
@@ -266,6 +271,13 @@ void AppSessionController::apply_runtime_state_locked() {
     emuenv.ctrl.overlay_input_intercepted.store(overlay_intercepted, std::memory_order_relaxed);
 
     emuenv.renderer->paused.store(paused, std::memory_order_relaxed);
+
+    renderer::PauseScreen pause_screen = renderer::PauseScreen::None;
+    if (reasons == to_pause_mask(AppSessionPauseReason::Hotkey))
+        pause_screen = renderer::PauseScreen::Indicator;
+    else if (paused)
+        pause_screen = renderer::PauseScreen::Menu;
+    emuenv.renderer->pause_screen.store(pause_screen, std::memory_order_relaxed);
 }
 
 void AppSessionController::set_phase(const AppSessionPhase next_phase) {
