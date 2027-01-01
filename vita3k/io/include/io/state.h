@@ -24,6 +24,7 @@
 #include <array>
 #include <map>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 
 // Class for all needed information to access files on Vita3K.
@@ -144,7 +145,11 @@ struct IOState {
     std::array<SceUID, 3> stdio_fds{};
     DirEntries dir_entries;
 
+    // Guards cachemap and scanned_case_roots, as guest threads look files up at the same time
+    std::mutex cachemap_mutex;
     std::unordered_map<std::string, std::string> cachemap;
+    // The read-only directories already walked into cachemap, a miss below them doesn't walk them again
+    std::set<std::string> scanned_case_roots;
     bool case_isens_find_enabled = false;
 
     std::mutex overlay_mutex;

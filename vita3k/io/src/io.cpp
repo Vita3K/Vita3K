@@ -176,7 +176,11 @@ void io_deinit(IOState &io) {
     io.title_id.clear();
     io.app_path.clear();
 
-    io.cachemap.clear();
+    {
+        std::lock_guard<std::mutex> lock(io.cachemap_mutex);
+        io.cachemap.clear();
+        io.scanned_case_roots.clear();
+    }
 
     {
         std::lock_guard<std::mutex> lock(io.overlay_mutex);
@@ -240,14 +244,23 @@ bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &tra
     if (!fs::exists(final_path, error))
         return false;
 
+    // Games probe for loose files that only exist in their archives, so a miss is common. The guest can't
+    // write to these directories, and walking them again for each miss takes seconds on Android's FUSE storage.
+    std::lock_guard<std::mutex> lock(io.cachemap_mutex);
+    if (io.scanned_case_roots.contains(final_path))
+        return true;
+
     for (fs::recursive_directory_iterator file(final_path, error), end; !error && file != end; file.increment(error)) {
         io.cachemap.emplace(string_utils::tolower(file->path().string()), file->path().string());
     }
+    if (!error)
+        io.scanned_case_roots.insert(final_path);
 
     return true;
 }
 
 fs::path find_in_cache(IOState &io, const std::string &system_path) {
+    std::lock_guard<std::mutex> lock(io.cachemap_mutex);
     const auto find_path = io.cachemap.find(system_path);
 
     if (find_path != io.cachemap.end()) {
