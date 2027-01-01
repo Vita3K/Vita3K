@@ -109,6 +109,12 @@ struct VKState : public renderer::State {
     // but it's better to keep a reference to them somewhere
     std::deque<vk::DescriptorPool> frame_descriptor_pools;
 
+    // The pools of the visibility queries. Their numbers start at 1 and go on from one pool to the next.
+    std::vector<vk::QueryPool> query_pools;
+    std::vector<uint32_t> free_queries;
+    // The completion thread gives the queries back
+    std::mutex query_mutex;
+
     // only used when memory mapping is enabled
     std::map<Address, MappedMemory, std::greater<Address>> mapped_memories;
     // used with double buffer memory trapping
@@ -145,6 +151,11 @@ struct VKState : public renderer::State {
     void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
     void store_surface(const SurfaceDesc &surface) override;
     bool wait_fence(uint64_t fence, bool wait) override;
+    uint32_t take_query_result(uint32_t query) override;
+    // A query that nothing uses, it has to be reset first
+    uint32_t get_free_query();
+    // The pool of a query and its place there
+    std::pair<vk::QueryPool, uint32_t> find_query(uint32_t query);
 
     TextureCache *get_texture_cache() override {
         return &texture_cache;
@@ -166,8 +177,6 @@ struct VKState : public renderer::State {
     void unmap_memory(MemState &mem, Ptr<void> address) override;
     // return the matching buffer and offset for the memory location
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
-    // return where the CPU sees size bytes of the GPU copy of the memory location, only with the DoubleBuffer method
-    const uint8_t *get_mapped_pointer(Address address, uint32_t size);
     // return the GPU buffer device address matching this one
     uintptr_t get_matching_device_address(const Address address);
     std::string_view get_gpu_name() override;

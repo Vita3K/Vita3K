@@ -181,35 +181,12 @@ struct BufferTrapping {
     void remove_range(Address start, Address end);
 };
 
-// Use vulkan queries to implement visibility buffer
-struct VisibilityBuffer {
-    Address address;
-    vk::Buffer gpu_buffer;
-    uint64_t buffer_offset;
-    uint32_t size;
-    std::map<uint32_t, uint64_t> result_scenes;
-};
-
-struct VisibilityQuery {
-    VisibilityBuffer *buffer;
-    uint32_t index;
-    bool increment;
-    vk::QueryPool pool;
-    uint32_t slot;
-};
-
 struct VKReadbackBuffer final : public ReadbackBuffer {
     vkutil::Buffer buffer;
 
     const uint8_t *map(size_t size) override {
         return static_cast<const uint8_t *>(buffer.mapped_data);
     }
-};
-
-// The visibility results of a scene, copied from the GPU buffer to guest memory with the DoubleBuffer method
-struct VisibilitySyncRange {
-    Address address;
-    uint32_t size;
 };
 
 struct VKContext : public renderer::Context {
@@ -219,8 +196,6 @@ struct VKContext : public renderer::Context {
     MemState &mem;
 
     uint64_t scene_timestamp = 1;
-    // Unlike scene_timestamp, recording splits do not advance the logical GXM scene.
-    uint64_t gxm_scene_id = 0;
     std::vector<vk::CommandBuffer> cmdbuffers_to_submit = {};
 
     vkutil::HostRingBuffer vertex_stream_ring_buffer;
@@ -281,19 +256,8 @@ struct VKContext : public renderer::Context {
     bool wait_oldest_submission();
     uint8_t shader_info_temp[std::max(shader::RenderVertUniformBlockExtended::get_max_size(), shader::RenderFragUniformBlockExtended::get_max_size())];
 
-    // used to implement the Visibility Buffer
-    std::map<Address, VisibilityBuffer> visibility_buffers;
-    VisibilityBuffer *current_visibility_buffer = nullptr;
-    std::vector<VisibilityQuery> visibility_queries;
-    std::vector<vk::QueryPool> visibility_query_pools;
-    std::vector<VisibilitySyncRange> visibility_sync_ranges;
-    vk::ShaderModule visibility_shader;
-    vk::DescriptorSetLayout visibility_descriptor_layout;
-    vk::PipelineLayout visibility_pipeline_layout;
-    vk::Pipeline visibility_pipeline;
+    // Whether the last visibility query still counts
     bool is_in_query = false;
-    int current_query_idx = -1;
-    bool is_query_op_increment = false;
 
     // descriptor pool for dynamic uniforms (allocated once for the whole game)
     vk::DescriptorPool global_descriptor_pool;
@@ -369,12 +333,12 @@ struct VKContext : public renderer::Context {
     void start_recording();
     void start_render_pass(bool create_descriptor_set = true, bool maskupdate = false);
     void stop_render_pass();
-    void begin_visibility_query();
+    // Counts the samples of the next draws with this query, or ends the count when there is none
+    void count_visible_samples(const std::optional<VisibilityQuery> &visibility);
     void end_visibility_query();
-    void resolve_visibility_queries();
-    // the color surface of the scene became a storage image, use it from now on
     // clear the mask of the scene, outside of a render pass
     void clear_mask();
+    // the color surface of the scene became a storage image, use it from now on
     void refresh_scene_framebuffers();
     void write_rendertarget_descriptors();
     // Ends the command buffers and submits them. The color surface of the scene is copied for the guest if store is not null.

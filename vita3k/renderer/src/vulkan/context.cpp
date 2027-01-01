@@ -24,11 +24,14 @@
 #include <gxm/functions.h>
 #include <renderer/color_store.h>
 #include <renderer/functions.h>
-#include <shader/spirv_recompiler.h>
 
 #include <util/log.h>
 
+#include <numeric>
+
 namespace renderer::vulkan {
+
+static constexpr uint32_t QUERIES_PER_POOL = 256;
 
 void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
     VKContext &context = static_cast<VKContext &>(scene_context);
@@ -91,6 +94,34 @@ void VKState::store_surface(const SurfaceDesc &surface) {
     current.destroy_queue.add_cmd_buffer(cmd_buffer, current.render_pool);
 }
 
+uint32_t VKState::get_free_query() {
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    if (free_queries.empty()) {
+        const uint32_t first = static_cast<uint32_t>(query_pools.size()) * QUERIES_PER_POOL + 1;
+        query_pools.push_back(device.createQueryPool({ .queryType = vk::QueryType::eOcclusion, .queryCount = QUERIES_PER_POOL }));
+        free_queries.resize(QUERIES_PER_POOL);
+        std::iota(free_queries.begin(), free_queries.end(), first);
+    }
+    const uint32_t query = free_queries.back();
+    free_queries.pop_back();
+    return query;
+}
+
+std::pair<vk::QueryPool, uint32_t> VKState::find_query(uint32_t query) {
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    return { query_pools[(query - 1) / QUERIES_PER_POOL], (query - 1) % QUERIES_PER_POOL };
+}
+
+uint32_t VKState::take_query_result(uint32_t query) {
+    const auto [pool, slot] = find_query(query);
+    uint32_t samples = 0;
+    if (device.getQueryPoolResults(pool, slot, 1, sizeof(samples), &samples, sizeof(samples), vk::QueryResultFlagBits::eWait) != vk::Result::eSuccess)
+        LOG_ERROR("Could not get the result of a visibility query");
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    free_queries.push_back(query);
+    return samples;
+}
+
 bool VKState::wait_fence(uint64_t fence, bool wait) {
     // the fence is not reset here, it can still be waited for until new_frame() resets it
     const vk::Fence vk_fence(reinterpret_cast<VkFence>(fence));
@@ -107,7 +138,6 @@ bool VKState::wait_fence(uint64_t fence, bool wait) {
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
     context.render_target = rt;
-    context.gxm_scene_id++;
 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
     // set these values for the pipeline cache
@@ -491,17 +521,19 @@ void VKContext::stop_render_pass() {
     in_maskupdate_pass = false;
 }
 
-void VKContext::begin_visibility_query() {
-    constexpr uint32_t queries_per_pool = 256;
-    const uint32_t slot = static_cast<uint32_t>(visibility_queries.size() % queries_per_pool);
-    if (slot == 0) {
-        const vk::QueryPoolCreateInfo info{ .queryType = vk::QueryType::eOcclusion, .queryCount = queries_per_pool };
-        visibility_query_pools.push_back(state.device.createQueryPool(info));
-        prerender_cmd.resetQueryPool(visibility_query_pools.back(), 0, queries_per_pool);
-    }
-    const auto pool = visibility_query_pools.back();
-    visibility_queries.push_back({ current_visibility_buffer, static_cast<uint32_t>(current_query_idx), is_query_op_increment, pool, slot });
-    const vk::QueryControlFlags flags = (is_query_op_increment && state.physical_device_features.occlusionQueryPrecise)
+void VKContext::count_visible_samples(const std::optional<VisibilityQuery> &visibility) {
+    if (is_in_query && visibility && visibility->counter == visibility_queries.back().counter && visibility->increment == visibility_queries.back().increment)
+        return;
+    end_visibility_query();
+    if (!visibility)
+        return;
+
+    const uint32_t query = state.get_free_query();
+    visibility_queries.push_back({ visibility->counter, visibility->increment, query });
+    const auto [pool, slot] = state.find_query(query);
+    prerender_cmd.resetQueryPool(pool, slot, 1);
+    // Without precise queries the count of a device can be wrong, but it is never 0 for visible samples
+    const vk::QueryControlFlags flags = (visibility->increment && state.physical_device_features.occlusionQueryPrecise)
         ? vk::QueryControlFlagBits::ePrecise
         : vk::QueryControlFlags();
     render_cmd.beginQuery(pool, slot, flags);
@@ -511,114 +543,9 @@ void VKContext::begin_visibility_query() {
 void VKContext::end_visibility_query() {
     if (!is_in_query)
         return;
-    const auto &query = visibility_queries.back();
-    render_cmd.endQuery(query.pool, query.slot);
+    const auto [pool, slot] = state.find_query(visibility_queries.back().query);
+    render_cmd.endQuery(pool, slot);
     is_in_query = false;
-}
-
-void VKContext::resolve_visibility_queries() {
-    if (visibility_queries.empty())
-        return;
-
-    if (!visibility_pipeline) {
-        const auto code = shader::create_visibility_reduce_shader();
-        const vk::ShaderModuleCreateInfo shader_info{ .codeSize = code.size() * sizeof(uint32_t), .pCode = code.data() };
-        visibility_shader = state.device.createShaderModule(shader_info);
-        const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute };
-        vk::DescriptorSetLayoutCreateInfo descriptor_info{};
-        descriptor_info.setBindings(binding);
-        visibility_descriptor_layout = state.device.createDescriptorSetLayout(descriptor_info);
-        const vk::PushConstantRange constants{ vk::ShaderStageFlagBits::eCompute, 0, 2 * sizeof(uint32_t) };
-        vk::PipelineLayoutCreateInfo layout_info{};
-        layout_info.setSetLayouts(visibility_descriptor_layout);
-        layout_info.setPushConstantRanges(constants);
-        visibility_pipeline_layout = state.device.createPipelineLayout(layout_info);
-        const vk::ComputePipelineCreateInfo pipeline_info{
-            .stage = { .stage = vk::ShaderStageFlagBits::eCompute, .module = visibility_shader, .pName = "main" },
-            .layout = visibility_pipeline_layout
-        };
-        const auto result = state.device.createComputePipeline(nullptr, pipeline_info);
-        if (result.result != vk::Result::eSuccess) {
-            LOG_ERROR("Cannot create visibility reduction pipeline: {}", vk::to_string(result.result));
-            throw std::runtime_error("Cannot create visibility reduction pipeline");
-        }
-        visibility_pipeline = result.value;
-    }
-
-    std::map<std::pair<Address, uint32_t>, std::vector<const VisibilityQuery *>> groups;
-    for (const auto &query : visibility_queries)
-        groups[{ query.buffer->address, query.index }].push_back(&query);
-
-    const vk::DeviceSize result_offset = visibility_queries.size() * 2 * sizeof(uint32_t);
-    const vk::DeviceSize size = result_offset + groups.size() * 4 * sizeof(uint32_t);
-    if (size > state.physical_device_properties.limits.maxStorageBufferRange) {
-        LOG_ERROR("Visibility reduction requires {} bytes, exceeding the GPU storage buffer range", size);
-        throw std::runtime_error("Visibility reduction exceeds GPU storage buffer range");
-    }
-    vkutil::Buffer scratch(size);
-    scratch.init_buffer(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc);
-
-    const vk::DescriptorPoolSize pool_size{ vk::DescriptorType::eStorageBuffer, 1 };
-    vk::DescriptorPoolCreateInfo pool_info{ .maxSets = 1 };
-    pool_info.setPoolSizes(pool_size);
-    auto descriptor_pool = state.device.createDescriptorPool(pool_info);
-    vk::DescriptorSetAllocateInfo allocation{ .descriptorPool = descriptor_pool };
-    allocation.setSetLayouts(visibility_descriptor_layout);
-    const auto descriptor = state.device.allocateDescriptorSets(allocation)[0];
-    const vk::DescriptorBufferInfo buffer_info{ scratch.buffer, 0, size };
-    vk::WriteDescriptorSet write{ .dstSet = descriptor, .dstBinding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer };
-    write.setBufferInfo(buffer_info);
-    state.device.updateDescriptorSets(write, {});
-
-    uint32_t cursor = 0;
-    vk::DeviceSize header_offset = result_offset;
-    for (const auto &[key, queries] : groups) {
-        const std::array<uint32_t, 2> header{ cursor, static_cast<uint32_t>(queries.size()) };
-        render_cmd.updateBuffer(scratch.buffer, header_offset, sizeof(header), header.data());
-        auto &buffer = *queries.front()->buffer;
-        const auto previous_scene = buffer.result_scenes.find(key.second);
-        if (previous_scene != buffer.result_scenes.end() && previous_scene->second == gxm_scene_id) {
-            const vk::BufferCopy copy{ buffer.buffer_offset + key.second * sizeof(uint32_t), header_offset + 8, sizeof(uint32_t) };
-            render_cmd.copyBuffer(buffer.gpu_buffer, scratch.buffer, copy);
-        } else {
-            const uint32_t zero = 0;
-            render_cmd.updateBuffer(scratch.buffer, header_offset + 8, sizeof(zero), &zero);
-        }
-        buffer.result_scenes[key.second] = gxm_scene_id;
-        header_offset += 4 * sizeof(uint32_t);
-        for (const auto *query : queries) {
-            const uint32_t increment = query->increment;
-            render_cmd.updateBuffer(scratch.buffer, cursor * 8 + 4, sizeof(increment), &increment);
-            render_cmd.copyQueryPoolResults(query->pool, query->slot, 1, scratch.buffer, cursor * 8,
-                sizeof(uint32_t), vk::QueryResultFlagBits::eWait);
-            ++cursor;
-        }
-    }
-    const vk::MemoryBarrier input_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, {}, input_barrier, {}, {});
-    render_cmd.bindPipeline(vk::PipelineBindPoint::eCompute, visibility_pipeline);
-    render_cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, visibility_pipeline_layout, 0, descriptor, {});
-    const std::array<uint32_t, 2> constants{ static_cast<uint32_t>(result_offset / sizeof(uint32_t)), static_cast<uint32_t>(groups.size()) };
-    render_cmd.pushConstants(visibility_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(constants), constants.data());
-    render_cmd.dispatch((constants[1] + 63) / 64, 1, 1);
-    const vk::MemoryBarrier output_barrier{ .srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eTransferRead };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, output_barrier, {}, {});
-    vk::DeviceSize offset = result_offset + 3 * sizeof(uint32_t);
-    for (const auto &[key, queries] : groups) {
-        const auto &buffer = *queries.front()->buffer;
-        const vk::BufferCopy copy{ offset, buffer.buffer_offset + key.second * sizeof(uint32_t), sizeof(uint32_t) };
-        render_cmd.copyBuffer(scratch.buffer, buffer.gpu_buffer, copy);
-        visibility_sync_ranges.push_back({ buffer.address + key.second * uint32_t{ 4 }, sizeof(uint32_t) });
-        offset += 4 * sizeof(uint32_t);
-    }
-    const vk::MemoryBarrier destination_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, destination_barrier, {}, {});
-    state.frame().destroy_queue.add_buffer(scratch);
-    state.frame().destroy_queue.add(descriptor_pool);
-    for (auto &pool : visibility_query_pools)
-        state.frame().destroy_queue.add(pool);
-    visibility_query_pools.clear();
-    visibility_queries.clear();
 }
 
 void VKContext::stop_recording(bool submit, SurfaceStore *store) {
@@ -643,7 +570,6 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     if (in_renderpass)
         stop_render_pass();
 
-    resolve_visibility_queries();
     state.surface_cache.flush_scene_writes();
 
     if (store)
@@ -681,21 +607,8 @@ void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     info_blocks_stale = true;
 
     // the GPU writes to guest memory itself when it is mapped
-    if (state.features.enable_memory_mapping || store)
+    if (state.features.enable_memory_mapping || store || !visibility_queries.empty())
         state.completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
-
-    if (state.mapping_method == MappingMethod::DoubleBuffer) {
-        for (const auto &range : visibility_sync_ranges) {
-            const uint8_t *results = state.get_mapped_pointer(range.address, range.size);
-            if (!results)
-                continue;
-            state.completions.push(HostWork{ [&mem = mem, range, results]() {
-                                                std::copy_n(results, range.size, Ptr<uint8_t>(range.address).get(mem));
-                                            },
-                range.address, range.address + range.size });
-        }
-    }
-    visibility_sync_ranges.clear();
 }
 
 void VKContext::check_for_macroblock_change(bool is_draw) {

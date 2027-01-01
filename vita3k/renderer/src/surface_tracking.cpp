@@ -53,7 +53,7 @@ void track_surface(MemState &mem, const std::shared_ptr<SurfaceTracking> &tracki
     add_protect(mem, begin, end - begin, MemPerm::ReadOnly, [tracking](Address addr, bool write) {
         tracking->tracked = false;
         const bool inside = addr >= tracking->begin && addr - tracking->begin < tracking->size;
-        // The renderer writes stores and transfers, see SurfaceWrites::mark_written() for those
+        // The renderer writes stores, transfers and visibility results, see SurfaceWrites::mark_written() for those
         if (write && inside && !is_renderer_thread())
             tracking->written = true;
         return true; }, resolve);

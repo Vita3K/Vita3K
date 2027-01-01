@@ -221,6 +221,7 @@ struct GLState : public renderer::State {
     void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
     void store_surface(const SurfaceDesc &surface) override;
     bool wait_fence(uint64_t fence, bool wait) override;
+    uint32_t take_query_result(uint32_t query) override;
     // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored
     std::optional<SurfaceStore> start_color_store(GLuint texture, const SurfaceDesc &surface);
     // The same for depth or stencil samples, nothing if no texture has them
@@ -229,7 +230,6 @@ struct GLState : public renderer::State {
     std::unique_ptr<ReadbackBuffer> bind_readback_buffer(size_t size);
     // Copies the surface from guest memory to the texture that holds it, false if it can't
     bool load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface);
-    void write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries);
     const DownscaleTarget &get_downscale_target(uint32_t width, uint32_t height, GLenum internal_format);
 };
 

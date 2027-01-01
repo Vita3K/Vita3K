@@ -165,13 +165,6 @@ VKContext::~VKContext() {
             LOG_ERROR("Could not wait for a submission before destroying the context");
     }
     std::erase(state.contexts, this);
-    for (auto pool : visibility_query_pools)
-        state.device.destroy(pool);
-    visibility_buffers.clear();
-    state.device.destroy(visibility_pipeline);
-    state.device.destroy(visibility_pipeline_layout);
-    state.device.destroy(visibility_descriptor_layout);
-    state.device.destroy(visibility_shader);
 
     state.device.destroy(global_descriptor_pool);
     global_descriptor_pool = nullptr;

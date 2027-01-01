@@ -84,7 +84,7 @@ enum class GXMState : std::uint16_t {
     UniformBuffer,
     FragmentProgramEnable,
     VisibilityBuffer,
-    VisibilityIndex,
+    VisibilityTest,
     TotalState
 };
 
@@ -179,6 +179,12 @@ struct GxmRecordState {
     SceIVector2 region_clip_max;
 
     float writing_mask = 0.0f;
+
+    // The counters of the visibility tests
+    Ptr<uint32_t> visibility_buffer;
+    uint32_t visibility_counters = 0;
+    GxmVisibilityTest front_visibility_test;
+    GxmVisibilityTest back_visibility_test;
 };
 
 // whether a draw recorded with this state may modify the depth or the stencil buffer
@@ -206,6 +212,15 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
     return stores(record.vertex_program.get(mem)->program) || stores(record.fragment_program.get(mem)->program);
 }
 
+// Counts the visible samples of a draw, or of several ones after each other that use the same counter
+struct VisibilityQuery {
+    Ptr<uint32_t> counter;
+    // Whether the samples are added to the counter, or only set it to 1
+    bool increment;
+    // The query of the renderer, see State::take_query_result(). 0 for a draw that counts as visible without one.
+    uint32_t query = 0;
+};
+
 struct Context {
     RenderTarget *current_render_target{};
     // The tiles of the render target that the scene can draw to, all others stay as they were
@@ -215,6 +230,8 @@ struct Context {
     DepthStencilDesc stored_samples;
     DepthStencilDesc loaded_samples;
     bool scene_has_draws = false;
+    // The visibility tests of the scene, in the order of its draws
+    std::vector<VisibilityQuery> visibility_queries;
 
     // The pixels of the host images that the scene can draw to, without the resolution multiplier.
     // Without downscale the images of a multisampled scene are twice as large as its render target.

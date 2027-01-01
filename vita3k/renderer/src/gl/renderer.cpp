@@ -49,7 +49,6 @@
 #include <array>
 #include <cstring>
 #include <future>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -69,7 +68,7 @@ GLContext::GLContext()
 }
 
 GLContext::~GLContext() {
-    for (const auto &query : visibility_queries) {
+    for (const VisibilityQuery &query : visibility_queries) {
         if (query.query)
             glDeleteQueries(1, &query.query);
     }
@@ -289,6 +288,9 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
 #ifndef __ANDROID__
     gl_state.support_vertex_attrib_binding = glBindVertexBuffer && glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glVertexBindingDivisor;
 #endif
+
+    // Only OpenGL ES lacks this function
+    gl_state.counts_visible_pixels = glGetQueryObjectiv != nullptr;
 
 #ifndef __ANDROID__
     // glReadPixels would clamp the negative values of signed surfaces to 0
@@ -970,26 +972,6 @@ bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDes
     return true;
 }
 
-void GLState::write_visibility_results(MemState &mem, const std::vector<GLContext::VisibilityQuery> &queries) {
-    // same results as the Vulkan reduction: samples are summed with INCREMENT, SET only writes 1 when visible
-    std::map<Address, uint32_t> results;
-    for (const auto &query : queries) {
-        // a draw dropped while its program was compiling is counted as visible
-        GLuint samples = 1;
-        if (query.query) {
-            glGetQueryObjectuiv(query.query, GL_QUERY_RESULT, &samples);
-            free_visibility_queries.push_back(query.query);
-        }
-        uint32_t &result = results[query.slot.address()];
-        if (query.increment)
-            result += samples;
-        else if (samples != 0)
-            result = 1;
-    }
-    for (const auto &[address, result] : results)
-        *Ptr<uint32_t>(address).get(mem) = result;
-}
-
 void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
     GLContext &context = static_cast<GLContext &>(scene_context);
 
@@ -1003,19 +985,6 @@ void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const S
         return;
 
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });
-
-    // the visibility results must be in memory when the game sees the scene end
-    if (!context.visibility_queries.empty()) {
-        // a texture over the slots waits for the results
-        const auto [first, last] = std::ranges::minmax(context.visibility_queries, {}, [](const auto &query) { return query.slot.address(); });
-        const Address begin = first.slot.address();
-        const Address end = last.slot.address() + sizeof(uint32_t);
-        completions.push(HostWork{ [this, &mem, queries = std::move(context.visibility_queries)]() {
-                                      write_visibility_results(mem, queries);
-                                  },
-            begin, end });
-        context.visibility_queries.clear();
-    }
 
     if (color_store) {
         color_store->watch_reads = watch_reads;
@@ -1034,6 +1003,13 @@ void GLState::store_surface(const SurfaceDesc &surface) {
     store->watch_reads = disable_surface_sync;
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });
     completions.push(std::move(*store));
+}
+
+uint32_t GLState::take_query_result(uint32_t query) {
+    GLuint result = 0;
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+    free_visibility_queries.push_back(query);
+    return result;
 }
 
 bool GLState::wait_fence(uint64_t fence, bool wait) {

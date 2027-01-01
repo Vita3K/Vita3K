@@ -969,14 +969,16 @@ render_command_list_checks      fail     # scenes execute command lists that the
 render_command_list_empty_states pass
 render_command_list_long        pass
 render_command_list_memory      crash    # the commands of a list are freed together with its deferred context
+render_command_list_other_states pass
 render_command_list_refused_begin pass
 render_command_list_refused_end pass
 render_command_list_refused_reserve_fragment pass
 render_command_list_refused_reserve_vertex pass
 render_command_list_refused_set pass
-render_command_list_state       fail     # a command list uses the viewport and region clip of the immediate context if they did not change since the list before
+render_command_list_state       pass
 render_command_list_twice       pass
-render_context_state            fail     # command lists lose the viewport and the region clip of a context
+render_command_list_viewport    pass
+render_context_state            pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
 render_context_state_one_sided  pass opengl:fail # OpenGL draws all triangles with the polygon mode of back faces
 render_context_state_sides      fail     # back faces are drawn with the depth state, polygon mode, line width and fragment program mode of front faces
 render_copy_between_scenes      pass
@@ -1202,9 +1204,11 @@ render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
 render_vertex_streams           pass
 render_viewport_rows            pass
-render_visibility               fail     # each scene counts from 0 again, a multisampled pixel counts once, and the test of the back is ignored
-render_visibility_buffer        skip opengl:fail # a buffer keeps the size and stride of its first use, and Vulkan uses one that was unmapped, and what that does depends on the host
+render_visibility               pass
+render_visibility_buffer        pass
 render_visibility_flush         pass
+render_visibility_next_to_surfaces pass
+render_visibility_over_surface  pass
 render_w_buffer                 fail     # W buffering and W clamping are not implemented
 requeue_lower_same              pass
 restart_callback_new_run        pass

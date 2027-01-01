@@ -173,6 +173,14 @@ struct GxmStencilState {
     uint8_t ref = 0; // TODO What's the default value?
 };
 
+// Counts the visible samples of the draws in a counter of the visibility buffer
+struct GxmVisibilityTest {
+    bool enabled = false;
+    // Whether the samples are added to the counter, or only set it to 1
+    bool increment = true;
+    uint32_t index = 0;
+};
+
 struct SceGxmSyncObject {
     // timestamp_current is the timestamp for what has already been processed by the renderer
     std::atomic<uint32_t> timestamp_current;
@@ -258,14 +266,9 @@ struct GxmContextState {
     Ptr<SceGxmPrecomputedVertexState> precomputed_vertex_state;
     Ptr<SceGxmPrecomputedFragmentState> precomputed_fragment_state;
 
-    // Visibility buffer
-    Ptr<uint32_t> visibility_buffer;
-    uint32_t visibility_stride = 0;
-    bool visibility_enable = false;
-    uint32_t visibility_index = 0;
-    bool visibility_is_increment = false;
-    bool back_visibility_enable = false;
-    bool back_visibility_used = false;
+    // Visibility tests
+    GxmVisibilityTest front_visibility_test;
+    GxmVisibilityTest back_visibility_test;
 
     bool active = false;
 };

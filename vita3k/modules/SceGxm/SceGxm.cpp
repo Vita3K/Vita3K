@@ -1830,32 +1830,11 @@ EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint
     update_viewport(*emuenv.renderer, context);
 }
 
-// OpenGL counts the samples with queries (not on GLES, which only has boolean ones),
-// Vulkan needs the mapped memory to write the results
-static bool renders_visibility(const renderer::State &renderer) {
-#ifdef __ANDROID__
-    return renderer.features.enable_memory_mapping;
-#else
-    return renderer.features.enable_memory_mapping || renderer.current_backend == renderer::Backend::OpenGL;
-#endif
-}
-
-// back face visibility is not emulated, report everything as visible rather than nothing
-static void fill_back_visibility(const renderer::State &renderer, const MemState &mem, GxmContextState &state) {
-    if (state.back_visibility_used && !renderer.features.enable_memory_mapping && state.visibility_buffer)
-        memset(state.visibility_buffer.get(mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * state.visibility_stride);
-    state.back_visibility_used = state.back_visibility_enable;
-}
-
-static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context, const bool sync_viewport_and_clip) {
-    if (sync_viewport_and_clip) {
-        renderer::set_region_clip(state, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
-            context->state.region_clip_min.x, context->state.region_clip_max.x, context->state.region_clip_min.y,
-            context->state.region_clip_max.y);
-
-        update_viewport(state, context);
-    }
-
+static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context) {
+    renderer::set_region_clip(state, context->renderer.get(), context->state.region_clip_mode,
+        context->state.region_clip_min.x, context->state.region_clip_max.x, context->state.region_clip_min.y,
+        context->state.region_clip_max.y);
+    update_viewport(state, context);
     renderer::set_cull_mode(state, context->renderer.get(), context->state.cull_mode);
     renderer::set_depth_bias(state, context->renderer.get(), true, context->state.front_depth_bias_factor, context->state.front_depth_bias_units);
     renderer::set_depth_bias(state, context->renderer.get(), false, context->state.back_depth_bias_factor, context->state.back_depth_bias_units);
@@ -1879,12 +1858,8 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     renderer::set_stencil_ref(state, context->renderer.get(), true, context->state.front_stencil.ref);
     renderer::set_stencil_ref(state, context->renderer.get(), false, context->state.back_stencil.ref);
 
-    if (renders_visibility(state)) {
-        context->state.visibility_enable = false;
-        context->state.visibility_index = 0;
-        context->state.visibility_is_increment = true;
-        renderer::set_visibility_index(state, context->renderer.get(), false, 0, true);
-    }
+    renderer::set_visibility_test(state, context->renderer.get(), true, context->state.front_visibility_test);
+    renderer::set_visibility_test(state, context->renderer.get(), false, context->state.back_visibility_test);
 
     if (context->state.vertex_program) {
         renderer::set_program(state, context->renderer.get(), context->state.vertex_program, false);
@@ -1922,7 +1897,7 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
 
     // The commands from outside of a list are part of the state that the list starts with
     free_commands(deferredContext->renderer->command_list);
-    gxmContextStateRestore(*emuenv.renderer, deferredContext, false);
+    gxmContextStateRestore(*emuenv.renderer, deferredContext);
 
     deferredContext->state.active = true;
 
@@ -3150,8 +3125,6 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
     // Add command to end the scene
     renderer::sync_surface_data(*emuenv.renderer, context->renderer.get(), vertexNotification ? *vertexNotification : empty_notification, fragmentNotification ? *fragmentNotification : empty_notification);
 
-    fill_back_visibility(*emuenv.renderer, mem, context->state);
-
     if (context->state.fragment_sync_object) {
         SceGxmSyncObject *sync = context->state.fragment_sync_object.get(mem);
         uint32_t cmd_timestamp = ++sync->timestamp_ahead;
@@ -3192,7 +3165,7 @@ EXPORT(int, sceGxmExecuteCommandList, SceGxmContext *context, SceGxmCommandList 
     append_commands(context->renderer->command_list, commandList->commands);
 
     // Restore back our GXM state
-    gxmContextStateRestore(*emuenv.renderer, context, true);
+    gxmContextStateRestore(*emuenv.renderer, context);
 
     return 0;
 }
@@ -4313,19 +4286,20 @@ EXPORT(void, sceGxmSetBackStencilRef, SceGxmContext *context, uint8_t sref) {
 
 EXPORT(void, sceGxmSetBackVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestEnable, context, enable);
-    UNIMPLEMENTED();
-    context->state.back_visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    context->state.back_visibility_used |= context->state.back_visibility_enable;
+    context->state.back_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
 }
 
 EXPORT(void, sceGxmSetBackVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestIndex, context, index);
-    UNIMPLEMENTED();
+    context->state.back_visibility_test.index = index;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
 }
 
 EXPORT(void, sceGxmSetBackVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestOp, context, op);
-    UNIMPLEMENTED();
+    context->state.back_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
 }
 
 EXPORT(void, sceGxmSetCullMode, SceGxmContext *context, SceGxmCullMode mode) {
@@ -4509,29 +4483,20 @@ EXPORT(void, sceGxmSetFrontStencilRef, SceGxmContext *context, uint8_t sref) {
 
 EXPORT(void, sceGxmSetFrontVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestEnable, context, enable);
-
-    context->state.visibility_enable = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    context->state.front_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestIndex, context, index);
-
-    context->state.visibility_index = index;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    context->state.front_visibility_test.index = index;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
 }
 
 EXPORT(void, sceGxmSetFrontVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestOp, context, op);
-
-    context->state.visibility_is_increment = (op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_index(*emuenv.renderer, context->renderer.get(), context->state.visibility_enable, context->state.visibility_index, context->state.visibility_is_increment);
-    }
+    context->state.front_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
+    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
 }
 
 EXPORT(void, sceGxmSetPrecomputedFragmentState, SceGxmContext *context, Ptr<SceGxmPrecomputedFragmentState> state) {
@@ -4802,16 +4767,10 @@ EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void
     if ((bufferBase.address() | stridePerCore) & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    fill_back_visibility(*emuenv.renderer, emuenv.mem, immediateContext->state);
-    immediateContext->state.visibility_buffer = bufferBase.cast<uint32_t>();
-    immediateContext->state.visibility_stride = stridePerCore;
-    if (renders_visibility(*emuenv.renderer)) {
-        renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
-    } else {
-        STUBBED("Set all visible");
-        if (bufferBase)
-            memset(bufferBase.get(emuenv.mem), 0xFF, SCE_GXM_GPU_CORE_COUNT * stridePerCore);
-    }
+    if (immediateContext->state.active)
+        return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
+
+    renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
 
     return 0;
 }

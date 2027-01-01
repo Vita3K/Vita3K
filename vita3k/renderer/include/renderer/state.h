@@ -133,6 +133,8 @@ struct State {
     SurfaceWrites surface_writes;
     // Whether the CPU accesses to the surfaces can be seen, by protecting their memory
     bool can_protect_memory = true;
+    // Whether queries count the visible pixels. OpenGL ES only tells whether there are any.
+    bool counts_visible_pixels = true;
 
     std::vector<ShadersHash> shaders_cache_hashs;
     // features mask the generated shaders of each backend (indexed by Backend) in the cache were made with
@@ -260,9 +262,8 @@ struct State {
     void set_turbo_mode(bool set);
 #endif
 
-    // Ends the scene of context on the GPU and queues what the guest sees of it, but for its notifications: the results
-    // of its visibility tests, and the pixels of surface if store is true. With watch_reads, the CPU reads of the surface
-    // are watched once its pages hold them.
+    // Ends the scene of context on the GPU and queues the pixels of surface if store is true. With watch_reads, the CPU
+    // reads of the surface are watched once its pages hold them. A scene with visibility tests is waited for too.
     virtual void end_scene(Context &context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) = 0;
     // Whether depth and stencil samples can be stored to guest memory and loaded from it
     virtual bool can_store_samples(bool depth) const = 0;
@@ -273,6 +274,8 @@ struct State {
     virtual void store_surface(const SurfaceDesc &surface) = 0;
     // Whether the GPU is done with the fence, which is then not used again. Waits a while for it if wait is true.
     virtual bool wait_fence(uint64_t fence, bool wait) = 0;
+    // The visible samples that a query of a finished scene counted. Then the query can be used again.
+    virtual uint32_t take_query_result(uint32_t query) = 0;
 
     virtual uint32_t get_gpu_version() {
         return 0;
