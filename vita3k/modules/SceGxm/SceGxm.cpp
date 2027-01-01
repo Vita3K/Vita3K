@@ -4882,6 +4882,16 @@ static bool is_blending(const SceGxmBlendInfo &blend) {
     return blend.colorMask != SCE_GXM_COLOR_MASK_ALL || !passes(blend.colorFunc, blend.colorSrc, blend.colorDst) || !passes(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
 }
 
+// Whether all values of a blend exist. MIN and MAX need the factors ONE
+static bool is_valid_blend(const SceGxmBlendInfo &blend) {
+    const auto is_valid = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
+        if (func == SCE_GXM_BLEND_FUNC_MIN || func == SCE_GXM_BLEND_FUNC_MAX)
+            return src == SCE_GXM_BLEND_FACTOR_ONE && dst == SCE_GXM_BLEND_FACTOR_ONE;
+        return func < SCE_GXM_BLEND_FUNC_MIN && src <= SCE_GXM_BLEND_FACTOR_DST_ALPHA_SATURATE && dst <= SCE_GXM_BLEND_FACTOR_DST_ALPHA_SATURATE;
+    };
+    return blend.colorMask <= SCE_GXM_COLOR_MASK_ALL && is_valid(blend.colorFunc, blend.colorSrc, blend.colorDst) && is_valid(blend.alphaFunc, blend.alphaSrc, blend.alphaDst);
+}
+
 // Whether the color of the surface is needed for the result
 static bool reads_surface_color(const SceGxmBlendInfo &blend) {
     const auto reads = [](SceGxmBlendFunc func, SceGxmBlendFactor src, SceGxmBlendFactor dst) {
@@ -4926,6 +4936,8 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
         blendInfo = &KEEP_COLOR;
     else if (blendInfo && (program.is_native_color() || !is_blending(*blendInfo)))
         blendInfo = nullptr;
+    if (blendInfo && !is_valid_blend(*blendInfo))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     FragmentProgramCacheKey key = { programId->program, vertex_output_mapping(vertexProgram.get(mem)), outputFormat };
     if (blendInfo)
