@@ -1128,7 +1128,8 @@ void VKState::cleanup() {
         descriptor.descriptors_idx = 0;
     };
 
-    device.waitIdle();
+    if (device)
+        device.waitIdle();
 
     completions.stop(*this);
     readback_buffers.clear();

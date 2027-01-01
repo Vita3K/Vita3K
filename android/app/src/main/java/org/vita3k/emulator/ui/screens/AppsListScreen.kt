@@ -1362,7 +1362,7 @@ private fun AppMenuRow(
 
 @Composable
 internal fun AppIcon(app: AppInfo, size: Int, modifier: Modifier = Modifier, adaptive: Boolean = false) {
-    val iconFile = remember(app.iconPath) { app.iconFile }
+    val iconFile = app.iconFile
     val imageModifier = if (adaptive) {
         Modifier.fillMaxWidth().aspectRatio(1f)
     } else {

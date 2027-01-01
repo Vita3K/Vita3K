@@ -41,6 +41,14 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
     private var compatSyncStarted = false
     private var compatSyncInProgress = false
     private var startupUpdateCheckStarted = false
+    private var pendingReloadAppsList = false
+
+    private fun runPendingReloadIfNeeded() {
+        if (pendingReloadAppsList && initialized && !loading) {
+            pendingReloadAppsList = false
+            reloadAppsList()
+        }
+    }
 
     var initialized by mutableStateOf(false)
         private set
@@ -95,6 +103,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
                 actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
+                runPendingReloadIfNeeded()
             }
         }
     }
@@ -116,12 +125,17 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
                 actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
+                runPendingReloadIfNeeded()
             }
         }
     }
 
     fun reloadAppsList() {
-        if (!initialized || loading) return
+        if (!initialized) return
+        if (loading) {
+            pendingReloadAppsList = true
+            return
+        }
         viewModelScope.launch {
             loading = true
             try {
@@ -133,6 +147,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
                 actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
             } finally {
                 loading = false
+                runPendingReloadIfNeeded()
             }
         }
     }

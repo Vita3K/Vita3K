@@ -11,7 +11,7 @@ internal enum class HardwareProfile(val key: String) {
     Moderate("moderate"),
     Heavy("heavy");
 
-    fun applyTo(config: EmulatorConfig, renderer: String): EmulatorConfig = config.copy().apply {
+    fun applyTo(config: EmulatorConfig, renderer: String): EmulatorConfig = config.apply {
         // Keep the Android-side performance optimizations enabled in every profile.
         cpuOpt = true
         asyncPipelineCompilation = true
