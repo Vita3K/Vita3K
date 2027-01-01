@@ -148,7 +148,7 @@ struct IOState {
     // Guards cachemap and scanned_case_roots, as guest threads look files up at the same time
     std::mutex cachemap_mutex;
     std::unordered_map<std::string, std::string> cachemap;
-    // The read-only directories already walked into cachemap, a miss below them doesn't walk them again
+    // The directories already walked into cachemap, a miss below them doesn't walk them again until an entry is made there
     std::set<std::string> scanned_case_roots;
     bool case_isens_find_enabled = false;
 
