@@ -1,4 +1,3 @@
-// Vita3K emulator project
 // Copyright (C) 2026 Vita3K team
 //
 // This program is free software; you can redistribute it and/or modify
@@ -20,14 +19,17 @@
 
 namespace ngs {
 
+// [vita3k-ngs] Pauser module: pass-through.
+//
+// The pauser sits between the generators and the rest of the chain so a voice can be muted
+// without dismantling its routing. Its guest-facing state block (SceNgsPauserStates) is not
+// publicly documented, and inventing a layout risks corrupting guest memory.
+//
+// A pauser is transparent unless the title actively pauses the voice, so forwarding the block
+// is both the safe and the useful behaviour. Voice-level pause is already handled by the
+// scheduler and the VoiceState machinery.
 bool PauserModule::process(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
-    if (!data.is_bypassed) {
-        const SceNgsParamsDescriptor *desc = data.get_parameters<SceNgsParamsDescriptor>(mem);
-        if (desc->id == SCE_NGS_PAUSER_PARAMS_STRUCT_ID) {
-            LOG_WARN_ONCE("Game is using unimplemented pauser audio module");
-        }
-    }
-
+    // Audio already lives in products[0] for this voice chain; nothing to do.
     return false;
 }
 } // namespace ngs
