@@ -28,6 +28,7 @@
 #include <emuenv/state.h>
 #include <ime/functions.h>
 #include <interface.h>
+#include <io/state.h>
 #include <motion/event_handler.h>
 #include <renderer/state.h>
 #include <touch/functions.h>
@@ -240,7 +241,10 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
             SDL_Quit();
         };
 
-        LOG_INFO("Booting game '{}'", launch_request.app_path);
+        if (launch_request.image_path.empty())
+            LOG_INFO("Booting game '{}'", launch_request.app_path);
+        else
+            LOG_INFO("Booting image '{}'", launch_request.image_path);
 
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR | SDL_INIT_CAMERA)) {
             LOG_ERROR("SDL_Init failed: {}", SDL_GetError());
@@ -259,8 +263,10 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);
             break;
         }
+        // An image has no app path until it is mounted
+        const std::string app_path = emuenv.io.app_path;
         if (hooks.on_launch)
-            hooks.on_launch(launch_request.app_path);
+            hooks.on_launch(app_path);
 
         SDL_WindowFlags window_flags = 0;
         if (emuenv.cfg.fullscreen || emuenv.cfg.boot_apps_full_screen)
@@ -288,7 +294,7 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
             break;
         }
 
-        const auto title_str = fmt::format("{} ({})", emuenv.current_app_title, launch_request.app_path);
+        const auto title_str = fmt::format("{} ({})", emuenv.current_app_title, app_path);
 
         SDL_SetStringProperty(window_props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title_str.c_str());
         SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 960);
@@ -353,7 +359,7 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
         if (auto request = emuenv.take_app_launch_request())
             pending_launch_request = std::move(request);
 
-        LOG_INFO("Game started: {} ({})", emuenv.current_app_title, launch_request.app_path);
+        LOG_INFO("Game started: {} ({})", emuenv.current_app_title, app_path);
         app::LaunchRuntimeMetrics runtime_metrics{};
 
         bool running = !pending_launch_request.has_value();

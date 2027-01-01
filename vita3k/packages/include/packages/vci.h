@@ -24,6 +24,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+
+class AppImage;
 
 constexpr uint32_t VCI_HEADER_SIZE = 0x200;
 constexpr uint16_t VCI_MAJOR_VER = 1;
@@ -96,3 +99,6 @@ static_assert(sizeof(VciBindData) == 0x90);
 static_assert(sizeof(SceNpDrmLicense) == 0x200);
 
 bool install_vci(const fs::path &vci_path, EmuEnvState &emuenv, const std::function<void(float)> &progress_callback = nullptr);
+
+// Opens a card image to run it in place. license receives a NoNpDrm license holding the klicensee.
+std::shared_ptr<const AppImage> open_vci_image(const fs::path &vci_path, std::string &title_id, SceNpDrmLicense &license);

@@ -22,6 +22,14 @@
 
 #include <chrono>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 namespace fs_utils {
 
 fs::path construct_file_name(const fs::path &base_path, const fs::path &folder_path, const fs::path &file_name, const fs::path &extension) {
@@ -179,6 +187,31 @@ std::uintmax_t remove_tree(const fs::path &path) {
     if (error)
         throw fs::filesystem_error("remove_tree", path, error);
     return removed;
+}
+
+LockFile::LockFile(const fs::path &path) {
+#ifdef _WIN32
+    // No sharing makes a second open fail while this one is held, and the file goes away with the handle
+    handle = reinterpret_cast<std::intptr_t>(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+#else
+    // The file is never removed, otherwise two processes could each lock another file of the same name
+    handle = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if ((handle != -1) && (flock(static_cast<int>(handle), LOCK_EX | LOCK_NB) != 0)) {
+        close(static_cast<int>(handle));
+        handle = -1;
+    }
+#endif
+}
+
+LockFile::~LockFile() {
+    if (handle == -1)
+        return;
+#ifdef _WIN32
+    CloseHandle(reinterpret_cast<HANDLE>(handle));
+#else
+    close(static_cast<int>(handle));
+#endif
 }
 
 } // namespace fs_utils

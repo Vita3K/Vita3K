@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,8 @@ enum class AppLaunchReason {
 
 struct AppLaunchRequest {
     std::string app_path{};
+    // When set, the app is read from this image instead of ux0:app/<app_path>
+    std::filesystem::path image_path{};
     std::string self_path{};
     std::vector<std::string> argv{};
     AppLaunchReason reason = AppLaunchReason::User;

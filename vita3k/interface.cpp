@@ -599,7 +599,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
 
     // Load param.sfo
     vfs::FileBuffer param_sfo;
-    if (vfs::read_app_file(param_sfo, emuenv.vita_fs_path, emuenv.io.app_path, "sce_sys/param.sfo"))
+    if (vfs::read_app_file(param_sfo, emuenv.io, emuenv.vita_fs_path, "sce_sys/param.sfo"))
         sfo::load(emuenv.sfo_handle, param_sfo);
 
     init_exported_vars(emuenv);
@@ -669,15 +669,13 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
             process_preload_disabled = *preload_disabled_ptr.get(emuenv.mem);
         }
     }
-    const auto module_app_path{ emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_module" };
-
     std::vector<std::string> lib_load_list = {};
     // todo: check if module is imported
     auto add_preload_module = [&](uint32_t code, const std::string &name, bool load_from_app) {
         if ((process_preload_disabled & code) == 0) {
             if (is_lle_module(name, emuenv)) {
                 const auto module_name_file = fmt::format("{}.suprx", name);
-                if (load_from_app && fs::exists(module_app_path / module_name_file))
+                if (load_from_app && vfs::app_file_exists(emuenv.io, emuenv.vita_fs_path, fs::path("sce_module") / module_name_file))
                     lib_load_list.emplace_back(fmt::format("app0:sce_module/{}", module_name_file));
                 else if (fs::exists(emuenv.vita_fs_path / "vs0/sys/external" / module_name_file))
                     lib_load_list.emplace_back(fmt::format("vs0:sys/external/{}", module_name_file));
@@ -775,12 +773,14 @@ void take_screenshot(EmuEnvState &emuenv) {
 ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv) {
     return load_app(main_module_id, emuenv, AppLaunchRequest{
                                                 .app_path = emuenv.io.app_path,
+                                                .image_path = emuenv.io.running_image_path(),
                                             });
 }
 
 ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv, const AppLaunchRequest &launch_request) {
     if (load_app_impl(main_module_id, emuenv, launch_request) != Success) {
-        std::string message = fmt::format(fmt::runtime(lang::get(lang::str::load_app_failed_msg)), emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / emuenv.self_path);
+        const fs::path app_dir = emuenv.io.app_image ? emuenv.io.running_image_path() : emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path;
+        std::string message = fmt::format(fmt::runtime(lang::get(lang::str::load_app_failed_msg)), app_dir / emuenv.self_path);
         LOG_ERROR(message);
         return ModuleLoadFailed;
     }
@@ -810,6 +810,7 @@ static std::vector<std::string> split(const std::string &input, const std::strin
 ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id) {
     return run_app(emuenv, main_module_id, AppLaunchRequest{
                                                .app_path = emuenv.io.app_path,
+                                               .image_path = emuenv.io.running_image_path(),
                                            });
 }
 

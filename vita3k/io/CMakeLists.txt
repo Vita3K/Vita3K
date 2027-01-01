@@ -1,6 +1,7 @@
 add_library(
 	io
 	STATIC
+	include/io/app_image.h
 	include/io/device.h
 	include/io/filesystem.h
 	include/io/functions.h

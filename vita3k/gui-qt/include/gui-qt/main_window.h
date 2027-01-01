@@ -110,6 +110,7 @@ private slots:
     void on_install_pkg_triggered();
     void on_install_zip_triggered();
     void on_install_license_triggered();
+    void on_run_image_triggered();
 
     void on_install_finished();
 
@@ -129,6 +130,7 @@ private:
     void initialize();
     void init_current_user();
     void boot_game(const std::string &title_id);
+    void boot_image(const fs::path &image_path);
     void open_cheats_for(const std::string &title_id, const QString &app_title);
     void refresh_cheats_dialog();
     void boot_game(const AppLaunchRequest &launch_request, bool prompt_before_closing_existing = true);

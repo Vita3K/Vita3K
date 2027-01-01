@@ -115,6 +115,23 @@ bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path,
 std::uintmax_t remove_tree(const fs::path &path, std::error_code &error);
 std::uintmax_t remove_tree(const fs::path &path);
 
+// A file one process holds at a time, for as long as the object lives. It tells the other Vita3K
+// processes that what it stands for is in use.
+class LockFile {
+public:
+    explicit LockFile(const fs::path &path);
+    ~LockFile();
+    LockFile(const LockFile &) = delete;
+    LockFile &operator=(const LockFile &) = delete;
+
+    bool locked() const {
+        return handle != -1;
+    }
+
+private:
+    std::intptr_t handle = -1;
+};
+
 } // namespace fs_utils
 
 class Root {

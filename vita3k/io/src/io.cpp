@@ -71,6 +71,58 @@ static int io_error_impl(const int retval, const char *export_name, const char *
 #define IO_ERROR(retval) io_error_impl(retval, export_name, __func__)
 #define IO_ERROR_UNK() IO_ERROR(-1)
 
+// Path inside the app image when the translated path is in the app being run from an image
+static std::optional<std::string> get_app_image_path(const IOState &io, const VitaIoDevice device, const std::string &translated_path) {
+    if (!io.app_image || ((device != VitaIoDevice::ux0) && (device != VitaIoDevice::gro0)))
+        return std::nullopt;
+
+    // Dot names are resolved first, so that no other spelling of a path gets past the image
+    std::vector<std::string_view> names;
+    for (size_t start = 0; start <= translated_path.size();) {
+        const size_t end = std::min(translated_path.find_first_of("/\\", start), translated_path.size());
+        const auto name = std::string_view(translated_path).substr(start, end - start);
+        if (name == "..") {
+            if (names.empty())
+                return std::nullopt;
+            names.pop_back();
+        } else if (!name.empty() && name != ".") {
+            names.push_back(name);
+        }
+        start = end + 1;
+    }
+    std::string clean_path;
+    for (const auto name : names) {
+        if (!clean_path.empty())
+            clean_path += '/';
+        clean_path += name;
+    }
+
+    // The names of ux0: match in any letter case, as the names inside the image do
+    const auto same_letter = [](const char a, const char b) {
+        const auto lower = [](const char c) { return ((c >= 'A') && (c <= 'Z')) ? static_cast<char>(c - 'A' + 'a') : c; };
+        return lower(a) == lower(b);
+    };
+    const auto &root = io.device_paths.app0;
+    if (root.empty() || (clean_path.size() < root.size()) || !std::equal(root.begin(), root.end(), clean_path.begin(), same_letter))
+        return std::nullopt;
+    if (clean_path.size() == root.size())
+        return std::string{};
+    if (clean_path[root.size()] != '/')
+        return std::nullopt;
+
+    return clean_path.substr(root.size() + 1);
+}
+
+// The error of a path that names nothing in the app image: ENOTDIR when it goes through a file
+static int app_image_missing_error(const AppImage &image, std::string_view image_path) {
+    for (auto slash = image_path.find_last_of('/'); slash != std::string_view::npos; slash = image_path.find_last_of('/')) {
+        image_path = image_path.substr(0, slash);
+        if (const auto parent = image.stat(image_path))
+            return parent->is_directory ? SCE_ERROR_ERRNO_ENOENT : SCE_ERROR_ERRNO_ENOTDIR;
+    }
+    return SCE_ERROR_ERRNO_ENOENT;
+}
+
 constexpr bool log_file_op = true;
 constexpr bool log_file_read = false;
 constexpr bool log_file_seek = false;
@@ -83,8 +135,33 @@ bool read_file(const VitaIoDevice device, FileBuffer &buf, const fs::path &vita_
     return fs_utils::read_data(host_file_path, buf);
 }
 
+bool read_file(const IOState &io, const VitaIoDevice device, FileBuffer &buf, const fs::path &vita_fs_path, const fs::path &vfs_file_path) {
+    if (const auto image_path = get_app_image_path(io, device, vfs_file_path.generic_string()))
+        return io.app_image->read_file(*image_path, buf);
+
+    return read_file(device, buf, vita_fs_path, vfs_file_path);
+}
+
+bool is_app_image_path(const IOState &io, const VitaIoDevice device, const fs::path &vfs_file_path) {
+    return get_app_image_path(io, device, vfs_file_path.generic_string()).has_value();
+}
+
 bool read_app_file(FileBuffer &buf, const fs::path &vita_fs_path, const std::string &app_path, const fs::path &vfs_file_path) {
     return read_file(VitaIoDevice::ux0, buf, vita_fs_path, fs::path("app") / app_path / vfs_file_path);
+}
+
+bool read_app_file(FileBuffer &buf, const IOState &io, const fs::path &vita_fs_path, const fs::path &vfs_file_path) {
+    if (io.app_image)
+        return io.app_image->read_file(vfs_file_path.generic_string(), buf);
+
+    return read_app_file(buf, vita_fs_path, io.app_path, vfs_file_path);
+}
+
+bool app_file_exists(const IOState &io, const fs::path &vita_fs_path, const fs::path &vfs_file_path) {
+    if (io.app_image)
+        return io.app_image->stat(vfs_file_path.generic_string()).has_value();
+
+    return fs::exists(vita_fs_path / "ux0/app" / io.app_path / vfs_file_path);
 }
 
 SceSize get_directory_used_size(const VitaIoDevice device, const std::string &vfs_path, const fs::path &vita_fs_path) {
@@ -100,6 +177,53 @@ SceSize get_directory_used_size(const VitaIoDevice device, const std::string &vf
 }
 
 } // namespace vfs
+
+bool AppImage::read_file(const std::string_view path, std::vector<uint8_t> &buf) const {
+    // What is read whole is a module at most
+    constexpr uint64_t max_size = 1ULL << 30;
+    const auto file = open(path);
+    if (!file || (file->size() > max_size))
+        return false;
+
+    buf.resize(file->size());
+    return file->read(0, buf.data(), buf.size()) == buf.size();
+}
+
+fs::path AppImage::extract_file(const std::string_view path, const fs::path &cache_dir) const {
+    const auto file = open(path);
+    if (!file || cache_dir.empty())
+        return {};
+
+    // The copy never leaves cache_dir
+    const auto relative_path = fs_utils::utf8_to_path(std::string(path));
+    if (relative_path.empty() || relative_path.has_root_path() || (std::find(relative_path.begin(), relative_path.end(), "..") != relative_path.end()))
+        return {};
+
+    // One thread at a time writes a file, and the directory is this process's alone
+    static std::mutex extract_mutex;
+    const std::lock_guard lock(extract_mutex);
+    const auto dst = cache_dir / relative_path;
+    std::error_code ec;
+    if (fs::is_regular_file(dst, ec) && (fs::file_size(dst, ec) == file->size()))
+        return dst;
+
+    fs::create_directories(dst.parent_path(), ec);
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    std::vector<char> chunk(1 << 20);
+    for (uint64_t offset = 0; offset < file->size(); offset += chunk.size()) {
+        const auto read = file->read(offset, chunk.data(), chunk.size());
+        out.write(chunk.data(), read);
+        if (read == 0)
+            break;
+    }
+    out.close();
+    if (!out || (fs::file_size(dst, ec) != file->size())) {
+        fs::remove(dst, ec);
+        return {};
+    }
+
+    return dst;
+}
 
 // ****************************
 // * End utility functions *
@@ -175,6 +299,9 @@ void io_deinit(IOState &io) {
     io.savedata.clear();
     io.title_id.clear();
     io.app_path.clear();
+    io.app_image.reset();
+    io.app_image_cache_path.clear();
+    io.app_image_cache_owner.reset();
 
     io.cachemap.clear();
 
@@ -351,6 +478,10 @@ fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path
     auto device = device::get_device(path);
 
     const auto translated_path = translate_path(path, device, io.device_paths);
+    // No host path when the file can't be extracted, the path in ux0:app is not this app
+    if (const auto image_path = get_app_image_path(io, device, translated_path))
+        return io.app_image->extract_file(*image_path, io.app_image_cache_path);
+
     return device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio).string();
 }
 
@@ -834,6 +965,55 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
+    if (const auto image_path = get_app_image_path(io, device, translated_path)) {
+        // The checks of a host file in the same order, in a parent that can't be written
+        const auto image_stat = io.app_image->stat(*image_path);
+        const int missing_error = image_stat ? 0 : app_image_missing_error(*io.app_image, *image_path);
+        if (missing_error == SCE_ERROR_ERRNO_ENOTDIR)
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
+        if (image_stat && image_stat->is_directory)
+            return IO_ERROR(SCE_ERROR_ERRNO_EISDIR);
+        if (image_stat && ((flags & (SCE_O_CREAT | SCE_O_EXCL)) == (SCE_O_CREAT | SCE_O_EXCL)))
+            return IO_ERROR(SCE_ERROR_ERRNO_EEXIST);
+        if ((flags & (SCE_O_APPEND | SCE_O_TRUNC)) == (SCE_O_APPEND | SCE_O_TRUNC))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+        if (!image_stat) {
+            // A create is refused by the parent, when there is one
+            const auto slash = image_path->find_last_of('/');
+            const auto parent = (slash == std::string::npos) ? std::string_view{} : std::string_view(*image_path).substr(0, slash);
+            if ((flags & SCE_O_CREAT) && io.app_image->stat(parent))
+                return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+            LOG_ERROR("Missing file {} in the app image (target path: {})", *image_path, path);
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        }
+        if ((flags & (SCE_O_CREAT | SCE_O_TRUNC)) == (SCE_O_CREAT | SCE_O_TRUNC))
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        if (open_access_refused(flags))
+            return IO_ERROR(SCE_ERROR_ERRNO_EINVAL);
+        if (flags & SCE_O_WRONLY) {
+            LOG_ERROR("Cannot open {} for writing, the app runs from a read-only image", path);
+            return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
+        }
+        auto image_file = io.app_image->open(*image_path);
+        if (!image_file) {
+            LOG_ERROR("Failed to open {} in the app image (target path: {})", *image_path, path);
+            return IO_ERROR(SCE_ERROR_ERRNO_EIO);
+        }
+
+        const auto normalized_path = device::construct_normalized_path(device, translated_path);
+        auto file = std::make_shared<FileStats>(path, normalized_path, std::move(image_file));
+        file->read_only = true;
+        SceUID fd;
+        {
+            std::lock_guard lock(io.fd_mutex);
+            fd = io.next_fd++;
+            io.std_files.emplace(fd, std::move(file));
+        }
+
+        LOG_TRACE_IF(log_file_op, "{}: Opening file {} ({}), fd: {}", export_name, path, normalized_path, log_hex(fd));
+        return fd;
+    }
+
     auto system_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     if (goes_through_file(system_path))
         return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
@@ -1014,6 +1194,9 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
     const auto file = find_file(io, fd);
     if (!file)
         return IO_ERROR(not_a_file(io, fd));
+
+    if (file->get_image_file())
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     if (!host_is_directory(file->get_system_location().parent_path())) {
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT); // TODO: Is it the right error code?
@@ -1402,9 +1585,25 @@ static bool stat_host_entry(const IOState &io, const fs::path &file_path, const 
     return true;
 }
 
+// Fills statp for an entry of the app image, which has no dates
+static void fill_app_image_stat(const IOState &io, const char *guest_path, const AppImageStat &image_stat, SceIoStat *statp) {
+    statp->st_mode = entry_permissions(io, guest_path, true);
+    if (image_stat.is_directory) {
+        statp->st_size = IO_DIRECTORY_SIZE;
+        statp->st_mode |= SCE_S_IFDIR;
+    } else {
+        statp->st_size = image_stat.size;
+        statp->st_mode |= SCE_S_IFREG;
+    }
+
+    __RtcTicksToPspTime(&statp->st_atime, RTC_OFFSET);
+    __RtcTicksToPspTime(&statp->st_mtime, RTC_OFFSET);
+    __RtcTicksToPspTime(&statp->st_ctime, RTC_OFFSET);
+}
+
 // Finds the host entry a guest path names, or gives the error of the lookup. clean_file gets the
-// checked guest path.
-static int find_host_entry(IOState &io, const char *file, const fs::path &vita_fs_path, std::string &clean_file, fs::path &file_path) {
+// checked guest path. A path inside the app image is given in image_path instead, when asked for.
+static int find_host_entry(IOState &io, const char *file, const fs::path &vita_fs_path, std::string &clean_file, fs::path &file_path, std::optional<std::string> *image_path = nullptr) {
     // A null path is refused by the lookup
     if (!file)
         return SCE_ERROR_ERRNO_EFAULT;
@@ -1424,6 +1623,11 @@ static int find_host_entry(IOState &io, const char *file, const fs::path &vita_f
     }
 
     const auto translated_path = translate_path(file, device, io.device_paths);
+    if (image_path) {
+        *image_path = get_app_image_path(io, device, translated_path);
+        if (*image_path)
+            return 0;
+    }
     file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
 
     // A name the host can't hold isn't found
@@ -1468,12 +1672,26 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     // Holds the checked path, which the guest path below points into
     std::string clean_file;
     if (fd == invalid_fd) {
-        if (const int error = find_host_entry(io, file, vita_fs_path, clean_file, file_path); error != 0)
+        std::optional<std::string> image_path;
+        if (const int error = find_host_entry(io, file, vita_fs_path, clean_file, file_path, &image_path); error != 0)
             return IO_ERROR(error);
         file = clean_file.c_str();
+        if (image_path) {
+            const auto image_stat = io.app_image->stat(*image_path);
+            if (!image_stat) {
+                LOG_ERROR("Missing file {} in the app image (target path: {})", *image_path, file);
+                return IO_ERROR(app_image_missing_error(*io.app_image, *image_path));
+            }
+            fill_app_image_stat(io, file, *image_stat, statp);
+            return 0;
+        }
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting file: {} ({})", export_name, file, file_path);
         guest_path = file;
     } else if (const auto fd_dir = find_dir(io, fd)) {
+        if (fd_dir->is_from_image()) {
+            fill_app_image_stat(io, fd_dir->get_vita_loc(), { .is_directory = true, .size = 0 }, statp);
+            return 0;
+        }
         file_path = fd_dir->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting dir fd: {}", export_name, log_hex(fd));
         fd_entry = fd_dir;
@@ -1486,6 +1704,10 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
         std::lock_guard lock(fd_file->mutex);
         if (fd_file->closed)
             return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
+        if (const auto image_file = fd_file->get_image_file()) {
+            fill_app_image_stat(io, fd_file->get_vita_loc(), { .is_directory = false, .size = image_file->size() }, statp);
+            return 0;
+        }
         file_path = fd_file->get_system_location();
         LOG_TRACE_IF(log_file_op && log_file_stat, "{}: Statting fd: {}", export_name, log_hex(fd));
         fd_entry = fd_file;
@@ -1566,6 +1788,8 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, const int 
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
+    if (const auto image_path = get_app_image_path(io, device, translated_path))
+        return IO_ERROR(io.app_image->stat(*image_path) ? SCE_ERROR_ERRNO_EACCES : SCE_ERROR_ERRNO_ENOENT);
     auto host_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     // A name the host can't hold isn't found
     std::error_code exists_error;
@@ -1616,7 +1840,7 @@ int change_stat_by_fd(IOState &io, const SceUID fd, const SceIoStat *stat, const
         return IO_ERROR(SCE_ERROR_ERRNO_EBADF);
 
     const fs::path &host_path = file->get_system_location();
-    if (is_read_only_mount(device::get_device(resolved_guest_path(file->get_vita_loc()))))
+    if (file->get_image_file() || is_read_only_mount(device::get_device(resolved_guest_path(file->get_vita_loc()))))
         return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
     if (bits & SCE_CST_SIZE) {
         if (!(file->get_open_mode() & SCE_O_WRONLY))
@@ -1679,8 +1903,12 @@ static std::shared_ptr<FileStats> next_file_to_sync(const IOState &io, SceUID &f
 int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const char *export_name) {
     std::string clean_path;
     fs::path host_path;
-    if (const int error = find_host_entry(io, path, vita_fs_path, clean_path, host_path); error != 0)
+    std::optional<std::string> image_path;
+    if (const int error = find_host_entry(io, path, vita_fs_path, clean_path, host_path, &image_path); error != 0)
         return IO_ERROR(error);
+    // Nothing in an app image is open to write
+    if (image_path)
+        return io.app_image->stat(*image_path) ? 0 : IO_ERROR(app_image_missing_error(*io.app_image, *image_path));
     LOG_TRACE_IF(log_file_op, "{}: Syncing path: {} ({})", export_name, clean_path, host_path);
     // A device root syncs every file open on the device and a failed one doesn't fail the call.
     // Another path syncs the files open on it, so a directory has nothing to flush.
@@ -1745,6 +1973,8 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
         LOG_ERROR("Cannot translate path: {}", translated_path);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    if (get_app_image_path(io, device, translated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     // The parent is checked before the name is looked up
@@ -1809,6 +2039,8 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         LOG_ERROR("Cannot translate path: {}", new_name);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    if (get_app_image_path(io, old_device, translated_old_path) || get_app_image_path(io, new_device, translated_new_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     // Each parent is checked before the name in it is looked up
     const auto emulated_old_path = device::construct_emulated_path(old_device, translated_old_path, vita_fs_path, io.redirect_stdio);
@@ -1866,6 +2098,28 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     if (device == VitaIoDevice::_INVALID)
         return IO_ERROR(unknown_device_error(path));
     const auto translated_path = translate_path(path, device, io.device_paths);
+
+    if (const auto image_path = get_app_image_path(io, device, translated_path)) {
+        auto entries = io.app_image->list(*image_path);
+        if (!entries) {
+            if (io.app_image->stat(*image_path))
+                return IO_ERROR(SCE_ERROR_ERRNO_ENOTDIR);
+            LOG_ERROR("Directory {} does not exist in the app image (target path: {})", *image_path, path);
+            return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
+        }
+
+        const auto normalized = device::construct_normalized_path(device, translated_path);
+        auto dir = std::make_shared<DirStats>(path, normalized, std::move(*entries));
+        SceUID fd;
+        {
+            std::lock_guard lock(io.fd_mutex);
+            fd = io.next_fd++;
+            io.dir_entries.emplace(fd, std::move(dir));
+        }
+
+        LOG_TRACE_IF(log_file_op, "{}: Opening dir {} ({}), fd: {}", export_name, path, normalized, log_hex(fd));
+        return fd;
+    }
 
     const auto entry_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     if (host_exists(entry_path) && !host_is_directory(entry_path))
@@ -1937,17 +2191,34 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
     std::string d_name_utf8;
     {
         std::lock_guard lock(dir->mutex);
-        do {
-            const auto d = dir->get_dir_ptr();
-            if (!d)
+        if (dir->is_from_image()) {
+            const auto entry = dir->next_image_entry();
+            if (!entry)
                 return 0;
-            d_name_utf8 = get_file_in_dir(d);
-        } while (d_name_utf8 == "." || d_name_utf8 == "..");
+            d_name_utf8 = *entry;
+        } else {
+            do {
+                const auto d = dir->get_dir_ptr();
+                if (!d)
+                    return 0;
+                d_name_utf8 = get_file_in_dir(d);
+            } while (d_name_utf8 == "." || d_name_utf8 == "..");
+        }
     }
     dent->d_name[d_name_utf8.copy(dent->d_name, sizeof(dent->d_name) - 1)] = '\0';
     const auto file_path = std::string(dir->get_vita_loc()) + '/' + d_name_utf8;
 
     LOG_TRACE_IF(log_file_op, "{}: Reading entry {} of fd: {}", export_name, file_path, log_hex(fd));
+    if (dir->is_from_image()) {
+        auto device = device::get_device(file_path);
+        const auto translated_path = translate_path(file_path.c_str(), device, io.device_paths);
+        const auto image_path = get_app_image_path(io, device, translated_path);
+        const auto image_stat = image_path ? io.app_image->stat(*image_path) : std::nullopt;
+        if (!image_stat)
+            return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
+        fill_app_image_stat(io, file_path.c_str(), *image_stat, &dent->d_stat);
+        return 1;
+    }
     if (!stat_host_entry(io, dir->get_system_location() / fs_utils::utf8_to_path(d_name_utf8), file_path.c_str(), &dent->d_stat))
         return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
     return 1; // move to the next file
@@ -1987,6 +2258,8 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         LOG_ERROR("Failed to translate path: {}", dir);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    if (get_app_image_path(io, device, translated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     const auto emulated_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
     if (recursive) {
@@ -2066,6 +2339,9 @@ int remove_dir(IOState &io, const char *dir, const fs::path &vita_fs_path, const
         LOG_ERROR("Cannot translate path: {}", dir);
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+
+    if (get_app_image_path(io, device, translated_path))
+        return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
 
     LOG_TRACE_IF(log_file_op, "{}: Removing dir {} ({})", export_name, dir, device::construct_normalized_path(device, translated_path));
 

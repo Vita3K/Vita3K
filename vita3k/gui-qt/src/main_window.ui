@@ -29,6 +29,8 @@
     <addaction name="install_zip_action"/>
     <addaction name="install_license_action"/>
     <addaction name="separator"/>
+    <addaction name="run_image_action"/>
+    <addaction name="separator"/>
     <addaction name="exit_action"/>
    </widget>
    <widget class="QMenu" name="menuEmulation">
@@ -224,6 +226,11 @@
   <action name="install_license_action">
    <property name="text">
     <string>Install License (.rif / work.bin)</string>
+   </property>
+  </action>
+  <action name="run_image_action">
+   <property name="text">
+    <string>Run Cartridge Image (.vci)</string>
    </property>
   </action>
   <action name="exit_action">
