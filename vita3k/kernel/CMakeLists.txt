@@ -11,6 +11,8 @@ set(SOURCE_LIST
 	include/kernel/callback.h
 	include/kernel/memory.h
 	include/kernel/multiple_events.h
+	src/agent_expression.h
+	src/agent_expression.cpp
 	src/kernel.cpp
 	src/thread.cpp
 	src/debugger.cpp

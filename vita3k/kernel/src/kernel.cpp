@@ -136,15 +136,8 @@ void KernelState::load_process_param(MemState &mem, Ptr<uint32_t> ptr) {
 
 void KernelState::set_memory_watch(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex);
-    for (const auto &thread : threads) {
-        auto &cpu = *thread.second->cpu;
-        if (enabled != cpu.get_log_mem()) {
-            if (enabled)
-                cpu.set_log_mem(true);
-            else
-                cpu.set_log_mem(false);
-        }
-    }
+    for (const auto &[_, thread] : threads)
+        thread->cpu->set_log_mem(enabled);
 }
 
 void KernelState::invalidate_jit_cache(Address start, size_t length) {
@@ -188,7 +181,10 @@ std::expected<ThreadStateRef, SceInt32> KernelState::create_thread(MemState &mem
     // A guest function the kernel calls returns to the halt instruction, in Thumb mode
     cpu->return_pc = halt_instruction | arm::THUMB_BIT;
     cpu->set_log_code(debugger.watch_code);
-    cpu->set_log_mem(debugger.watch_memory);
+    cpu->set_log_mem(debugger.memory_watched());
+    cpu->check_watchpoint = [this, id](Address addr, size_t size, bool is_write) {
+        return debugger.check_watchpoint(id, addr, size, is_write);
+    };
     const ThreadStateRef thread = Ref<ThreadState>::make(id, *this, mem, std::move(cpu), name, std::move(entry), init_priority, affinity_mask, stack_size, attr);
     if (const SceInt32 error = thread->make_memory()) {
         if (new_core_num >= 0)

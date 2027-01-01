@@ -29,15 +29,27 @@ class ArmDynarmicCP15;
 class DynarmicCPU : public CPUState {
     friend class ArmDynarmicCallback;
 
-    std::unique_ptr<Dynarmic::A32::Jit> jit;
     std::unique_ptr<ArmDynarmicCallback> cb;
     std::shared_ptr<ArmDynarmicCP15> cp15;
 
+    // The JIT that accesses memory directly, and the one that calls back for each access, which is
+    // made when it's first needed. Neither is freed before the CPU, since any thread can halt them.
+    std::unique_ptr<Dynarmic::A32::Jit> direct_jit;
+    std::unique_ptr<Dynarmic::A32::Jit> checked_jit;
+    // checked_jit once it's made, for the threads that don't run this CPU
+    std::atomic<Dynarmic::A32::Jit *> shared_checked_jit{ nullptr };
+    // The one of the two that has the registers. Only the executor changes it.
+    Dynarmic::A32::Jit *jit;
+
+    // Whether jit is checked_jit
     bool log_mem = false;
+    // What log_mem becomes at the next run
+    std::atomic<bool> log_mem_requested{ false };
     bool log_code = false;
     bool cpu_opt;
 
-    std::unique_ptr<Dynarmic::A32::Jit> make_jit();
+    std::unique_ptr<Dynarmic::A32::Jit> make_jit(bool check_memory);
+    void switch_jit(bool check_memory);
 
 public:
     DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_id, bool cpu_opt);

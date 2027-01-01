@@ -21,5 +21,3 @@ struct EmuEnvState;
 
 void server_open(EmuEnvState &state);
 void server_close(EmuEnvState &state);
-void add_breakpoint(EmuEnvState &state, uint32_t address);
-void remove_breakpoint(EmuEnvState &state, uint32_t address);
