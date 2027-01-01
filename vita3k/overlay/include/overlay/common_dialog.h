@@ -101,7 +101,8 @@ private:
     label m_info_details_key_label;
 
     std::u32string m_ime_text;
-    std::string m_ime_preedit;
+    uint32_t m_ime_preedit_start = 0;
+    uint32_t m_ime_preedit_end = 0;
     uint32_t m_ime_cursor = 0;
     uint32_t m_ime_max_length = 0;
     bool m_ime_cancelable = false;

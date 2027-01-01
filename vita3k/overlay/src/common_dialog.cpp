@@ -358,29 +358,28 @@ bool common_dialog_overlay::poll_dialog(DialogState &dialog, int date_format, in
         std::lock_guard lock(aime.mutex);
 
         const std::string current_text = string_utils::utf16_to_utf8(aime.str);
-        const uint32_t caret = std::min(aime.caretIndex, static_cast<uint32_t>(aime.str.size()));
-
-        // Build preedit string
-        std::u16string preedit_u16;
-        if (aime.edit_text.preeditLength > 0) {
-            const uint32_t pi = aime.edit_text.preeditIndex;
-            const uint32_t pl = aime.edit_text.preeditLength;
-            if (pi + pl <= aime.str.size())
-                preedit_u16 = aime.str.substr(pi, pl);
-        }
-        const std::string current_preedit = preedit_u16.empty()
-            ? std::string()
-            : string_utils::utf16_to_utf8(preedit_u16);
-
-        if (current_text != m_ime_last_text || current_preedit != m_ime_preedit) {
+        if (current_text != m_ime_last_text) {
             m_ime_last_text = current_text;
-            m_ime_preedit = current_preedit;
             m_ime_text = utf8_to_u32string(current_text);
-
             m_ime_text_label.set_text(current_text);
         }
 
-        m_ime_cursor = std::min(caret, static_cast<uint32_t>(m_ime_text.size()));
+        // Editor offsets count UTF-16 units, overlay strings count code points.
+        const auto text_index = [&](uint32_t units) {
+            uint32_t index = 0;
+            while (index < m_ime_text.size() && units) {
+                const uint32_t width = m_ime_text[index] > 0xFFFF ? 2 : 1;
+                if (units < width)
+                    break;
+                units -= width;
+                ++index;
+            }
+            return index;
+        };
+        const auto &edit_text = aime.edit_text;
+        m_ime_cursor = text_index(aime.caretIndex);
+        m_ime_preedit_start = text_index(edit_text.preeditIndex);
+        m_ime_preedit_end = text_index(edit_text.preeditIndex + edit_text.preeditLength);
 
         // Sync the UTF-8 text buffer back so dialog.ime.text stays current.
         snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", current_text.c_str());
@@ -458,7 +457,7 @@ void common_dialog_overlay::clear_all() {
     m_savedata_btn_num = 0;
     m_ime_active = false;
     m_ime_text.clear();
-    m_ime_preedit.clear();
+    m_ime_preedit_start = m_ime_preedit_end = 0;
     m_ime_cursor = 0;
     m_ime_last_text.clear();
     m_last_message.clear();
@@ -953,7 +952,7 @@ void common_dialog_overlay::build_ime_dialog(DialogState &dialog) {
     m_ime_cancelable = ime.cancelable;
     m_ime_max_length = ime.max_length;
     m_ime_last_text = ime.text;
-    m_ime_preedit.clear();
+    m_ime_preedit_start = m_ime_preedit_end = 0;
 
     m_ime_text = utf8_to_u32string(ime.text);
     m_ime_cursor = static_cast<uint32_t>(m_ime_text.size());
@@ -1404,9 +1403,6 @@ compiled_resource common_dialog_overlay::compile_ime_dialog() {
     result.add(m_ime_text_label.get_compiled());
 
     {
-        const uint32_t caret = m_ime_cursor; // already clamped in poll_dialog
-        const auto full_u32 = m_ime_text; // committed text as u32
-
         auto measure_substring = [&](const std::u32string &str) -> uint16_t {
             if (str.empty())
                 return 0;
@@ -1419,17 +1415,13 @@ compiled_resource common_dialog_overlay::compile_ime_dialog() {
             return tw;
         };
 
-        const std::u32string text_before_caret = full_u32.substr(0, std::min(caret, static_cast<uint32_t>(full_u32.size())));
-        const uint16_t caret_x_offset = measure_substring(text_before_caret);
-
-        const std::u32string preedit_u32 = utf8_to_u32string(m_ime_preedit);
-        const uint16_t preedit_w = measure_substring(preedit_u32);
+        const uint16_t caret_x_offset = measure_substring(m_ime_text.substr(0, m_ime_cursor));
 
         const int16_t field_top = m_ime_text_bg.y;
         const uint16_t field_h = m_ime_text_bg.h;
         const uint16_t cursor_h = static_cast<uint16_t>(field_h - k_ime_cursor_vpad * 2);
 
-        const int16_t cursor_x = static_cast<int16_t>(m_ime_text_label.x + caret_x_offset + preedit_w);
+        const int16_t cursor_x = static_cast<int16_t>(m_ime_text_label.x + caret_x_offset);
         const int16_t cursor_y = static_cast<int16_t>(field_top + k_ime_cursor_vpad);
 
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1443,8 +1435,10 @@ compiled_resource common_dialog_overlay::compile_ime_dialog() {
             result.add(cursor_line.get_compiled());
         }
 
-        if (preedit_w > 0) {
-            const int16_t underline_x = static_cast<int16_t>(m_ime_text_label.x + caret_x_offset);
+        if (m_ime_preedit_end > m_ime_preedit_start) {
+            const auto start = measure_substring(m_ime_text.substr(0, m_ime_preedit_start));
+            const auto preedit_w = measure_substring(m_ime_text.substr(m_ime_preedit_start, m_ime_preedit_end - m_ime_preedit_start));
+            const int16_t underline_x = static_cast<int16_t>(m_ime_text_label.x + start);
             const int16_t underline_y = static_cast<int16_t>(field_top + field_h - k_ime_preedit_underline_vpad - k_ime_preedit_underline_thickness);
             overlay_element underline;
             underline.set_pos(underline_x, underline_y);
