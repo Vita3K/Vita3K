@@ -206,7 +206,7 @@ inline static bool is_sub_opcode(Opcode test_op) {
     return (test_op == Opcode::VSUB) || (test_op == Opcode::VF16SUB) || (test_op == Opcode::ISUB8) || (test_op == Opcode::ISUB16) || (test_op == Opcode::ISUB32) || (test_op == Opcode::ISUBU8) || (test_op == Opcode::ISUBU16) || (test_op == Opcode::ISUBU32) || (test_op == Opcode::FPSUB8);
 }
 
-spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, bool test_crcomb_and, Imm4 load_mask, bool mask, spv::Id *tested_value) {
+spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, bool test_crcomb_and, Imm4 load_mask, bool mask) {
     // Usually we would expect this to have a compare behavior
     // Comparison is done by subtracting the first src by the second src, and compare the result value.
     // We currently optimize for that case first
@@ -262,14 +262,11 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
         // A test that is off always passes, so it decides alone if one is enough
         const bool always = test_crcomb_and ? (zero_test == 0 && sign_test == 0) : (zero_test == 0 || sign_test == 0);
-        spv::Id always_passes = spv::NoResult;
         if (always) {
             const spv::Id value = m_b.makeBoolConstant(true);
-            always_passes = has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
-            if (!tested_value)
-                return always_passes;
+            return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
         }
-        if (!always && sign_test != 1 && sign_test != 2) {
+        if (sign_test != 1 && sign_test != 2) {
             LOG_ERROR("Invalid sign-bit test: {}", sign_test);
             return spv::NoResult;
         }
@@ -279,19 +276,13 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
             const spv::Id source1 = load(inst.opr.src1, load_mask);
             const spv::Id source2 = load(inst.opr.src2, load_mask);
             if (source1 == spv::NoResult || source2 == spv::NoResult)
-                return always_passes;
+                return spv::NoResult;
             result = m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(source1), source1, source2);
         } else {
             result = do_alu_op(inst, alu_load_mask, has_4_comp ? 0b1111 : 0b1);
         }
-        // The predicate does not depend on the value if the test always passes, also if the operation is not implemented
         if (result == spv::NoResult)
-            return always_passes;
-
-        if (tested_value)
-            *tested_value = result;
-        if (always)
-            return always_passes;
+            return spv::NoResult;
 
         const spv::Id uint_type = utils::make_vector_or_scalar_type(m_b, type_ui32, has_4_comp ? 4 : 1);
         const spv::Id bits = m_b.getTypeId(result) == uint_type ? result : m_b.createUnaryOp(spv::OpBitcast, uint_type, result);
@@ -394,9 +385,6 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         return spv::NoResult;
     }
 
-    if (tested_value)
-        *tested_value = is_sub_opcode(inst.opcode) ? m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(lhs), lhs, rhs) : lhs;
-
     return m_b.createOp(used_comp_op, pred_type, { lhs, rhs });
 }
 
@@ -476,16 +464,29 @@ bool USSETranslatorVisitor::vtst(
     pred_op.num = pdst_n;
     inst.opr.dest = pred_op;
 
-    // The result of the operation can go to a register as well, to the tested component. Compilers use this for max(x, 0)
-    const bool write_value = test_wben && (alu_sel == 0);
-    spv::Id value = spv::NoResult;
-    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false, write_value ? &value : nullptr);
+    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false);
 
-    if (value != spv::NoResult) {
-        Operand value_op{};
-        value_op = decode_dest(value_op, dest_n, dest_bank, dest_ext, use_double_reg, bits_max, m_second_program);
-        value_op.type = load_data_type;
-        store(value_op, value, load_mask);
+    // The result of the operation can go to registers as well. Compilers use this for max(x, 0).
+    // The hardware writes the results of all components of the pair, not only the tested one
+    if (test_wben && (alu_sel == 0)) {
+        const Imm4 value_mask = (load_data_type == DataType::F16) ? 0b1111 : 0b0011;
+        spv::Id value = spv::NoResult;
+        if (is_sub_opcode(test_op)) {
+            const spv::Id source1 = load(inst.opr.src1, value_mask);
+            const spv::Id source2 = load(inst.opr.src2, value_mask);
+            if (source1 != spv::NoResult && source2 != spv::NoResult)
+                value = m_b.createBinOp(spv::OpFSub, m_b.getTypeId(source1), source1, source2);
+        } else {
+            const bool is_dot = (test_op == Opcode::VDP) || (test_op == Opcode::VF16DP);
+            value = do_alu_op(inst, is_dot ? Imm4(0b1111) : value_mask, value_mask);
+        }
+
+        if (value != spv::NoResult) {
+            Operand value_op{};
+            value_op = decode_dest(value_op, dest_n, dest_bank, dest_ext, use_double_reg, bits_max, m_second_program);
+            value_op.type = load_data_type;
+            store(value_op, value, value_mask);
+        }
     }
 
     store(inst.opr.dest, pred_result);
