@@ -355,13 +355,14 @@ std::string get_web_response(const std::string &url) {
     };
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeFunc);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_string);
-    long response_code;
-    curl_easy_perform(curl);
+    long response_code = 0;
+    // A download that breaks off has a successful response code too.
+    const CURLcode result = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
 
     curl_easy_cleanup(curl);
 
-    if (response_code / 100 == 2)
+    if ((result == CURLE_OK) && (response_code / 100 == 2))
         return response_string;
 
     return {};

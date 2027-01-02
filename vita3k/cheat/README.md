@@ -7,7 +7,9 @@ Support for the cheat databases of the PS Vita plugins [FinalCheat / VitaCheat][
 
 1. Put the database of a game in `<Vita3K data folder>/cheats/`, named after its title id
    (`PCSA00147.psv`). `.txt` is accepted as well, some databases ship that extension. A combined
-   database covering many games at once (`cheat.db`) works too, see below.
+   database covering many games at once (`cheat.db`) works too, see below. **Download cheat.db** in
+   the cheat manager gets the one of [vita3k-patches][patches]. Downloading it again keeps the cheats
+   that are on and their values, and leaves the previous file next to it as `cheat.db.bak`.
 2. Open **Manage ▸ Cheats**, or right click a game in the app list and pick **Manage Cheats**.
    The cheat manager lists every game of the cheats folder, the running one first.
 3. Tick the cheats to turn on. While the game is running they take effect immediately, otherwise
@@ -165,4 +167,5 @@ condition is skipped as a whole. A count of `00` guards the single code right be
   executable is not documented, so such a cheat is marked as not interpretable instead of patching
   a module that may be the wrong one.
 
+[patches]: https://github.com/Vita3K/vita3k-patches
 [db]: https://github.com/r0ah/vitacheat

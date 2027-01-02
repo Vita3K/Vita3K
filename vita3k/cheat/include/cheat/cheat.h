@@ -158,6 +158,17 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id);
 // Rewrite only the `_V0`/`_V1` markers and the changed values of `file`, so that they are the same at next boot.
 bool save_cheat_file(const CheatFile &file);
 
+// The database of every game that vita3k-patches publishes, and what it is called in the cheats folder.
+inline constexpr const char *DATABASE_URL = "https://github.com/Vita3K/vita3k-patches/releases/download/latest/cheat.db";
+inline constexpr const char *DATABASE_NAME = "cheat.db";
+
+// How many games a database has cheats for, 0 when `contents` is something else.
+size_t count_database_games(const std::string &contents);
+
+// Replace the database `path` by `contents`, which keeps the cheats that are on and the values picked.
+// What was there stays next to it as a `.bak` file, since anything else the user changed is not in the new one.
+bool update_database(const fs::path &path, const std::string &contents);
+
 // Bits of `number` stored as the type of `value`, kept between its minimum and maximum.
 uint32_t encode_value(const CheatValue &value, double number);
 double decode_value(const CheatValue &value, uint32_t bits);
@@ -166,7 +177,8 @@ double decode_value(const CheatValue &value, uint32_t bits);
 void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits);
 
 // Carry what the user toggled and picked since `before` was read over to `after`.
-// Cheats are matched by name, version and NID, the ones that share all of them by their codes.
+// Cheats are matched by name, version and NID, the ones that share all of them by their codes. The same codes also do
+// for a version or a NID that only one of the two has.
 void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after);
 
 // The NID settles it when both sides have one, the version only counts otherwise.

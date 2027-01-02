@@ -26,6 +26,7 @@
 #include <config/state.h>
 #include <emuenv/state.h>
 #include <kernel/state.h>
+#include <util/net_utils.h>
 #include <util/string_utils.h>
 
 #include <QApplication>
@@ -48,6 +49,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStyle>
+#include <QThread>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -223,7 +225,10 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
     button_layout->addWidget(reload_button);
     button_layout->addWidget(m_save_button);
     button_layout->addWidget(m_open_file_button);
+    m_download_button = new QPushButton(tr("Download cheat.db"), this);
+    m_download_button->setToolTip(tr("Get the latest cheats for every game from vita3k-patches. A cheat file named after a game still comes first."));
     button_layout->addWidget(open_folder_button);
+    button_layout->addWidget(m_download_button);
     button_layout->addStretch();
     auto *search_button = new QPushButton(tr("Cheat Search..."), this);
     search_button->setToolTip(tr("Look for a value in the memory of the running game and make a cheat of it."));
@@ -255,6 +260,7 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
     connect(m_save_button, &QPushButton::clicked, this, &CheatsDialog::on_save);
     connect(m_open_file_button, &QPushButton::clicked, this, &CheatsDialog::on_open_file);
     connect(open_folder_button, &QPushButton::clicked, this, [this] { gui::utils::open_dir(this->emuenv.cheat_path); });
+    connect(m_download_button, &QPushButton::clicked, this, &CheatsDialog::on_download_database);
     connect(search_button, &QPushButton::clicked, this, &CheatsDialog::search_requested);
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this, &CheatsDialog::on_tree_context_menu);
 
@@ -936,6 +942,60 @@ void CheatsDialog::on_open_file() {
     // `.psv` is not a registered extension, so fall back to the folder when the shell refuses.
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(gui::utils::to_qt_path(game->info.path))))
         gui::utils::open_dir(game->info.path.parent_path());
+}
+
+void CheatsDialog::on_download_database() {
+    if (m_download_thread)
+        return;
+
+    std::error_code error;
+    if (fs::exists(emuenv.cheat_path / cheat::DATABASE_NAME, error)) {
+        const auto result = gui::utils::show_message_box(this, QMessageBox::Question, tr("Cheats"),
+            tr("Replace cheat.db with the latest one?"),
+            { { QStringLiteral("replace"), tr("Replace"), QMessageBox::AcceptRole, true },
+                { QStringLiteral("cancel"), tr("Cancel"), QMessageBox::RejectRole } },
+            tr("The cheats that are on and their values are kept. Cheats you added or edited in it are not, the current file stays next to it as cheat.db.bak."));
+        if (result.clicked_id != QStringLiteral("replace"))
+            return;
+    }
+
+    m_download_button->setEnabled(false);
+    m_download_button->setText(tr("Downloading..."));
+
+    m_download_thread = QThread::create([self = QPointer<CheatsDialog>(this)] {
+        const std::string contents = net_utils::get_web_response(cheat::DATABASE_URL);
+        QMetaObject::invokeMethod(qApp, [self, contents] {
+            if (self)
+                self->install_database(contents); }, Qt::QueuedConnection);
+    });
+    connect(m_download_thread, &QThread::finished, m_download_thread, &QObject::deleteLater);
+    m_download_thread->start();
+}
+
+void CheatsDialog::install_database(const std::string &contents) {
+    m_download_button->setEnabled(true);
+    m_download_button->setText(tr("Download cheat.db"));
+
+    const auto show_result = [this](QMessageBox::Icon icon, const QString &text) {
+        gui::utils::show_message_box(this, icon, tr("Cheats"), text, { { QStringLiteral("ok"), tr("OK"), QMessageBox::AcceptRole, true } });
+    };
+
+    const size_t game_count = cheat::count_database_games(contents);
+    if (game_count == 0) {
+        show_result(QMessageBox::Warning, contents.empty() ? tr("Could not download cheat.db. Please try again later.") : tr("The downloaded cheat.db is not valid."));
+        return;
+    }
+    if (!cheat::update_database(emuenv.cheat_path / cheat::DATABASE_NAME, contents)) {
+        show_result(QMessageBox::Warning, tr("Failed to save cheat.db. Check the log for details."));
+        return;
+    }
+
+    if (const auto running = running_title_id(); !running.empty()) {
+        cheat::reload_keeping_changes(emuenv.cheat, emuenv.cheat_path, running, emuenv.mem,
+            [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); });
+    }
+    reload();
+    show_result(QMessageBox::Information, tr("Downloaded the cheats of %n game(s).", "", static_cast<int>(game_count)));
 }
 
 void CheatsDialog::show_added_cheat(const std::string &title_id) {

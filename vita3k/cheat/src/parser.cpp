@@ -571,21 +571,14 @@ std::vector<CheatGame> list_cheat_games(const fs::path &cheats_dir) {
     return result;
 }
 
-CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
+static CheatFile parse_cheats(std::istream &stream, const fs::path &path, const std::string &title_id) {
     CheatFile file;
     file.path = path;
     file.title_id = title_id;
 
-    std::ifstream stream(path.c_str());
-    if (!stream.is_open()) {
-        LOG_ERROR("Failed to open cheat file {}", path);
-        return file;
-    }
-
     std::optional<size_t> current;
     std::string raw;
     size_t line_number = 0;
-    size_t code_count = 0;
     InfoReader info;
     std::vector<PendingValue> pending_values;
     const auto finish_cheat = [&] {
@@ -674,7 +667,6 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
 
         file.cheats[*current].lines.push_back(code);
         file.cheats[*current].code_line_numbers.push_back(line_number);
-        ++code_count;
     }
     finish_cheat();
 
@@ -686,6 +678,21 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
         return true;
     });
 
+    return file;
+}
+
+CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
+    std::ifstream stream(path.c_str());
+    if (!stream.is_open()) {
+        LOG_ERROR("Failed to open cheat file {}", path);
+        return { .path = path, .title_id = title_id };
+    }
+
+    CheatFile file = parse_cheats(stream, path, title_id);
+
+    size_t code_count = 0;
+    for (const auto &cheat : file.cheats)
+        code_count += cheat.lines.size();
     LOG_INFO("Loaded {} cheats ({} codes) for {} from {}", file.cheats.size(), code_count, title_id, path);
 
     return file;
@@ -702,6 +709,35 @@ static bool is_declaration_of(const std::string &line, const Cheat &cheat) {
     return name.empty() || (name == cheat.name);
 }
 
+// Rewrite the digit of the `_V` markers and the changed values of `file` in its `lines`. False when those are others.
+static bool update_lines(const CheatFile &file, std::vector<std::string> &lines) {
+    // Declaration line numbers stay valid even though empty cheats were dropped while parsing.
+    for (const auto &cheat : file.cheats) {
+        if ((cheat.line_number == 0) || (cheat.line_number > lines.size()))
+            return false;
+
+        std::string &line = lines[cheat.line_number - 1];
+        // Only a BOM or blanks precede the marker, which may be spelled `_v` too.
+        const auto marker = line.find('_');
+        if ((marker == std::string::npos) || !is_declaration_of(line, cheat))
+            return false;
+
+        line[marker + 2] = cheat.enabled ? '1' : '0';
+
+        for (const auto &value : cheat.values) {
+            if (value.bits == value.saved_bits)
+                continue;
+
+            for (const size_t index : value.lines) {
+                const size_t number = cheat.code_line_numbers[index];
+                if ((number > lines.size()) || !replace_code_value(lines[number - 1], cheat.lines[index]))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool save_cheat_file(const CheatFile &file) {
     if (file.path.empty())
         return false;
@@ -712,38 +748,10 @@ bool save_cheat_file(const CheatFile &file) {
         return false;
     }
 
-    // Read the file as it is, only the digit of the `_V` markers and the changed values are rewritten.
     std::vector<std::string> lines = read_lines(file.path);
-
-    // Declaration line numbers stay valid even though empty cheats were dropped while parsing.
-    for (const auto &cheat : file.cheats) {
-        if ((cheat.line_number == 0) || (cheat.line_number > lines.size())) {
-            LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
-            return false;
-        }
-
-        std::string &line = lines[cheat.line_number - 1];
-        // Only a BOM or blanks precede the marker, which may be spelled `_v` too.
-        const auto marker = line.find('_');
-        if ((marker == std::string::npos) || !is_declaration_of(line, cheat)) {
-            LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
-            return false;
-        }
-
-        line[marker + 2] = cheat.enabled ? '1' : '0';
-
-        for (const auto &value : cheat.values) {
-            if (value.bits == value.saved_bits)
-                continue;
-
-            for (const size_t index : value.lines) {
-                const size_t number = cheat.code_line_numbers[index];
-                if ((number > lines.size()) || !replace_code_value(lines[number - 1], cheat.lines[index])) {
-                    LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
-                    return false;
-                }
-            }
-        }
+    if (!update_lines(file, lines)) {
+        LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
+        return false;
     }
 
     if (!write_lines(file.path, lines))
@@ -817,13 +825,17 @@ void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &
     const auto same_cheat = [](const Cheat &a, const Cheat &b) {
         return (a.name == b.name) && (a.info.version == b.info.version) && (a.info.nid == b.info.nid);
     };
+    const auto may_be_same_cheat = [](const Cheat &a, const Cheat &b) {
+        return (a.name == b.name) && (a.info.version.empty() || b.info.version.empty() || (a.info.version == b.info.version))
+            && (!a.info.nid || !b.info.nid || (a.info.nid == b.info.nid));
+    };
 
     std::vector<bool> used(before.size());
     std::vector<bool> matched(after.size());
     const auto match = [&](const auto &matches) {
         for (size_t i = 0; i < after.size(); ++i) {
             for (size_t j = 0; !matched[i] && (j < before.size()); ++j) {
-                if (used[j] || !same_cheat(before[j], after[i]) || !matches(before[j], after[i]))
+                if (used[j] || !matches(before[j], after[i]))
                     continue;
                 used[j] = true;
                 matched[i] = true;
@@ -832,12 +844,104 @@ void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &
         }
     };
 
-    match(has_same_codes);
+    match([&](const Cheat &a, const Cheat &b) { return same_cheat(a, b) && has_same_codes(a, b); });
+    match([&](const Cheat &a, const Cheat &b) { return may_be_same_cheat(a, b) && has_same_codes(a, b); });
     // The codes of the others changed. When one was added or removed too, nothing tells which is which.
-    match([&](const Cheat &cheat, const Cheat &) {
-        const auto same = [&](const Cheat &other) { return same_cheat(cheat, other); };
-        return std::ranges::count_if(before, same) == std::ranges::count_if(after, same);
+    match([&](const Cheat &a, const Cheat &b) {
+        const auto same = [&](const Cheat &other) { return same_cheat(a, other); };
+        return same_cheat(a, b) && (std::ranges::count_if(before, same) == std::ranges::count_if(after, same));
     });
+}
+
+// Which of `lines` are in the sections of each game.
+static std::map<std::string, std::vector<size_t>> split_sections(const std::vector<std::string> &lines) {
+    std::map<std::string, std::vector<size_t>> sections;
+    std::vector<size_t> *section = nullptr;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line = clean_line(lines[i]);
+        if (is_section_declaration(line)) {
+            const auto title_id = section_title_id(line);
+            section = title_id.empty() ? nullptr : &sections[title_id];
+        }
+        if (section)
+            section->push_back(i);
+    }
+    return sections;
+}
+
+static std::vector<std::string> split_lines(const std::string &text) {
+    std::vector<std::string> lines;
+    std::istringstream stream(text);
+    for (std::string line; std::getline(stream, line);)
+        lines.push_back(std::move(line));
+    return lines;
+}
+
+size_t count_database_games(const std::string &contents) {
+    return split_sections(split_lines(contents)).size();
+}
+
+bool update_database(const fs::path &path, const std::string &contents) {
+    std::vector<std::string> lines = split_lines(contents);
+    const auto sections = split_sections(lines);
+    if (sections.empty())
+        return false;
+
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    if (!fs::exists(path, error))
+        return write_lines(path, lines);
+
+    const std::vector<std::string> previous_lines = read_lines(path);
+    const auto parse_section = [&path](const std::string &title_id, const std::vector<std::string> &section) {
+        std::stringstream stream;
+        for (const auto &line : section)
+            stream << line << '\n';
+        return parse_cheats(stream, path, title_id);
+    };
+    const auto pick_lines = [](const std::vector<std::string> &from, const std::vector<size_t> &indices) {
+        std::vector<std::string> picked;
+        picked.reserve(indices.size());
+        for (const size_t index : indices)
+            picked.push_back(from[index]);
+        return picked;
+    };
+
+    for (const auto &[title_id, previous_indices] : split_sections(previous_lines)) {
+        const auto section = sections.find(title_id);
+        if (section == sections.end())
+            continue;
+
+        CheatFile previous = parse_section(title_id, pick_lines(previous_lines, previous_indices));
+        std::vector<std::string> section_lines = pick_lines(lines, section->second);
+        CheatFile current = parse_section(title_id, section_lines);
+
+        // Here everything that is not what the author of the cheat picked counts as a change of the user.
+        for (auto &cheat : previous.cheats) {
+            cheat.enabled = cheat.enabled_on_boot;
+            cheat.enabled_on_boot = !cheat.enabled;
+            for (auto &value : cheat.values)
+                value.saved_bits = value.default_bits;
+        }
+        for (auto &cheat : current.cheats)
+            cheat.enabled = cheat.enabled_on_boot;
+        keep_unsaved_changes(previous.cheats, current.cheats);
+
+        if (!update_lines(current, section_lines))
+            return false;
+        for (size_t i = 0; i < section_lines.size(); ++i)
+            lines[section->second[i]] = std::move(section_lines[i]);
+    }
+
+    fs::path backup = path;
+    backup += ".bak";
+    fs::copy_file(path, backup, fs::copy_options::overwrite_existing, error);
+    if (error) {
+        LOG_ERROR("Failed to back up cheat file {}: {}", path, error.message());
+        return false;
+    }
+
+    return write_lines(path, lines);
 }
 
 Compatibility check_compatibility(const CheatInfo &info, const std::string &app_version, std::optional<uint32_t> nid) {

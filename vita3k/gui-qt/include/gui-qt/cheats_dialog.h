@@ -20,6 +20,7 @@
 #include <cheat/cheat.h>
 
 #include <QDialog>
+#include <QPointer>
 
 #include <map>
 #include <memory>
@@ -38,6 +39,7 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
+class QThread;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -68,6 +70,7 @@ private Q_SLOTS:
     void on_save();
     void on_open_file();
     void on_edit_cheat();
+    void on_download_database();
     void on_tree_context_menu(const QPoint &pos);
 
 private:
@@ -106,6 +109,7 @@ private:
     void update_codes();
     void add_info_row(const QString &label, const QString &text);
     void add_value_rows(const Game &game, size_t index);
+    void install_database(const std::string &contents);
 
     EmuEnvState &emuenv;
     std::shared_ptr<GuiSettings> m_gui_settings;
@@ -133,4 +137,6 @@ private:
     QPushButton *m_disable_all_button = nullptr;
     QPushButton *m_save_button = nullptr;
     QPushButton *m_open_file_button = nullptr;
+    QPushButton *m_download_button = nullptr;
+    QPointer<QThread> m_download_thread;
 };

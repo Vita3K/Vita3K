@@ -853,6 +853,53 @@ TEST_F(CheatTest, editing_another_game_of_a_database_reloads_the_loaded_one) {
     EXPECT_EQ(saved, edited + "_S PCSA00001\n_V1 Mine\n$0200 81000000 00000001\n");
 }
 
+TEST_F(CheatTest, a_newer_database_keeps_what_the_user_picked) {
+    const std::string previous = "_S PCSA00001\n"
+                                 "_V1 On\n$0200 81000000 00000001\n"
+                                 "_V0 Off\n$0200 81000004 00000001\n"
+                                 "_V0 Picked\n# Value: Amount = 10 (1..99)\n$0200 81000008 00000019\n"
+                                 "_V0 Not picked\n# Value: Amount = 10 (1..99)\n$0200 8100000C 0000000A\n"
+                                 "_V1 Mine\n$0200 81000010 00000001\n"
+                                 "_S PCSA00002\n"
+                                 "_V1 On\n$0200 81000000 00000001\n";
+    const auto path = write_named("cheat.db", previous);
+
+    // It tells the version now, turns on another cheat and has other defaults.
+    const std::string database = "### Start ###\n"
+                                 "_S PCSA00003\n"
+                                 "_V0 On\n$0200 81000000 00000001\n"
+                                 "_S PCSA00001\n"
+                                 "# Version: 1.00\n"
+                                 "_V{} On\n$0200 81000000 00000001\n"
+                                 "_V{} Off\n$0200 81000004 00000001\n"
+                                 "_V0 Picked\n# Value: Amount = 20 (1..99)\n$0200 81000008 000000{}\n"
+                                 "_V0 Not picked\n# Value: Amount = 20 (1..99)\n$0200 8100000C 00000014\n"
+                                 "_V1 New\n$0200 81000014 00000001\n";
+    ASSERT_TRUE(cheat::update_database(path, fmt::format(fmt::runtime(database), 0, 1, "14")));
+
+    const auto read = [](const fs::path &file) {
+        std::ifstream stream(file.c_str(), std::ios::binary);
+        return std::string{ std::istreambuf_iterator<char>(stream), {} };
+    };
+    EXPECT_EQ(read(path), fmt::format(fmt::runtime(database), 1, 0, "19"));
+    EXPECT_EQ(read(directory / "cheat.db.bak"), previous);
+    // The backup is not read as another database.
+    EXPECT_TRUE(cheat::find_cheat_file(directory, "PCSA00002").empty());
+}
+
+TEST_F(CheatTest, only_a_database_replaces_the_current_one) {
+    const auto path = directory / "cheats" / "cheat.db";
+    EXPECT_EQ(cheat::count_database_games("<html>Not found</html>"), 0u);
+    EXPECT_FALSE(cheat::update_database(path, "<html>Not found</html>"));
+    EXPECT_FALSE(fs::exists(path));
+
+    const std::string database = "_S PCSA00001\n_V0 First\n$0200 81000000 00000001\n_S PCSA00002\n_V0 Second\n$0200 81000000 00000001\n";
+    EXPECT_EQ(cheat::count_database_games(database), 2u);
+    ASSERT_TRUE(cheat::update_database(path, database));
+    EXPECT_EQ(cheat::parse_cheat_file(path, "PCSA00002").cheats.size(), 1u);
+    EXPECT_FALSE(fs::exists(directory / "cheats" / "cheat.db.bak"));
+}
+
 TEST_F(CheatTest, a_value_comment_makes_the_next_code_adjustable) {
     const auto path = write_file(title_id,
         "_V0 Experience x10\n"
