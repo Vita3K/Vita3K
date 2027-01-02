@@ -128,6 +128,8 @@ struct Cheat {
     bool broken = false;
     std::vector<SavedMemory> saved_memory;
     size_t line_number = 0;
+    // Its last code, which `code_line_numbers` leaves out when it is malformed.
+    size_t last_line_number = 0;
 };
 
 struct CheatFile {
@@ -163,7 +165,8 @@ double decode_value(const CheatValue &value, uint32_t bits);
 // Change a value of `cheat` along with the code lines that hold it.
 void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits);
 
-// Carry what the user toggled and picked since `before` was read over to `after`, cheats are matched by name.
+// Carry what the user toggled and picked since `before` was read over to `after`.
+// Cheats are matched by name, version and NID, the ones that share all of them by their codes.
 void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after);
 
 // The NID settles it when both sides have one, the version only counts otherwise.

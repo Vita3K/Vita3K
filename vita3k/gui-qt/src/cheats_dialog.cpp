@@ -80,9 +80,44 @@ QString format_number(double number, int precision) {
     return locale.toString(number, 'g', precision);
 }
 
-QString format_value(const cheat::CheatValue &value, uint32_t bits) {
-    return format_number(cheat::decode_value(value, bits), (value.type == cheat::ValueType::float32) ? 6 : 10);
+// The shortest number that stands for the same value: a float that was written as 0.1 is a bit more than that.
+double shown_number(const cheat::CheatValue &value, uint32_t bits) {
+    const double number = cheat::decode_value(value, bits);
+    if (value.type != cheat::ValueType::float32)
+        return number;
+
+    for (int precision = 1; precision < 9; ++precision) {
+        const double shorter = QString::number(number, 'g', precision).toDouble();
+        if (static_cast<float>(shorter) == static_cast<float>(number))
+            return shorter;
+    }
+    return QString::number(number, 'g', 9).toDouble();
 }
+
+QString format_value(const cheat::CheatValue &value, uint32_t bits) {
+    return format_number(shown_number(value, bits), 10);
+}
+
+// Takes any float, but only shows the decimals it needs.
+class FloatSpinBox : public QDoubleSpinBox {
+public:
+    FloatSpinBox() {
+        // Enough to tell the smallest floats from each other.
+        setDecimals(max_decimals);
+    }
+
+    QString textFromValue(double number) const override {
+        QLocale locale = this->locale();
+        locale.setNumberOptions(QLocale::OmitGroupSeparator);
+        int decimals = 0;
+        while ((decimals < max_decimals) && (static_cast<float>(QString::number(number, 'f', decimals).toDouble()) != static_cast<float>(number)))
+            ++decimals;
+        return locale.toString(number, 'f', decimals);
+    }
+
+private:
+    static constexpr int max_decimals = 54;
+};
 
 QString values_text(const cheat::Cheat &cheat) {
     QStringList texts;
@@ -124,7 +159,6 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
 
     m_enable_all_button = new QPushButton(tr("Enable All"), this);
     m_enable_all_button->setToolTip(tr("Turn on the cheats of the selected game, except for those written for another version."));
-    m_enable_all_button->setToolTip(tr("Turn on every cheat of the selected game."));
     m_disable_all_button = new QPushButton(tr("Disable All"), this);
     m_disable_all_button->setToolTip(tr("Turn off every cheat of the selected game."));
 
@@ -680,12 +714,13 @@ void CheatsDialog::add_value_rows(const Game &game, size_t index) {
     const auto game_index = static_cast<size_t>(&game - m_games.data());
     for (size_t i = 0; i < cheat.values.size(); ++i) {
         const auto &value = cheat.values[i];
-        const double current = cheat::decode_value(value, value.bits);
+        const double current = shown_number(value, value.bits);
         const bool is_float = value.type == cheat::ValueType::float32;
 
         // 32-bit integers do not fit a QSpinBox, all of them do fit a double.
-        auto *spin_box = new QDoubleSpinBox;
-        spin_box->setDecimals(is_float ? 3 : 0);
+        auto *spin_box = is_float ? new FloatSpinBox : new QDoubleSpinBox;
+        if (!is_float)
+            spin_box->setDecimals(0);
         spin_box->setSingleStep(is_float ? 0.1 : 1);
         // A file edited by hand may hold a value outside of the range, showing another one would be a lie.
         spin_box->setRange(std::min(value.minimum, current), std::max(value.maximum, current));
@@ -709,14 +744,17 @@ void CheatsDialog::add_value_rows(const Game &game, size_t index) {
         label->setTextFormat(Qt::PlainText);
         m_info->addRow(label, row);
 
-        connect(spin_box, &QDoubleSpinBox::valueChanged, this, [this, game_index, index, i, reset_button, value](double number) {
-            const uint32_t bits = cheat::encode_value(value, number);
+        const auto apply = [this, game_index, index, i, spin_box, reset_button, value](uint32_t bits) {
             set_cheat_value(game_index, index, i, bits);
             reset_button->setEnabled(bits != value.default_bits);
-        });
-        connect(reset_button, &QPushButton::clicked, spin_box, [spin_box, value] {
-            spin_box->setValue(cheat::decode_value(value, value.default_bits));
-        });
+            // What is applied is not what was typed when that is out of the range, or has more digits than a float.
+            if (const double number = shown_number(value, bits); spin_box->value() != number) {
+                const QSignalBlocker blocker(spin_box);
+                spin_box->setValue(number);
+            }
+        };
+        connect(spin_box, &QDoubleSpinBox::valueChanged, this, [apply, value](double number) { apply(cheat::encode_value(value, number)); });
+        connect(reset_button, &QPushButton::clicked, this, [apply, value] { apply(value.default_bits); });
     }
 }
 

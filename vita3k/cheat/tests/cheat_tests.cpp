@@ -933,6 +933,54 @@ TEST_F(CheatTest, reloading_keeps_the_unsaved_changes) {
     EXPECT_FALSE(file.cheats[2].enabled);
 }
 
+TEST_F(CheatTest, a_removed_cheat_does_not_turn_on_another_one_of_the_same_name) {
+    const std::string first = "# --- Version: 1.00 ---\n_V0 HP\n$0200 81000000 00000001\n";
+    const std::string second = "# --- Version: 1.33 ---\n_V0 HP\n$0200 81000004 00000001\n";
+    write_file(title_id, first + second);
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+    cheat::set_cheat_enabled(state, 0, true, mem, {});
+
+    write_file(title_id, second);
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+    EXPECT_FALSE(cheat::snapshot(state).cheats[0].enabled);
+
+    // Nothing but the codes tells two cheats of one version apart.
+    write_file(title_id, "_V0 HP\n$0200 81000000 00000001\n_V0 HP\n$0200 81000004 00000001\n");
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+    cheat::set_cheat_enabled(state, 0, true, mem, {});
+
+    write_file(title_id, "_V0 New\n$0200 81000000 00000001\n_V0 HP\n$0200 81000004 00000001\n");
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+    const auto file = cheat::snapshot(state);
+    EXPECT_FALSE(file.cheats[0].enabled);
+    EXPECT_FALSE(file.cheats[1].enabled);
+}
+
+TEST_F(CheatTest, an_edited_or_added_cheat_keeps_the_toggles) {
+    write_file(title_id, "_V0 HP\n$0200 81000000 00000001\n");
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+    cheat::set_cheat_enabled(state, 0, true, mem, {});
+
+    write_file(title_id, "_V0 HP\n$0200 81000000 00000002\n");
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+    EXPECT_TRUE(cheat::snapshot(state).cheats[0].enabled);
+
+    write_file(title_id, "_V0 HP\n$0200 81000008 00000001\n_V0 HP\n$0200 81000000 00000002\n");
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+    EXPECT_FALSE(cheat::snapshot(state).cheats[0].enabled);
+    EXPECT_TRUE(cheat::snapshot(state).cheats[1].enabled);
+}
+
+TEST_F(CheatTest, a_marker_changed_in_the_file_wins_over_an_untouched_toggle) {
+    write_file(title_id, "_V0 First\n$0200 81000000 00000001\n_V1 Second\n$0200 81000004 00000001\n");
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+
+    write_file(title_id, "_V1 First\n$0200 81000000 00000001\n_V0 Second\n$0200 81000004 00000001\n");
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+    EXPECT_TRUE(cheat::snapshot(state).cheats[0].enabled);
+    EXPECT_FALSE(cheat::snapshot(state).cheats[1].enabled);
+}
+
 TEST_F(CheatTest, comments_describe_the_cheats_below_them) {
     const auto path = write_file(title_id,
         "# Title: Test Game\n"
@@ -1066,6 +1114,32 @@ TEST_F(CheatTest, the_text_of_one_cheat_can_be_replaced) {
 
     // The lines are not where they were read from any more.
     EXPECT_FALSE(cheat::replace_cheat_text(file, file.cheats[1], *text, "_V0 Second\n"));
+}
+
+TEST_F(CheatTest, the_text_of_a_cheat_includes_its_malformed_last_line) {
+    const std::string cheat = "_V0 First\n$0200 81000000 00000001\n$0200 81000004 BADHEX\n";
+    const auto path = write_file(title_id, cheat + "\n_V0 Second\n$0200 81000008 00000001\n");
+    const auto file = cheat::parse_cheat_file(path, title_id);
+    EXPECT_TRUE(file.cheats[0].broken);
+    EXPECT_EQ(cheat::read_cheat_text(file, file.cheats[0]), cheat);
+}
+
+TEST_F(CheatTest, the_text_of_another_cheat_is_not_mistaken_for_it) {
+    const std::string first = "_V0 First\n# Value: Amount = 10 (1..99)\n$0200 81000000 0000000A\n";
+    const std::string second = "_V0 Second\n# Comment\n$0200 81000004 00000001\n";
+    const auto path = write_file(title_id, first + second);
+    auto file = cheat::parse_cheat_file(path, title_id);
+
+    // A value that is not saved yet and a marker are not a reason to refuse.
+    cheat::set_value_bits(file.cheats[0], 0, 25);
+    file.cheats[0].enabled = true;
+    EXPECT_EQ(cheat::read_cheat_text(file, file.cheats[0]), first);
+
+    write_file(title_id, second + first);
+    EXPECT_FALSE(cheat::read_cheat_text(file, file.cheats[0]).has_value());
+
+    write_file(title_id, "_V0 First\n# Value: Amount = 10 (1..99)\n$0200 81000008 0000000A\n" + second);
+    EXPECT_FALSE(cheat::read_cheat_text(file, file.cheats[0]).has_value());
 }
 
 TEST_F(CheatTest, search_narrows_down_to_the_value_that_changed) {

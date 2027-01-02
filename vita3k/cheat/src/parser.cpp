@@ -644,6 +644,7 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
             cheat.enabled_on_boot = line[2] == '1';
             cheat.name = string_utils::trim_copy(std::string_view(line).substr(3));
             cheat.line_number = line_number;
+            cheat.last_line_number = line_number;
             if (cheat.name.empty())
                 cheat.name = fmt::format("Cheat {}", file.cheats.size() + 1);
 
@@ -661,6 +662,8 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
             LOG_WARN("Ignoring code line {} of cheat file {}, it does not belong to any cheat", line_number, path);
             continue;
         }
+
+        file.cheats[*current].last_line_number = line_number;
 
         CodeLine code;
         if (!parse_code_line(line, code)) {
@@ -768,25 +771,62 @@ void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits) {
         cheat.lines[index].second = bits;
 }
 
-void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after) {
-    std::vector<bool> used(before.size());
-    for (auto &cheat : after) {
-        // Two cheats may share a name, each of them takes the next one that is left.
-        size_t index = 0;
-        while ((index < before.size()) && (used[index] || (before[index].name != cheat.name)))
-            ++index;
-        if (index == before.size())
-            continue;
+// Whether `index` is a code line whose last word the user can change.
+static bool holds_value(const Cheat &cheat, size_t index) {
+    return std::ranges::any_of(cheat.values, [index](const CheatValue &value) { return std::ranges::find(value.lines, index) != value.lines.end(); });
+}
 
-        used[index] = true;
-        cheat.enabled = before[index].enabled;
-        for (size_t i = 0; i < cheat.values.size(); ++i) {
-            for (const auto &previous : before[index].values) {
-                if ((previous.name == cheat.values[i].name) && (previous.type == cheat.values[i].type) && (previous.bits != previous.saved_bits))
-                    set_value_bits(cheat, i, encode_value(cheat.values[i], decode_value(previous, previous.bits)));
-            }
+static bool has_same_codes(const Cheat &a, const Cheat &b) {
+    if (a.lines.size() != b.lines.size())
+        return false;
+    for (size_t i = 0; i < a.lines.size(); ++i) {
+        if ((a.lines[i].control != b.lines[i].control) || (a.lines[i].first != b.lines[i].first))
+            return false;
+        if ((a.lines[i].second != b.lines[i].second) && !(holds_value(a, i) && holds_value(b, i)))
+            return false;
+    }
+    return true;
+}
+
+static void keep_unsaved_changes(const Cheat &before, Cheat &after) {
+    // A toggle that was not touched follows the file, whose marker may have changed.
+    if (before.enabled != before.enabled_on_boot)
+        after.enabled = before.enabled;
+
+    for (size_t i = 0; i < after.values.size(); ++i) {
+        for (const auto &previous : before.values) {
+            if ((previous.name == after.values[i].name) && (previous.type == after.values[i].type) && (previous.bits != previous.saved_bits))
+                set_value_bits(after, i, encode_value(after.values[i], decode_value(previous, previous.bits)));
         }
     }
+}
+
+void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after) {
+    // A file may repeat a name, for each version of the game or even within one.
+    const auto same_cheat = [](const Cheat &a, const Cheat &b) {
+        return (a.name == b.name) && (a.info.version == b.info.version) && (a.info.nid == b.info.nid);
+    };
+
+    std::vector<bool> used(before.size());
+    std::vector<bool> matched(after.size());
+    const auto match = [&](const auto &matches) {
+        for (size_t i = 0; i < after.size(); ++i) {
+            for (size_t j = 0; !matched[i] && (j < before.size()); ++j) {
+                if (used[j] || !same_cheat(before[j], after[i]) || !matches(before[j], after[i]))
+                    continue;
+                used[j] = true;
+                matched[i] = true;
+                keep_unsaved_changes(before[j], after[i]);
+            }
+        }
+    };
+
+    match(has_same_codes);
+    // The codes of the others changed. When one was added or removed too, nothing tells which is which.
+    match([&](const Cheat &cheat, const Cheat &) {
+        const auto same = [&](const Cheat &other) { return same_cheat(cheat, other); };
+        return std::ranges::count_if(before, same) == std::ranges::count_if(after, same);
+    });
 }
 
 Compatibility check_compatibility(const CheatInfo &info, const std::string &app_version, std::optional<uint32_t> nid) {
@@ -802,20 +842,37 @@ Compatibility check_compatibility(const CheatInfo &info, const std::string &app_
     return (std::ranges::find(expected, actual.front()) != expected.end()) ? Compatibility::match : Compatibility::version_mismatch;
 }
 
-// Lines `cheat` spans in `lines`, as a half-open range. Nothing when they are not where they were parsed.
+// Lines `cheat` spans in `lines`, as a half-open range. Nothing when another cheat or other codes are there by now.
 static std::optional<std::pair<size_t, size_t>> find_cheat_lines(const std::vector<std::string> &lines, const Cheat &cheat) {
-    const size_t end = cheat.code_line_numbers.empty() ? cheat.line_number : cheat.code_line_numbers.back();
+    const size_t end = cheat.last_line_number;
     if ((cheat.line_number == 0) || (end < cheat.line_number) || (end > lines.size()))
         return std::nullopt;
 
     const std::string declaration = clean_line(lines[cheat.line_number - 1]);
     if (!is_cheat_declaration(declaration))
         return std::nullopt;
+    // A cheat without a name got one while it was parsed.
+    const std::string name = string_utils::trim_copy(std::string_view(declaration).substr(3));
+    if (!name.empty() && (name != cheat.name))
+        return std::nullopt;
+
+    size_t index = 0;
     for (size_t i = cheat.line_number; i < end; ++i) {
         const std::string line = clean_line(lines[i]);
         if (is_cheat_declaration(line) || is_section_declaration(line))
             return std::nullopt;
+
+        CodeLine code;
+        if (!line.starts_with('$') || !parse_code_line(line, code))
+            continue;
+        // The user may have picked another value since.
+        if ((index >= cheat.lines.size()) || (code.control != cheat.lines[index].control) || (code.first != cheat.lines[index].first)
+            || ((code.second != cheat.lines[index].second) && !holds_value(cheat, index)))
+            return std::nullopt;
+        ++index;
     }
+    if (index != cheat.lines.size())
+        return std::nullopt;
 
     return std::pair{ cheat.line_number - 1, end };
 }

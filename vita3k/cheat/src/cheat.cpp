@@ -550,7 +550,7 @@ void unload(CheatState &state) {
     state.buttons.store(0, std::memory_order_relaxed);
 }
 
-bool load(CheatState &state, const fs::path &cheats_dir, const std::string &title_id) {
+static bool load(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const std::vector<Cheat> &before) {
     CheatFile file;
     const auto path = find_cheat_file(cheats_dir, title_id);
     if (path.empty()) {
@@ -560,6 +560,8 @@ bool load(CheatState &state, const fs::path &cheats_dir, const std::string &titl
         for (auto &cheat : file.cheats)
             cheat.enabled = cheat.enabled_on_boot;
     }
+    // Before the cheats get applied: most of what a cheat that was turned off writes could not be undone.
+    keep_unsaved_changes(before, file.cheats);
 
     const std::lock_guard<std::mutex> lock(state.mutex);
 
@@ -583,6 +585,10 @@ bool load(CheatState &state, const fs::path &cheats_dir, const std::string &titl
     return !state.file.cheats.empty();
 }
 
+bool load(CheatState &state, const fs::path &cheats_dir, const std::string &title_id) {
+    return load(state, cheats_dir, title_id, {});
+}
+
 bool reload(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit) {
     // The saved originals go away with the old cheats, so undo the ARM writes first.
     set_all_cheats_enabled(state, false, mem, invalidate_jit);
@@ -592,12 +598,9 @@ bool reload(CheatState &state, const fs::path &cheats_dir, const std::string &ti
 
 bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit) {
     const CheatFile before = snapshot(state);
-    const bool loaded = reload(state, cheats_dir, title_id, mem, invalidate_jit);
+    set_all_cheats_enabled(state, false, mem, invalidate_jit);
 
-    const std::lock_guard<std::mutex> lock(state.mutex);
-    keep_unsaved_changes(before.cheats, state.file.cheats);
-
-    return loaded;
+    return load(state, cheats_dir, title_id, before.cheats);
 }
 
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit) {
