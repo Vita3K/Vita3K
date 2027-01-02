@@ -27,44 +27,8 @@
 namespace renderer::vulkan {
 
 void sync_clipping(VKContext &context) {
-    if (!context.render_target)
-        return;
-
-    const float res_multiplier = context.state.res_multiplier;
-
-    const int scissor_x = context.record.region_clip_min.x;
-    const int scissor_y = context.record.region_clip_min.y;
-
-    const unsigned int scissor_w = std::max(context.record.region_clip_max.x - context.record.region_clip_min.x + 1, 0);
-    const unsigned int scissor_h = std::max(context.record.region_clip_max.y - context.record.region_clip_min.y + 1, 0);
-
-    switch (context.record.region_clip_mode) {
-    case SCE_GXM_REGION_CLIP_NONE:
-        // make the scissor the size of the framebuffer
-        context.scissor = vk::Rect2D{ { 0, 0 }, { context.render_target->width, context.render_target->height } };
-        break;
-    // a PS Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
-    case SCE_GXM_REGION_CLIP_ALL:
-    case SCE_GXM_REGION_CLIP_OUTSIDE:
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        context.scissor = vk::Rect2D{
-            { static_cast<int32_t>(scissor_x * res_multiplier), static_cast<int32_t>(scissor_y * res_multiplier) },
-            { static_cast<uint32_t>(scissor_w * res_multiplier), static_cast<uint32_t>(scissor_h * res_multiplier) }
-        };
-        break;
-    }
-
-    // Vulkan does not allow the offset to be negative
-    if (context.scissor.offset.x < 0) {
-        context.scissor.extent.width = std::max(context.scissor.extent.width - context.scissor.offset.x, 0U);
-        context.scissor.offset.x = 0;
-    }
-
-    if (context.scissor.offset.y < 0) {
-        context.scissor.extent.height = std::max(context.scissor.extent.height - context.scissor.offset.y, 0U);
-        context.scissor.offset.y = 0;
-    }
-
+    const auto [x, y, width, height] = context.record.region_clip;
+    context.scissor = vk::Rect2D{ { x, y }, { static_cast<uint32_t>(width), static_cast<uint32_t>(height) } };
     if (!context.is_recording)
         return;
 

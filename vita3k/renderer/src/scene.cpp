@@ -94,10 +94,13 @@ static std::pair<uint32_t, uint32_t> get_pixels(const Context &context) {
     return { context.valid_region.xMax + 1, context.valid_region.yMax + 1 };
 }
 
+uint32_t Context::get_surface_scale() const {
+    return current_render_target->multisample_mode && !record.color_surface.downscale ? 2 : 1;
+}
+
 std::pair<uint32_t, uint32_t> Context::get_drawn_size() const {
     const auto [width, height] = get_pixels(*this);
-    const uint32_t factor = current_render_target->multisample_mode && !record.color_surface.downscale ? 2 : 1;
-    return { width * factor, height * factor };
+    return { width * get_surface_scale(), height * get_surface_scale() };
 }
 
 // The samples of these pixels

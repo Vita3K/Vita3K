@@ -19,6 +19,7 @@
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
+#include <renderer/surface_layout.h>
 #include <renderer/surface_tracking.h>
 #include <renderer/types.h>
 
@@ -41,55 +42,40 @@
 namespace renderer {
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
-    render_context->record.region_clip_mode = helper.pop<SceGxmRegionClipMode>();
+    // Each scene sets it again when it begins
+    if (!render_context->current_render_target)
+        return;
 
-    // see COMMAND_SET_STATE(viewport) for an explanation
-    uint32_t factor = 1;
-    const bool has_msaa = (render_context->current_render_target && render_context->current_render_target->multisample_mode);
-    const bool has_downscale = render_context->record.color_surface.downscale;
-    if (has_msaa && !has_downscale)
-        factor = 2;
-    else if (!has_msaa && has_downscale)
-        factor = 1;
-
-    // no surface is larger
-    constexpr uint32_t max_size = 4096;
-    const uint32_t xMin = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t xMax = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t yMin = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t yMax = std::min(helper.pop<uint32_t>(), max_size);
-
-    // both borders are inclusive, and the region is made of whole tiles, of pixels rather than samples
-    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX) * factor);
-    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY) * factor);
-    render_context->record.region_clip_max.x = static_cast<SceInt>((align_down(xMax, SCE_GXM_TILE_SIZEX) + SCE_GXM_TILE_SIZEX) * factor) - 1;
-    render_context->record.region_clip_max.y = static_cast<SceInt>((align_down(yMax, SCE_GXM_TILE_SIZEY) + SCE_GXM_TILE_SIZEY) * factor) - 1;
-
-    if (render_context->current_render_target) {
+    const SceGxmRegionClipMode mode = helper.pop<SceGxmRegionClipMode>();
+    GxmRecordState &record = render_context->record;
+    const SceGxmColorSurface &surface = record.color_surface;
+    const std::array<uint32_t, 4> surface_clip{ surface.clip_x_min, surface.clip_x_max, surface.clip_y_min, surface.clip_y_max };
+    // The region is made of whole tiles of the render target
+    const uint32_t tile_size = layout::TILE_SIZE * render_context->get_surface_scale();
+    const auto [width, height] = render_context->get_drawn_size();
+    for (int axis = 0; axis < 2; axis++) {
+        // Both ends are inclusive. No surface is larger than this limit.
+        const uint32_t region_min = std::min(helper.pop<uint32_t>(), 4096u);
+        const uint32_t region_max = std::min(helper.pop<uint32_t>(), 4096u);
         // A scene only draws to its valid region, whatever the mode is
-        GxmRecordState &record = render_context->record;
-        const auto [width, height] = render_context->get_drawn_size();
-        SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
-        if (record.region_clip_mode == SCE_GXM_REGION_CLIP_NONE) {
-            record.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
-            record.region_clip_min = {};
-            record.region_clip_max = last;
+        uint32_t first = 0;
+        uint32_t last = (axis ? height : width) - 1;
+        if (mode != SCE_GXM_REGION_CLIP_NONE) {
+            first = region_min / layout::TILE_SIZE * tile_size;
+            last = std::min(last, (region_max / layout::TILE_SIZE + 1) * tile_size - 1);
         }
         // The clip of the surface is in its pixels. The GPU only limits the color with it, here also the depth of draws.
-        if (const SceGxmColorSurface &surface = record.color_surface; surface.data) {
-            record.region_clip_min.x = std::max<SceInt>(record.region_clip_min.x, surface.clip_x_min);
-            record.region_clip_min.y = std::max<SceInt>(record.region_clip_min.y, surface.clip_y_min);
-            last.x = std::min<SceInt>(last.x, surface.clip_x_max);
-            last.y = std::min<SceInt>(last.y, surface.clip_y_max);
+        if (surface.data) {
+            first = std::max(first, surface_clip[2 * axis]);
+            last = std::min(last, surface_clip[2 * axis + 1]);
         }
-        // A clip outside of it is empty
-        record.region_clip_max.x = std::max(std::min(record.region_clip_max.x, last.x), record.region_clip_min.x - 1);
-        record.region_clip_max.y = std::max(std::min(record.region_clip_max.y, last.y), record.region_clip_min.y - 1);
+        record.region_clip[axis] = static_cast<int32_t>(first * renderer.res_multiplier);
+        record.region_clip[2 + axis] = first <= last ? static_cast<int32_t>((last - first + 1) * renderer.res_multiplier) : 0;
     }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_clipping(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context));
+        gl::sync_scissor(*static_cast<gl::GLContext *>(render_context), nullptr);
         break;
 
     case Backend::Vulkan:
@@ -171,16 +157,18 @@ COMMAND_SET_STATE(uniform_buffer) {
 COMMAND_SET_STATE(viewport) {
     TRACY_FUNC_COMMANDS_SET_STATE(viewport);
     GxmRecordState &record = render_context->record;
+    // Each scene sets it again when it begins
     const RenderTarget *target = render_context->current_render_target;
-    record.viewport_flat = helper.pop<bool>();
+    if (!target)
+        return;
 
-    // Without downscale the surface of a multisampled scene is twice as large as its render target
-    const float factor = target && target->multisample_mode && !record.color_surface.downscale ? 2.0f : 1.0f;
+    record.viewport_flat = helper.pop<bool>();
+    const float factor = static_cast<float>(render_context->get_surface_scale());
     const float previous_flip_y = record.viewport_flip[1];
     if (record.viewport_flat) {
-        // The positions are in pixels of the render target, as if a viewport covered it. Outside of a scene there is none.
-        const float x = target ? target->guest_width * factor / 2 : 0.0f;
-        const float y = target ? target->guest_height * factor / 2 : 0.0f;
+        // The positions are in pixels of the render target, as if a viewport covered it
+        const float x = target->guest_width * factor / 2;
+        const float y = target->guest_height * factor / 2;
         record.viewport_xy = { x, y, x, y };
         record.viewport_flip = { 1.0f, -1.0f, 1.0f, 1.0f };
         record.z_offset = 0.0f;
