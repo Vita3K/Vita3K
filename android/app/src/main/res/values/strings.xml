@@ -622,6 +622,8 @@
     <string name="settings_emulator_storage_capture">Storage and Capture</string>
     <string name="settings_emulator_texture_cache">Enable Texture Cache</string>
     <string name="settings_emulator_texture_cache_desc">Enable the texture cache. Improves performance in games at the cost of additional VRAM usage.</string>
+    <string name="settings_ui_language_system_default">System default</string>
+    <string name="settings_ui_language_english">English</string>
     <string name="settings_emulator_ui_language">Interface Language</string>
     <string name="settings_emulator_ui_language_desc">Select the interface language used by the Android frontend.\nUse System Default to follow the operating system language.</string>
     <string name="settings_emulator_storage_folder">Emulated System Storage Folder</string>

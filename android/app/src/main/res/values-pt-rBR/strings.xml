@@ -587,6 +587,8 @@
     <string name="settings_emulator_storage_capture">Armazenamento e captura</string>
     <string name="settings_emulator_texture_cache">Ativar cache de texturas</string>
     <string name="settings_emulator_texture_cache_desc">Ativa o cache de texturas. Melhora o desempenho em jogos, mas aumenta o uso de VRAM.</string>
+    <string name="settings_ui_language_system_default">Padrão do sistema</string>
+    <string name="settings_ui_language_english">Inglês</string>
     <string name="settings_emulator_ui_language">Idioma da interface</string>
     <string name="settings_emulator_ui_language_desc">Selecione o idioma da interface Android do emulador.\nUse Padrão do sistema para acompanhar o idioma do sistema operacional.</string>
     <string name="settings_emulator_storage_folder">Pasta de armazenamento do sistema emulado</string>
