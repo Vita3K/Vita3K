@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <stdexcept>
 
 namespace renderer::vulkan {
 
@@ -99,6 +100,8 @@ void VKSurfaceCache::destroy_surface(ColorSurfaceCacheInfo &info) {
 
     // don't forget to destroy in the right order
     destroy_casted_textures(info);
+    destroy_queue.add(info.a1rgb5_pool);
+    info.a1rgb5_set = nullptr;
 
     if (info.gamma_view) {
         destroy_framebuffers(info.gamma_view);
@@ -176,12 +179,22 @@ void VKSurfaceCache::cleanup() {
             state.device.destroy(info.gamma_view);
             info.gamma_view = nullptr;
         }
+        state.device.destroy(info.a1rgb5_pool);
+        info.a1rgb5_pool = nullptr;
+        info.a1rgb5_set = nullptr;
 
         if (info.blit_image)
             info.blit_image->destroy();
 
         info.texture.destroy();
     }
+
+    state.device.destroy(a1rgb5_pipeline);
+    state.device.destroy(a1rgb5_pipeline_layout);
+    state.device.destroy(a1rgb5_set_layout);
+    a1rgb5_pipeline = nullptr;
+    a1rgb5_pipeline_layout = nullptr;
+    a1rgb5_set_layout = nullptr;
 
     for (auto &item : ds_surface_queue.items) {
         auto &info = item.content;
@@ -360,6 +373,81 @@ void VKSurfaceCache::flush_scene_writes() {
     written_x1 = written_y1 = 0;
 }
 
+// The Vita blends at full precision within a scene. Later scenes see the packed pixels
+// even when the surface stays on the GPU instead of being stored in guest memory.
+void VKSurfaceCache::resolve_a1rgb5(VKContext &context) {
+    if (!rendered_surface || rendered_surface->texture.format != vk::Format::eR8G8B8A8Unorm)
+        return;
+
+    if (context.in_renderpass)
+        context.stop_render_pass();
+
+    const auto device = state.device;
+    if (!a1rgb5_pipeline) {
+        const auto shader = vkutil::load_shader(device, state.static_assets / "shaders-builtin/vulkan/resolve_a1rgb5.comp.spv");
+        if (!shader)
+            throw std::runtime_error("Cannot load A1RGB5 resolve shader");
+        const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute };
+        vk::DescriptorSetLayoutCreateInfo descriptor_info{};
+        descriptor_info.setBindings(binding);
+        a1rgb5_set_layout = device.createDescriptorSetLayout(descriptor_info);
+        vk::PipelineLayoutCreateInfo layout_info{};
+        layout_info.setSetLayouts(a1rgb5_set_layout);
+        a1rgb5_pipeline_layout = device.createPipelineLayout(layout_info);
+        const vk::ComputePipelineCreateInfo pipeline_info{
+            .stage = { .stage = vk::ShaderStageFlagBits::eCompute, .module = shader, .pName = "main" },
+            .layout = a1rgb5_pipeline_layout
+        };
+        const auto result = device.createComputePipeline(nullptr, pipeline_info);
+        device.destroy(shader);
+        if (result.result != vk::Result::eSuccess)
+            throw std::runtime_error("Cannot create A1RGB5 resolve pipeline");
+        a1rgb5_pipeline = result.value;
+    }
+
+    ColorSurfaceCacheInfo &info = *rendered_surface;
+    const auto &image = info.texture;
+    if (!info.a1rgb5_set) {
+        const vk::DescriptorPoolSize pool_size{ vk::DescriptorType::eStorageImage, 1 };
+        vk::DescriptorPoolCreateInfo pool_info{ .maxSets = 1 };
+        pool_info.setPoolSizes(pool_size);
+        info.a1rgb5_pool = device.createDescriptorPool(pool_info);
+        vk::DescriptorSetAllocateInfo allocation{ .descriptorPool = info.a1rgb5_pool };
+        allocation.setSetLayouts(a1rgb5_set_layout);
+        info.a1rgb5_set = device.allocateDescriptorSets(allocation)[0];
+        const vk::DescriptorImageInfo image_info{ .imageView = image.view, .imageLayout = vk::ImageLayout::eGeneral };
+        vk::WriteDescriptorSet write{ .dstSet = info.a1rgb5_set, .dstBinding = 0, .descriptorType = vk::DescriptorType::eStorageImage };
+        write.setImageInfo(image_info);
+        device.updateDescriptorSets(write, {});
+    }
+
+    const auto cmd = context.render_cmd;
+    vk::ImageMemoryBarrier barrier{
+        .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image.image,
+        .subresourceRange = vkutil::color_subresource_range
+    };
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eComputeShader, {}, {}, {}, barrier);
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, a1rgb5_pipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, a1rgb5_pipeline_layout, 0, info.a1rgb5_set, {});
+    cmd.dispatch((image.width + 7) / 8, (image.height + 7) / 8, 1);
+    barrier.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
+    barrier.dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, barrier);
+
+    // A mid-scene flush can leave copies of the pixels from before the resolve.
+    info.mipmap_scene = 0;
+    for (auto &casted : info.casted_textures) {
+        if (casted.scene_timestamp > info.written_scene)
+            casted.valid = false;
+    }
+}
+
 // Copies the first columns and rows of an image that scenes drew to
 static void copy_to_replacement(vk::CommandBuffer cmd_buffer, vk::Image old_image, vkutil::ImageLayout old_layout, vkutil::Image &image, uint32_t width, uint32_t height) {
     const vk::ImageCopy image_copy{
@@ -439,6 +527,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         }
     }
 
+    const bool resolve = surface.base_format() == SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5
+        && (vk_format == vk::Format::eR8G8B8A8Unorm || vk_format == vk::Format::eR8G8B8A8Srgb);
+    const bool storage_view = resolve || state.features.support_shader_interlock;
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
     bool same_format = false;
@@ -471,7 +562,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
             state.pipeline_cache.can_use_deferred_compilation = state.frame_timestamp - info.last_frame_rendered < big_delay_between_frames;
             info.last_frame_rendered = state.frame_timestamp;
 
-            if (state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb) {
+            if (storage_view && vk_format == vk::Format::eR8G8B8A8Srgb) {
                 return { retrieve_surface_gamma_view(state.device, info), &info.texture };
             } else if (vk_format == info.texture.format) {
                 return { info.texture.view, &info.texture };
@@ -505,7 +596,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     vkutil::Image &image = info_added.texture;
     image.width = static_cast<uint32_t>(surface.width * state.res_multiplier);
     image.height = static_cast<uint32_t>(surface.height * state.res_multiplier);
-    image.format = state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb
+    image.format = storage_view && vk_format == vk::Format::eR8G8B8A8Srgb
         ? vk::Format::eR8G8B8A8Unorm
         : vk_format;
     image.layout = vkutil::ImageLayout::Undefined;
@@ -513,7 +604,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.mip_levels = get_surface_mip_levels(vk_format, image.width, image.height);
     info_added.written_scene = context->scene_timestamp;
     info_added.mipmap_scene = 0;
-    init_color_surface_image(image, state.features.support_shader_interlock && storage_surfaces.contains(surface.address), info_added.mip_levels);
+    init_color_surface_image(image, resolve || (state.features.support_shader_interlock && storage_surfaces.contains(surface.address)), info_added.mip_levels);
 
     // do it in the prerender if we read from this texture in the same scene (although this would be useless)
     vk::CommandBuffer cmd_buffer = context->prerender_cmd;
@@ -542,7 +633,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
     state.pipeline_cache.can_use_deferred_compilation = false;
 
-    if (state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb)
+    if (storage_view && vk_format == vk::Format::eR8G8B8A8Srgb)
         return { retrieve_surface_gamma_view(state.device, info_added), &info_added.texture };
     return { info_added.texture.view, &info_added.texture };
 }
@@ -605,8 +696,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const bool is_same_image = (color_handle_view == info.texture.view)
         || std::ranges::any_of(info.alternate_views, [&](const auto &alternate) { return alternate.view == color_handle_view; })
         || (info.gamma_view && color_handle_view == info.gamma_view);
-    // the interlock storage image is UNORM, its sRGB views can only be sampled
-    const bool sampled_only = state.features.support_shader_interlock && vk_format == vk::Format::eR8G8B8A8Srgb;
+    // Storage images use UNORM. Their sRGB sampling views must exclude storage usage.
+    const bool sampled_only = (state.features.support_shader_interlock || info.texture.has_storage) && vk_format == vk::Format::eR8G8B8A8Srgb;
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(gxm::get_format(gxm_texture));
     const vk::ComponentMapping stored_swizzle = color::translate_swizzle(info.surface.format);

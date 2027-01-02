@@ -291,7 +291,6 @@ static bool select_queues(VKState &vk_state,
      * Here's the idea:
      *  - Dedicated queues to a task (e.g. with only graphics bit set) are faster.
      *  - Queues that appear first in the list are faster.
-     *  - We really just need a queue for Graphics and Transfer right now afaik.
      *  - Multiple queues families can do the same thing.
      *  - Multiple different queues should be chosen if available.
      * The current algorithm only picks the first one it finds, a new algorithm should be made that takes everything into account.
@@ -305,11 +304,10 @@ static bool select_queues(VKState &vk_state,
         // MoltenVK does not accept nullptr a pPriorities for some reason.
         std::vector<float> &priorities = queue_priorities.emplace_back(queue_family.queueCount, 1.0f);
 
-        // Only one DeviceQueueCreateInfo should be created per family.
+        // The render command buffer also runs the A1RGB5 resolve. Graphics and
+        // compute queues support transfers even if the transfer bit is absent.
         if (!found_graphics && (queue_family.queueFlags & vk::QueueFlagBits::eGraphics)
-#ifndef __ANDROID__
-            && (queue_family.queueFlags & vk::QueueFlagBits::eTransfer)
-#endif
+            && (queue_family.queueFlags & vk::QueueFlagBits::eCompute)
             && vk_state.physical_device.getSurfaceSupportKHR(i, vk_state.screen_renderer.surface)) {
             vk::DeviceQueueCreateInfo queue_create_info{
                 .queueFamilyIndex = i,
@@ -649,7 +647,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         std::vector<vk::DeviceQueueCreateInfo> queue_infos;
         std::vector<std::vector<float>> queue_priorities;
         if (!select_queues(*this, queue_infos, queue_priorities)) {
-            LOG_ERROR("Failed to select proper Vulkan queues. This is likely a bug.");
+            LOG_ERROR("No Vulkan queue supports graphics, compute and presentation together.");
             return false;
         }
 
