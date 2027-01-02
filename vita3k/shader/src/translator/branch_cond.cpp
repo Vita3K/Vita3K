@@ -262,9 +262,12 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
         // A test that is off always passes, so it decides alone if one is enough
         const bool always = test_crcomb_and ? (zero_test == 0 && sign_test == 0) : (zero_test == 0 || sign_test == 0);
-        if (always && !tested_value) {
+        spv::Id always_passes = spv::NoResult;
+        if (always) {
             const spv::Id value = m_b.makeBoolConstant(true);
-            return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
+            always_passes = has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
+            if (!tested_value)
+                return always_passes;
         }
         if (!always && sign_test != 1 && sign_test != 2) {
             LOG_ERROR("Invalid sign-bit test: {}", sign_test);
@@ -276,20 +279,19 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
             const spv::Id source1 = load(inst.opr.src1, load_mask);
             const spv::Id source2 = load(inst.opr.src2, load_mask);
             if (source1 == spv::NoResult || source2 == spv::NoResult)
-                return spv::NoResult;
+                return always_passes;
             result = m_b.createBinOp(is_float_data_type(load_data_type) ? spv::OpFSub : spv::OpISub, m_b.getTypeId(source1), source1, source2);
         } else {
             result = do_alu_op(inst, alu_load_mask, has_4_comp ? 0b1111 : 0b1);
         }
+        // The predicate does not depend on the value if the test always passes, also if the operation is not implemented
         if (result == spv::NoResult)
-            return spv::NoResult;
+            return always_passes;
 
         if (tested_value)
             *tested_value = result;
-        if (always) {
-            const spv::Id value = m_b.makeBoolConstant(true);
-            return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
-        }
+        if (always)
+            return always_passes;
 
         const spv::Id uint_type = utils::make_vector_or_scalar_type(m_b, type_ui32, has_4_comp ? 4 : 1);
         const spv::Id bits = m_b.getTypeId(result) == uint_type ? result : m_b.createUnaryOp(spv::OpBitcast, uint_type, result);
