@@ -19,6 +19,7 @@
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
+#include <renderer/surface_layout.h>
 #include <renderer/surface_tracking.h>
 #include <renderer/types.h>
 
@@ -37,59 +38,59 @@
 #include <config/state.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace renderer {
+// The size that stores scale: that of the whole surface if it is swizzled, else only what the scene can draw to
+static std::pair<uint32_t, uint32_t> get_scaled_size(const Context &context) {
+    const SceGxmColorSurface &surface = context.record.color_surface;
+    if (surface.data && surface.surfaceType == SCE_GXM_COLOR_SURFACE_SWIZZLED)
+        return { surface.width, surface.height };
+    return context.get_drawn_size();
+}
+
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
-    render_context->record.region_clip_mode = helper.pop<SceGxmRegionClipMode>();
+    // Each scene sets it again when it begins
+    if (!render_context->current_render_target)
+        return;
 
-    // see COMMAND_SET_STATE(viewport) for an explanation
-    uint32_t factor = 1;
-    const bool has_msaa = (render_context->current_render_target && render_context->current_render_target->multisample_mode);
-    const bool has_downscale = render_context->record.color_surface.downscale;
-    if (has_msaa && !has_downscale)
-        factor = 2;
-    else if (!has_msaa && has_downscale)
-        factor = 1;
-
-    // no surface is larger
-    constexpr uint32_t max_size = 4096;
-    const uint32_t xMin = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t xMax = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t yMin = std::min(helper.pop<uint32_t>(), max_size);
-    const uint32_t yMax = std::min(helper.pop<uint32_t>(), max_size);
-
-    // both borders are inclusive, and the region is made of whole tiles, of pixels rather than samples
-    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX) * factor);
-    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY) * factor);
-    render_context->record.region_clip_max.x = static_cast<SceInt>((align_down(xMax, SCE_GXM_TILE_SIZEX) + SCE_GXM_TILE_SIZEX) * factor) - 1;
-    render_context->record.region_clip_max.y = static_cast<SceInt>((align_down(yMax, SCE_GXM_TILE_SIZEY) + SCE_GXM_TILE_SIZEY) * factor) - 1;
-
-    if (render_context->current_render_target) {
+    const SceGxmRegionClipMode mode = helper.pop<SceGxmRegionClipMode>();
+    GxmRecordState &record = render_context->record;
+    const SceGxmColorSurface &surface = record.color_surface;
+    const std::array<uint32_t, 4> surface_clip{ surface.clip_x_min, surface.clip_x_max, surface.clip_y_min, surface.clip_y_max };
+    // The region is made of whole tiles of the render target
+    const uint32_t tile_size = layout::TILE_SIZE * render_context->get_surface_scale();
+    const auto [width, height] = render_context->get_drawn_size();
+    const auto [scaled_width, scaled_height] = get_scaled_size(*render_context);
+    for (int axis = 0; axis < 2; axis++) {
+        // Both ends are inclusive. No surface is larger than this limit.
+        const uint32_t region_min = std::min(helper.pop<uint32_t>(), 4096u);
+        const uint32_t region_max = std::min(helper.pop<uint32_t>(), 4096u);
+        const uint32_t size = axis ? height : width;
         // A scene only draws to its valid region, whatever the mode is
-        GxmRecordState &record = render_context->record;
-        const auto [width, height] = render_context->get_drawn_size();
-        SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
-        if (record.region_clip_mode == SCE_GXM_REGION_CLIP_NONE) {
-            record.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
-            record.region_clip_min = {};
-            record.region_clip_max = last;
+        uint32_t first = 0;
+        uint32_t last = size - 1;
+        if (mode != SCE_GXM_REGION_CLIP_NONE) {
+            first = region_min / layout::TILE_SIZE * tile_size;
+            last = std::min(last, (region_max / layout::TILE_SIZE + 1) * tile_size - 1);
         }
         // The clip of the surface is in its pixels. The GPU only limits the color with it, here also the depth of draws.
-        if (const SceGxmColorSurface &surface = record.color_surface; surface.data) {
-            record.region_clip_min.x = std::max<SceInt>(record.region_clip_min.x, surface.clip_x_min);
-            record.region_clip_min.y = std::max<SceInt>(record.region_clip_min.y, surface.clip_y_min);
-            last.x = std::min<SceInt>(last.x, surface.clip_x_max);
-            last.y = std::min<SceInt>(last.y, surface.clip_y_max);
+        if (surface.data) {
+            first = std::max(first, surface_clip[2 * axis]);
+            last = std::min(last, surface_clip[2 * axis + 1]);
         }
-        // A clip outside of it is empty
-        record.region_clip_max.x = std::max(std::min(record.region_clip_max.x, last.x), record.region_clip_min.x - 1);
-        record.region_clip_max.y = std::max(std::min(record.region_clip_max.y, last.y), record.region_clip_min.y - 1);
+        // All host pixels from the first to the last pixel, or none when these areas have no pixel in common
+        const uint32_t scaled_size = axis ? scaled_height : scaled_width;
+        const uint32_t start = renderer.scale_pixel(first, scaled_size).first;
+        const uint32_t end = std::min(renderer.scale_pixel(last, scaled_size).second, renderer.scale_size(size));
+        record.region_clip[axis] = static_cast<int32_t>(start);
+        record.region_clip[2 + axis] = first <= last && start < end ? static_cast<int32_t>(end - start) : 0;
     }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_clipping(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context));
+        gl::sync_scissor(*static_cast<gl::GLContext *>(render_context), nullptr);
         break;
 
     case Backend::Vulkan:
@@ -170,78 +171,73 @@ COMMAND_SET_STATE(uniform_buffer) {
 
 COMMAND_SET_STATE(viewport) {
     TRACY_FUNC_COMMANDS_SET_STATE(viewport);
-    const bool flat = helper.pop<bool>();
-    render_context->record.viewport_flat = flat;
+    GxmRecordState &record = render_context->record;
+    // Each scene sets it again when it begins
+    const RenderTarget *target = render_context->current_render_target;
+    if (!target)
+        return;
 
-    const float previous_flip_y = render_context->record.viewport_flip[1];
-    if (!flat) {
-        // if we use msaa without downscaling the texture or the opposite, the surface size will differ from the expected
-        // one by a factor of 2, one way or an other
-        float factor = 1.0f;
-        const bool has_msaa = (render_context->current_render_target && render_context->current_render_target->multisample_mode);
-        const bool has_downscale = render_context->record.color_surface.downscale;
-        if (has_msaa && !has_downscale)
-            factor = 2.0f;
-        else if (!has_msaa && has_downscale)
-            factor = 1.0f;
-
-        const float xOffset = helper.pop<float>() * factor;
-        const float yOffset = helper.pop<float>() * factor;
-        const float zOffset = helper.pop<float>();
-        const float xScale = helper.pop<float>() * factor;
-        const float yScale = helper.pop<float>() * factor;
-        const float zScale = helper.pop<float>();
-
-        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
-        render_context->record.viewport_flip[0] = xScale < 0.0f ? -1.0f : 1.0f;
-        render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
-        render_context->record.viewport_flip[2] = 1.0f;
-        render_context->record.viewport_flip[3] = 1.0f;
-        render_context->record.z_offset = zOffset;
-        render_context->record.z_scale = zScale;
-        render_context->record.viewport_xy = { xOffset, yOffset, xScale, yScale };
-
-        switch (renderer.current_backend) {
-        case Backend::OpenGL:
-            gl::sync_viewport_real(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
-            break;
-
-        case Backend::Vulkan:
-            vulkan::sync_viewport_real(*reinterpret_cast<vulkan::VKContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
-            break;
-
-        default:
-            REPORT_MISSING(renderer.current_backend);
-            break;
-        }
+    record.viewport_flat = helper.pop<bool>();
+    const float factor = static_cast<float>(render_context->get_surface_scale());
+    const float previous_flip_y = record.viewport_flip[1];
+    if (record.viewport_flat) {
+        // The positions are in pixels of the render target, as if a viewport covered it
+        const float x = target->guest_width * factor / 2;
+        const float y = target->guest_height * factor / 2;
+        record.viewport_xy = { x, y, x, y };
+        record.viewport_flip = { 1.0f, -1.0f, 1.0f, 1.0f };
+        record.z_offset = 0.0f;
+        record.z_scale = 1.0f;
     } else {
-        render_context->record.viewport_flip[0] = 1.0f;
-        render_context->record.viewport_flip[1] = -1.0f;
-        render_context->record.viewport_flip[2] = 1.0f;
-        render_context->record.viewport_flip[3] = 1.0f;
-        render_context->record.z_offset = 0.0f;
-        render_context->record.z_scale = 1.0f;
+        const float x_offset = helper.pop<float>() * factor;
+        const float y_offset = helper.pop<float>() * factor;
+        record.z_offset = helper.pop<float>();
+        const float x_scale = helper.pop<float>() * factor;
+        const float y_scale = helper.pop<float>() * factor;
+        record.z_scale = helper.pop<float>();
+        record.viewport_xy = { x_offset, y_offset, x_scale, y_scale };
+        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
+        record.viewport_flip = { x_scale < 0.0f ? -1.0f : 1.0f, y_scale < 0.0f ? -1.0f : 1.0f, 1.0f, 1.0f };
+    }
 
-        switch (renderer.current_backend) {
-        case Backend::OpenGL:
-            gl::sync_viewport_flat(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
-            break;
-
-        case Backend::Vulkan:
-            vulkan::sync_viewport_flat(*reinterpret_cast<vulkan::VKContext *>(render_context));
-            break;
-
-        default:
-            REPORT_MISSING(renderer.current_backend);
-            break;
+    // Below 1x a viewport that is smaller than a host pixel can lie between the middles of two, where its draws would
+    // be lost. It becomes the host pixels of all pixels that it covers.
+    const auto [width, height] = get_scaled_size(*render_context);
+    const float half_host_pixel = 0.5f / renderer.res_multiplier;
+    for (int axis = 0; axis < 2; axis++) {
+        const uint32_t size = axis ? height : width;
+        float &offset = record.viewport_xy[axis];
+        float &scale = record.viewport_xy[2 + axis];
+        const float half_size = std::abs(scale);
+        const float first = std::max(std::ceil(offset - half_size - 0.5f), 0.0f);
+        const float end = std::min(std::ceil(offset + half_size - 0.5f), static_cast<float>(size));
+        if (renderer.res_multiplier < 1.0f && half_size < half_host_pixel && first < end) {
+            const uint32_t host_first = renderer.scale_pixel(static_cast<uint32_t>(first), size).first;
+            const uint32_t host_end = renderer.scale_pixel(static_cast<uint32_t>(end) - 1, size).second;
+            offset = (host_first + host_end) * half_host_pixel;
+            scale = std::copysign((host_end - host_first) * half_host_pixel, scale);
         }
     }
 
-    if (previous_flip_y != render_context->record.viewport_flip[1]) {
+    switch (renderer.current_backend) {
+    case Backend::OpenGL:
+        gl::sync_viewport(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
+        break;
+
+    case Backend::Vulkan:
+        vulkan::sync_viewport(*reinterpret_cast<vulkan::VKContext *>(render_context));
+        break;
+
+    default:
+        REPORT_MISSING(renderer.current_backend);
+        break;
+    }
+
+    if (previous_flip_y != record.viewport_flip[1]) {
         switch (renderer.current_backend) {
         case Backend::OpenGL:
             // We need to sync again state that uses the flip
-            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
+            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), record);
             break;
 
         case Backend::Vulkan:

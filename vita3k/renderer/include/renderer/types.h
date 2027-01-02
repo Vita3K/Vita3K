@@ -126,7 +126,6 @@ struct GxmRecordState {
 
     SceGxmCullMode cull_mode = SCE_GXM_CULL_NONE;
     SceGxmTwoSidedMode two_sided = SCE_GXM_TWO_SIDED_DISABLED;
-    SceGxmRegionClipMode region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
     SceGxmPolygonMode front_polygon_mode = SCE_GXM_POLYGON_MODE_TRIANGLE_FILL;
     SceGxmPolygonMode back_polygon_mode = SCE_GXM_POLYGON_MODE_TRIANGLE_FILL;
 
@@ -148,7 +147,6 @@ struct GxmRecordState {
     bool skip_color_output = false;
 
     bool unclamped_depth = false;
-    uint8_t _padding[4] = {};
 
     // Do not put any state not used for the Vulkan pipeline creation before vertex_streams
     std::array<GXMStreamInfo, SCE_GXM_MAX_VERTEX_STREAMS> vertex_streams;
@@ -175,8 +173,8 @@ struct GxmRecordState {
     int depth_bias_unit = 0;
     int depth_bias_slope = 0;
 
-    SceIVector2 region_clip_min;
-    SceIVector2 region_clip_max;
+    // The host pixels inside of the region clip: x, y, width and height
+    std::array<int32_t, 4> region_clip{};
 
     float writing_mask = 0.0f;
 
@@ -233,8 +231,9 @@ struct Context {
     // The visibility tests of the scene, in the order of its draws
     std::vector<VisibilityQuery> visibility_queries;
 
-    // The pixels of the host images that the scene can draw to, without the resolution multiplier.
-    // Without downscale the images of a multisampled scene are twice as large as its render target.
+    // Without downscale the surfaces of a multisampled scene are twice as large as its render target
+    uint32_t get_surface_scale() const;
+    // The pixels of its surfaces that the scene can draw to
     std::pair<uint32_t, uint32_t> get_drawn_size() const;
 
     CommandList command_list;

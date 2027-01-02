@@ -250,13 +250,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     // The games set the viewport again only when it changes, but what draws in between (a scene that begins, the mask, the
     // overlay) leaves the viewport of the host unknown, which may be the larger one of the last draw
-    if (!context.state_cache.viewport_valid) {
-        const auto &xy = context.record.viewport_xy;
-        if (context.record.viewport_flat)
-            sync_viewport_flat(renderer, context);
-        else
-            sync_viewport_real(renderer, context, xy[0], xy[1], context.record.z_offset, xy[2], xy[3], context.record.z_scale);
-    }
+    if (!context.state_cache.viewport_valid)
+        sync_viewport(renderer, context);
 
     shader::RenderVertUniformBlock &vert_ublock = context.current_vert_render_info;
     vert_ublock.viewport_flip = context.record.viewport_flip;
@@ -265,9 +260,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const bool has_downscale = context.record.color_surface.downscale;
     const float units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
     // OpenGL ES only has a viewport of whole pixels, which is not where that of a Vita is: its draws keep it
-    const bool float_viewport = !context.record.viewport_flat && context.state_cache.viewport_is_float;
+    const bool float_viewport = context.state_cache.viewport_is_float;
     const float guard_band = float_viewport
-        ? get_host_guard_band(context.record, units_per_pixel, renderer.res_multiplier, static_cast<float>(context.record.color_surface.width), static_cast<float>(context.record.color_surface.height), renderer.viewport_limits)
+        ? get_host_guard_band(context.record, *context.render_target, units_per_pixel, renderer.res_multiplier, renderer.viewport_limits)
         : 1.0f;
     vert_ublock.viewport_flip[0] /= guard_band;
     vert_ublock.viewport_flip[1] /= guard_band;
@@ -278,13 +273,14 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
     vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
     vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
-    vert_ublock.units_per_pixel = units_per_pixel;
+    // without a viewport the positions are in pixels of the render target
+    vert_ublock.units_per_pixel = context.record.viewport_flat ? 1.0f : units_per_pixel;
     // the polygon mode is only for triangles
     const bool draws_corners = context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_POINT && type != SCE_GXM_PRIMITIVE_LINES && type != SCE_GXM_PRIMITIVE_POINTS;
     vert_ublock.corner_size = draws_corners ? static_cast<float>(context.record.line_width) * renderer.res_multiplier : 0.0f;
     vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
-    vert_ublock.screen_width = static_cast<float>(context.record.color_surface.width);
-    vert_ublock.screen_height = static_cast<float>(context.record.color_surface.height);
+    vert_ublock.screen_width = context.render_target->guest_width;
+    vert_ublock.screen_height = context.render_target->guest_height;
 
     if (memcmp(&context.previous_vert_info, &vert_ublock, sizeof(shader::RenderVertUniformBlock)) != 0) {
         std::pair<std::uint8_t *, std::size_t> allocated_buffer = context.vertex_info_uniform_buffer.allocate(sizeof(shader::RenderVertUniformBlock));

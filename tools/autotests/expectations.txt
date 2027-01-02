@@ -1203,6 +1203,7 @@ render_vertex_color             pass
 render_vertex_formats           pass
 render_vertex_snap              skip     # GPU internals
 render_vertex_streams           pass
+render_viewport_off             pass
 render_viewport_rows            pass
 render_visibility               pass
 render_visibility_buffer        pass

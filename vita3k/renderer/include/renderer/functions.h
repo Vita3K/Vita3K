@@ -211,10 +211,10 @@ VulkanDeviceInfo enumerate_vulkan_devices(const std::string &custom_driver_name 
 constexpr float HOST_GUARD_BAND = 1.5f;
 
 // How many times larger the viewport of a draw is. A host may end its viewport at a whole pixel, which loses the last
-// row of a band that ends between two pixels: the viewport is larger by one more pixel, for the size of surface the band
-// was measured for (960x544). It never gets past the limits of the host, in pixels of a surface scale times the size of that of the
-// Vita. units_per_pixel is how many units of the viewport a pixel takes, 2 with MSAA and no downscale.
-float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const HostViewportLimits &limits);
+// row of a band that ends between two pixels: the viewport is larger by one more pixel, for the size of render target the
+// band was measured with (960x544). It never gets past the limits of the host, in pixels of a surface scale times the size
+// of that of the Vita. units_per_pixel is how many units of the viewport a pixel takes, 2 with MSAA and no downscale.
+float get_host_guard_band(const GxmRecordState &record, const RenderTarget &target, float units_per_pixel, float scale, const HostViewportLimits &limits);
 
 // The pixels of the guard band, for the scissor of a draw: the first column and row, then those after the last, in the
 // coordinates of the viewport given to the host. A Vita snaps the corners it makes at the band to a sixteenth of a

@@ -26,6 +26,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <tuple>
 
 namespace renderer::gl {
 
@@ -279,7 +280,7 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
         const auto [columns, rows] = entry->surface.get_common_size(info->surface);
         if (keeps_pixels && columns > 0) {
             glCopyImageSubData(entry->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0, info->gl_texture[0], GL_TEXTURE_2D, 0, 0, 0, 0,
-                static_cast<GLsizei>(columns * state.res_multiplier), static_cast<GLsizei>(rows * state.res_multiplier), 1);
+                state.scale_size(columns), state.scale_size(rows), 1);
             uncleared_color_textures.erase(info->gl_texture[0]);
         }
         info->scene_start_texture.swap(entry->scene_start_texture);
@@ -299,8 +300,8 @@ GLColorSurfaceCacheInfo *GLSurfaceCache::replace_color_surface(const State &stat
 GLuint GLSurfaceCache::retrieve_color_surface(State &state, MemState &mem, const SceGxmColorSurface &surface) {
     auto info = std::make_unique<GLColorSurfaceCacheInfo>();
     info->surface = describe_color_surface(surface);
-    info->width = static_cast<uint16_t>(surface.width * state.res_multiplier);
-    info->height = static_cast<uint16_t>(surface.height * state.res_multiplier);
+    info->width = state.scale_size(surface.width);
+    info->height = state.scale_size(surface.height);
     // Gamma corrected writes are encoded by the GPU into an sRGB surface
     info->srgb = surface.gamma != 0 && support_srgb_decode && color::translate_internal_format(info->image_format()) == GL_RGBA8;
 
@@ -466,16 +467,10 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, Address s
     const auto start = info->surface.find_start(texture);
     if (!start)
         return 0;
-    const std::uint32_t x = static_cast<std::uint32_t>(start->first * state.res_multiplier);
-    const std::uint32_t y = static_cast<std::uint32_t>(start->second * state.res_multiplier);
-    // Without the rows and columns that only the memory of some swizzled textures has
-    const std::uint32_t original_width = gxm::get_width(gxm_texture);
-    const std::uint32_t original_height = gxm::get_height(gxm_texture);
-    const std::uint32_t width = static_cast<std::uint32_t>(original_width * state.res_multiplier);
-    const std::uint32_t height = static_cast<std::uint32_t>(original_height * state.res_multiplier);
+    const auto [x, y, width, height] = state.scale_texture(state.surface_writes.find_drawn(info->surface, texture), gxm_texture, *start);
 
     // Below 1x the image can have as many rows as a texture with more rows than the surface
-    const bool has_rows = start->second + original_height <= info->surface.height;
+    const bool has_rows = start->second + gxm::get_height(gxm_texture) <= info->surface.height;
     const bool is_inside = has_rows && x * texture.bytes_per_pixel() < info->width * info->surface.bytes_per_pixel();
 
     // The framebuffer of the scene that draws to it still uses its image
@@ -485,8 +480,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_as_texture(State &state, Address s
         larger->surface = info->surface;
         larger->surface.width = std::max(info->surface.width, texture.width);
         larger->surface.height = std::max(info->surface.height, texture.height);
-        larger->width = static_cast<uint16_t>(larger->surface.width * state.res_multiplier);
-        larger->height = static_cast<uint16_t>(larger->surface.height * state.res_multiplier);
+        larger->width = state.scale_size(larger->surface.width);
+        larger->height = state.scale_size(larger->surface.height);
         larger->srgb = info->srgb;
         info = replace_color_surface(state, surface, std::move(larger), true);
         if (!info)
@@ -851,7 +846,7 @@ GLuint GLSurfaceCache::retrieve_ping_pong_color_surface_texture_handle(Ptr<void>
 // so games sample the depth of a multisampled render target with these sizes. This renderer does not draw
 // multisampled render targets at a higher resolution, so stretch the depth to one texel per sample.
 // A texture that starts at another sample than the first one needs a copy too.
-GLuint GLSurfaceCache::retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, std::int32_t width, std::int32_t height) {
+GLuint GLSurfaceCache::retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, const SceGxmTexture &texture) {
     const auto found = std::ranges::find_if(depth_stencil_textures, [&](const GLDepthStencilSurfaceCacheInfo &info) { return info.surface.depth_data.address() == source.depth; });
     if (found == depth_stencil_textures.end())
         return 0;
@@ -862,14 +857,14 @@ GLuint GLSurfaceCache::retrieve_depth_as_texture(const State &state, std::size_t
         last_use_depth_stencil_surface_index.push_back(index);
     }
 
-    width = std::max(static_cast<std::int32_t>(width * state.res_multiplier), 1);
-    height = std::max(static_cast<std::int32_t>(height * state.res_multiplier), 1);
     const SceGxmMultisampleMode multisample_mode = state.surface_writes.get_multisample_mode(source.depth, SamplesKind::Depth);
     const std::int32_t scale_x = (multisample_mode == SCE_GXM_MULTISAMPLE_4X) ? 2 : 1;
     const std::int32_t scale_y = (multisample_mode != SCE_GXM_MULTISAMPLE_NONE) ? 2 : 1;
-    // The size of the image is rounded down, so its last samples can be past its end
-    const std::int32_t column = std::min(static_cast<std::int32_t>(source.column * state.res_multiplier), info.width * scale_x - 1);
-    const std::int32_t row = std::min(static_cast<std::int32_t>(source.row * state.res_multiplier), info.height * scale_y - 1);
+    const std::optional<SurfaceDesc> image = describe_depth(info.surface, info.guest_width * scale_x, info.guest_height * scale_y);
+    const SurfaceDesc drawn = state.surface_writes.find_drawn(*image, describe_texture(texture));
+    std::int32_t column, row, width, height;
+    std::tie(column, width) = state.scale_part(source.column, gxm::get_width(texture), drawn.width, scale_x);
+    std::tie(row, height) = state.scale_part(source.row, gxm::get_height(texture), drawn.height, scale_y);
     if (multisample_mode == SCE_GXM_MULTISAMPLE_NONE && info.width == width && info.height == height && column == 0 && row == 0)
         return info.gl_texture[0];
 
@@ -1029,7 +1024,7 @@ void GLSurfaceCache::set_stencil_address(State &state, MemState &mem, GLDepthSte
     info.surface.stencil_data = stencil_data;
 }
 
-GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width, std::int32_t force_height) {
+GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t guest_width, std::int32_t guest_height) {
     if (!target) {
         LOG_ERROR("Unable to retrieve Depth Stencil texture with no active render target!");
         return 0;
@@ -1038,8 +1033,6 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
     const GLenum internal_format = support_unclamped_depth && gxm::is_float_depth_format(surface.get_format())
         ? UNCLAMPED_DEPTH_STENCIL_FORMAT
         : GL_DEPTH32F_STENCIL8;
-    force_width = static_cast<int32_t>(force_width * state.res_multiplier);
-    force_height = static_cast<int32_t>(force_height * state.res_multiplier);
 
     const bool is_stencil_only = surface.depth_data.address() == 0;
     std::size_t found_index = static_cast<std::size_t>(-1);
@@ -1062,8 +1055,9 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
 
         GLDepthStencilSurfaceCacheInfo &cached_info = depth_stencil_textures[found_index];
         if (!is_stencil_only) {
-            // The same depth can come with stencil at another address
+            // The same depth can come with stencil at another address, and with another stride or format
             set_stencil_address(state, mem, cached_info, surface.stencil_data);
+            cached_info.surface = surface;
         } else if (surface.force_load && !(state.surface_writes.can_load_stencil() && state.surface_writes.has_samples_in_memory(cached_info.surface.depth_data.address(), SamplesKind::Depth))) {
             store_skipped_samples(state, mem, cached_info.surface.depth_data.address());
         } else { // The scene can replace the depth of the texture too
@@ -1073,8 +1067,10 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
         // A stencil-only binding can keep either packed format. Reallocating it
         // would discard stencil loaded from an earlier depth/stencil binding.
         const GLenum new_format = is_stencil_only ? cached_info.internal_format : internal_format;
-        const GLsizei width = std::max(cached_info.width, force_width);
-        const GLsizei height = std::max(cached_info.height, force_height);
+        cached_info.guest_width = std::max(cached_info.guest_width, guest_width);
+        cached_info.guest_height = std::max(cached_info.guest_height, guest_height);
+        const GLsizei width = state.scale_size(cached_info.guest_width);
+        const GLsizei height = state.scale_size(cached_info.guest_height);
         if (new_format != cached_info.internal_format || width != cached_info.width || height != cached_info.height) {
             glBindTexture(GL_TEXTURE_2D, cached_info.gl_texture[0]);
             if (surface.force_load) {
@@ -1145,12 +1141,14 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(State &state, MemSt
     depth_stencil_textures[found_index].surface = surface;
     depth_stencil_textures[found_index].surface.stencil_data.reset();
     set_stencil_address(state, mem, depth_stencil_textures[found_index], surface.stencil_data);
-    depth_stencil_textures[found_index].width = force_width;
-    depth_stencil_textures[found_index].height = force_height;
+    depth_stencil_textures[found_index].width = state.scale_size(guest_width);
+    depth_stencil_textures[found_index].height = state.scale_size(guest_height);
+    depth_stencil_textures[found_index].guest_width = guest_width;
+    depth_stencil_textures[found_index].guest_height = guest_height;
 
     glBindTexture(GL_TEXTURE_2D, depth_stencil_textures[found_index].gl_texture[0]);
     depth_stencil_textures[found_index].internal_format = internal_format;
-    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, force_width, force_height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, internal_format, state.scale_size(guest_width), state.scale_size(guest_height), 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
 
     return depth_stencil_textures[found_index].gl_texture[0];
 }
@@ -1187,9 +1185,8 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(State &state, MemState &mem, 
     }
 
     if (depth_stencil) {
-        // A scene without downscale draws every sample
-        const int32_t sample_scale = color && !color->downscale && target->multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
-        ds_handle = retrieve_depth_stencil_texture_handle(state, mem, *depth_stencil, target->guest_width * sample_scale, target->guest_height * sample_scale);
+        const uint32_t scale = state.context->get_surface_scale();
+        ds_handle = retrieve_depth_stencil_texture_handle(state, mem, *depth_stencil, target->guest_width * scale, target->guest_height * scale);
     } else {
         ds_handle = target->attachments[1];
     }

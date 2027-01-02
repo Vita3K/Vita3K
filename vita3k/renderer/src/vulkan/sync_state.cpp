@@ -27,44 +27,8 @@
 namespace renderer::vulkan {
 
 void sync_clipping(VKContext &context) {
-    if (!context.render_target)
-        return;
-
-    const float res_multiplier = context.state.res_multiplier;
-
-    const int scissor_x = context.record.region_clip_min.x;
-    const int scissor_y = context.record.region_clip_min.y;
-
-    const unsigned int scissor_w = std::max(context.record.region_clip_max.x - context.record.region_clip_min.x + 1, 0);
-    const unsigned int scissor_h = std::max(context.record.region_clip_max.y - context.record.region_clip_min.y + 1, 0);
-
-    switch (context.record.region_clip_mode) {
-    case SCE_GXM_REGION_CLIP_NONE:
-        // make the scissor the size of the framebuffer
-        context.scissor = vk::Rect2D{ { 0, 0 }, { context.render_target->width, context.render_target->height } };
-        break;
-    // a PS Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
-    case SCE_GXM_REGION_CLIP_ALL:
-    case SCE_GXM_REGION_CLIP_OUTSIDE:
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        context.scissor = vk::Rect2D{
-            { static_cast<int32_t>(scissor_x * res_multiplier), static_cast<int32_t>(scissor_y * res_multiplier) },
-            { static_cast<uint32_t>(scissor_w * res_multiplier), static_cast<uint32_t>(scissor_h * res_multiplier) }
-        };
-        break;
-    }
-
-    // Vulkan does not allow the offset to be negative
-    if (context.scissor.offset.x < 0) {
-        context.scissor.extent.width = std::max(context.scissor.extent.width - context.scissor.offset.x, 0U);
-        context.scissor.offset.x = 0;
-    }
-
-    if (context.scissor.offset.y < 0) {
-        context.scissor.extent.height = std::max(context.scissor.extent.height - context.scissor.offset.y, 0U);
-        context.scissor.offset.y = 0;
-    }
-
+    const auto [x, y, width, height] = context.record.region_clip;
+    context.scissor = vk::Rect2D{ { x, y }, { static_cast<uint32_t>(width), static_cast<uint32_t>(height) } };
     if (!context.is_recording)
         return;
 
@@ -102,9 +66,10 @@ void sync_depth_bias(VKContext &context) {
     context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope));
 }
 
-// clears must stay inside the render area, which the framebuffer can make smaller than the render target
+// clears must stay inside the render area, which the framebuffer can make smaller than what the scene draws to
 static vk::Rect2D framebuffer_rect(const VKContext &context) {
-    vk::Extent2D extent{ context.render_target->width, context.render_target->height };
+    const auto [width, height] = context.get_drawn_size();
+    vk::Extent2D extent{ context.state.scale_size(width), context.state.scale_size(height) };
     if (context.current_framebuffer_extent.width) {
         extent.width = std::min(extent.width, context.current_framebuffer_extent.width);
         extent.height = std::min(extent.height, context.current_framebuffer_extent.height);
@@ -158,29 +123,13 @@ void sync_point_line_width(VKContext &context, const bool is_front) {
         context.render_cmd.setLineWidth(context.record.line_width * context.state.res_multiplier);
 }
 
-void sync_viewport_flat(VKContext &context) {
-    context.viewport = vk::Viewport{
-        .x = 0.0f,
-        .y = 0.0f,
-        .width = static_cast<float>(context.render_target->width),
-        .height = static_cast<float>(context.render_target->height),
-        .minDepth = 0.0f,
-        .maxDepth = 1.0f
-    };
-
-    if (!context.is_recording)
-        return;
-    context.render_cmd.setViewport(0, context.viewport);
-    context.viewport_growth = 1.0f;
-}
-
-void sync_viewport_real(VKContext &context, const float xOffset, const float yOffset, const float zOffset,
-    const float xScale, const float yScale, const float zScale) {
+void sync_viewport(VKContext &context) {
+    const auto [x_offset, y_offset, x_scale, y_scale] = context.record.viewport_xy;
     // Vulkan has no viewports without a width, which a new deferred context has. Its draws get an empty scissor.
-    const float w = xScale == 0.0f ? 1.0f : std::abs(2 * xScale);
-    const float h = 2 * yScale;
-    const float x = xOffset - std::abs(xScale);
-    const float y = yOffset - yScale;
+    const float w = x_scale == 0.0f ? 1.0f : std::abs(2 * x_scale);
+    const float h = 2 * y_scale;
+    const float x = x_offset - std::abs(x_scale);
+    const float y = y_offset - y_scale;
 
     const float res_multiplier = context.state.res_multiplier;
 

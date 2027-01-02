@@ -763,15 +763,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const bool has_msaa = context.render_target->multisample_mode;
     const bool has_downscale = context.record.color_surface.downscale;
     const float units_per_pixel = (has_msaa && !has_downscale) ? 2.0f : ((!has_msaa && has_downscale) ? 0.5f : 1.0f);
-    vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
-    vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
+    vert_ublock.screen_width = context.render_target->guest_width;
+    vert_ublock.screen_height = context.render_target->guest_height;
     // the viewport of Vulkan flips: the shader only shrinks to it, as it is larger by the guard band, and mirrors
     const vk::PhysicalDeviceLimits &limits = context.state.physical_device_properties.limits;
     const renderer::HostViewportLimits viewport_limits{
         .max_size = { static_cast<float>(limits.maxViewportDimensions[0]), static_cast<float>(limits.maxViewportDimensions[1]) },
         .bounds = { limits.viewportBoundsRange[0], limits.viewportBoundsRange[1] }
     };
-    const float guard_band = renderer::get_host_guard_band(context.record, units_per_pixel, context.state.res_multiplier, vert_ublock.screen_width, vert_ublock.screen_height, viewport_limits);
+    const float guard_band = renderer::get_host_guard_band(context.record, *context.render_target, units_per_pixel, context.state.res_multiplier, viewport_limits);
     vert_ublock.viewport_flip = { (context.record.viewport_flat ? 1.0f : context.record.viewport_flip[0]) / guard_band, 1.0f / guard_band, 1.0f, 1.0f };
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
@@ -780,7 +780,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
     vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
     vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
-    vert_ublock.units_per_pixel = units_per_pixel;
+    // without a viewport the positions are in pixels of the render target
+    vert_ublock.units_per_pixel = context.record.viewport_flat ? 1.0f : units_per_pixel;
     // without large points the size of a point has to be 1
     const float corner_size = context.state.physical_device_features.largePoints ? static_cast<float>(context.record.line_width) * context.state.res_multiplier : 1.0f;
     // the polygon mode is only for triangles

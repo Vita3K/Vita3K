@@ -189,7 +189,6 @@ struct GLStateCache {
     bool depth_func_valid = false;
     bool depth_mask_valid = false;
     bool scissor_valid = false;
-    bool scissor_rect_valid = false;
     bool viewport_valid = false;
     bool depth_range_valid = false;
     bool polygon_mode_valid = false;
@@ -209,11 +208,7 @@ struct GLStateCache {
     GLenum depth_func = GL_LESS;
     GLboolean depth_mask = GL_TRUE;
 
-    bool scissor_enabled = false;
-    GLint scissor[4] = { 0, 0, 0, 0 };
-    // The region clip, which the scissor set is, or what the guard band leaves of it (see sync_scissor)
-    bool region_enabled = false;
-    GLint region[4] = { 0, 0, 0, 0 };
+    std::array<int32_t, 4> scissor{};
     GLint viewport[4] = { 0, 0, 0, 0 };
     GLfloat viewport_float[4] = { 0, 0, 0, 0 };
     // which of the two the viewport was last set from
@@ -244,7 +239,6 @@ struct GLStateCache {
         depth_func_valid = false;
         depth_mask_valid = false;
         scissor_valid = false;
-        scissor_rect_valid = false;
         viewport_valid = false;
         depth_range_valid = false;
         polygon_mode_valid = false;

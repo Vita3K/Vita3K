@@ -138,37 +138,12 @@ void sync_mask(const GLState &state, GLContext &context, const MemState &mem) {
     }
 }
 
-void sync_viewport_flat(const GLState &state, GLContext &context) {
-    const GLsizei display_w = context.record.color_surface.width;
-    const GLsizei display_h = context.record.color_surface.height;
-
-    const GLint vx = 0;
-    const GLint vy = 0;
-    const GLsizei vw = static_cast<GLsizei>(display_w * state.res_multiplier);
-    const GLsizei vh = static_cast<GLsizei>(display_h * state.res_multiplier);
-
-    auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
-        glViewport(vx, vy, vw, vh);
-        cache.viewport[0] = vx;
-        cache.viewport[1] = vy;
-        cache.viewport[2] = vw;
-        cache.viewport[3] = vh;
-        cache.viewport_is_float = false;
-        cache.viewport_valid = true;
-    }
-    if (!cache.depth_range_valid) {
-        glDepthRangef(0.0f, 1.0f);
-        cache.depth_range_valid = true;
-    }
-}
-
-void sync_viewport_real(const GLState &state, GLContext &context, const float xOffset, const float yOffset, const float zOffset,
-    const float xScale, const float yScale, const float zScale) {
-    const GLfloat w = std::abs(2 * xScale);
-    const GLfloat h = std::abs(2 * yScale);
-    const GLfloat x = xOffset - std::abs(xScale);
-    const GLfloat y = yOffset - std::abs(yScale);
+void sync_viewport(const GLState &state, GLContext &context) {
+    const auto [x_offset, y_offset, x_scale, y_scale] = context.record.viewport_xy;
+    const GLfloat w = std::abs(2 * x_scale);
+    const GLfloat h = std::abs(2 * y_scale);
+    const GLfloat x = x_offset - std::abs(x_scale);
+    const GLfloat y = y_offset - std::abs(y_scale);
 
     auto &cache = context.state_cache;
 #ifndef __ANDROID__
@@ -187,10 +162,15 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
         cache.viewport_valid = true;
     }
 #else
-    const GLint vx = static_cast<GLint>(x * state.res_multiplier);
-    const GLint vy = static_cast<GLint>(y * state.res_multiplier);
-    const GLsizei vw = static_cast<GLsizei>(w * state.res_multiplier);
-    const GLsizei vh = static_cast<GLsizei>(h * state.res_multiplier);
+    // Cuts off the fraction. A viewport of one host pixel that replaces a smaller one can be just below whole numbers.
+    const auto to_pixels = [&](float length) {
+        const float pixels = length * state.res_multiplier;
+        return static_cast<GLint>(pixels + std::copysign(0.001f, pixels));
+    };
+    const GLint vx = to_pixels(x);
+    const GLint vy = to_pixels(y);
+    const GLsizei vw = to_pixels(w);
+    const GLsizei vh = to_pixels(h);
 
     if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
         glViewport(vx, vy, vw, vh);
@@ -208,72 +188,22 @@ void sync_viewport_real(const GLState &state, GLContext &context, const float xO
     }
 }
 
-void sync_clipping(const GLState &state, GLContext &context) {
-    const GLsizei scissor_x = context.record.region_clip_min.x;
-    const GLsizei scissor_y = context.record.region_clip_min.y;
-    const GLsizei scissor_w = std::max(context.record.region_clip_max.x - context.record.region_clip_min.x + 1, 0);
-    const GLsizei scissor_h = std::max(context.record.region_clip_max.y - context.record.region_clip_min.y + 1, 0);
-
-    auto &cache = context.state_cache;
-    bool enable = false;
-    GLint sx = 0, sy = 0;
-    GLsizei sw = 0, sh = 0;
-
-    switch (context.record.region_clip_mode) {
-    case SCE_GXM_REGION_CLIP_NONE:
-        enable = false;
-        break;
-    // a PS Vita draws only inside the region, whole tiles of it, whichever mode is not NONE
-    case SCE_GXM_REGION_CLIP_ALL:
-    case SCE_GXM_REGION_CLIP_OUTSIDE:
-    case SCE_GXM_REGION_CLIP_INSIDE:
-        enable = true;
-        sx = static_cast<GLint>(scissor_x * state.res_multiplier);
-        sy = static_cast<GLint>(scissor_y * state.res_multiplier);
-        sw = static_cast<GLsizei>(scissor_w * state.res_multiplier);
-        sh = static_cast<GLsizei>(scissor_h * state.res_multiplier);
-        break;
-    }
-
-    cache.region_enabled = enable;
-    cache.region[0] = sx;
-    cache.region[1] = sy;
-    cache.region[2] = sw;
-    cache.region[3] = sh;
-    sync_scissor(context, nullptr);
-}
-
 void sync_scissor(GLContext &context, const std::array<int32_t, 4> *band) {
-    auto &cache = context.state_cache;
-    const bool enable = cache.region_enabled || band;
-    GLint sx = cache.region[0], sy = cache.region[1];
-    GLsizei sw = cache.region[2], sh = cache.region[3];
+    std::array<int32_t, 4> scissor = context.record.region_clip;
     if (band) {
-        const GLint left = cache.region_enabled ? std::max(sx, (*band)[0]) : (*band)[0];
-        const GLint bottom = cache.region_enabled ? std::max(sy, (*band)[1]) : (*band)[1];
-        const GLint right = cache.region_enabled ? std::min(sx + sw, (*band)[2]) : (*band)[2];
-        const GLint top = cache.region_enabled ? std::min(sy + sh, (*band)[3]) : (*band)[3];
-        sx = left;
-        sy = bottom;
-        sw = std::max(right - left, 0);
-        sh = std::max(top - bottom, 0);
+        for (int axis = 0; axis < 2; axis++) {
+            const int32_t end = std::min(scissor[axis] + scissor[2 + axis], (*band)[2 + axis]);
+            scissor[axis] = std::max(scissor[axis], (*band)[axis]);
+            scissor[2 + axis] = std::max(end - scissor[axis], 0);
+        }
     }
 
-    if (!cache.scissor_valid || cache.scissor_enabled != enable) {
-        if (enable)
-            glEnable(GL_SCISSOR_TEST);
-        else
-            glDisable(GL_SCISSOR_TEST);
-        cache.scissor_enabled = enable;
+    auto &cache = context.state_cache;
+    if (!cache.scissor_valid || cache.scissor != scissor) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+        cache.scissor = scissor;
         cache.scissor_valid = true;
-    }
-    if (enable && (!cache.scissor_rect_valid || cache.scissor[0] != sx || cache.scissor[1] != sy || cache.scissor[2] != sw || cache.scissor[3] != sh)) {
-        glScissor(sx, sy, sw, sh);
-        cache.scissor[0] = sx;
-        cache.scissor[1] = sy;
-        cache.scissor[2] = sw;
-        cache.scissor[3] = sh;
-        cache.scissor_rect_valid = true;
     }
 }
 
@@ -418,7 +348,7 @@ void clear_depth_stencil(const GLState &renderer, GLContext &context) {
     // A smaller scene leaves the rest of the texture as it is
     const auto [width, height] = context.get_drawn_size();
     glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, static_cast<GLsizei>(width * renderer.res_multiplier), static_cast<GLsizei>(height * renderer.res_multiplier));
+    glScissor(0, 0, renderer.scale_size(width), renderer.scale_size(height));
 
     // clear both aspects with a single call, clearing them separately keeps the
     // driver from fast clearing the packed depth stencil buffer
@@ -428,12 +358,12 @@ void clear_depth_stencil(const GLState &renderer, GLContext &context) {
 
     // Back to the state of the next draw
     GLStateCache &cache = context.state_cache;
-    cache.depth_mask_valid = cache.scissor_valid = cache.scissor_rect_valid = false;
+    cache.depth_mask_valid = cache.scissor_valid = false;
     cache.stencil_front.valid = cache.stencil_back.valid = false;
     sync_depth_write_enable(context, state.front_depth_write_mode, true);
     sync_stencil_func(context, state, false);
     sync_stencil_func(context, state, true);
-    sync_clipping(renderer, context);
+    sync_scissor(context, nullptr);
 }
 
 void sync_polygon_mode(GLContext &context, const SceGxmPolygonMode mode, const bool front) {
@@ -583,9 +513,6 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             context.self_sampling_mipmap_units &= ~(1U << index);
 
         if (can_be_surface) {
-            const std::uint16_t width = static_cast<std::uint16_t>(texture_width);
-            const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
-
             if (const auto color_format = gxm::get_color_format(base_format); source.color && color_format) {
                 std::uint32_t swizz_raw = 0;
                 texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, source.color, texture, *color_format, swizz_raw);
@@ -606,7 +533,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             }
 
             if (!texture_as_surface && source.depth) {
-                texture_as_surface = state.surface_cache.retrieve_depth_as_texture(state, index, source, width, height);
+                texture_as_surface = state.surface_cache.retrieve_depth_as_texture(state, index, source, texture);
                 if (texture_as_surface) {
                     only_nearest = true;
                 }

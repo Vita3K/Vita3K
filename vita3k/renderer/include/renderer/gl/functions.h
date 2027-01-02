@@ -51,11 +51,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     void *indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex);
 
 // State
-void sync_viewport_flat(const GLState &state, GLContext &context);
-void sync_viewport_real(const GLState &state, GLContext &context, const float xOffset, const float yOffset, const float zOffset,
-    const float xScale, const float yScale, const float zScale);
+void sync_viewport(const GLState &state, GLContext &context);
 
-void sync_clipping(const GLState &state, GLContext &context);
 // Sets the scissor to the region clip, less what is past the pixels of the guard band if any are given (see
 // get_guard_band_pixels)
 void sync_scissor(GLContext &context, const std::array<int32_t, 4> *band);

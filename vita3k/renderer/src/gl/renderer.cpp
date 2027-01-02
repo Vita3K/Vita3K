@@ -436,8 +436,8 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
         return false;
     }
 
-    render_target->width = static_cast<uint16_t>(params.width * state.res_multiplier);
-    render_target->height = static_cast<uint16_t>(params.height * state.res_multiplier);
+    render_target->width = state.scale_size(params.width);
+    render_target->height = state.scale_size(params.height);
 
     render_target->attachments.init(glGenTextures, glDeleteTextures);
 
@@ -450,10 +450,10 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // A color surface without downscale has a pixel for each sample, and the framebuffer is as large as its smallest attachment
+    // Without downscale the color has a pixel for each sample. The framebuffer is as large as its smallest attachment.
     const int sample_scale = params.multisampleMode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
-    const GLsizei samples_width = static_cast<GLsizei>(params.width * sample_scale * state.res_multiplier);
-    const GLsizei samples_height = static_cast<GLsizei>(params.height * sample_scale * state.res_multiplier);
+    const GLsizei samples_width = state.scale_size(params.width * sample_scale);
+    const GLsizei samples_height = state.scale_size(params.height * sample_scale);
     glBindTexture(GL_TEXTURE_2D, render_target->attachments[1]);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, samples_width, samples_height, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
 
@@ -743,7 +743,7 @@ std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const Sur
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scaled);
-        glBlitFramebuffer(0, 0, static_cast<GLint>(surface.width * res_multiplier), static_cast<GLint>(surface.height * res_multiplier),
+        glBlitFramebuffer(0, 0, scale_size(surface.width), scale_size(surface.height),
             0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         if (scissor)
             glEnable(GL_SCISSOR_TEST);
@@ -792,7 +792,7 @@ std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surf
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scaled);
-        glBlitFramebuffer(0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+        glBlitFramebuffer(0, 0, scale_size(width), scale_size(height),
             0, 0, width, height, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
         if (scissor)
             glEnable(GL_SCISSOR_TEST);
@@ -882,7 +882,7 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, guest_sized->framebuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, samples_readback_framebuffer);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, info->gl_texture[0], 0);
-    glBlitFramebuffer(0, 0, width, height, 0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+    glBlitFramebuffer(0, 0, width, height, 0, 0, scale_size(width), scale_size(height),
         (keeps_depth ? 0 : GL_DEPTH_BUFFER_BIT) | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous_draw_framebuffer);
@@ -957,7 +957,7 @@ bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDes
         glBindFramebuffer(GL_READ_FRAMEBUFFER, guest_sized.framebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, readback_framebuffer);
         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-        glBlitFramebuffer(0, 0, width, height, 0, 0, static_cast<GLint>(width * res_multiplier), static_cast<GLint>(height * res_multiplier),
+        glBlitFramebuffer(0, 0, width, height, 0, 0, scale_size(width), scale_size(height),
             GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_framebuffer);

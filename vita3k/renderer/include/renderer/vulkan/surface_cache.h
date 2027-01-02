@@ -117,6 +117,7 @@ struct DepthSurfaceView {
     std::vector<DepthStencilView> views;
     // used so that we copy the depth stencil at most once per scene
     uint64_t scene_timestamp;
+    // the host pixel it starts at, textures with the same start can need different ones
     uint32_t delta_col;
     uint32_t delta_row;
 };
@@ -124,6 +125,9 @@ struct DepthSurfaceView {
 struct DepthStencilSurfaceCacheInfo {
     vkutil::Image texture;
     SceGxmDepthStencilSurface surface;
+    // The size of the image without the resolution multiplier
+    uint32_t guest_width;
+    uint32_t guest_height;
 
     // used when reading from this depth stencil in a shader with texture viewport enabled
     std::vector<DepthStencilView> views;
@@ -232,7 +236,7 @@ public:
     SurfaceRetrieveResult retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color);
     std::optional<TextureLookupResult> retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &gxm_texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only);
 
-    SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height);
+    SurfaceRetrieveResult retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t guest_width, const uint32_t guest_height);
     std::optional<TextureLookupResult> retrieve_depth_stencil_as_texture(const TextureSource &source, const SceGxmTexture &texture, TextureViewport *texture_viewport);
 
     Framebuffer &retrieve_framebuffer_handle(MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
