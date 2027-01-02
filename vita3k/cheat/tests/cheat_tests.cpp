@@ -25,10 +25,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <system_error>
 
@@ -1037,14 +1039,63 @@ TEST_F(CheatTest, a_value_is_saved_to_each_line_that_differs_from_it) {
         return std::pair{ file.cheats[0].lines[0].second, file.cheats[0].lines[1].second };
     };
 
+    const auto is_default = [&] {
+        const auto file = cheat::snapshot(state);
+        return cheat::is_value_default(file.cheats[0], file.cheats[0].values[0]);
+    };
+
     // Nothing was picked.
     ASSERT_TRUE(cheat::save(state));
     EXPECT_EQ(lines(), std::pair(1u, 2u));
+    EXPECT_FALSE(is_default());
 
     cheat::set_cheat_value(state, 0, 0, 7);
     cheat::set_cheat_value(state, 0, 0, 1);
     ASSERT_TRUE(cheat::save(state));
     EXPECT_EQ(lines(), std::pair(1u, 1u));
+    EXPECT_TRUE(is_default());
+}
+
+TEST_F(CheatTest, a_float_value_stays_finite) {
+    write_file(title_id,
+        "_V0 First\n"
+        "# Value: Wide = 1e300 (-1e300..1e300, float)\n"
+        "$0200 81000000 3F800000\n"
+        "# Value: Beyond = 1e300 (1e299..1e300, float)\n"
+        "$0200 81000004 3F800000\n");
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+
+    const auto file = cheat::snapshot(state);
+    ASSERT_EQ(file.cheats[0].values.size(), 1u);
+    const auto &value = file.cheats[0].values[0];
+    EXPECT_EQ(value.default_bits, std::bit_cast<uint32_t>(std::numeric_limits<float>::max()));
+    EXPECT_EQ(cheat::encode_value(value, -1e300), std::bit_cast<uint32_t>(std::numeric_limits<float>::lowest()));
+}
+
+TEST_F(CheatTest, a_cheat_that_moved_to_another_game_is_left_alone) {
+    const std::string first = "_S PCSA00001\n_V0 Same\n# Value: Amount = 1 (1..99)\n$0200 81000000 00000001\n";
+    const std::string second = "_S PCSA00002\n_V0 Same\n# Value: Amount = 1 (1..99)\n$0200 81000000 00000002\n";
+    const auto path = write_file("cheat", first + second);
+    auto file = cheat::parse_cheat_file(path, "PCSA00001");
+    ASSERT_EQ(file.cheats.size(), 1u);
+    const auto text = cheat::read_cheat_text(file, file.cheats[0]);
+    ASSERT_TRUE(text);
+    const auto contents = [&] {
+        std::ifstream stream(path.c_str(), std::ios::binary);
+        return std::string{ std::istreambuf_iterator<char>(stream), {} };
+    };
+
+    cheat::set_value_bits(file.cheats[0], 0, 7);
+    write_file("cheat", second + first);
+    EXPECT_FALSE(cheat::save_cheat_file(file));
+    EXPECT_FALSE(cheat::read_cheat_text(file, file.cheats[0]));
+    EXPECT_FALSE(cheat::replace_cheat_text(file, file.cheats[0], *text, "_V0 Other\n"));
+    EXPECT_EQ(contents(), second + first);
+
+    write_file("cheat", first + second);
+    EXPECT_TRUE(cheat::save_cheat_file(file));
+    EXPECT_EQ(cheat::parse_cheat_file(path, "PCSA00001").cheats[0].lines[0].second, 7u);
+    EXPECT_EQ(cheat::parse_cheat_file(path, "PCSA00002").cheats[0].lines[0].second, 2u);
 }
 
 TEST_F(CheatTest, a_code_line_holds_a_single_value) {

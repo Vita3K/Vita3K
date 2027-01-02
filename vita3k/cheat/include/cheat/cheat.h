@@ -179,6 +179,9 @@ void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits);
 // Whether `value` of `cheat` is not what the file holds.
 bool is_value_changed(const Cheat &cheat, const CheatValue &value);
 
+// Whether all the lines of `value` of `cheat` hold its default.
+bool is_value_default(const Cheat &cheat, const CheatValue &value);
+
 // Put the values of `cheat` back to what the file holds.
 void discard_value_changes(Cheat &cheat);
 

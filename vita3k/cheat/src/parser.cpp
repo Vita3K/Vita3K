@@ -25,6 +25,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <locale>
 #include <map>
 #include <optional>
@@ -275,14 +276,17 @@ std::optional<CheatValue> parse_value(const std::string &text, CodeWidth width) 
     value.maximum = *maximum;
     if (is_float) {
         value.type = ValueType::float32;
+        constexpr double limit = std::numeric_limits<float>::max();
+        value.minimum = std::max(value.minimum, -limit);
+        value.maximum = std::min(value.maximum, limit);
     } else {
         value.type = (*minimum < 0) ? ValueType::signed_int : ValueType::unsigned_int;
         const double limit = integer_limit(width);
         value.minimum = std::max(std::ceil(value.minimum), (value.type == ValueType::signed_int) ? -limit / 2 : 0);
         value.maximum = std::min(std::floor(value.maximum), ((value.type == ValueType::signed_int) ? limit / 2 : limit) - 1);
-        if (value.minimum > value.maximum)
-            return std::nullopt;
     }
+    if (value.minimum > value.maximum)
+        return std::nullopt;
     value.default_bits = encode_value(value, *standard);
 
     return value;
@@ -717,11 +721,26 @@ static bool is_declaration_of(const std::string &line, const Cheat &cheat) {
     return name.empty() || (name == cheat.name);
 }
 
+// Which of `lines` the cheats of `title_id` are read from, see `parse_cheats`.
+static std::vector<bool> find_section_lines(const std::vector<std::string> &lines, const std::string &title_id) {
+    const std::string wanted = string_utils::toupper(title_id);
+    std::vector<bool> in_sections(lines.size());
+    bool in_section = true;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (const std::string line = clean_line(lines[i]); is_section_declaration(line))
+            in_section = section_title_id(line) == wanted;
+        in_sections[i] = in_section;
+    }
+    return in_sections;
+}
+
 // Rewrite the digit of the `_V` markers and the changed values of `file` in its `lines`. False when those are others.
 static bool update_lines(const CheatFile &file, std::vector<std::string> &lines) {
+    // Another game of a database may have the same cheat where this one was.
+    const auto in_section = find_section_lines(lines, file.title_id);
     // Declaration line numbers stay valid even though empty cheats were dropped while parsing.
     for (const auto &cheat : file.cheats) {
-        if ((cheat.line_number == 0) || (cheat.line_number > lines.size()))
+        if ((cheat.line_number == 0) || (cheat.line_number > lines.size()) || !in_section[cheat.line_number - 1])
             return false;
 
         std::string &line = lines[cheat.line_number - 1];
@@ -739,7 +758,7 @@ static bool update_lines(const CheatFile &file, std::vector<std::string> &lines)
                     continue;
 
                 const size_t number = cheat.code_line_numbers[index];
-                if ((number > lines.size()) || !replace_code_value(lines[number - 1], cheat.lines[index]))
+                if ((number > lines.size()) || !in_section[number - 1] || !replace_code_value(lines[number - 1], cheat.lines[index]))
                     return false;
             }
         }
@@ -805,6 +824,10 @@ bool is_value_changed(const Cheat &cheat, const CheatValue &value) {
             return true;
     }
     return false;
+}
+
+bool is_value_default(const Cheat &cheat, const CheatValue &value) {
+    return std::ranges::all_of(value.lines, [&](size_t index) { return cheat.lines[index].second == value.default_bits; });
 }
 
 void discard_value_changes(Cheat &cheat) {
@@ -984,13 +1007,14 @@ Compatibility check_compatibility(const CheatInfo &info, const std::string &app_
     return (std::ranges::find(expected, actual.front()) != expected.end()) ? Compatibility::match : Compatibility::version_mismatch;
 }
 
-// Lines `cheat` spans in `lines`, as a half-open range. Nothing when another cheat or other codes are there by now.
-static std::optional<std::pair<size_t, size_t>> find_cheat_lines(const std::vector<std::string> &lines, const Cheat &cheat) {
+// Lines `cheat` of `title_id` spans in `lines`, as a half-open range. Nothing when another cheat or other codes are there
+// by now.
+static std::optional<std::pair<size_t, size_t>> find_cheat_lines(const std::vector<std::string> &lines, const std::string &title_id, const Cheat &cheat) {
     const size_t end = cheat.last_line_number;
     if ((cheat.line_number == 0) || (end < cheat.line_number) || (end > lines.size()))
         return std::nullopt;
 
-    if (!is_declaration_of(lines[cheat.line_number - 1], cheat))
+    if (!is_declaration_of(lines[cheat.line_number - 1], cheat) || !find_section_lines(lines, title_id)[cheat.line_number - 1])
         return std::nullopt;
 
     size_t index = 0;
@@ -1028,7 +1052,7 @@ static std::string join_lines(const std::vector<std::string> &lines, std::pair<s
 
 std::optional<std::string> read_cheat_text(const CheatFile &file, const Cheat &cheat) {
     const auto lines = read_lines(file.path);
-    const auto range = find_cheat_lines(lines, cheat);
+    const auto range = find_cheat_lines(lines, file.title_id, cheat);
     if (!range)
         return std::nullopt;
     return join_lines(lines, *range);
@@ -1036,7 +1060,7 @@ std::optional<std::string> read_cheat_text(const CheatFile &file, const Cheat &c
 
 bool replace_cheat_text(const CheatFile &file, const Cheat &cheat, const std::string &previous, const std::string &text) {
     auto lines = read_lines(file.path);
-    const auto range = find_cheat_lines(lines, cheat);
+    const auto range = find_cheat_lines(lines, file.title_id, cheat);
     if (!range || (join_lines(lines, *range) != previous)) {
         LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
         return false;

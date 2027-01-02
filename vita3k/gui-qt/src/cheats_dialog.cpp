@@ -736,7 +736,7 @@ void CheatsDialog::add_value_rows(const Game &game, size_t index) {
         auto *reset_button = new QPushButton(tr("Default"));
         reset_button->setAutoDefault(false);
         reset_button->setToolTip(tr("Go back to %1.").arg(format_value(value, value.default_bits)));
-        reset_button->setEnabled(value.bits != value.default_bits);
+        reset_button->setEnabled(!cheat::is_value_default(cheat, value));
 
         auto *range = new QLabel(tr("%1 to %2").arg(format_number(value.minimum, 10), format_number(value.maximum, 10)));
         range->setEnabled(false);
