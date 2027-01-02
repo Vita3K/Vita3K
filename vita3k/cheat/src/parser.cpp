@@ -336,10 +336,12 @@ void add_values(Cheat &cheat, const std::vector<PendingValue> &pending, const fs
         const uint32_t bits = cheat.lines[line].second;
         const auto same_name = [name = value_name(text)](const CheatValue &value) { return value.name == name; };
         if (const auto it = std::ranges::find_if(cheat.values, same_name); it != cheat.values.end()) {
-            if (it->width == *widths[line])
+            if (it->width == *widths[line]) {
                 it->lines.push_back(line);
-            else
+                it->saved_bits.push_back(bits);
+            } else {
                 LOG_WARN("Ignoring the value at line {} of cheat file {}, its width is not the one of the other lines", line_number, path);
+            }
             continue;
         }
 
@@ -349,8 +351,8 @@ void add_values(Cheat &cheat, const std::vector<PendingValue> &pending, const fs
             continue;
         }
         value->bits = bits;
-        value->saved_bits = bits;
         value->lines.push_back(line);
+        value->saved_bits.push_back(bits);
         cheat.values.push_back(std::move(*value));
     }
 }
@@ -725,10 +727,11 @@ static bool update_lines(const CheatFile &file, std::vector<std::string> &lines)
         line[marker + 2] = cheat.enabled ? '1' : '0';
 
         for (const auto &value : cheat.values) {
-            if (value.bits == value.saved_bits)
-                continue;
+            for (size_t i = 0; i < value.lines.size(); ++i) {
+                const size_t index = value.lines[i];
+                if (cheat.lines[index].second == value.saved_bits[i])
+                    continue;
 
-            for (const size_t index : value.lines) {
                 const size_t number = cheat.code_line_numbers[index];
                 if ((number > lines.size()) || !replace_code_value(lines[number - 1], cheat.lines[index]))
                     return false;
@@ -790,6 +793,22 @@ void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits) {
         cheat.lines[index].second = bits;
 }
 
+bool is_value_changed(const Cheat &cheat, const CheatValue &value) {
+    for (size_t i = 0; i < value.lines.size(); ++i) {
+        if (cheat.lines[value.lines[i]].second != value.saved_bits[i])
+            return true;
+    }
+    return false;
+}
+
+void discard_value_changes(Cheat &cheat) {
+    for (auto &value : cheat.values) {
+        value.bits = value.saved_bits.front();
+        for (size_t i = 0; i < value.lines.size(); ++i)
+            cheat.lines[value.lines[i]].second = value.saved_bits[i];
+    }
+}
+
 // Whether `index` is a code line whose last word the user can change.
 static bool holds_value(const Cheat &cheat, size_t index) {
     return std::ranges::any_of(cheat.values, [index](const CheatValue &value) { return std::ranges::find(value.lines, index) != value.lines.end(); });
@@ -814,7 +833,7 @@ static void keep_unsaved_changes(const Cheat &before, Cheat &after) {
 
     for (size_t i = 0; i < after.values.size(); ++i) {
         for (const auto &previous : before.values) {
-            if ((previous.name == after.values[i].name) && (previous.type == after.values[i].type) && (previous.bits != previous.saved_bits))
+            if ((previous.name == after.values[i].name) && (previous.type == after.values[i].type) && is_value_changed(before, previous))
                 set_value_bits(after, i, encode_value(after.values[i], decode_value(previous, previous.bits)));
         }
     }
@@ -920,8 +939,10 @@ bool update_database(const fs::path &path, const std::string &contents) {
         for (auto &cheat : previous.cheats) {
             cheat.enabled = cheat.enabled_on_boot;
             cheat.enabled_on_boot = !cheat.enabled;
-            for (auto &value : cheat.values)
-                value.saved_bits = value.default_bits;
+            for (auto &value : cheat.values) {
+                if (value.bits != value.default_bits)
+                    value.saved_bits.assign(value.lines.size(), value.default_bits);
+            }
         }
         for (auto &cheat : current.cheats)
             cheat.enabled = cheat.enabled_on_boot;
@@ -1045,7 +1066,7 @@ static CheatInfo info_after(const std::vector<std::string> &lines) {
         } else if (is_cheat_declaration(line)) {
             info.mark_used();
             in_description = true;
-        } else if (line[0] == '$') {
+        } else if (CodeLine code; (line[0] == '$') && parse_code_line(line, code)) {
             in_description = false;
         } else if (is_comment(line) && !in_description) {
             info.read_comment(comment_text(line));
@@ -1095,7 +1116,16 @@ bool append_cheat(const fs::path &path, const std::string &title_id, const Cheat
         lines.push_back(fmt::format("_S {}", wanted) + eol);
 
     size_t position = section_end.value_or(lines.size());
-    // Right after the last code of the game, not after the blank lines that part it from the next one.
+    // Right after the last code of the game, not after the blank lines that part it from the next one. Nor after a cheat
+    // without any code, which would take the comments written below for its own.
+    for (size_t i = position; i > 0; --i) {
+        const std::string line = clean_line(lines[i - 1]);
+        CodeLine code;
+        if (is_section_declaration(line) || (line.starts_with('$') && parse_code_line(line, code)))
+            break;
+        if (is_cheat_declaration(line))
+            position = i - 1;
+    }
     while ((position > 0) && clean_line(lines[position - 1]).empty())
         --position;
 

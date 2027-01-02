@@ -88,10 +88,10 @@ struct CheatValue {
     double maximum = 0;
     uint32_t default_bits = 0;
     uint32_t bits = 0;
-    // What the file holds, `bits` differs from it until the cheats are saved.
-    uint32_t saved_bits = 0;
     // Values of the same name within a cheat are one value, written to all of these lines.
     std::vector<size_t> lines;
+    // What the file holds for each of `lines`, which may not be the same. The lines differ from it until saved.
+    std::vector<uint32_t> saved_bits;
 };
 
 // What the `# Key: value` comments above a cheat say about it, every field may be empty.
@@ -175,6 +175,12 @@ double decode_value(const CheatValue &value, uint32_t bits);
 
 // Change a value of `cheat` along with the code lines that hold it.
 void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits);
+
+// Whether `value` of `cheat` is not what the file holds.
+bool is_value_changed(const Cheat &cheat, const CheatValue &value);
+
+// Put the values of `cheat` back to what the file holds.
+void discard_value_changes(Cheat &cheat);
 
 // Carry what the user toggled and picked since `before` was read over to `after`.
 // Cheats are matched by name, version and NID, the ones that share all of them by their codes. The same codes also do

@@ -341,7 +341,7 @@ void CheatsDialog::reload(bool keep_changes) {
         for (auto &game : m_games) {
             const auto changed = [](const cheat::Cheat &cheat) {
                 return (cheat.enabled != cheat.enabled_on_boot)
-                    || std::ranges::any_of(cheat.values, [](const cheat::CheatValue &value) { return value.bits != value.saved_bits; });
+                    || std::ranges::any_of(cheat.values, [&cheat](const cheat::CheatValue &value) { return cheat::is_value_changed(cheat, value); });
             };
             if (game.loaded && !is_live(game) && std::ranges::any_of(game.file.cheats, changed))
                 unsaved.emplace(game.info.title_id, std::move(game.file.cheats));
@@ -1077,12 +1077,14 @@ void CheatsDialog::on_edit_cheat() {
         }
 
         // The values just written win over the ones picked before, the other cheats keep theirs.
+        std::optional<size_t> edited_index;
         if (Game *edited = find_game(title_id); edited && (*index < edited->file.cheats.size()) && (edited->file.cheats[*index].name == cheat.name)) {
-            for (size_t i = 0; i < edited->file.cheats[*index].values.size(); ++i)
-                set_cheat_value(static_cast<size_t>(edited - m_games.data()), *index, i, edited->file.cheats[*index].values[i].saved_bits);
+            cheat::discard_value_changes(edited->file.cheats[*index]);
+            if (is_live(*edited))
+                edited_index = *index;
         }
 
-        cheat::reload_edited_file(emuenv.cheat, emuenv.cheat_path, file.path, emuenv.mem,
+        cheat::reload_edited_file(emuenv.cheat, emuenv.cheat_path, file.path, edited_index, emuenv.mem,
             [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); });
         reload();
         return;

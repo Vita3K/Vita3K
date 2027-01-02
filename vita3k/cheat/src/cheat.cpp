@@ -604,12 +604,17 @@ bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const
     return load(state, cheats_dir, title_id, before.cheats);
 }
 
-bool reload_edited_file(CheatState &state, const fs::path &cheats_dir, const fs::path &path, MemState &mem, const JitInvalidate &invalidate_jit) {
-    const CheatFile loaded = snapshot(state);
-    if (loaded.path.empty() || (loaded.path != path))
+bool reload_edited_file(CheatState &state, const fs::path &cheats_dir, const fs::path &path, std::optional<size_t> edited, MemState &mem, const JitInvalidate &invalidate_jit) {
+    CheatFile before = snapshot(state);
+    if (before.path.empty() || (before.path != path))
         return false;
 
-    return reload_keeping_changes(state, cheats_dir, loaded_title_id(state), mem, invalidate_jit);
+    // Only in the copy, the cheat itself may still run once with the codes it had.
+    if (edited && (*edited < before.cheats.size()))
+        discard_value_changes(before.cheats[*edited]);
+    set_all_cheats_enabled(state, false, mem, invalidate_jit);
+
+    return load(state, cheats_dir, loaded_title_id(state), before.cheats);
 }
 
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit) {
@@ -766,8 +771,10 @@ bool save(CheatState &state) {
 
     for (auto &cheat : state.file.cheats) {
         cheat.enabled_on_boot = cheat.enabled;
-        for (auto &value : cheat.values)
-            value.saved_bits = value.bits;
+        for (auto &value : cheat.values) {
+            for (size_t i = 0; i < value.lines.size(); ++i)
+                value.saved_bits[i] = cheat.lines[value.lines[i]].second;
+        }
     }
 
     return true;
