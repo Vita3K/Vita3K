@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <compare>
 #include <map>
@@ -918,6 +919,10 @@ static SceInt32 wait_event_flag(KernelState &kernel, ThreadState &thread, SceUID
     return flag->wait(thread, bits, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, nullptr, nullptr, false);
 }
 
+static int64_t steady_milliseconds() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 // Flips every entry whose frame is done. Returns false if the thread or the emulator ends.
 static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
     DisplayQueue &queue = emuenv.gxm.display_queue;
@@ -932,7 +937,10 @@ static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
             if (old_sync != new_sync && renderer::wishlist(new_sync, entry.new_sync_timestamp) == renderer::SyncWaitResult::Shutdown)
                 return false;
         }
-        if (!thread.call_guest(queue.callback, { entry.callback_data }))
+        queue.callback_start = steady_milliseconds();
+        const bool called = thread.call_guest(queue.callback, { entry.callback_data }).has_value();
+        queue.callback_start = 0;
+        if (!called)
             return false;
         // The entry's timestamps were timestamp_ahead + 1 when it was added
         renderer::subject_done(old_sync, entry.old_sync_timestamp + 1);
@@ -2787,6 +2795,18 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
 
     renderer::end_frame(*emuenv.renderer);
     renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false);
+
+    // Some games never wait for the GPU themselves, see sceGxmNotificationWait. Freedom Wars queues up to 4 frames, and
+    // writes to the memory of an earlier one while the GPU of the host still has to read its vertices and uniforms.
+    // The renderer can wait for the callback of an entry, and that one for the caller: go on if it takes much longer
+    // than one that only waits for the display.
+    constexpr int64_t LONG_CALLBACK_MS = 100;
+    const ThreadState::HostWait waiting(thread);
+    while (!renderer::wait_for_vertices(*emuenv.renderer, 10)) {
+        const int64_t start = queue.callback_start;
+        if (start != 0 && steady_milliseconds() - start > LONG_CALLBACK_MS)
+            break;
+    }
 
     return 0;
 }

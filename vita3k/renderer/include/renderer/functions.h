@@ -69,8 +69,9 @@ void reset_command_list(CommandList &command_list);
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list);
 // Counts a frame the game ended, its NewFrame command must follow
 void end_frame(State &state);
-// Waits until the vertices of all frames but the last one were read
-void wait_for_vertices(State &state);
+// Waits until the vertices of all frames but the last one were read. Returns false if it took longer than the
+// timeout, -1 for none
+bool wait_for_vertices(State &state, int32_t timeout_millis = -1);
 // Waits up to 100 ms for the signal count to change from the given one, and returns it
 uint32_t wait_for_signal(State &state, uint32_t count);
 bool is_cmd_ready(MemState &mem, CommandList &command_list);

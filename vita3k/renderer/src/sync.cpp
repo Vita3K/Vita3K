@@ -172,12 +172,16 @@ void end_frame(State &state) {
     state.frames_ended++;
 }
 
-void wait_for_vertices(State &state) {
+bool wait_for_vertices(State &state, int32_t timeout_millis) {
     std::unique_lock<std::mutex> lock(state.notification_mutex);
     const uint32_t frame = state.frames_ended - 1;
-    state.notification_ready.wait(lock, [&]() {
+    const auto read = [&]() {
         return static_cast<int32_t>(state.frames_read - frame) >= 0 || state.render_abort.load(std::memory_order_relaxed);
-    });
+    };
+    if (timeout_millis != -1)
+        return state.notification_ready.wait_for(lock, std::chrono::milliseconds(timeout_millis), read);
+    state.notification_ready.wait(lock, read);
+    return true;
 }
 
 uint32_t wait_for_signal(State &state, uint32_t count) {
