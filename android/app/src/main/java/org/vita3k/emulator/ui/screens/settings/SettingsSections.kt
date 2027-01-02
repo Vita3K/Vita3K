@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.vita3k.emulator.R
@@ -1484,6 +1485,7 @@ private fun InterfaceSettingsSection(
         onShowHelp = onShowHelp
     ) {
         SettingsSubsectionTitle(title = stringResource(R.string.settings_interface_ui_options))
+        val context = LocalContext.current
         val uiLanguageTitle = stringResource(R.string.settings_emulator_ui_language)
         val uiLanguageOptions = UiLanguages.options
         val uiLanguageIndex = uiLanguageOptions.indexOfFirst { it.tag == cfg.userLang }.let { index ->
@@ -1493,7 +1495,11 @@ private fun InterfaceSettingsSection(
             title = uiLanguageTitle,
             options = uiLanguageOptions.map { stringResource(it.labelRes) },
             selectedIndex = uiLanguageIndex,
-            onSelect = { index -> onUpdate { userLang = uiLanguageOptions[index].tag } },
+            onSelect = { index ->
+                val selectedTag = uiLanguageOptions[index].tag
+                onUpdate { userLang = selectedTag }
+                UiLanguages.applyAndPersist(context, selectedTag)
+            },
             help = SettingsHelpEntry(
                 title = uiLanguageTitle,
                 body = stringResource(R.string.settings_emulator_ui_language_desc),
