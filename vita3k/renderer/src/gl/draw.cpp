@@ -69,6 +69,136 @@ static void drop_draw_data(GLContext &context) {
     clear_previous_uniform_storage(context);
 }
 
+// The textures of the framebuffer bound for drawing: their formats, and the size of the one of the color
+struct FramebufferFormats {
+    GLint color_format = 0;
+    GLint depth_stencil_format = 0;
+    GLint width = 0;
+    GLint height = 0;
+};
+
+// False where the framebuffer is not a texture for the color and another for both the depth and the stencil
+static bool get_framebuffer_formats(FramebufferFormats &formats) {
+    struct Attached {
+        GLint texture = 0;
+        GLint format = 0;
+        GLint width = 0;
+        GLint height = 0;
+    };
+    const auto attached_to = [](GLenum attachment, Attached &attached) {
+        GLint object_type = GL_NONE, level = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &object_type);
+        if (object_type != GL_TEXTURE)
+            return false;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attached.texture);
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, attachment, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &level);
+        if (!attached.texture || level != 0)
+            return false;
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(attached.texture));
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &attached.format);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &attached.width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &attached.height);
+        return attached.format != 0 && attached.width > 0 && attached.height > 0;
+    };
+
+    // the unit that is active may be one a shader samples
+    GLint last_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
+    Attached color, depth, stencil;
+    const bool known = attached_to(GL_COLOR_ATTACHMENT0, color) && attached_to(GL_DEPTH_ATTACHMENT, depth) && attached_to(GL_STENCIL_ATTACHMENT, stencil)
+        && depth.texture == stencil.texture && (depth.format == GL_DEPTH24_STENCIL8 || depth.format == GL_DEPTH32F_STENCIL8);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(last_texture));
+    if (!known)
+        return false;
+
+    formats.color_format = color.format;
+    formats.depth_stencil_format = depth.format;
+    formats.width = color.width;
+    formats.height = color.height;
+    return true;
+}
+
+// Whether two primitives of the draw that is set up may write the same pixel. A shader that reads the surface it
+// draws to through the texture barrier only sees what was drawn before the barrier, so primitives that overlap are
+// drawn one at a time, with a barrier each: 170 us for each of them on an RX 9070 XT, half a second for a mesh of
+// 1700 triangles. Those of most such meshes do not overlap (the quads of a movie, of a screen effect, of a tile map),
+// and can be drawn at once.
+//
+// The primitives are drawn to a framebuffer of their own, with the stencil buffer marking the pixels a primitive
+// wrote and a query counting what comes on a marked one. This runs the fragment shader, whose discards count, but
+// not the depth test: a fragment it would reject counts as written. The framebuffer has the formats of the one of
+// the draw, and the blending and the color mask are left as they are: AMD's driver compiles a program again for
+// each of these that changes.
+static bool primitives_overlap(GLState &renderer, GLContext &context, GLenum mode, GLsizei count, GLenum type, const void *indices, GLint base_vertex) {
+    FramebufferFormats formats;
+    if (!get_framebuffer_formats(formats))
+        return true;
+
+    GLint last_texture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
+    GLOverlapTarget &target = renderer.overlap_target;
+    if (target.color_format != formats.color_format || target.depth_stencil_format != formats.depth_stencil_format || target.width < formats.width || target.height < formats.height) {
+        if (!target.framebuffer) {
+            glGenFramebuffers(1, &target.framebuffer);
+            glGenQueries(1, &target.query);
+        }
+        glDeleteTextures(1, &target.color);
+        glDeleteTextures(1, &target.depth_stencil);
+        glGenTextures(1, &target.color);
+        glGenTextures(1, &target.depth_stencil);
+        target.color_format = formats.color_format;
+        target.depth_stencil_format = formats.depth_stencil_format;
+        target.width = std::max(target.width, formats.width);
+        target.height = std::max(target.height, formats.height);
+        glBindTexture(GL_TEXTURE_2D, target.color);
+        glTexStorage2D(GL_TEXTURE_2D, 1, static_cast<GLenum>(target.color_format), target.width, target.height);
+        glBindTexture(GL_TEXTURE_2D, target.depth_stencil);
+        glTexStorage2D(GL_TEXTURE_2D, 1, static_cast<GLenum>(target.depth_stencil_format), target.width, target.height);
+        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.color, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, target.depth_stencil, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            // not asked again for these formats
+            LOG_ERROR_ONCE("The framebuffer the primitives of a draw are counted in is not complete");
+            target.width = 0;
+            target.height = 0;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(last_texture));
+    if (target.width < formats.width || target.height < formats.height) {
+        glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
+        return true;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean stencil_test = glIsEnabled(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    const GLint unmarked = 0;
+    glClearBufferiv(GL_STENCIL, 0, &unmarked);
+    // a fragment marks its pixel where it is not marked, and passes where it is
+    glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
+    glStencilOp(GL_INCR, GL_KEEP, GL_KEEP);
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, target.query);
+    glDrawElementsBaseVertex(mode, count, type, indices, base_vertex);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    GLuint overlap = GL_TRUE;
+    glGetQueryObjectuiv(target.query, GL_QUERY_RESULT, &overlap);
+
+    if (depth_test)
+        glEnable(GL_DEPTH_TEST);
+    if (!stencil_test)
+        glDisable(GL_STENCIL_TEST);
+    context.state_cache.stencil_front.valid = false;
+    context.state_cache.stencil_back.valid = false;
+    sync_stencil_func(context, context.record, false);
+    sync_stencil_func(context, context.record, true);
+    glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
+    return overlap != GL_FALSE;
+}
+
 static void recompile_fragment_shaders(GLState &renderer, GLContext &context) {
     renderer.update_shader_version();
     renderer.fragment_shader_cache.clear();
@@ -106,6 +236,12 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     const SceGxmFragmentProgram &gxm_fragment_program = *context.record.fragment_program.get(mem);
     const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(mem);
+    // the shader of the program blends, or the host does for this draw
+    const uint32_t shader_blend = get_draw_shader_blend(renderer, context.record, *gxm_fragment_program.renderer_data, fragment_program_gxp, type, gxm_fragment_program.is_maskupdate);
+    const bool host_blends = shader_blend != gxm_fragment_program.renderer_data->shader_blend;
+    // the program reads the surface or the shader blends
+    const bool reads_frag_color = fragment_program_gxp.is_frag_color_used() || shader_blend != 0;
+    const SceGxmColorBaseFormat blend_color_format = get_image_format(context.record.color_surface.colorFormat);
 
     if (!renderer.features.use_mask_bit && gxm_fragment_program.is_maskupdate) {
         static bool has_happened = false;
@@ -131,7 +267,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     // Shader interlock uses early depth tests, which ignore gl_FragDepth writes.
     // Keep that path unchanged until depth replacement can preserve its ordering.
-    const bool early_depth = fragment_program_gxp.is_frag_color_used() && features.should_use_shader_interlock();
+    // Known limitation: a shader that blends reads the surface too (see get_shader_blend), so with shader interlock
+    // its draws lose the depth replacement the host blending kept.
+    const bool early_depth = reads_frag_color && features.should_use_shader_interlock();
     // Polygon offset does not affect independent points or lines. Triangle
     // polygon modes still use it, including triangles rasterized as points/lines.
     const bool polygon_bias = renderer.depth_bias_active
@@ -143,6 +281,20 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         // gl_FragDepth replaces the rasterizer's depth, including polygon offset.
         && !polygon_bias;
     context.shader_hints.gl_depth_replacement = unclamped_depth;
+    const bool vita_iterators = uses_vita_iterators(renderer, *gxm_fragment_program.renderer_data, type, context.record.front_polygon_mode, gxm_fragment_program.is_maskupdate);
+    context.shader_hints.vita_iterators = vita_iterators;
+    const bool vita_lines = uses_vita_lines(renderer, context.record, type, gxm_fragment_program.is_maskupdate, reads_frag_color);
+    context.shader_hints.vita_lines = vita_lines;
+    // The triangles take the depth of a Vita where the surface has its pixels
+    const bool vita_depth = !early_depth && renderer.res_multiplier == 1.0f
+        && !context.render_target->multisample_mode && !context.record.color_surface.downscale
+        && uses_vita_depth(renderer, fragment_program_gxp, type, context.record.front_polygon_mode, gxm_fragment_program.is_maskupdate);
+    context.shader_hints.vita_depth = vita_depth;
+    context.shader_hints.shader_blend = shader_blend;
+    if (context.host_blends_draw != host_blends) {
+        context.host_blends_draw = host_blends;
+        sync_blending(context, context.record, features, mem);
+    }
 
     renderer.apply_async_compilation();
 
@@ -157,7 +309,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     // Trying to cache: the last time vs this time shader pair. Does it different somehow?
     // If it's different, we need to switch. Else just stick to it.
-    if (vert_hash != context.last_draw_vertex_program_hash || frag_hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth) {
+    if (vert_hash != context.last_draw_vertex_program_hash || frag_hash != context.last_draw_fragment_program_hash || context.last_depth_replacement != unclamped_depth
+        || context.last_shader_blend != shader_blend || (shader_blend != 0 && context.last_blend_color_format != blend_color_format) || context.last_vita_iterators != vita_iterators || context.last_vita_lines != vita_lines
+        || context.last_vita_depth != vita_depth) {
         // Need to recompile!
         bool is_compiling = false;
         SharedGLObject program = gl::compile_program(renderer, context, context.record, features, mem, config.shader_cache && !renderer.generated_shaders_stale, config.spirv_shader, gxm_fragment_program.is_maskupdate, &is_compiling);
@@ -177,6 +331,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         program_id = program->get();
         context.last_draw_program = program_id;
         context.last_depth_replacement = unclamped_depth;
+        context.last_shader_blend = shader_blend;
+        context.last_blend_color_format = blend_color_format;
+        context.last_vita_iterators = vita_iterators;
+        context.last_vita_lines = vita_lines;
+        context.last_vita_depth = vita_depth;
     } else {
         program_id = context.last_draw_program;
     }
@@ -207,14 +366,14 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     const bool both_side_fragment_program_disabled = (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED)
         && ((context.record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED) || (context.record.two_sided == SCE_GXM_TWO_SIDED_DISABLED));
 
-    const bool binds_color_image = fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()
+    const bool binds_color_image = reads_frag_color && features.is_programmable_blending_need_to_bind_color_attachment()
         && !both_side_fragment_program_disabled && !use_raw_image;
     if (context.record.color_surface.gamma && renderer.surface_cache.support_srgb_decode && surface_format == GL_RGBA8)
         // sRGB textures cannot be used as images (reads return 0), the shader does the conversion then
         renderer.surface_cache.set_color_surface_srgb(context.record.color_surface.data, !binds_color_image);
     renderer.surface_cache.refresh_gamma_samplings();
 
-    if (fragment_program_gxp.is_frag_color_used() && features.is_programmable_blending_need_to_bind_color_attachment()) {
+    if (reads_frag_color && features.is_programmable_blending_need_to_bind_color_attachment()) {
         GLuint desired_raw_tex = 0;
         GLuint desired_color_tex = 0;
         if (!both_side_fragment_program_disabled) {
@@ -262,7 +421,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // OpenGL ES only has a viewport of whole pixels, which is not where that of a Vita is: its draws keep it
     const bool float_viewport = context.state_cache.viewport_is_float;
     const float guard_band = float_viewport
-        ? get_host_guard_band(context.record, *context.render_target, units_per_pixel, renderer.res_multiplier, renderer.viewport_limits)
+        ? get_host_guard_band(context.record, *context.render_target, vita_lines, units_per_pixel, renderer.res_multiplier, renderer.viewport_limits)
         : 1.0f;
     vert_ublock.viewport_flip[0] /= guard_band;
     vert_ublock.viewport_flip[1] /= guard_band;
@@ -273,14 +432,16 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
     vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
     vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
-    // without a viewport the positions are in pixels of the render target
-    vert_ublock.units_per_pixel = context.record.viewport_flat ? 1.0f : units_per_pixel;
+    // without a viewport the positions are in pixels of the render target, also with MSAA and no downscale
+    vert_ublock.units_per_pixel = context.record.viewport_flat ? std::min(units_per_pixel, 1.0f) : units_per_pixel;
     // the polygon mode is only for triangles
     const bool draws_corners = context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_POINT && type != SCE_GXM_PRIMITIVE_LINES && type != SCE_GXM_PRIMITIVE_POINTS;
     vert_ublock.corner_size = draws_corners ? static_cast<float>(context.record.line_width) * renderer.res_multiplier : 0.0f;
     vert_ublock.unclamped_depth = unclamped_depth ? 1.0f : 0.0f;
     vert_ublock.screen_width = context.render_target->guest_width;
     vert_ublock.screen_height = context.render_target->guest_height;
+    vert_ublock.line_width = static_cast<float>(context.record.line_width);
+    vert_ublock.vita_depth = vita_depth ? static_cast<float>(1 + ((context.record.depth_bias_slope & 31) | ((context.record.depth_bias_unit & 31) << 5))) : 0.0f;
 
     if (memcmp(&context.previous_vert_info, &vert_ublock, sizeof(shader::RenderVertUniformBlock)) != 0) {
         std::pair<std::uint8_t *, std::size_t> allocated_buffer = context.vertex_info_uniform_buffer.allocate(sizeof(shader::RenderVertUniformBlock));
@@ -330,6 +491,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         context.cached_surface_lod = std::log2(renderer.res_multiplier);
     }
     frag_ublock.surface_lod = context.cached_surface_lod;
+    frag_ublock.line_width = static_cast<float>(context.record.line_width);
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)
@@ -355,7 +517,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // primitive on its own with a barrier in between, as the Vulkan renderer does without rasterization order access.
     // This is slow when the GPU is the bottleneck, so standard accuracy keeps a single draw.
     // gl_InstanceID would not count instances drawn one by one, so instanced draws are left as they are.
-    const bool order_primitives = config.current_config.high_accuracy && fragment_program_gxp.is_frag_color_used()
+    const bool order_primitives = config.current_config.high_accuracy && reads_frag_color
         && features.should_use_texture_barrier() && instance_count == 1;
     const bool expand_to_triangles = order_primitives && (mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN);
 
@@ -366,7 +528,8 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
 
     const bool use_float_blend_fb = use_raw_image && !context.record.is_maskupdate
         && !fragment_program_gxp.is_frag_color_used()
-        && static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->blend_enabled;
+        && (host_blends ? static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->host_blend_enabled
+                        : static_cast<const GLFragmentProgram *>(gxm_fragment_program.renderer_data.get())->blend_enabled);
     GLuint float_blend_fb = 0;
     if (use_float_blend_fb) {
         float_blend_fb = renderer.surface_cache.retrieve_float_blend_framebuffer_handle(context.current_color_attachment, context.current_ds_attachment);
@@ -446,7 +609,7 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     // The shader reads the color attachment whenever it uses the fragment color, so writes from the previous draws
     // must be made visible to it, native color or not
     bool color_synced = false;
-    if (fragment_program_gxp.is_frag_color_used() || fragment_program_gxp.is_native_color()) {
+    if (reads_frag_color || fragment_program_gxp.is_native_color()) {
         if (features.should_use_shader_interlock() && !config.spirv_shader) {
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             color_synced = true;
@@ -455,6 +618,11 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
             glTextureBarrier();
             color_synced = true;
         }
+    }
+    // The host reads the color attachment too when it blends, and a draw that reads it no other way has no barrier above
+    if (!reads_frag_color && context.color_stored_through_image) {
+        glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        context.color_stored_through_image = false;
     }
     if (!color_synced && !context.self_sampling_indices.empty()) {
         if (features.support_texture_barrier) {
@@ -470,6 +638,31 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
                 }
             }
         }
+    }
+
+    auto &cache = context.state_cache;
+#ifndef __ANDROID__
+    if (float_viewport && guard_band != cache.viewport_growth) {
+        const GLfloat *const viewport = cache.viewport_float;
+        glViewportIndexedf(0, viewport[0] - viewport[2] * (guard_band - 1.0f) * 0.5f, viewport[1] - viewport[3] * (guard_band - 1.0f) * 0.5f, viewport[2] * guard_band, viewport[3] * guard_band);
+        cache.viewport_growth = guard_band;
+    }
+#endif
+    // a geometry shader clips the draw to the guard band, or the host does, whose viewport may reach past it: the
+    // scissor ends the draw at the pixels of the band
+    std::array<int32_t, 4> band;
+    const bool band_cuts = float_viewport && !(vita_lines || vita_iterators || vita_depth)
+        && get_guard_band_pixels(context.record, units_per_pixel, renderer.res_multiplier, band);
+    sync_scissor(context, band_cuts ? &band : nullptr);
+
+    // The primitives are drawn one by one where two of them may overlap. Counting them costs a wait for the GPU, which
+    // a few primitives do not make up for; a shader that stores what it draws is not run twice, and the lines have
+    // state of their own below
+    constexpr std::size_t MIN_PRIMITIVES_TO_COUNT = 8;
+    bool draw_one_by_one = order_primitives;
+    if (order_primitives && mode == GL_TRIANGLES && count >= 3 * MIN_PRIMITIVES_TO_COUNT && !vita_lines && !use_raw_image && !float_blend_fb
+        && !context.record.is_maskupdate) {
+        draw_one_by_one = primitives_overlap(renderer, context, mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), base_vertex);
     }
 
     GLuint visibility_query = 0;
@@ -488,20 +681,27 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
         context.visibility_queries.push_back({ visibility->counter, visibility->increment, visibility_query });
     }
 
-#ifndef __ANDROID__
-    if (auto &cache = context.state_cache; float_viewport && guard_band != cache.viewport_growth) {
-        const GLfloat *const viewport = cache.viewport_float;
-        glViewportIndexedf(0, viewport[0] - viewport[2] * (guard_band - 1.0f) * 0.5f, viewport[1] - viewport[3] * (guard_band - 1.0f) * 0.5f, viewport[2] * guard_band, viewport[3] * guard_band);
-        cache.viewport_growth = guard_band;
+    // The geometry shader draws lines as filled quads which may face either way: fill them, cull none of them and
+    // give both faces the stencil state of the front, the state the Vita uses for lines
+    if (vita_lines) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glDisable(GL_CULL_FACE);
+        // the polygon offset is not for lines, and these quads stay lines
+        if (renderer.depth_bias_active)
+            glPolygonOffset(0.0f, 0.0f);
+        if (context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED) {
+            // the GXM front state is on GL_FRONT (see sync_stencil_func), the faces facing the other way get it too
+            glStencilOpSeparate(GL_BACK, translate_stencil_op_gl(context.record.front_stencil_state_op.stencil_fail),
+                translate_stencil_op_gl(context.record.front_stencil_state_op.depth_fail), translate_stencil_op_gl(context.record.front_stencil_state_op.depth_pass));
+            glStencilFuncSeparate(GL_BACK, translate_stencil_func_gl(context.record.front_stencil_state_op.func),
+                context.record.front_stencil_state_values.ref, context.record.front_stencil_state_values.compare_mask);
+            glStencilMaskSeparate(GL_BACK, context.record.front_stencil_state_values.write_mask);
+            cache.stencil_back.valid = false;
+        }
     }
-#endif
-    // the viewport may reach past the band, the scissor ends the draw at its pixels
-    std::array<int32_t, 4> band;
-    const bool has_band = float_viewport && get_guard_band_pixels(context.record, units_per_pixel, renderer.res_multiplier, band);
-    sync_scissor(context, has_band ? &band : nullptr);
 
     // Draw.
-    if (order_primitives) {
+    if (draw_one_by_one) {
         const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
         for (std::size_t first = 0; first + per_primitive <= count; first += per_primitive) {
             // the barrier before the first primitive was issued above
@@ -518,7 +718,25 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
     if (visibility_query)
         glEndQuery(query_target);
 
+    if (reads_frag_color && features.should_use_shader_interlock())
+        context.color_stored_through_image = true;
+
     restore_state();
+
+    if (vita_lines) {
+        // let the next syncs set them again
+        cache.polygon_mode_valid = false;
+        sync_polygon_mode(context, context.record.front_polygon_mode, true);
+        cache.cull_valid = false;
+        sync_cull(context, context.record);
+        if (renderer.depth_bias_active)
+            glPolygonOffset(static_cast<GLfloat>(cache.depth_bias_factor), static_cast<GLfloat>(cache.depth_bias_unit));
+        if (context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED) {
+            // the guest's back state again, which the next draw needs
+            cache.stencil_back.valid = false;
+            sync_stencil_func(context, context.record, true);
+        }
+    }
 
     context.last_draw_vertex_program_hash = vert_hash;
     context.last_draw_fragment_program_hash = frag_hash;

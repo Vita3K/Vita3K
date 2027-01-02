@@ -28,9 +28,15 @@ struct RenderVertUniformBlock {
     float viewport_y_offset = 0.0f;
     float viewport_x_scale = 1.0f;
     float viewport_y_scale = 1.0f;
+    // The width of the lines drawn, in pixels of the surface, for the quads covering them (see VITA_LINE_LOCATION)
+    float line_width = 1.0f;
     // How many units of the positions a pixel takes: with a viewport 2 with MSAA and no downscale, where the surface is
-    // twice as large, and 1 without a viewport
+    // twice as large, and never more than 1 without a viewport
     float units_per_pixel = 1.0f;
+    // With FeatureState::emulate_vita_depth, not 0 when the triangles of the draw take the depth a Vita computes for
+    // their pixels (see shader::VITA_DEPTH_LOCATIONS): the surface has the pixels of a Vita, without multisampling.
+    // It is then 1 more than the depth bias of the draw: the 5 bits of its factor, and those of its units above them
+    float vita_depth = 0.0f;
     // Not 0 when triangles are drawn as the points of their corners (SCE_GXM_POLYGON_MODE_TRIANGLE_POINT): the side of
     // the square a Vita draws for each corner, which is the width of the points and lines, in pixels of the host
     float corner_size = 0.0f;
@@ -50,7 +56,9 @@ enum VertUniformFieldId : uint32_t {
     VERT_UNIFORM_viewport_y_offset,
     VERT_UNIFORM_viewport_x_scale,
     VERT_UNIFORM_viewport_y_scale,
+    VERT_UNIFORM_line_width,
     VERT_UNIFORM_units_per_pixel,
+    VERT_UNIFORM_vita_depth,
     VERT_UNIFORM_corner_size
 };
 
@@ -63,6 +71,20 @@ struct RenderFragUniformBlock {
     float is_srgb;
     float surface_lod;
     uint32_t surface_mask;
+    // With FeatureState::emulate_vita_precision, the shader filters the texture of unit i like the Vita does when bit i
+    // is set and it is magnified, or when bit 16 + i is set and it is minified. With the lod of the Vita (see lod_info),
+    // bit 16 + i tells to round the blend of two levels to 8 bits instead
+    uint32_t bilinear_mask = 0;
+    // The width of the lines drawn, in pixels of the surface, for the fragment shader that picks their pixels
+    // as a Vita does (see VITA_LINE_LOCATION)
+    float line_width = 1.0f;
+    // With FeatureState::emulate_vita_precision, a byte for each texture unit, four units in a word. Bit 7 tells the
+    // shader to compute the level of detail as the Vita does, bit 6 that the two nearest levels are blended, and the
+    // low 6 bits are the bias as SceGxmTexture stores it
+    uint32_t lod_info[4] = {};
+    // With the lod of the Vita (see lod_info), bit i is set when the shader also filters the texels of the levels of
+    // the texture of unit i: it has 8-bit components and its minifying filter is linear
+    uint32_t level_filter_mask = 0;
 };
 
 enum FragUniformFieldId : uint32_t {
@@ -73,7 +95,13 @@ enum FragUniformFieldId : uint32_t {
     FRAG_UNIFORM_res_multiplier,
     FRAG_UNIFORM_is_srgb,
     FRAG_UNIFORM_surface_lod,
-    FRAG_UNIFORM_surface_mask
+    FRAG_UNIFORM_surface_mask,
+    FRAG_UNIFORM_bilinear_mask,
+    FRAG_UNIFORM_line_width,
+    // the four words of RenderFragUniformBlock::lod_info
+    FRAG_UNIFORM_lod_info,
+    FRAG_UNIFORM_lod_info_last = FRAG_UNIFORM_lod_info + 3,
+    FRAG_UNIFORM_level_filter_mask
 };
 
 template <typename T>

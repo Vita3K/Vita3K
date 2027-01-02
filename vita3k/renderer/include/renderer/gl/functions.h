@@ -57,6 +57,8 @@ void sync_viewport(const GLState &state, GLContext &context);
 // get_guard_band_pixels)
 void sync_scissor(GLContext &context, const std::array<int32_t, 4> *band);
 void sync_cull(GLContext &context, const GxmRecordState &state);
+GLenum translate_stencil_op_gl(SceGxmStencilOp stencil_op);
+GLenum translate_stencil_func_gl(SceGxmStencilFunc stencil_func);
 void sync_depth_func(GLContext &context, const SceGxmDepthFunc func, const bool is_front);
 void sync_depth_write_enable(GLContext &context, const SceGxmDepthWriteMode mode, const bool is_front);
 void sync_depth_data(const GLState &renderer, const renderer::GxmRecordState &state);

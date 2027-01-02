@@ -859,6 +859,8 @@ private:
     const SceGxmProgram &m_program;
 
     const FeatureState &m_features;
+    // The functions computing a VMAD as a Vita does, for 1 to 4 floats (see vmad)
+    std::array<spv::Function *, 5> m_vita_mad_functions{};
 };
 
 constexpr int sgx543_pc_bits = 20;

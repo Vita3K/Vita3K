@@ -581,10 +581,20 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     const bool maskupdate = gxm_fragment_program.is_maskupdate;
     const SceGxmProgram &fragment_program_gxp = *gxm_fragment_program.program.get(mem);
-    const bool uses_framebuffer_fetch = !maskupdate && fragment_program_gxp.is_frag_color_used()
+    // the program reads the surface or the shader blends this draw
+    const bool reads_surface = fragment_program_gxp.is_frag_color_used()
+        || renderer::get_draw_shader_blend(context.state, context.record, *gxm_fragment_program.renderer_data, fragment_program_gxp, type, maskupdate) != 0;
+    const bool uses_framebuffer_fetch = !maskupdate && reads_surface
         && context.record.front_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED && gxm_fragment_program.is_enabled;
+    // The triangles of the draw take the depth of a Vita where the surface has its pixels
+    const bool vita_depth = context.state.features.emulate_vita_depth && context.state.res_multiplier == 1.0f
+        && !context.render_target->multisample_mode && !context.record.color_surface.downscale;
+    // With shader interlock, a shader that reads the surface has the depth test before it runs, with the depth of the
+    // host: the passes of a game over the same triangles would not agree. Such a draw reads the surface as an
+    // attachment instead, and is tested after its shader
+    const bool late_depth_fetch = vita_depth && renderer::uses_vita_depth(context.state, fragment_program_gxp, type, context.record.front_polygon_mode, maskupdate);
     const bool masked_fetch = uses_framebuffer_fetch && context.state.features.should_use_shader_interlock()
-        && context.state.features.use_mask_bit && context.render_target->mask_may_reject;
+        && ((context.state.features.use_mask_bit && context.render_target->mask_may_reject) || late_depth_fetch);
     const bool ordered_fetch = masked_fetch && !context.state.support_rasterized_order_access;
     if (context.shader_hints.masked_framebuffer_fetch != masked_fetch) {
         context.shader_hints.masked_framebuffer_fetch = masked_fetch;
@@ -609,7 +619,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         type = SCE_GXM_PRIMITIVE_TRIANGLES;
 #endif
     if (masked_fetch)
-        LOG_INFO_ONCE("Using late-tested framebuffer fetch for rejecting GXM masks; programmable blending is ordered per primitive when rasterization-order attachment access is unavailable");
+        LOG_INFO_ONCE("Using late-tested framebuffer fetch for rejecting GXM masks or writing the depth of the Vita; programmable blending is ordered per primitive when rasterization-order attachment access is unavailable");
 
     // the mask is only read by the draws testing it, and written by the mask updates
     const bool mask_test = context.state.features.use_mask_bit && context.render_target->mask_may_reject;
@@ -617,7 +627,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.shader_hints.mask_test = mask_test;
         context.refresh_pipeline = true;
     }
-    if (context.render_target->mask_clear_pending && (maskupdate || mask_test)) {
+    // the shader of a masked fetch tests the mask too
+    if (context.render_target->mask_clear_pending && (maskupdate || mask_test || (masked_fetch && context.state.features.use_mask_bit))) {
         if (context.in_renderpass)
             context.stop_render_pass();
         if (!context.render_target->mask.image) {
@@ -732,6 +743,22 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     context.count_visible_samples(visibility);
 
+    // The quads covering a line may face either way, and take the stencil operations of the front: they take its
+    // reference and masks too, which are dynamic. The next draw that is not one gets the back ones again.
+    const bool is_fragment_disabled = !maskupdate && (context.record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || !gxm_fragment_program.is_enabled);
+    const bool lines_like_vita = renderer::uses_vita_lines(context.state, context.record, type, maskupdate, !is_fragment_disabled && reads_surface);
+    if (context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED && (lines_like_vita || context.back_stencil_from_front)) {
+        if (lines_like_vita) {
+            const auto &front = context.record.front_stencil_state_values;
+            context.render_cmd.setStencilCompareMask(vk::StencilFaceFlagBits::eBack, front.compare_mask);
+            context.render_cmd.setStencilReference(vk::StencilFaceFlagBits::eBack, front.ref);
+            context.render_cmd.setStencilWriteMask(vk::StencilFaceFlagBits::eBack, front.write_mask);
+        } else {
+            sync_stencil_func(context, true);
+        }
+        context.back_stencil_from_front = lines_like_vita;
+    }
+
     if (config.log_active_shaders) {
         const std::string hash_text_f = hex_string(context.record.fragment_program_hash);
         const std::string hash_text_v = hex_string(context.record.vertex_program_hash);
@@ -771,8 +798,12 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         .max_size = { static_cast<float>(limits.maxViewportDimensions[0]), static_cast<float>(limits.maxViewportDimensions[1]) },
         .bounds = { limits.viewportBoundsRange[0], limits.viewportBoundsRange[1] }
     };
-    const float guard_band = renderer::get_host_guard_band(context.record, *context.render_target, units_per_pixel, context.state.res_multiplier, viewport_limits);
+    const float guard_band = renderer::get_host_guard_band(context.record, *context.render_target, lines_like_vita, units_per_pixel, context.state.res_multiplier, viewport_limits);
     vert_ublock.viewport_flip = { (context.record.viewport_flat ? 1.0f : context.record.viewport_flip[0]) / guard_band, 1.0f / guard_band, 1.0f, 1.0f };
+    // a geometry shader clips the draw to the guard band as a Vita does, or the host and the scissor do (see
+    // get_host_guard_band and get_guard_band_pixels)
+    const bool clipped_like_vita = lines_like_vita || late_depth_fetch
+        || (!is_fragment_disabled && renderer::uses_vita_iterators(context.state, *gxm_fragment_program.renderer_data, type, context.record.front_polygon_mode, maskupdate));
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
@@ -780,14 +811,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.viewport_y_offset = context.record.viewport_xy[1];
     vert_ublock.viewport_x_scale = context.record.viewport_xy[2];
     vert_ublock.viewport_y_scale = context.record.viewport_xy[3];
-    // without a viewport the positions are in pixels of the render target
-    vert_ublock.units_per_pixel = context.record.viewport_flat ? 1.0f : units_per_pixel;
+    // without a viewport the positions are in pixels of the render target, also with MSAA and no downscale
+    vert_ublock.units_per_pixel = context.record.viewport_flat ? std::min(units_per_pixel, 1.0f) : units_per_pixel;
     // without large points the size of a point has to be 1
     const float corner_size = context.state.physical_device_features.largePoints ? static_cast<float>(context.record.line_width) * context.state.res_multiplier : 1.0f;
     // the polygon mode is only for triangles
     const bool draws_corners = context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_POINT && type != SCE_GXM_PRIMITIVE_LINES && type != SCE_GXM_PRIMITIVE_POINTS;
     vert_ublock.corner_size = draws_corners ? corner_size : 0.0f;
     vert_ublock.unclamped_depth = context.record.unclamped_depth ? 1.0f : 0.0f;
+    vert_ublock.line_width = static_cast<float>(context.record.line_width);
+    vert_ublock.vita_depth = vita_depth ? static_cast<float>(1 + ((context.record.depth_bias_slope & 31) | ((context.record.depth_bias_unit & 31) << 5))) : 0.0f;
 
     if (context.info_blocks_stale || context.curr_vert_ublock.changed || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
         // TODO: this intermediate step can be avoided
@@ -800,6 +833,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     frag_ublock.writing_mask = context.record.writing_mask;
     frag_ublock.res_multiplier = context.state.res_multiplier;
     frag_ublock.surface_lod = std::log2(context.state.res_multiplier);
+    frag_ublock.line_width = static_cast<float>(context.record.line_width);
     if (has_msaa && !has_downscale)
         frag_ublock.res_multiplier *= 2;
     else if (!has_msaa && has_downscale)
@@ -960,9 +994,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.viewport_growth = guard_band;
     }
 
-    // the viewport may reach past the band, the scissor ends the draw at its pixels
+    // the host clips the draws that no geometry shader does, past the band where its viewport is larger: the scissor
+    // ends them at the pixels of the band
     vk::Rect2D scissor = context.scissor;
-    if (std::array<int32_t, 4> band; renderer::get_guard_band_pixels(context.record, units_per_pixel, context.state.res_multiplier, band)) {
+    if (std::array<int32_t, 4> band; !clipped_like_vita && renderer::get_guard_band_pixels(context.record, units_per_pixel, context.state.res_multiplier, band)) {
         const int64_t left = std::max<int64_t>(scissor.offset.x, band[0]);
         const int64_t top = std::max<int64_t>(scissor.offset.y, band[1]);
         const int64_t right = std::min<int64_t>(static_cast<int64_t>(scissor.offset.x) + scissor.extent.width, band[2]);
