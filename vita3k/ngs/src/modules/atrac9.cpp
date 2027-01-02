@@ -86,9 +86,6 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         }
     }
 
-    // re-apply the logical decoder state before we resume decoding
-    runtime->decoder->load_state(&logical->saved_state);
-
     if (state->current_byte_position_in_buffer >= bufparam.bytes_count) {
         const int32_t prev_index = state->current_buffer;
 
@@ -128,6 +125,18 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     }
 
     // now we are sure we have a buffer with some data in it
+
+    // libatrac9 leaves the codec info empty for a config it can't parse, which would divide by zero
+    // below. An exhausted buffer above still gets its callback.
+    if (runtime->decoder->get(DecoderQuery::AT9_SUPERFRAME_SIZE) == 0
+        || runtime->decoder->get(DecoderQuery::AT9_SAMPLE_PER_SUPERFRAME) == 0) {
+        LOG_ERROR_ONCE("Invalid ATRAC9 config data {}, stopping the voice", log_hex(params->config_data));
+        return false;
+    }
+
+    // re-apply the logical decoder state before we resume decoding
+    runtime->decoder->load_state(&logical->saved_state);
+
     uint8_t *input = bufparam.buffer.cast<uint8_t>().get(mem) + state->current_byte_position_in_buffer;
 
     const uint32_t superframe_size = runtime->decoder->get(DecoderQuery::AT9_SUPERFRAME_SIZE);
