@@ -101,7 +101,8 @@ private:
     label m_info_details_key_label;
 
     std::u32string m_ime_text;
-    std::string m_ime_preedit;
+    uint32_t m_ime_preedit_start = 0;
+    uint32_t m_ime_preedit_end = 0;
     uint32_t m_ime_cursor = 0;
     uint32_t m_ime_max_length = 0;
     bool m_ime_cancelable = false;
@@ -112,7 +113,6 @@ private:
     std::string m_ime_last_text;
 
     label m_trophy_label;
-    uint64_t m_trophy_tick = 0;
 
     animation_color_interpolate m_fade_anim;
     animation_scale m_scale_anim;

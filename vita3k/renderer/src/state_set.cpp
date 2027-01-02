@@ -19,6 +19,7 @@
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
+#include <renderer/surface_tracking.h>
 #include <renderer/types.h>
 
 #include <renderer/gl/functions.h>
@@ -35,6 +36,8 @@
 
 #include <config/state.h>
 
+#include <algorithm>
+
 namespace renderer {
 COMMAND_SET_STATE(region_clip) {
     TRACY_FUNC_COMMANDS_SET_STATE(region_clip);
@@ -49,16 +52,40 @@ COMMAND_SET_STATE(region_clip) {
     else if (!has_msaa && has_downscale)
         factor = 1;
 
-    const uint32_t xMin = helper.pop<uint32_t>() * factor;
-    const uint32_t xMax = helper.pop<uint32_t>() * factor;
-    const uint32_t yMin = helper.pop<uint32_t>() * factor;
-    const uint32_t yMax = helper.pop<uint32_t>() * factor;
+    // no surface is larger
+    constexpr uint32_t max_size = 4096;
+    const uint32_t xMin = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t xMax = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t yMin = std::min(helper.pop<uint32_t>(), max_size);
+    const uint32_t yMax = std::min(helper.pop<uint32_t>(), max_size);
 
-    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX));
-    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY));
-    // borders are inclusive
-    render_context->record.region_clip_max.x = static_cast<SceInt>(align(xMax, SCE_GXM_TILE_SIZEX)) - 1;
-    render_context->record.region_clip_max.y = static_cast<SceInt>(align(yMax, SCE_GXM_TILE_SIZEY)) - 1;
+    // both borders are inclusive, and the region is made of whole tiles, of pixels rather than samples
+    render_context->record.region_clip_min.x = static_cast<SceInt>(align_down(xMin, SCE_GXM_TILE_SIZEX) * factor);
+    render_context->record.region_clip_min.y = static_cast<SceInt>(align_down(yMin, SCE_GXM_TILE_SIZEY) * factor);
+    render_context->record.region_clip_max.x = static_cast<SceInt>((align_down(xMax, SCE_GXM_TILE_SIZEX) + SCE_GXM_TILE_SIZEX) * factor) - 1;
+    render_context->record.region_clip_max.y = static_cast<SceInt>((align_down(yMax, SCE_GXM_TILE_SIZEY) + SCE_GXM_TILE_SIZEY) * factor) - 1;
+
+    if (render_context->current_render_target) {
+        // A scene only draws to its valid region, whatever the mode is
+        GxmRecordState &record = render_context->record;
+        const auto [width, height] = render_context->get_drawn_size();
+        SceIVector2 last{ static_cast<SceInt>(width) - 1, static_cast<SceInt>(height) - 1 };
+        if (record.region_clip_mode == SCE_GXM_REGION_CLIP_NONE) {
+            record.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
+            record.region_clip_min = {};
+            record.region_clip_max = last;
+        }
+        // The clip of the surface is in its pixels. The GPU only limits the color with it, here also the depth of draws.
+        if (const SceGxmColorSurface &surface = record.color_surface; surface.data) {
+            record.region_clip_min.x = std::max<SceInt>(record.region_clip_min.x, surface.clip_x_min);
+            record.region_clip_min.y = std::max<SceInt>(record.region_clip_min.y, surface.clip_y_min);
+            last.x = std::min<SceInt>(last.x, surface.clip_x_max);
+            last.y = std::min<SceInt>(last.y, surface.clip_y_max);
+        }
+        // A clip outside of it is empty
+        record.region_clip_max.x = std::max(std::min(record.region_clip_max.x, last.x), record.region_clip_min.x - 1);
+        record.region_clip_max.y = std::max(std::min(record.region_clip_max.y, last.y), record.region_clip_min.y - 1);
+    }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
@@ -83,12 +110,11 @@ COMMAND_SET_STATE(program) {
     if (is_fragment) {
         render_context->record.fragment_program = program.cast<SceGxmFragmentProgram>();
         const SceGxmFragmentProgram *gxm_program = render_context->record.fragment_program.get(mem);
-        render_context->record.fragment_program_hash = gxm_program->renderer_data->hash;
         render_context->record.is_maskupdate = gxm_program->is_maskupdate;
 
         switch (renderer.current_backend) {
         case Backend::OpenGL:
-            gl::sync_blending(render_context->record, renderer.features, mem);
+            gl::sync_blending(*static_cast<gl::GLContext *>(render_context), render_context->record, renderer.features, mem);
             break;
 
         case Backend::Vulkan:
@@ -100,8 +126,6 @@ COMMAND_SET_STATE(program) {
         }
     } else {
         render_context->record.vertex_program = program.cast<SceGxmVertexProgram>();
-        const SceGxmVertexProgram *gxm_program = render_context->record.vertex_program.get(mem);
-        render_context->record.vertex_program_hash = gxm_program->renderer_data->hash;
     }
 
     if (renderer.current_backend == Backend::Vulkan) {
@@ -115,6 +139,8 @@ COMMAND_SET_STATE(uniform_buffer) {
     const bool is_vertex = helper.pop<bool>();
     const int block_num = helper.pop<int>();
     const std::uint32_t size = helper.pop<std::uint32_t>();
+
+    finish_writes_to(renderer, mem, data.address(), data.address() + size);
 
     renderer::ShaderProgram *program = is_vertex ? reinterpret_cast<ShaderProgram *>(render_context->record.vertex_program.get(mem)->renderer_data.get())
                                                  : reinterpret_cast<ShaderProgram *>(render_context->record.fragment_program.get(mem)->renderer_data.get());
@@ -166,12 +192,14 @@ COMMAND_SET_STATE(viewport) {
         const float yScale = helper.pop<float>() * factor;
         const float zScale = helper.pop<float>();
 
-        render_context->record.viewport_flip[0] = 1.0f;
+        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
+        render_context->record.viewport_flip[0] = xScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
         render_context->record.viewport_flip[2] = 1.0f;
         render_context->record.viewport_flip[3] = 1.0f;
         render_context->record.z_offset = zOffset;
         render_context->record.z_scale = zScale;
+        render_context->record.viewport_xy = { xOffset, yOffset, xScale, yScale };
 
         switch (renderer.current_backend) {
         case Backend::OpenGL:
@@ -213,8 +241,7 @@ COMMAND_SET_STATE(viewport) {
         switch (renderer.current_backend) {
         case Backend::OpenGL:
             // We need to sync again state that uses the flip
-            gl::sync_cull(render_context->record);
-            gl::sync_clipping(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
+            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
             break;
 
         case Backend::Vulkan:
@@ -232,16 +259,21 @@ COMMAND_SET_STATE(viewport) {
 COMMAND_SET_STATE(depth_bias) {
     TRACY_FUNC_COMMANDS_SET_STATE(depth_bias);
     const bool is_front = helper.pop<bool>();
-    const int factor = helper.pop<int>();
-    const int unit = helper.pop<int>();
+    // a PS Vita only keeps 5 bits of each, as a signed value (16 is -16, 32 is 0)
+    const auto wrap_bias = [](int value) { return static_cast<int>(static_cast<int8_t>(static_cast<uint8_t>(value) << 3)) >> 3; };
+    const int factor = wrap_bias(helper.pop<int>());
+    const int unit = wrap_bias(helper.pop<int>());
 
-    render_context->record.depth_bias_unit = unit;
-    render_context->record.depth_bias_slope = factor;
+    // the host only has the bias of the front faces, which the one of the back faces must not replace
+    if (is_front) {
+        render_context->record.depth_bias_unit = unit;
+        render_context->record.depth_bias_slope = factor;
+    }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
         if (is_front)
-            gl::sync_depth_bias(static_cast<gl::GLState &>(renderer), factor, unit, is_front);
+            gl::sync_depth_bias(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), factor, unit, is_front);
         break;
 
     case Backend::Vulkan:
@@ -268,7 +300,7 @@ COMMAND_SET_STATE(depth_func) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_depth_func(depth_func, is_front);
+        gl::sync_depth_func(*static_cast<gl::GLContext *>(render_context), depth_func, is_front);
         break;
 
     case Backend::Vulkan:
@@ -293,7 +325,7 @@ COMMAND_SET_STATE(depth_write_enable) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_depth_write_enable(mode, is_front);
+        gl::sync_depth_write_enable(*static_cast<gl::GLContext *>(render_context), mode, is_front);
         break;
 
     case Backend::Vulkan:
@@ -317,7 +349,7 @@ COMMAND_SET_STATE(polygon_mode) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_polygon_mode(mode, is_front);
+        gl::sync_polygon_mode(*static_cast<gl::GLContext *>(render_context), mode, is_front);
         break;
 
     case Backend::Vulkan:
@@ -339,7 +371,7 @@ COMMAND_SET_STATE(point_line_width) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_point_line_width(static_cast<gl::GLState &>(renderer), width, is_front);
+        gl::sync_point_line_width(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), width, is_front);
         break;
 
     case Backend::Vulkan:
@@ -379,7 +411,7 @@ COMMAND_SET_STATE(stencil_func) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, !is_front);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, !is_front);
         break;
 
     case Backend::Vulkan:
@@ -404,7 +436,7 @@ COMMAND_SET_STATE(stencil_ref) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, !is_front);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, !is_front);
         break;
 
     case Backend::Vulkan:
@@ -424,7 +456,7 @@ COMMAND_SET_STATE(texture) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_texture(dynamic_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), mem, texture_index, texture,
+        gl::sync_texture(static_cast<gl::GLState &>(renderer), *static_cast<gl::GLContext *>(render_context), mem, texture_index, texture,
             config);
         break;
 
@@ -446,8 +478,8 @@ COMMAND_SET_STATE(two_sided) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_stencil_func(render_context->record, false);
-        gl::sync_stencil_func(render_context->record, true);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, false);
+        gl::sync_stencil_func(*static_cast<gl::GLContext *>(render_context), render_context->record, true);
         break;
 
     case Backend::Vulkan:
@@ -469,7 +501,7 @@ COMMAND_SET_STATE(cull_mode) {
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
-        gl::sync_cull(render_context->record);
+        gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
         break;
 
     case Backend::Vulkan:
@@ -510,23 +542,26 @@ COMMAND_SET_STATE(fragment_program_enable) {
 
 COMMAND_SET_STATE(visibility_buffer) {
     TRACY_FUNC_COMMANDS_SET_STATE(visibility_buffer);
-    const Ptr<uint32_t> buffer = helper.pop<Ptr<uint32_t>>();
-    const uint32_t stride = helper.pop<uint32_t>();
-
-    if (renderer.current_backend == Backend::Vulkan) {
-        vulkan::sync_visibility_buffer(*reinterpret_cast<vulkan::VKContext *>(render_context), buffer, stride);
-    }
+    render_context->record.visibility_buffer = helper.pop<Ptr<uint32_t>>();
+    render_context->record.visibility_counters = helper.pop<uint32_t>() / sizeof(uint32_t);
 }
 
-COMMAND_SET_STATE(visibility_index) {
-    TRACY_FUNC_COMMANDS_SET_STATE(visibility_index);
-    const uint32_t index = helper.pop<uint32_t>();
-    const bool enable = helper.pop<bool>();
-    const bool is_increment = helper.pop<bool>();
+COMMAND_SET_STATE(visibility_test) {
+    TRACY_FUNC_COMMANDS_SET_STATE(visibility_test);
+    const bool is_front = helper.pop<bool>();
+    GxmVisibilityTest &test = is_front ? render_context->record.front_visibility_test : render_context->record.back_visibility_test;
+    test = helper.pop<GxmVisibilityTest>();
+}
 
-    if (renderer.current_backend == Backend::Vulkan) {
-        vulkan::sync_visibility_index(*reinterpret_cast<vulkan::VKContext *>(render_context), enable, index, is_increment);
-    }
+std::optional<VisibilityQuery> get_visibility_query(const GxmRecordState &record, const MemState &mem) {
+    // The test of the back counts both sides when drawing two sided
+    const GxmVisibilityTest &test = record.two_sided == SCE_GXM_TWO_SIDED_ENABLED ? record.back_visibility_test : record.front_visibility_test;
+    if (!test.enabled || !record.visibility_buffer || record.fragment_program.get(mem)->is_maskupdate)
+        return std::nullopt;
+    if (test.index < record.visibility_counters)
+        return VisibilityQuery{ record.visibility_buffer + test.index, test.increment };
+    LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer", test.index);
+    return VisibilityQuery{ record.visibility_buffer, test.increment };
 }
 
 COMMAND(handle_set_state) {
@@ -552,7 +587,7 @@ COMMAND(handle_set_state) {
         { GXMState::UniformBuffer, cmd_set_state_uniform_buffer },
         { GXMState::FragmentProgramEnable, cmd_set_state_fragment_program_enable },
         { GXMState::VisibilityBuffer, cmd_set_state_visibility_buffer },
-        { GXMState::VisibilityIndex, cmd_set_state_visibility_index }
+        { GXMState::VisibilityTest, cmd_set_state_visibility_test }
     };
 
     auto result = handlers.find(gxm_state_to_set);

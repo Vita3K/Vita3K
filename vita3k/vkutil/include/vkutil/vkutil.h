@@ -174,6 +174,20 @@ static constexpr vma::AllocationCreateInfo vma_mapped_alloc = {
     .preferredFlags = vk::MemoryPropertyFlagBits::eHostCoherent
 };
 
+// for buffers the CPU writes to without a flush
+static constexpr vma::AllocationCreateInfo vma_staging_alloc = {
+    .flags = vma::AllocationCreateFlagBits::eHostAccessSequentialWrite | vma::AllocationCreateFlagBits::eMapped,
+    .usage = vma::MemoryUsage::eAuto,
+    .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent
+};
+
+// for buffers the CPU reads, cached memory if the GPU has some that is coherent
+static constexpr vma::AllocationCreateInfo vma_readback_alloc = {
+    .flags = vma::AllocationCreateFlagBits::eHostAccessRandom | vma::AllocationCreateFlagBits::eMapped,
+    .usage = vma::MemoryUsage::eAuto,
+    .requiredFlags = vk::MemoryPropertyFlagBits::eHostCoherent
+};
+
 static constexpr vma::AllocationCreateInfo vma_host_visible = {
     .flags = vma::AllocationCreateFlagBits::eHostAccessSequentialWrite,
     .usage = vma::MemoryUsage::eAuto,

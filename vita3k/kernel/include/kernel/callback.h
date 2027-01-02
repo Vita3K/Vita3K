@@ -30,7 +30,7 @@ public:
 private:
     friend class Ref<Callback>;
 
-    Callback(SceUID thread_id, const char *name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon);
+    Callback(SceUID thread_id, std::string_view name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon);
 
 public:
     // The notifications since the callback last ran, which its function receives
@@ -75,7 +75,7 @@ public:
 private:
     friend class Ref<ThreadEventHandler>;
 
-    ThreadEventHandler(const char *name, SceUID target, SceUInt32 mask, Address handler, Address common);
+    ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common);
 
 public:
     // Whether the handler runs on the thread for an event of type

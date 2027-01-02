@@ -40,7 +40,7 @@ object NativeLib {
     external fun getAppVersion(): String
     external fun getFirmwareInstallStateMask(): Int
     external fun getCompatibilityDatabaseVersion(): String
-    external fun installCompatibilityDatabase(zipData: ByteArray, version: String): Boolean
+    external fun installCompatibilityDatabase(archiveData: ByteArray, version: String): Boolean
     /** Returns the installed application size in bytes, or 0 on error. */
     external fun getAppInstallSize(titleId: String): Long
 
@@ -99,8 +99,10 @@ object NativeLib {
      * status: 0 = default driver, 1 = custom driver loaded, 2 = custom driver fell back to default.
      */
     external fun getCustomDriverSupportInfo(customDriverName: String): IntArray
-    /** Returns true when the Android custom GPU driver option should be shown on this device. */
-    external fun shouldShowCustomDriverOptions(): Boolean
+    /** Returns true if the device supports custom GPU drivers. */
+    external fun supportCustomDrivers(): Boolean
+    /** Returns true when KGSL is available for Adreno Tools. */
+    external fun canAdrenoToolsUseKgsl(): Boolean
     /** Returns the names of the camera devices currently visible to SDL. */
     external fun getAvailableCameras(): Array<String>
     /** Returns a flat array [label0, mask0, label1, mask1, ...] of available ad-hoc addresses. */
@@ -144,8 +146,13 @@ object NativeLib {
     external fun getRunningAppTitle(): String
     /** Returns true while either SceIme or CommonDialog IME is active. */
     external fun isImeActive(): Boolean
-    /** Submits the currently active IME session as if the user pressed Enter/OK. */
-    external fun submitIme(): Boolean
+    // Keep these values in sync with ImeSubmitResult.
+    const val IME_SUBMIT_FAILED = 0
+    const val IME_SUBMIT_REGULAR = 1
+    const val IME_SUBMIT_DIALOG = 2
+
+    /** Returns the kind of session that accepted Enter, or IME_SUBMIT_FAILED. */
+    external fun submitIme(): Int
     /** Dismisses the currently active IME session as if the user pressed Close/Back. */
     external fun dismissIme(): Boolean
     /**

@@ -251,8 +251,12 @@ EXPORT(SceInt32, sceNgsPatchGetInfo, ngs::Patch *patch, SceNgsPatchAudioPropInfo
     }
 
     ngs::Voice *source = patch->source.get(emuenv.mem);
+    if (!source)
+        return RET_ERROR(SCE_NGS_ERROR);
+
+    const std::lock_guard<std::mutex> guard(*source->voice_mutex);
     ngs::Voice *dest = patch->dest.get(emuenv.mem);
-    if (!source || !dest) {
+    if (!dest) {
         return RET_ERROR(SCE_NGS_ERROR);
     }
 
@@ -311,8 +315,12 @@ EXPORT(int, sceNgsRackGetRequiredMemorySize, ngs::System *system, SceNgsRackDesc
         || description->max_patches_per_input < 0 || description->patches_per_output < 0) {
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
-    *size = ngs::Rack::get_required_memspace_size(emuenv.mem, description);
-    return 0;
+    const uint32_t required = ngs::Rack::get_required_memspace_size(emuenv.mem, description);
+    if (!required)
+        return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
+
+    *size = required;
+    return SCE_NGS_OK;
 }
 
 EXPORT(SceUInt32, sceNgsRackGetVoiceHandle, ngs::Rack *rack, const uint32_t index, Ptr<ngs::Voice> *voice) {
@@ -759,6 +767,7 @@ EXPORT(SceInt32, sceNgsVoiceGetOutputPatch, ngs::Voice *voice, const SceInt32 ou
         return RET_ERROR(SCE_NGS_ERROR_INVALID_ARG);
     }
 
+    const std::lock_guard<std::mutex> guard(*voice->voice_mutex);
     *patch = voice->patches[output_index][output_subindex];
     ngs::Patch *output_patch = nullptr;
     if (*patch) {

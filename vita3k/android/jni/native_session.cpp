@@ -158,17 +158,17 @@ Java_org_vita3k_emulator_NativeLib_isImeActive(JNIEnv *, jclass) {
     return is_any_ime_active(*emuenv) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jboolean JNICALL
+JNIEXPORT jint JNICALL
 Java_org_vita3k_emulator_NativeLib_submitIme(JNIEnv *, jclass) {
     auto *emuenv = get_emuenv();
     auto *controller = get_app_session_controller();
     if (!emuenv || !controller || !controller->is_running())
-        return JNI_FALSE;
+        return static_cast<jint>(ImeSubmitResult::Failed);
 
-    const bool submitted = submit_current_ime(*emuenv);
-    if (submitted)
+    const auto submitted = submit_current_ime(*emuenv);
+    if (submitted != ImeSubmitResult::Failed)
         ime::notify_ime_state_changed();
-    return submitted ? JNI_TRUE : JNI_FALSE;
+    return static_cast<jint>(submitted);
 }
 
 JNIEXPORT jboolean JNICALL

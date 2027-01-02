@@ -20,6 +20,7 @@
 #include <renderer/state.h>
 #include <renderer/types.h>
 
+#include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/overlay_renderer.h>
 #include <renderer/vulkan/pipeline_cache.h>
 #include <renderer/vulkan/screen_renderer.h>
@@ -74,6 +75,8 @@ struct VKState : public renderer::State {
     vk::PhysicalDeviceMemoryProperties physical_device_memory;
     std::vector<vk::QueueFamilyProperties> physical_device_queue_families;
     vk::Format deep_stencil_use;
+    // Whether images of this format can be scaled with a blit
+    bool can_scale_depth = false;
 
     vma::Allocator allocator;
 
@@ -100,12 +103,18 @@ struct VKState : public renderer::State {
     std::array<FrameObject, MAX_FRAMES_RENDERING> frames;
     // shared by all the contexts, like the frame objects
     uint64_t frame_timestamp = 1;
-    // start at 1 because last_frame_waited is set to 0
+    // frame_timestamp % MAX_FRAMES_RENDERING
     int current_frame_idx = 1;
 
     // vector of descriptor pools used for the frame descriptor, they are not really used anywhere
     // but it's better to keep a reference to them somewhere
     std::deque<vk::DescriptorPool> frame_descriptor_pools;
+
+    // The pools of the visibility queries. Their numbers start at 1 and go on from one pool to the next.
+    std::vector<vk::QueryPool> query_pools;
+    std::vector<uint32_t> free_queries;
+    // The completion thread gives the queries back
+    std::mutex query_mutex;
 
     // only used when memory mapping is enabled
     std::map<Address, MappedMemory, std::greater<Address>> mapped_memories;
@@ -114,15 +123,9 @@ struct VKState : public renderer::State {
     // modify the behavior of trapping on vertex buffers if there are shader stores
     bool has_shader_store = false;
 
-    // queue where we put requests that need to wait for the GPU
-    Queue<WaitThreadRequest> request_queue;
-    // only used if memory mapping is enabled, one thread for all the contexts as they share the queue
-    std::thread gpu_request_wait_thread;
-    std::mutex new_frame_mutex;
-    std::condition_variable new_frame_condv;
-    uint64_t last_frame_waited = 0;
-
     vkutil::Image default_image;
+    // bound in place of the mask of the render targets which have none
+    vkutil::Image default_mask;
     vkutil::Buffer default_buffer;
 
     bool support_fsr = false;
@@ -130,7 +133,7 @@ struct VKState : public renderer::State {
     // support for the VK_KHR_uniform_buffer_standard_layout extension, needed for memory mapping and texture viewport
     bool support_standard_layout = false;
     bool support_rasterized_order_access = false;
-    bool support_native_rgba4_surface = false;
+    color::NativeSurfaceFormats native_surface_formats;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
 #ifdef __ANDROID__
@@ -144,7 +147,16 @@ struct VKState : public renderer::State {
     bool create(std::unique_ptr<renderer::State> &state, const Config &config);
     void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) override;
     void cleanup() override;
-    void wait_thread_function(const MemState &mem);
+    void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
+    bool can_store_samples(bool depth) const override;
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
+    void store_surface(const SurfaceDesc &surface) override;
+    bool wait_fence(uint64_t fence, bool wait) override;
+    uint32_t take_query_result(uint32_t query) override;
+    // A query that nothing uses, it has to be reset first
+    uint32_t get_free_query();
+    // The pool of a query and its place there
+    std::pair<vk::QueryPool, uint32_t> find_query(uint32_t query);
 
     TextureCache *get_texture_cache() override {
         return &texture_cache;
@@ -168,14 +180,11 @@ struct VKState : public renderer::State {
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
     // return the GPU buffer device address matching this one
     uintptr_t get_matching_device_address(const Address address);
-#ifdef __ANDROID__
-    bool support_custom_drivers() override;
-    void set_turbo_mode(bool set) override;
-#endif
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 
-    void precompile_shader(const ShadersHash &hash) override;
+    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
+    void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 
     inline FrameObject &frame() {

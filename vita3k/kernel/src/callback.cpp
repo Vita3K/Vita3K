@@ -17,7 +17,7 @@
 
 #include <kernel/callback.h>
 
-Callback::Callback(SceUID thread_id, const char *name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon)
+Callback::Callback(SceUID thread_id, std::string_view name, Ptr<SceKernelCallbackFunction> cb_func, Ptr<void> pCommon)
     : WithClass(name)
     , thread_id(thread_id)
     , cb_func(cb_func)
@@ -29,7 +29,7 @@ void Callback::note(SceInt32 arg, SceUID notifier_id) {
     ++pending.count;
 }
 
-ThreadEventHandler::ThreadEventHandler(const char *name, SceUID target, SceUInt32 mask, Address handler, Address common)
+ThreadEventHandler::ThreadEventHandler(std::string_view name, SceUID target, SceUInt32 mask, Address handler, Address common)
     : WithClass(name)
     , target(target)
     , mask(mask)

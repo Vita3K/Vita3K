@@ -41,7 +41,7 @@ UniqueGLObject gl::load_shaders(const fs::path &vertex_file_path, const fs::path
     GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
 
 #ifdef __ANDROID__
-    const std::string gl_version = "#version 300 es\nprecision highp float;\n";
+    const std::string gl_version = "#version 300 es\nprecision highp float;\nprecision highp sampler2DArray;\n";
 #else
     const std::string gl_version = "#version 410 core\n";
 #endif

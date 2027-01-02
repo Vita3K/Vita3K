@@ -157,8 +157,7 @@ Java_org_vita3k_emulator_NativeLib_performAppAction(JNIEnv *env, jclass, jstring
         const auto app = find_app_by_title_id(title_id);
         if (!app.has_value())
             return JNI_FALSE;
-        app::reset_last_time_app_used(*emuenv, app->path);
-        return JNI_TRUE;
+        return app::reset_last_time_app_used(*emuenv, app->path) ? JNI_TRUE : JNI_FALSE;
     }
     default:
         return JNI_FALSE;

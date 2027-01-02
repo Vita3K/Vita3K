@@ -23,7 +23,9 @@
 #include <util/fs.h>
 
 #include <QTableWidget>
+#include <QThreadPool>
 
+#include <atomic>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -35,6 +37,10 @@ class AppsListTable : public QTableWidget {
 
 public:
     explicit AppsListTable(QWidget *parent = nullptr);
+    ~AppsListTable() override;
+
+    // the sizes of the app folders are not calculated while a game is running
+    void set_size_scan_paused(bool paused) { m_size_scan_paused = paused; }
 
     void populate(const std::vector<app::AppEntry> &apps,
         const std::map<std::string, app::AppTime> &user_times,
@@ -102,4 +108,8 @@ private:
     std::optional<int> m_compat_filter;
     std::optional<int> m_parental_filter;
     std::unordered_map<std::string, quint64> m_size_cache;
+    // walking every app folder must not compete with a running game
+    std::atomic<bool> m_size_scan_paused{ false };
+    std::atomic<bool> m_size_scan_cancelled{ false };
+    QThreadPool m_size_pool;
 };

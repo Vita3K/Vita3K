@@ -17,6 +17,7 @@
 
 #include "renderer/functions.h"
 #include "renderer/texture_cache.h"
+#include "renderer/texture_layout.h"
 
 #include "gxm/functions.h"
 #include "util/align.h"
@@ -74,7 +75,7 @@ void TextureCache::set_replacement_state(bool import_textures, bool export_textu
     // invalidate all the current textures, will force all of them to be re-uploaded next frame
     for (auto &queue_item : texture_queue.items) {
         queue_item.content.hash = 0;
-        queue_item.content.dirty = true;
+        queue_item.content.memory_hash = 0;
     }
     // and rehash them on their next bind, even within the current generation
     invalidate_hashes();
@@ -112,7 +113,7 @@ void TextureCache::export_select(const SceGxmTexture &texture) {
             dxgi_format = dxgi_apply_srgb(dxgi_format);
         const uint32_t width = gxm::get_width(texture);
         const uint32_t height = gxm::get_height(texture);
-        const uint32_t mipcount = texture::get_upload_mip(texture.true_mip_count(), width, height);
+        const uint32_t mipcount = texture::get_level_count(texture);
         const uint32_t array_size = is_cube ? 6 : 1;
         ddspp::TextureType texture_type = is_cube ? ddspp::Cubemap : ddspp::Texture2D;
         ddspp::Header header = {};
@@ -580,12 +581,13 @@ void TextureCache::import_upload_texture() {
             // upload each mip one by one
             for (uint32_t mip = 0; mip < mipcount; mip++) {
                 const uint8_t *mip_data = imported_texture_decoded + ddspp::get_offset(*dds_descriptor, mip, face);
-                // dds textures are tightly packed (up to the block size)
-                upload_texture_impl(current_info->format, width, height, mip, mip_data, is_cube + face, align(width, block_width));
+                // dds textures are tightly packed (up to the block size, which isn't always a power of two)
+                const uint32_t stride = (width + block_width - 1) / block_width * block_width;
+                upload_texture_impl(current_info->format, width, height, mip, mip_data, is_cube + face, stride);
 
                 // on to the next mip
-                width /= 2;
-                height /= 2;
+                width = std::max(width / 2, 1U);
+                height = std::max(height / 2, 1U);
             }
         }
     } else {
@@ -604,6 +606,10 @@ void TextureCache::import_done() {
             imported_texture_decoded = nullptr;
         }
     }
+}
+
+bool TextureCache::is_other_format_bound() const {
+    return current_info && current_info->is_imported && current_info->format != gxm::get_base_format(gxm::get_format(current_info->texture));
 }
 
 void TextureCache::free_dds_descriptor() {

@@ -20,9 +20,9 @@
 #include <array>
 #include <camera/camera.h>
 #include <camera/state.h>
-#include <rtc/rtc.h>
 #include <stb_image.h>
 #include <util/log.h>
+#include <util/time.h>
 
 #include <SDL3/SDL_camera.h>
 #include <SDL3/SDL_timer.h>
@@ -224,8 +224,7 @@ int Camera::set_attribute(CameraAttributes attribute, int value) {
     return 0;
 }
 
-int Camera::open(SceCameraInfo *info, uint64_t base_tick, uint64_t start_tick) {
-    tick_diff_us = rtc_get_ticks(base_tick) - start_tick - (SDL_GetTicksNS() / SDL_NS_PER_US);
+int Camera::open(SceCameraInfo *info) {
     this->is_opened = true;
     this->info = {};
     memcpy(&(this->info), info, std::min<size_t>(sizeof(SceCameraInfo), info->size));
@@ -270,11 +269,13 @@ int Camera::start() {
     return 0;
 }
 
-int Camera::read(SceCameraRead *read, void *pIBase, void *pUBase, void *pVBase, SceSize sizeIBase, SceSize sizeUBase, SceSize sizeVBase) {
+int Camera::read(SceCameraRead *read, void *pIBase, void *pUBase, void *pVBase, SceSize sizeIBase, SceSize sizeUBase, SceSize sizeVBase, uint64_t process_start) {
     const std::lock_guard lock(pImpl->frame_mutex);
     constexpr uint64_t minimal_delay_ns = SDL_NS_PER_US; // arbitrary value
     uint64_t sdl_current_time_ns = SDL_GetTicksNS();
     uint64_t sdl_current_time_us = sdl_current_time_ns / SDL_NS_PER_US;
+    // Both clocks are read together at each read, so a drift between them doesn't add up
+    const uint64_t to_process_time = util::steady_time_us() - process_start - sdl_current_time_us;
     if (next_frame_timestamp_us == 0) {
         next_frame_timestamp_us = sdl_current_time_us;
     } else {
@@ -291,7 +292,7 @@ int Camera::read(SceCameraRead *read, void *pIBase, void *pUBase, void *pVBase, 
         }
     }
     // next frame
-    last_frame_timestamp_us = next_frame_timestamp_us;
+    last_frame_timestamp_us = next_frame_timestamp_us + to_process_time;
     next_frame_timestamp_us = next_frame_timestamp_us + frame_interval_us;
     if (type == CameraType::WebCamera) {
         Uint64 timestampNS = 0;
@@ -314,7 +315,7 @@ int Camera::read(SceCameraRead *read, void *pIBase, void *pUBase, void *pVBase, 
             pImpl->frame.reset(SDL_DuplicateSurface(surface));
             SDL_ReleaseCameraFrame(pImpl->sdl_camera.get(), surface);
             LOG_ERROR_IF(!pImpl->frame, "Failed to duplicate camera surface: {}", SDL_GetError());
-            last_frame_timestamp_us = timestampNS / SDL_NS_PER_US + tick_diff_us;
+            last_frame_timestamp_us = timestampNS / SDL_NS_PER_US + to_process_time;
         }
     }
     read->frame = frame_idx++;
@@ -409,7 +410,6 @@ void CameraState::deinit() {
         cam.last_frame_timestamp_us = 0;
         cam.next_frame_timestamp_us = 0;
         cam.frame_interval_us = 0;
-        cam.tick_diff_us = 0;
     }
     active_camera = SCE_CAMERA_DEVICE_UNKNOWN;
 }

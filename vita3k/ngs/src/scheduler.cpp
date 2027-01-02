@@ -247,8 +247,13 @@ bool VoiceScheduler::resort_to_respect_dependencies(const MemState &mem, Voice *
 
 Ptr<Patch> VoiceScheduler::patch(const MemState &mem, SceNgsPatchSetupInfo *info) {
     const std::lock_guard<std::recursive_mutex> guard(mutex);
-    // First, check if these two voices are scheduled yet
     Voice *source = info->source.get(mem);
+    // Only voices registered with this scheduler can receive its audio. Check
+    // the handle before dereferencing a potentially released destination.
+    if (!std::ranges::any_of(source->rack->system->racks, [&](const Rack *rack) {
+            return rack && rack->owns_voice(info->dest);
+        }))
+        return {};
     Voice *dest = info->dest.get(mem);
 
     Ptr<Patch> patch = source->patch(mem, info->source_output_index, info->source_output_subindex, info->dest_input_index, info->source, info->dest);

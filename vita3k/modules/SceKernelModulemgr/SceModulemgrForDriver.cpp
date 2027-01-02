@@ -26,12 +26,12 @@ TRACY_MODULE_NAME(SceModulemgrForDriver);
 
 struct SceKernelULMOption;
 
-EXPORT(int, ksceKernelGetModuleInfoByAddr, SceUID pid, Ptr<void> module_addr, SceKernelModuleInfo *info) {
+EXPORT(int, ksceKernelGetModuleInfoByAddr, SceUID pid, Ptr<void> module_addr, Ptr<SceKernelModuleInfo> info) {
     TRACY_FUNC(ksceKernelGetModuleInfoByAddr, pid, module_addr, info);
     return CALL_EXPORT(sceKernelGetModuleInfoByAddr, module_addr, info);
 }
 
-EXPORT(SceUID, ksceKernelLoadModule, char *path, int flags, SceKernelLMOption *option) {
+EXPORT(SceUID, ksceKernelLoadModule, Ptr<const char> path, int flags, Ptr<const SceKernelLMOption> option) {
     TRACY_FUNC(ksceKernelLoadModule, path, flags, option);
     return CALL_EXPORT(_sceKernelLoadModule, path, flags, option);
 }

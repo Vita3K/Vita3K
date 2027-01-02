@@ -30,32 +30,28 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <vector>
 
 namespace renderer::gl {
 
-struct PendingReadback {
-    GLuint pbo;
-    size_t capacity;
-    size_t size;
-    GLsync fence;
-    SceGxmColorSurface surface;
-    uint32_t width;
-    uint32_t height;
-    int multiplier;
-    bool use_temp;
-    Address begin;
-    Address end;
-    SceGxmNotification vertex_notification;
-    SceGxmNotification fragment_notification;
-};
+struct GLReadbackBuffer final : public ReadbackBuffer {
+    GLuint pbo = 0;
 
-struct ReadbackBuffer {
-    GLuint pbo;
-    size_t capacity;
+    ~GLReadbackBuffer() override;
+    const uint8_t *map(size_t size) override;
+    void unmap() override;
+
+private:
+    bool mapped = false;
+    // the content when the buffer can't be mapped
+    std::vector<uint8_t> copy;
 };
 
 struct DownscaleTarget {
@@ -67,9 +63,22 @@ struct DownscaleTarget {
 };
 
 struct GLState : public renderer::State {
+    // OpenGL ES can't read most of the formats back, so guest memory never holds the pixels of a surface and there is no surface sync
+#ifdef __ANDROID__
+    static constexpr bool can_store_surfaces = false;
+#else
+    static constexpr bool can_store_surfaces = true;
+#endif
+
     ShaderCache fragment_shader_cache;
     ShaderCache vertex_shader_cache;
     ProgramCache program_cache;
+    // per-pixel tests that may discard disable early depth, so shaders only get them once the game needs them
+    bool mask_used = false;
+    bool side_disable_used = false;
+    void update_shader_version();
+    // guest contexts share the host bindings: the one that last set them up, a switch invalidates what the new one cached
+    GLContext *last_scene_context = nullptr;
 
     GLTextureCache texture_cache;
     GLSurfaceCache surface_cache;
@@ -87,16 +96,37 @@ struct GLState : public renderer::State {
 #endif
 
     uint32_t get_features_mask() override {
-        return surface_cache.support_unclamped_depth ? 1u : 0u;
+        // the first is always set: the shaders made before a negated 0 kept its sign have no such bit
+        return 128u | (surface_cache.support_unclamped_depth ? 1u : 0u) | (features.support_zero_to_one_depth ? 2u : 0u) | (features.use_f16_conversion ? 4u : 0u) | (features.emulate_vita_precision ? 8u : 0u)
+            // always set: the shaders made before the viewport grew by the guard band (renderer::HOST_GUARD_BAND)
+            // have no such bit, and are not for it
+            | 16u
+            // always set too: the vertex shaders read where to snap the vertices from the uniform block
+            | 32u
+            // and the size of the corners of TRIANGLE_POINT triangles
+            | 64u;
     }
+
+    // the limits of the viewports of the context
+    HostViewportLimits viewport_limits;
 
     // Does the context have the texture unit the SPIR-V shaders read the mask from?
     bool support_mask_sampler = false;
+    // AMD runs some SPIR-V programs wrong (see needs_fallback_glsl_on_amd), which are then built from GLSL
+    bool spirv_amd_glsl_fallback = false;
+    // the SPIR-V shaders loaded by the precompilation that need GLSL on AMD
+    std::set<Sha256Hash> spirv_glsl_fallback_shaders;
+    bool support_vertex_attrib_binding = false;
+    bool shaders_cache_hashs_dirty = false;
 
-    std::deque<PendingReadback> pending_readbacks;
-    std::vector<ReadbackBuffer> free_readback_buffers;
-    std::vector<uint8_t> readback_scratch;
     std::vector<DownscaleTarget> downscale_targets;
+    GLuint readback_framebuffer = 0;
+    GLuint samples_readback_framebuffer = 0;
+    // The samples of the last load, kept to not allocate them for each one
+    std::vector<uint8_t> loaded_samples;
+    std::vector<uint32_t> loaded_depth_stencil;
+    GLuint upload_buffer = 0;
+    std::vector<GLuint> free_visibility_queries;
 
     // Does the driver expose GL_ARB_parallel_shader_compile (or its KHR variant)?
     bool support_parallel_shader_compile = false;
@@ -177,15 +207,30 @@ struct GLState : public renderer::State {
 
     std::string_view get_gpu_name() override;
 
-    void precompile_shader(const ShadersHash &hash) override;
+    void precompile_shader(const ShadersHash &hash, const Config &cfg) override;
+    void precompile_shaders(const std::vector<ShadersHash> &hashes, const Config &cfg, const PrecompileProgress &on_progress) override;
     void preclose_action() override;
 
-    bool has_pending_readbacks() const override {
-        return !pending_readbacks.empty();
+    void end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) override;
+    bool can_store_samples(bool) const override {
+        return can_store_surfaces;
     }
-    void complete_readbacks(MemState &mem, bool wait) override;
-    void complete_readbacks_overlapping(MemState &mem, Address begin, Address end) override;
-    GLuint get_downscale_framebuffer(uint32_t width, uint32_t height, GLenum internal_format);
+    void set_surface_sync_state(bool disable) override {
+        disable_surface_sync = disable || !can_store_surfaces;
+    }
+    void load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) override;
+    void store_surface(const SurfaceDesc &surface) override;
+    bool wait_fence(uint64_t fence, bool wait) override;
+    uint32_t take_query_result(uint32_t query) override;
+    // Starts the copy of the texture that holds the surface to a readback buffer, nothing if its format can't be stored
+    std::optional<SurfaceStore> start_color_store(GLuint texture, const SurfaceDesc &surface);
+    // The same for depth or stencil samples, nothing if no texture has them
+    std::optional<SurfaceStore> start_samples_store(const SurfaceDesc &surface);
+    // A buffer of at least size bytes, bound for the GPU to write to
+    std::unique_ptr<ReadbackBuffer> bind_readback_buffer(size_t size);
+    // Copies the surface from guest memory to the texture that holds it, false if it can't
+    bool load_color_surface(MemState &mem, GLuint texture, const SurfaceDesc &surface);
+    const DownscaleTarget &get_downscale_target(uint32_t width, uint32_t height, GLenum internal_format);
 };
 
 } // namespace renderer::gl

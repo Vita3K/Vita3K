@@ -260,7 +260,7 @@ bool USSETranslatorVisitor::vmad2(
     inst.opr.src2.flags = decode_modifier(src2_mod);
 
     // Log the instruction
-    LOG_DISASM("{:016x}: {}{}2 {} {} {} {}", m_instr, disasm::e_predicate_str(static_cast<ExtPredicate>(pred)), disasm::opcode_str(op), disasm::operand_to_str(inst.opr.dest, dest_mask),
+    LOG_DISASM("{:016x}: {}{}2 {} {} {} {}", m_instr, disasm::e_predicate_str(short_vec_predicate_to_ext(pred)), disasm::opcode_str(op), disasm::operand_to_str(inst.opr.dest, dest_mask),
         disasm::operand_to_str(inst.opr.src0, dest_mask), disasm::operand_to_str(inst.opr.src1, dest_mask), disasm::operand_to_str(inst.opr.src2, dest_mask));
 
     m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
@@ -460,13 +460,13 @@ spv::Id USSETranslatorVisitor::do_alu_op(Instruction &inst, const Imm4 source_ma
 
     case Opcode::VMIN:
     case Opcode::VF16MIN: {
-        result = m_b.createBuiltinCall(source_type, std_builtins, GLSLstd450FMin, { vsrc1, vsrc2 });
+        result = m_b.createBuiltinCall(source_type, std_builtins, GLSLstd450NMin, { vsrc1, vsrc2 });
         break;
     }
 
     case Opcode::VMAX:
     case Opcode::VF16MAX: {
-        result = m_b.createBuiltinCall(source_type, std_builtins, GLSLstd450FMax, { vsrc1, vsrc2 });
+        result = m_b.createBuiltinCall(source_type, std_builtins, GLSLstd450NMax, { vsrc1, vsrc2 });
         break;
     }
 
@@ -953,12 +953,12 @@ bool USSETranslatorVisitor::sop2(
 
         case Opcode::FMIN:
         case Opcode::VMIN: {
-            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450FMin, { lhs, rhs });
+            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450NMin, { lhs, rhs });
         }
 
         case Opcode::FMAX:
         case Opcode::VMAX: {
-            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450FMax, { lhs, rhs });
+            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450NMax, { lhs, rhs });
         }
 
         default: {
@@ -1158,12 +1158,12 @@ bool shader::usse::USSETranslatorVisitor::sop2m(Imm2 pred,
 
         case Opcode::FMIN:
         case Opcode::VMIN: {
-            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450FMin, { lhs, rhs });
+            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450NMin, { lhs, rhs });
         }
 
         case Opcode::FMAX:
         case Opcode::VMAX: {
-            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450FMax, { lhs, rhs });
+            return m_b.createBuiltinCall(type, std_builtins, GLSLstd450NMax, { lhs, rhs });
         }
 
         default: {

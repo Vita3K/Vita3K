@@ -22,6 +22,7 @@
 
 #include <util/log.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 
@@ -59,6 +60,10 @@ void AudioState::deinit() {
     }
 
     next_port_id = 1;
+}
+
+void AudioAdapter::wait(AudioOutPort &out_port, uint64_t duration) {
+    std::this_thread::sleep_for(std::chrono::microseconds(duration));
 }
 
 void AudioState::set_backend(const std::string &adapter_name) {
@@ -103,7 +108,7 @@ void AudioState::audio_output(AudioOutPort &out_port, const void *buffer) {
     if (out_port.stopping)
         return;
 
-    uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     uint64_t diff = now - out_port.last_output;
     uint64_t to_wait = out_port.len_microseconds - diff;
     if (diff < out_port.len_microseconds && to_wait > 1000) {
@@ -113,11 +118,24 @@ void AudioState::audio_output(AudioOutPort &out_port, const void *buffer) {
         // So instead only wait 50% of the time
         // also don't sleep for less than 0.5 ms
         to_wait /= 2;
-        std::this_thread::sleep_for(std::chrono::microseconds(to_wait));
-        out_port.last_output = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+
+        // The host can wake this thread up long after the buffer is over (busy CPU, coarse system timer). Take the time lost
+        // this way off the next waits, otherwise the app gives audio more slowly than the host plays it and the host audio
+        // buffer stays empty for as long as this goes on
+        const uint64_t made_up = std::min(to_wait, out_port.overslept);
+        to_wait -= made_up;
+        out_port.overslept -= made_up;
+        if (to_wait >= 500) {
+            const uint64_t buffer_end = out_port.last_output + out_port.len_microseconds;
+            adapter->wait(out_port, to_wait);
+            now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            out_port.overslept = now > buffer_end ? now - buffer_end : 0;
+        }
     } else {
-        out_port.last_output = now;
+        // the call took long enough by itself, there is nothing to make up for
+        out_port.overslept = 0;
     }
+    out_port.last_output = now;
 }
 
 void AudioState::set_volume(AudioOutPort &out_port, float volume) {

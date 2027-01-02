@@ -524,7 +524,7 @@ EXPORT(int, fread) {
 
 EXPORT(void, free, Address mem) {
     TRACY_FUNC(free, mem);
-    free(emuenv.mem, mem);
+    deallocate(emuenv.mem, mem);
 }
 
 EXPORT(int, freopen) {
@@ -890,7 +890,7 @@ EXPORT(int, mbtowc) {
 
 EXPORT(Ptr<void>, memalign, uint32_t alignment, uint32_t size) {
     TRACY_FUNC(memalign, alignment, size);
-    Address address = alloc_aligned(emuenv.mem, size, "memalign", alignment);
+    Address address = alloc(emuenv.mem, size, "memalign", alignment);
 
     return Ptr<void>(address);
 }

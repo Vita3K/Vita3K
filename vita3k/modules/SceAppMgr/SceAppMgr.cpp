@@ -25,9 +25,20 @@
 
 TRACY_MODULE_NAME(SceAppMgr);
 
-EXPORT(SceInt32, __sceAppMgrGetAppState, SceAppMgrAppState *appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
+EXPORT(SceInt32, __sceAppMgrGetAppState, Ptr<SceAppMgrAppState> appState, SceUInt32 sizeofSceAppMgrAppState, SceUInt32 buildVersion) {
     TRACY_FUNC(__sceAppMgrGetAppState, appState, sizeofSceAppMgrAppState, buildVersion);
-    memset(appState, 0, sizeofSceAppMgrAppState);
+    // The newest build version the call takes
+    constexpr SceUInt32 max_build_version = 0x03650011;
+    const bool bad_args = sizeofSceAppMgrAppState != sizeof(SceAppMgrAppState) || buildVersion > max_build_version;
+    if (!bad_args && !appState)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+
+    // The state is written also when the size or the version is wrong
+    const SceAppMgrAppState state{};
+    if (appState && !copy_to_guest(emuenv.mem, appState.address(), &state, sizeof(state)))
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+    if (bad_args)
+        return RET_ERROR(SCE_APPMGR_ERROR_INVALID);
 
     return STUBBED("Set to 0.");
 }
@@ -100,6 +111,7 @@ EXPORT(SceInt32, _sceAppMgrAppParamGetString, int pid, int param, char *string, 
             return RET_ERROR(SCE_APPMGR_ERROR_INVALID_PARAMETER2);
 
         res.copy(string, size);
+        string[res.size()] = '\0';
         return 0;
     }
 }
@@ -548,8 +560,13 @@ EXPORT(int, _sceAppMgrReceiveShellEvent) {
 
 EXPORT(int, _sceAppMgrReceiveSystemEvent, SceAppMgrSystemEvent *systemEvent) {
     TRACY_FUNC(_sceAppMgrReceiveSystemEvent, systemEvent);
-    systemEvent->systemEvent = SCE_APPMGR_SYSTEMEVENT_ON_RESUME;
-    return UNIMPLEMENTED();
+    if (!systemEvent)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+
+    // An idle poll must not repeatedly invoke the guest's resume handlers.
+    *systemEvent = {};
+    STUBBED("No queued system events");
+    return SCE_APPMGR_ERROR_STATE;
 }
 
 EXPORT(int, _sceAppMgrSaveDataAddMount) {

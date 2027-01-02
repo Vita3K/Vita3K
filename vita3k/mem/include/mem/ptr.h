@@ -58,7 +58,7 @@ public:
         if (addr == 0) {
             return nullptr;
         } else if (mem.use_page_table) {
-            return reinterpret_cast<T *>(mem.page_table[addr / KiB(4)] + addr);
+            return reinterpret_cast<T *>(mem.page_table[addr / GUEST_PAGE_SIZE] + addr);
         } else {
             return reinterpret_cast<T *>(&mem.memory[addr]);
         }
@@ -68,7 +68,7 @@ public:
     bool atomic_compare_and_swap(MemState &mem, U value, U expected) {
         static_assert(std::is_arithmetic_v<U>);
         static_assert(std::is_same_v<U, T>);
-        uint8_t *mem_ptr = mem.use_page_table ? mem.page_table[addr / KiB(4)] : mem.memory.get();
+        uint8_t *mem_ptr = mem.use_page_table ? mem.page_table[addr / GUEST_PAGE_SIZE] : mem.memory.get();
         const auto ptr = reinterpret_cast<volatile U *>(&mem_ptr[addr]);
         return ::atomic_compare_and_swap(ptr, value, expected);
     }
@@ -117,7 +117,7 @@ bool operator==(const Ptr<T> &a, const Ptr<T> &b) {
 }
 
 template <class T>
-Ptr<T> alloc(MemState &mem, const char *name) {
+Ptr<T> alloc(MemState &mem, std::string_view name) {
     const Address address = alloc(mem, sizeof(T), name);
     const Ptr<T> ptr(address);
     if (!ptr) {
@@ -131,7 +131,7 @@ Ptr<T> alloc(MemState &mem, const char *name) {
 }
 
 template <class T>
-void free(MemState &mem, const Ptr<T> &ptr) {
+void deallocate(MemState &mem, const Ptr<T> &ptr) {
     ptr.get(mem)->~T();
-    free(mem, ptr.address());
+    deallocate(mem, ptr.address());
 }

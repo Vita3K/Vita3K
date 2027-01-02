@@ -318,6 +318,7 @@ struct Voice {
 struct System;
 
 struct Rack : public MempoolObject {
+    MemState &memory;
     System *system;
     VoiceDefinition *vdef;
 
@@ -328,9 +329,11 @@ struct Rack : public MempoolObject {
     std::vector<Ptr<Voice>> voices;
     std::vector<std::unique_ptr<Module>> modules;
 
-    explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
+    Rack(MemState &mem, System *mama, Ptr<void> objects, uint32_t objects_size);
+    ~Rack();
+    bool owns_voice(Ptr<Voice> voice) const;
 
-    static uint32_t get_required_memspace_size(MemState &mem, SceNgsRackDescription *description);
+    static uint32_t get_required_memspace_size(MemState &mem, const SceNgsRackDescription *description);
 };
 
 struct System : public MempoolObject {
@@ -350,7 +353,7 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, 
 
 bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
 void release_system(State &ngs, const MemState &mem, System *system);
-bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
+bool init_rack(State &ngs, MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
 void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack);
 
 void voice_definition_init(State &ngs, MemState &mem);

@@ -88,6 +88,8 @@ int change_stat(IOState &io, const char *path, const SceIoStat *stat, int bits, 
 int change_stat_by_fd(IOState &io, SceUID fd, const SceIoStat *stat, int bits, const char *export_name);
 // Flushes a file opened to write, a directory has nothing to flush
 int sync_file(IOState &io, SceUID fd, const char *export_name);
+// Flushes the files open on the entry a path names, or every file open on the device for its root
+int sync_path(IOState &io, const char *path, const fs::path &vita_fs_path, const char *export_name);
 int close_file(IOState &io, SceUID fd, const char *export_name);
 int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, const char *export_name);
 int rename(IOState &io, const char *old_name, const char *new_name, const fs::path &vita_fs_path, const char *export_name);

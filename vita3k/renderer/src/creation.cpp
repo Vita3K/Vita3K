@@ -32,6 +32,9 @@
 #include <util/log.h>
 #include <util/tracy.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace renderer {
 
 static void layout_ssbo_offset_from_uniform_buffer_sizes(UniformBufferSizes &sizes, UniformBufferSizes &offsets, std::size_t &total_hold) {
@@ -89,8 +92,15 @@ COMMAND(handle_destroy_context) {
     TRACY_FUNC_COMMANDS(handle_destroy_context);
     std::unique_ptr<Context> *ctx = helper.pop<std::unique_ptr<Context> *>();
 
+    // Queued notifications can still write to the slot of the context, which another one can get after this
+    renderer.completions.finish();
     if (renderer.context == ctx->get())
         renderer.context = nullptr;
+    if (renderer.current_backend == Backend::OpenGL) {
+        auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
+        if (gl_state.last_scene_context == ctx->get())
+            gl_state.last_scene_context = nullptr;
+    }
     ctx->reset();
 
     complete_command(renderer, helper, 0);
@@ -117,6 +127,8 @@ COMMAND(handle_create_render_target) {
         break;
     }
     (*render_target)->multisample_mode = params->multisampleMode;
+    (*render_target)->guest_width = params->width;
+    (*render_target)->guest_height = params->height;
     (*render_target)->has_macroblock_sync = (params->flags & SCE_GXM_RENDER_TARGET_MACROTILE_SYNC);
     if ((*render_target)->has_macroblock_sync) {
         // there are between 1 and 4 macroblocks in the x and y direction
@@ -170,6 +182,8 @@ COMMAND(handle_memory_unmap) {
 
     const Ptr<void> addr = helper.pop<Ptr<void>>();
 
+    // the queued work may use the mapping
+    renderer.completions.finish();
     if (renderer.current_backend == Backend::Vulkan) {
         dynamic_cast<vulkan::VKState &>(renderer).unmap_memory(mem, addr);
     }
@@ -202,6 +216,45 @@ bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProg
     fp->textures_used = gxp::get_textures_used(program);
     fp->texture_count = std::bit_width(fp->textures_used.to_ulong());
 
+    return true;
+}
+
+float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const HostViewportLimits &limits) {
+    if (record.viewport_flat)
+        return 1.0f;
+
+    float guard_band = HOST_GUARD_BAND;
+    const float smaller = std::min(std::abs(record.viewport_xy[2]), std::abs(record.viewport_xy[3])) / units_per_pixel;
+    const bool measured = screen_width / units_per_pixel == 960.0f && screen_height / units_per_pixel == 544.0f;
+    // a viewport of less than a pixel would be many times larger
+    if (measured && smaller >= 1.0f)
+        guard_band += 1.0f / smaller;
+
+    for (int axis = 0; axis < 2; axis++) {
+        const float half = std::abs(record.viewport_xy[2 + axis]) * scale;
+        const float center = record.viewport_xy[axis] * scale;
+        // from the center to the closest limit
+        const float room = std::min({ limits.max_size[axis] / 2.0f, limits.bounds[1] - center, center - limits.bounds[0] });
+        if (half * guard_band > room)
+            guard_band = std::max(room / half, 1.0f);
+    }
+    return guard_band;
+}
+
+bool get_guard_band_pixels(const GxmRecordState &record, float units_per_pixel, float scale, std::array<int32_t, 4> &pixels) {
+    if (record.viewport_flat)
+        return false;
+    for (int axis = 0; axis < 2; axis++) {
+        const float half = std::abs(record.viewport_xy[2 + axis]) * HOST_GUARD_BAND;
+        for (int end = 0; end < 2; end++) {
+            const float edge = record.viewport_xy[axis] + (end ? half : -half);
+            const float snapped = std::floor(edge / units_per_pixel * 16.0f + 0.5f) / 16.0f * units_per_pixel;
+            const float first = std::ceil(snapped * scale - 0.5f);
+            if (std::isnan(first))
+                return false;
+            pixels[axis + 2 * end] = static_cast<int32_t>(std::clamp(first, -1048576.0f, 1048576.0f));
+        }
+    }
     return true;
 }
 

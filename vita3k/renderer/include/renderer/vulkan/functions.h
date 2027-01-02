@@ -36,8 +36,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex);
 
 void mid_scene_flush(VKContext &context, const SceGxmNotification notification);
-void new_frame(VKContext &context);
-void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t timestamp);
+void new_frame(VKState &state);
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features);
 void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *program, const bool vertex_shader, const int block_num, const int size, Ptr<uint8_t> data);
@@ -52,8 +51,6 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 void sync_viewport_flat(VKContext &context);
 void sync_viewport_real(VKContext &context, const float xOffset, const float yOffset, const float zOffset,
     const float xScale, const float yScale, const float zScale);
-void sync_visibility_buffer(VKContext &context, Ptr<uint32_t> buffer, uint32_t stride);
-void sync_visibility_index(VKContext &context, bool enable, uint32_t index, bool is_increment);
 
 void refresh_pipeline(VKContext &context);
 

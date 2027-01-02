@@ -15,7 +15,10 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
@@ -27,12 +30,20 @@
 #include <overlay/pause_overlay.h>
 #include <overlay/perf_overlay.h>
 #include <overlay/shader_compile_notice.h>
+#include <overlay/touch_cursor.h>
 #include <renderer/gl/state.h>
 #include <renderer/gl/types.h>
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
 #include <util/log.h>
+
+#ifdef __ANDROID__
+#include <util/android_driver.h>
+#ifdef USE_ADRENO_TOOLS
+#include <adrenotools/driver.h>
+#endif
+#endif
 
 namespace renderer {
 
@@ -89,6 +100,18 @@ void State::update_overlays() {
                 overlay_manager->remove<overlay::shader_compile_notice>();
                 m_shaders_compiled_count = 0;
             }
+        }
+    }
+
+    // Right stick touch pointer
+    {
+        auto cursor = overlay_manager->get<overlay::touch_cursor>();
+        if (stick_cursor_visible) {
+            if (!cursor)
+                cursor = overlay_manager->create<overlay::touch_cursor>();
+            cursor->update(stick_cursor_x, stick_cursor_y, stick_cursor_pressed, stick_cursor_rear);
+        } else if (cursor) {
+            overlay_manager->remove<overlay::touch_cursor>();
         }
     }
 
@@ -198,6 +221,16 @@ void State::init_overlay_font_dirs() {
         LOG_DEBUG("  system font dir: {}", d);
 }
 
+#ifdef __ANDROID__
+void State::set_turbo_mode(bool set) {
+#ifdef USE_ADRENO_TOOLS
+    if (android_driver::can_adrenotools_use_kgsl()) {
+        adrenotools_set_turbo(set);
+    }
+#endif
+}
+#endif
+
 void set_depth_bias(State &state, Context *ctx, bool is_front, int factor, int units) {
     renderer::add_state_set_command(ctx, renderer::GXMState::DepthBias, is_front, factor, units);
 }
@@ -259,8 +292,13 @@ void set_side_fragment_program_enable(State &state, Context *ctx, const bool is_
     renderer::add_state_set_command(ctx, renderer::GXMState::FragmentProgramEnable, is_front, mode);
 }
 
-void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface) {
-    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface);
+void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface,
+    SceGxmDepthStencilSurface *load_surface, SceGxmValidRegion valid_region) {
+    for (SceGxmDepthStencilSurface *surface : { depth_stencil_surface, load_surface }) {
+        if (surface)
+            surface->drop_unused_data();
+    }
+    renderer::add_command(ctx, renderer::CommandOpcode::SetContext, nullptr, target, color_surface, depth_stencil_surface, load_surface, valid_region);
 }
 
 void set_vertex_stream(State &state, Context *ctx, const std::size_t index, const std::size_t data_len, const Ptr<const void> stream) {
@@ -285,6 +323,43 @@ void transfer_fill(State &state, uint32_t fillColor, const SceGxmTransferImage *
 
 void sync_surface_data(State &state, Context *ctx, const SceGxmNotification vertex_notification, const SceGxmNotification fragment_notification) {
     renderer::add_command(ctx, renderer::CommandOpcode::SyncSurfaceData, nullptr, vertex_notification, fragment_notification);
+}
+
+static thread_local bool renderer_thread = false;
+
+void mark_renderer_thread() {
+    renderer_thread = true;
+}
+
+bool is_renderer_thread() {
+    return renderer_thread;
+}
+
+static thread_local int cpu_sync_suppressed = 0;
+
+NoCpuSync::NoCpuSync() {
+    ++cpu_sync_suppressed;
+}
+
+NoCpuSync::~NoCpuSync() {
+    --cpu_sync_suppressed;
+}
+
+bool can_wait_for_renderer(const State &state) {
+    return !is_renderer_thread() && cpu_sync_suppressed == 0 && !state.render_abort.load(std::memory_order_relaxed);
+}
+
+void sync_surface_for_cpu(State &state, Address address) {
+    if (!can_wait_for_renderer(state))
+        return;
+
+    // Not a command, since the next one in the queue may wait for this thread
+    const std::future<void> done = state.cpu_read_watch.request_store(address);
+    state.command_buffer_queue.wake();
+    while (done.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (state.render_abort.load(std::memory_order_relaxed))
+            return;
+    }
 }
 
 bool create_context(State &state, std::unique_ptr<Context> &context) {
@@ -335,16 +410,16 @@ void destroy_render_target_during_shutdown(State &state, std::unique_ptr<RenderT
     rt.reset();
 }
 
-void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_number, const std::uint16_t block_size, const Ptr<const void> buffer) {
-    renderer::add_state_set_command(ctx, renderer::GXMState::UniformBuffer, buffer, is_vertex_uniform, block_number, static_cast<std::uint32_t>(block_size));
+void set_uniform_buffer(State &state, Context *ctx, const bool is_vertex_uniform, const int block_number, const std::uint32_t block_size, const Ptr<const void> buffer) {
+    renderer::add_state_set_command(ctx, renderer::GXMState::UniformBuffer, buffer, is_vertex_uniform, block_number, block_size);
 }
 
 void set_visibility_buffer(State &state, Context *ctx, Ptr<uint32_t> visibility_address, uint32_t visibility_stride) {
     renderer::add_state_set_command(ctx, renderer::GXMState::VisibilityBuffer, visibility_address, visibility_stride);
 }
 
-void set_visibility_index(State &state, Context *ctx, bool enable, uint32_t index, bool is_increment) {
-    renderer::add_state_set_command(ctx, renderer::GXMState::VisibilityIndex, index, enable, is_increment);
+void set_visibility_test(State &state, Context *ctx, bool is_front, const GxmVisibilityTest &test) {
+    renderer::add_state_set_command(ctx, renderer::GXMState::VisibilityTest, is_front, test);
 }
 
 } // namespace renderer

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <gxm/types.h>
 #include <shader/usse_types.h>
 
 #include <map>
@@ -43,6 +44,7 @@ struct SamplerInfo {
     DataType component_type;
     uint8_t component_count;
     bool is_cube;
+    SceGxmTextureFormat format;
 };
 using SamplerMap = std::map<uint32_t, SamplerInfo>;
 
@@ -106,6 +108,7 @@ struct SpirvShaderParameters {
     spv::Id render_info_id;
     spv::Id frag_coord_id;
     spv::Id default_frag_depth_id = 0;
+    spv::Id front_facing_id = 0;
 
     // GLSL ES lacks textureQueryLod
     bool use_surface_lod = false;
@@ -129,6 +132,7 @@ struct NonDependentTextureQueryCallInfo {
 
     DataType component_type;
     uint8_t component_count;
+    SceGxmTextureFormat format;
 };
 
 using NonDependentTextureQueryCallInfos = std::vector<NonDependentTextureQueryCallInfo>;

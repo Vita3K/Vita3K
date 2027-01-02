@@ -22,121 +22,129 @@
 #include <renderer/vulkan/state.h>
 
 #include <gxm/functions.h>
+#include <renderer/color_store.h>
 #include <renderer/functions.h>
-#include <shader/spirv_recompiler.h>
 
 #include <util/log.h>
-#include <util/overloaded.h>
+
+#include <numeric>
 
 namespace renderer::vulkan {
 
-void VKState::wait_thread_function(const MemState &mem) {
-    // try to wait for multiple fences at the same time if possible
-    std::vector<vk::Fence> fences;
+static constexpr uint32_t QUERIES_PER_POOL = 256;
 
-    auto wait_for_fences = [&]() {
-        while (!fences.empty()) {
-            // timeout so we can check for shutdown
-            auto result = device.waitForFences(fences, VK_TRUE, 100'000'000ULL);
-            if (result == vk::Result::eSuccess) {
-                // don't reset them
-                fences.clear();
-                return;
-            }
-            if (result == vk::Result::eTimeout) {
-                if (request_queue.is_aborted()) {
-                    fences.clear();
-                    return;
-                }
-                continue;
-            }
-            LOG_ERROR("Could not wait for fences.");
-            assert(false);
-            fences.clear();
-            return;
-        }
-    };
+void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const SurfaceDesc &surface, bool store, bool watch_reads) {
+    VKContext &context = static_cast<VKContext &>(scene_context);
+    if (!context.is_recording)
+        return;
 
-    while (true) {
-        auto wait_request = request_queue.pop();
-
-        if (!wait_request)
-            break;
-
-        std::visit(overloaded{
-                       [&](FenceWaitRequest &request) {
-                           fences.push_back(request.fence);
-                       },
-                       [&](NotificationRequest &request) {
-                           if (request.notifications[0].address || request.notifications[1].address) {
-                               wait_for_fences();
-
-                               // same as in handle_sync_surface_data
-                               std::unique_lock<std::mutex> lock(notification_mutex);
-
-                               if (request.notifications[0].address)
-                                   *request.notifications[0].address.get(mem) = request.notifications[0].value;
-                               if (request.notifications[1].address)
-                                   *request.notifications[1].address.get(mem) = request.notifications[1].value;
-
-                               // unlocking before a notify should be faster
-                               lock.unlock();
-                               notification_ready.notify_all();
-                           }
-                       },
-                       [&](FrameDoneRequest &request) {
-                           wait_for_fences();
-
-                           // don't reset them, the reset will be done in the new_frame function
-                           // and these fences can still be waited for during texture uploading
-                           std::unique_lock<std::mutex> lock(new_frame_mutex);
-                           last_frame_waited = request.frame_timestamp;
-                           lock.unlock();
-                           new_frame_condv.notify_one();
-                       },
-                       [&](BufferSyncRequest &request) {
-                           wait_for_fences();
-                           auto mem_it = mapped_memories.lower_bound(request.location);
-                           if (mem_it == mapped_memories.end() || mem_it->first + mem_it->second.size < request.location + request.size) {
-                               LOG_ERROR("Buffer Sync request for {}-{} is not fully mapped", log_hex(request.location), log_hex(request.location + request.size));
-                               return;
-                           }
-                           uint8_t *src = reinterpret_cast<uint8_t *>(std::get<vkutil::Buffer>(mem_it->second.buffer_impl).mapped_data);
-                           src += request.location - mem_it->first;
-                           memcpy(Ptr<void>(request.location).get(mem), src, request.size);
-                       },
-                       [&](PostSurfaceSyncRequest &request) {
-                           wait_for_fences();
-
-                           surface_cache.perform_post_surface_sync(mem, request.cache_info);
-                       },
-                       [&](SyncSignalRequest &request) {
-                           wait_for_fences();
-
-                           renderer::subject_done(request.sync, request.timestamp);
-                       },
-                       [&](CallbackRequest &request) {
-                           if (request.callback) {
-                               (*request.callback)();
-                               delete request.callback;
-                           }
-                       } },
-            *wait_request);
+    std::optional<SurfaceStore> color_store;
+    if (store)
+        color_store = surface_cache.prepare_color_store(surface);
+    context.stop_recording(true, color_store ? &*color_store : nullptr);
+    if (context.render_target->multisample_mode && !context.record.color_surface.downscale) {
+        // revert changes made in set_context
+        context.render_target->width /= 2;
+        context.render_target->height /= 2;
     }
+    if (color_store) {
+        color_store->watch_reads = watch_reads;
+        completions.push(std::move(*color_store));
+    }
+}
+
+bool VKState::can_store_samples(bool depth) const {
+    // Another format would round the depth before the store does, and D16 has no stencil
+    const bool has_samples = depth ? deep_stencil_use == vk::Format::eD32SfloatS8Uint : deep_stencil_use != vk::Format::eD16Unorm;
+    return has_samples && (res_multiplier == 1.0f || can_scale_depth);
+}
+
+void VKState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const SceGxmDepthStencilSurface &surface) {
+    surface_cache.load_samples(mem, loaded, surface);
+}
+
+void VKState::store_surface(const SurfaceDesc &surface) {
+    std::optional<SurfaceStore> store = surface.samples ? surface_cache.prepare_samples_store(surface) : surface_cache.prepare_color_store(surface);
+    if (!store)
+        return;
+    store->watch_reads = disable_surface_sync;
+
+    // the scenes that drew to it are submitted, so a command buffer of its own comes after them
+    FrameObject &current = frame();
+    const vk::CommandBuffer cmd_buffer = vkutil::create_single_time_command(device, current.render_pool);
+    if (surface.samples)
+        surface_cache.start_samples_store(cmd_buffer, *store);
+    else
+        surface_cache.start_color_store(cmd_buffer, *store);
+    cmd_buffer.end();
+
+    vk::Fence fence = device.createFence({});
+    vk::SubmitInfo submit_info{};
+    submit_info.setCommandBuffers(cmd_buffer);
+    {
+        const std::lock_guard<std::mutex> lock(queue_mutex);
+        general_queue.submit(submit_info, fence);
+    }
+    completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
+    completions.push(std::move(*store));
+
+    // new_frame() waits for the fence before it destroys both
+    current.rendered_fences.push_back(fence);
+    current.destroy_queue.add(fence);
+    current.destroy_queue.add_cmd_buffer(cmd_buffer, current.render_pool);
+}
+
+uint32_t VKState::get_free_query() {
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    if (free_queries.empty()) {
+        const uint32_t first = static_cast<uint32_t>(query_pools.size()) * QUERIES_PER_POOL + 1;
+        query_pools.push_back(device.createQueryPool({ .queryType = vk::QueryType::eOcclusion, .queryCount = QUERIES_PER_POOL }));
+        free_queries.resize(QUERIES_PER_POOL);
+        std::iota(free_queries.begin(), free_queries.end(), first);
+    }
+    const uint32_t query = free_queries.back();
+    free_queries.pop_back();
+    return query;
+}
+
+std::pair<vk::QueryPool, uint32_t> VKState::find_query(uint32_t query) {
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    return { query_pools[(query - 1) / QUERIES_PER_POOL], (query - 1) % QUERIES_PER_POOL };
+}
+
+uint32_t VKState::take_query_result(uint32_t query) {
+    const auto [pool, slot] = find_query(query);
+    uint32_t samples = 0;
+    if (device.getQueryPoolResults(pool, slot, 1, sizeof(samples), &samples, sizeof(samples), vk::QueryResultFlagBits::eWait) != vk::Result::eSuccess)
+        LOG_ERROR("Could not get the result of a visibility query");
+    const std::lock_guard<std::mutex> lock(query_mutex);
+    free_queries.push_back(query);
+    return samples;
+}
+
+bool VKState::wait_fence(uint64_t fence, bool wait) {
+    // the fence is not reset here, it can still be waited for until new_frame() resets it
+    const vk::Fence vk_fence(reinterpret_cast<VkFence>(fence));
+    // the wait ends from time to time so that the thread sees a shutdown
+    const auto result = device.waitForFences(vk_fence, VK_TRUE, wait ? 100'000'000ULL : 0);
+    if (result == vk::Result::eTimeout)
+        return false;
+    if (result != vk::Result::eSuccess) {
+        LOG_ERROR("Could not wait for fences.");
+        assert(false);
+    }
+    return true;
 }
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
     context.render_target = rt;
-    context.scene_timestamp++;
-    context.gxm_scene_id++;
-    context.state.texture_cache.current_scene_timestamp = context.scene_timestamp;
 
     SceGxmColorSurface *color_surface_fin = &context.record.color_surface;
     // set these values for the pipeline cache
-    context.record.color_base_format = gxm::get_base_format(color_surface_fin->colorFormat);
+    context.record.color_base_format = get_image_format(color_surface_fin->colorFormat);
     context.record.is_gamma_corrected = static_cast<bool>(color_surface_fin->gamma);
-    vk::Format vk_format = color::translate_surface_format(context.record.color_base_format,
-        context.state.support_native_rgba4_surface, features.support_shader_interlock);
+    vk::Format vk_format = color::translate_surface_format(color_surface_fin->colorFormat,
+        context.state.native_surface_formats, features.support_shader_interlock);
 
     if (color_surface_fin->gamma && vk_format == vk::Format::eR8G8B8A8Unorm) {
         vk_format = vk::Format::eR8G8B8A8Srgb;
@@ -161,44 +169,22 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     }
 
     SceGxmDepthStencilSurface *ds_surface_fin = &context.record.depth_stencil_surface;
-    // if the depth-stencil buffer is not backed by memory or we don't read nor write it to memory, use the transient attachment instead
-    if ((!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data)
-        || (!ds_surface_fin->force_load && !ds_surface_fin->force_store)) {
+    if (!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data) {
         ds_surface_fin = nullptr;
     }
 
     VKState &state = context.state;
     state.surface_cache.set_render_target(rt);
+    context.scene_color_surface = color_surface_fin;
+    context.scene_ds_surface = ds_surface_fin;
 
-    context.start_recording(true);
+    context.start_recording();
 
     if (features.use_mask_bit) {
-        const bool initialized = rt->mask.layout != vkutil::ImageLayout::Undefined;
-        vk::ImageMemoryBarrier mask_barrier{
-            .srcAccessMask = initialized ? vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead : vk::AccessFlags(),
-            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-            .oldLayout = initialized ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined,
-            .newLayout = vk::ImageLayout::eTransferDstOptimal,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = rt->mask.image,
-            .subresourceRange = vkutil::color_subresource_range
-        };
-        context.render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader,
-            vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, mask_barrier);
-        const float initial_mask = context.record.depth_stencil_surface.mask ? 1.0f : 0.0f;
-        rt->mask_may_reject = initial_mask == 0.0f;
-        const vk::ClearColorValue mask_clear{
-            .float32 = std::array<float, 4>{ initial_mask, initial_mask, initial_mask, initial_mask }
-        };
-        context.render_cmd.clearColorImage(rt->mask.image, vk::ImageLayout::eTransferDstOptimal, mask_clear, vkutil::color_subresource_range);
-        mask_barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-        mask_barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite;
-        mask_barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
-        mask_barrier.newLayout = vk::ImageLayout::eGeneral;
-        context.render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {}, {}, mask_barrier);
-        rt->mask.layout = vkutil::ImageLayout::StorageImage;
+        // the mask is only cleared if the scene uses it
+        rt->mask_initial_value = context.record.depth_stencil_surface.mask ? 1.0f : 0.0f;
+        rt->mask_clear_pending = true;
+        rt->mask_may_reject = rt->mask_initial_value == 0.0f;
     }
 
     bool force_load = context.record.depth_stencil_surface.force_load;
@@ -220,6 +206,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
 
     Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, color_surface_fin, ds_surface_fin, context.current_render_pass, context.current_shader_interlock_pass, context.current_color_view, context.current_ds_view);
     context.current_framebuffer = framebuffer.standard;
+    context.current_framebuffer_extent = framebuffer.extent;
     context.current_shader_interlock_framebuffer = framebuffer.shader_interlock;
     context.current_color_base_image = framebuffer.base_image;
 
@@ -239,7 +226,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.ignore_macroblock = false;
 }
 
-void VKContext::start_recording(bool first_in_scene) {
+void VKContext::start_recording() {
     if (is_recording) {
         LOG_ERROR("Attempt to start recording while already recording");
         return;
@@ -249,6 +236,8 @@ void VKContext::start_recording(bool first_in_scene) {
         LOG_ERROR("Recording started without a set command buffer");
         return;
     }
+
+    scene_timestamp++;
 
     if (render_target->last_used_frame != state.frame_timestamp) {
         // reset idx if we are in a new frame
@@ -270,19 +259,17 @@ void VKContext::start_recording(bool first_in_scene) {
         cmd_buffer_info.commandPool = state.frame().prerender_pool;
         render_target->pre_cmd_buffers[state.current_frame_idx].push_back(state.device.allocateCommandBuffers(cmd_buffer_info)[0]);
 
-        // we only use one fence per scene anyway
+        // the new fence is the next one to use, the ones after it can still belong to earlier frames
         vk::FenceCreateInfo fence_info{};
-        // make sure the next fence used is the one we created (but only if this is the first recording of the scene)
-        auto fence_insert_it = render_target->fences.begin() + render_target->fence_idx;
-        if (!first_in_scene)
-            fence_insert_it++;
-        render_target->fences.insert(fence_insert_it, state.device.createFence(fence_info));
+        render_target->fences.insert(render_target->fences.begin() + render_target->fence_idx, state.device.createFence(fence_info));
     }
 
     if (next_fence == nullptr) {
         next_fence = render_target->fences[render_target->fence_idx];
         // only increase the fence index if we used the previous one
         render_target->fence_idx = (render_target->fence_idx + 1) % render_target->fences.size();
+        // the texture uploads from now on wait for this fence
+        state.texture_cache.current_scene_timestamp = scene_timestamp;
     }
 
     render_cmd = render_target->cmd_buffers[state.current_frame_idx][render_target->cmd_buffer_idx];
@@ -299,7 +286,9 @@ void VKContext::start_recording(bool first_in_scene) {
 
     // set all the dynamic state here
     render_cmd.setViewport(0, viewport);
+    viewport_growth = 1.0f;
     render_cmd.setScissor(0, scissor);
+    scissor_set = scissor;
     sync_depth_bias(*this);
     sync_point_line_width(*this, true);
     sync_stencil_func(*this, false);
@@ -391,9 +380,17 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
             .extent = { render_target->macroblock_width, render_target->macroblock_height }
         };
     } else {
+        // the framebuffer is smaller than the render target when its surfaces are
+        const bool own_framebuffer = !maskupdate && current_framebuffer_extent.width;
+        // and a smaller scene leaves the rest of its images as it is
+        const auto [drawn_width, drawn_height] = get_drawn_size();
+        const uint32_t width = std::min<uint32_t>(render_target->width, static_cast<uint32_t>(drawn_width * state.res_multiplier));
+        const uint32_t height = std::min<uint32_t>(render_target->height, static_cast<uint32_t>(drawn_height * state.res_multiplier));
         curr_renderpass_info.renderArea = vk::Rect2D{
             .offset = { 0, 0 },
-            .extent = { render_target->width, render_target->height }
+            .extent = {
+                own_framebuffer ? std::min<uint32_t>(width, current_framebuffer_extent.width) : width,
+                own_framebuffer ? std::min<uint32_t>(height, current_framebuffer_extent.height) : height }
         };
     }
 
@@ -425,28 +422,34 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         return;
 
     // update the rendertarget descriptor set
+    write_rendertarget_descriptors();
+}
+
+void VKContext::write_rendertarget_descriptors() {
+    // a set already bound by recorded draws can't be updated, so always use a new one
     rendertarget_set = retrieve_color_descriptor(state, state.frame().color_descriptor);
 
     // update descriptor set for the whole scene with the color attachment
-    vk::DescriptorImageInfo descr_color_info{
-        .sampler = nullptr,
-        .imageView = state.features.support_shader_interlock ? current_color_base_image->view : current_color_view,
-        .imageLayout = vk::ImageLayout::eGeneral,
-    };
-
-    const vk::DescriptorType input_type = state.features.support_shader_interlock ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eInputAttachment;
     vk::WriteDescriptorSet write_descr{
         .dstSet = rendertarget_set,
         .dstBinding = 0,
         .dstArrayElement = 0,
-        .descriptorType = input_type,
+        .descriptorType = state.features.support_shader_interlock ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eInputAttachment,
     };
-    write_descr.setImageInfo(descr_color_info);
-    state.device.updateDescriptorSets(write_descr, {});
+    // the color surface is only a storage image once a draw with shader interlock needs it
+    if (!state.features.support_shader_interlock || current_color_base_image->has_storage) {
+        const vk::DescriptorImageInfo descr_color_info{
+            .sampler = nullptr,
+            .imageView = state.features.support_shader_interlock ? current_color_base_image->view : current_color_view,
+            .imageLayout = vk::ImageLayout::eGeneral,
+        };
+        write_descr.setImageInfo(descr_color_info);
+        state.device.updateDescriptorSets(write_descr, {});
+    }
 
     if (state.features.use_mask_bit) {
         vk::DescriptorImageInfo mask_info{
-            .imageView = render_target->mask.view,
+            .imageView = render_target->mask.view ? render_target->mask.view : state.default_mask.view,
             .imageLayout = vk::ImageLayout::eGeneral
         };
         write_descr.dstBinding = 1;
@@ -466,6 +469,43 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
     }
 }
 
+void VKContext::clear_mask() {
+    const bool initialized = render_target->mask.layout != vkutil::ImageLayout::Undefined;
+    vk::ImageMemoryBarrier mask_barrier{
+        .srcAccessMask = initialized ? vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead : vk::AccessFlags(),
+        .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .oldLayout = initialized ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined,
+        .newLayout = vk::ImageLayout::eTransferDstOptimal,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = render_target->mask.image,
+        .subresourceRange = vkutil::color_subresource_range
+    };
+    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader,
+        vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, mask_barrier);
+    const float initial_mask = render_target->mask_initial_value;
+    const vk::ClearColorValue mask_clear{
+        .float32 = std::array<float, 4>{ initial_mask, initial_mask, initial_mask, initial_mask }
+    };
+    render_cmd.clearColorImage(render_target->mask.image, vk::ImageLayout::eTransferDstOptimal, mask_clear, vkutil::color_subresource_range);
+    mask_barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+    mask_barrier.dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite;
+    mask_barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
+    mask_barrier.newLayout = vk::ImageLayout::eGeneral;
+    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+        vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {}, {}, mask_barrier);
+    render_target->mask.layout = vkutil::ImageLayout::StorageImage;
+    render_target->mask_clear_pending = false;
+}
+
+void VKContext::refresh_scene_framebuffers() {
+    Framebuffer &framebuffer = state.surface_cache.retrieve_framebuffer_handle(mem, scene_color_surface, scene_ds_surface,
+        current_render_pass, current_shader_interlock_pass, current_color_view, current_ds_view);
+    current_shader_interlock_framebuffer = framebuffer.shader_interlock;
+    current_color_base_image = framebuffer.base_image;
+    current_framebuffer = framebuffer.standard;
+}
+
 void VKContext::stop_render_pass() {
     if (!in_renderpass) {
         LOG_ERROR("Stopping render pass while not in render pass");
@@ -481,17 +521,19 @@ void VKContext::stop_render_pass() {
     in_maskupdate_pass = false;
 }
 
-void VKContext::begin_visibility_query() {
-    constexpr uint32_t queries_per_pool = 256;
-    const uint32_t slot = static_cast<uint32_t>(visibility_queries.size() % queries_per_pool);
-    if (slot == 0) {
-        const vk::QueryPoolCreateInfo info{ .queryType = vk::QueryType::eOcclusion, .queryCount = queries_per_pool };
-        visibility_query_pools.push_back(state.device.createQueryPool(info));
-        prerender_cmd.resetQueryPool(visibility_query_pools.back(), 0, queries_per_pool);
-    }
-    const auto pool = visibility_query_pools.back();
-    visibility_queries.push_back({ current_visibility_buffer, static_cast<uint32_t>(current_query_idx), is_query_op_increment, pool, slot });
-    const vk::QueryControlFlags flags = (is_query_op_increment && state.physical_device_features.occlusionQueryPrecise)
+void VKContext::count_visible_samples(const std::optional<VisibilityQuery> &visibility) {
+    if (is_in_query && visibility && visibility->counter == visibility_queries.back().counter && visibility->increment == visibility_queries.back().increment)
+        return;
+    end_visibility_query();
+    if (!visibility)
+        return;
+
+    const uint32_t query = state.get_free_query();
+    visibility_queries.push_back({ visibility->counter, visibility->increment, query });
+    const auto [pool, slot] = state.find_query(query);
+    prerender_cmd.resetQueryPool(pool, slot, 1);
+    // Without precise queries the count of a device can be wrong, but it is never 0 for visible samples
+    const vk::QueryControlFlags flags = (visibility->increment && state.physical_device_features.occlusionQueryPrecise)
         ? vk::QueryControlFlagBits::ePrecise
         : vk::QueryControlFlags();
     render_cmd.beginQuery(pool, slot, flags);
@@ -501,130 +543,37 @@ void VKContext::begin_visibility_query() {
 void VKContext::end_visibility_query() {
     if (!is_in_query)
         return;
-    const auto &query = visibility_queries.back();
-    render_cmd.endQuery(query.pool, query.slot);
+    const auto [pool, slot] = state.find_query(visibility_queries.back().query);
+    render_cmd.endQuery(pool, slot);
     is_in_query = false;
 }
 
-void VKContext::resolve_visibility_queries() {
-    if (visibility_queries.empty())
-        return;
-
-    if (!visibility_pipeline) {
-        const auto code = shader::create_visibility_reduce_shader();
-        const vk::ShaderModuleCreateInfo shader_info{ .codeSize = code.size() * sizeof(uint32_t), .pCode = code.data() };
-        visibility_shader = state.device.createShaderModule(shader_info);
-        const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute };
-        vk::DescriptorSetLayoutCreateInfo descriptor_info{};
-        descriptor_info.setBindings(binding);
-        visibility_descriptor_layout = state.device.createDescriptorSetLayout(descriptor_info);
-        const vk::PushConstantRange constants{ vk::ShaderStageFlagBits::eCompute, 0, 2 * sizeof(uint32_t) };
-        vk::PipelineLayoutCreateInfo layout_info{};
-        layout_info.setSetLayouts(visibility_descriptor_layout);
-        layout_info.setPushConstantRanges(constants);
-        visibility_pipeline_layout = state.device.createPipelineLayout(layout_info);
-        const vk::ComputePipelineCreateInfo pipeline_info{
-            .stage = { .stage = vk::ShaderStageFlagBits::eCompute, .module = visibility_shader, .pName = "main" },
-            .layout = visibility_pipeline_layout
-        };
-        const auto result = state.device.createComputePipeline(nullptr, pipeline_info);
-        if (result.result != vk::Result::eSuccess) {
-            LOG_ERROR("Cannot create visibility reduction pipeline: {}", vk::to_string(result.result));
-            throw std::runtime_error("Cannot create visibility reduction pipeline");
-        }
-        visibility_pipeline = result.value;
-    }
-
-    std::map<std::pair<Address, uint32_t>, std::vector<const VisibilityQuery *>> groups;
-    for (const auto &query : visibility_queries)
-        groups[{ query.buffer->address, query.index }].push_back(&query);
-
-    const vk::DeviceSize result_offset = visibility_queries.size() * 2 * sizeof(uint32_t);
-    const vk::DeviceSize size = result_offset + groups.size() * 4 * sizeof(uint32_t);
-    if (size > state.physical_device_properties.limits.maxStorageBufferRange) {
-        LOG_ERROR("Visibility reduction requires {} bytes, exceeding the GPU storage buffer range", size);
-        throw std::runtime_error("Visibility reduction exceeds GPU storage buffer range");
-    }
-    vkutil::Buffer scratch(size);
-    scratch.init_buffer(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc);
-
-    const vk::DescriptorPoolSize pool_size{ vk::DescriptorType::eStorageBuffer, 1 };
-    vk::DescriptorPoolCreateInfo pool_info{ .maxSets = 1 };
-    pool_info.setPoolSizes(pool_size);
-    auto descriptor_pool = state.device.createDescriptorPool(pool_info);
-    vk::DescriptorSetAllocateInfo allocation{ .descriptorPool = descriptor_pool };
-    allocation.setSetLayouts(visibility_descriptor_layout);
-    const auto descriptor = state.device.allocateDescriptorSets(allocation)[0];
-    const vk::DescriptorBufferInfo buffer_info{ scratch.buffer, 0, size };
-    vk::WriteDescriptorSet write{ .dstSet = descriptor, .dstBinding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer };
-    write.setBufferInfo(buffer_info);
-    state.device.updateDescriptorSets(write, {});
-
-    uint32_t cursor = 0;
-    vk::DeviceSize header_offset = result_offset;
-    for (const auto &[key, queries] : groups) {
-        const std::array<uint32_t, 2> header{ cursor, static_cast<uint32_t>(queries.size()) };
-        render_cmd.updateBuffer(scratch.buffer, header_offset, sizeof(header), header.data());
-        auto &buffer = *queries.front()->buffer;
-        const auto previous_scene = buffer.result_scenes.find(key.second);
-        if (previous_scene != buffer.result_scenes.end() && previous_scene->second == gxm_scene_id) {
-            const vk::BufferCopy copy{ buffer.buffer_offset + key.second * sizeof(uint32_t), header_offset + 8, sizeof(uint32_t) };
-            render_cmd.copyBuffer(buffer.gpu_buffer, scratch.buffer, copy);
-        } else {
-            const uint32_t zero = 0;
-            render_cmd.updateBuffer(scratch.buffer, header_offset + 8, sizeof(zero), &zero);
-        }
-        buffer.result_scenes[key.second] = gxm_scene_id;
-        header_offset += 4 * sizeof(uint32_t);
-        for (const auto *query : queries) {
-            const uint32_t increment = query->increment;
-            render_cmd.updateBuffer(scratch.buffer, cursor * 8 + 4, sizeof(increment), &increment);
-            render_cmd.copyQueryPoolResults(query->pool, query->slot, 1, scratch.buffer, cursor * 8,
-                sizeof(uint32_t), vk::QueryResultFlagBits::eWait);
-            ++cursor;
-        }
-    }
-    const vk::MemoryBarrier input_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, {}, input_barrier, {}, {});
-    render_cmd.bindPipeline(vk::PipelineBindPoint::eCompute, visibility_pipeline);
-    render_cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, visibility_pipeline_layout, 0, descriptor, {});
-    const std::array<uint32_t, 2> constants{ static_cast<uint32_t>(result_offset / sizeof(uint32_t)), static_cast<uint32_t>(groups.size()) };
-    render_cmd.pushConstants(visibility_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(constants), constants.data());
-    render_cmd.dispatch((constants[1] + 63) / 64, 1, 1);
-    const vk::MemoryBarrier output_barrier{ .srcAccessMask = vk::AccessFlagBits::eShaderWrite, .dstAccessMask = vk::AccessFlagBits::eTransferRead };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, output_barrier, {}, {});
-    vk::DeviceSize offset = result_offset + 3 * sizeof(uint32_t);
-    for (const auto &[key, queries] : groups) {
-        const auto &buffer = *queries.front()->buffer;
-        const vk::BufferCopy copy{ offset, buffer.buffer_offset + key.second * sizeof(uint32_t), sizeof(uint32_t) };
-        render_cmd.copyBuffer(scratch.buffer, buffer.gpu_buffer, copy);
-        visibility_sync_ranges.push_back({ buffer.address + key.second * uint32_t{ 4 }, sizeof(uint32_t) });
-        offset += 4 * sizeof(uint32_t);
-    }
-    const vk::MemoryBarrier destination_barrier{ .srcAccessMask = vk::AccessFlagBits::eTransferWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite };
-    render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAllCommands, {}, destination_barrier, {}, {});
-    state.frame().destroy_queue.add_buffer(scratch);
-    state.frame().destroy_queue.add(descriptor_pool);
-    for (auto &pool : visibility_query_pools)
-        state.frame().destroy_queue.add(pool);
-    visibility_query_pools.clear();
-    visibility_queries.clear();
-}
-
-void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit) {
+void VKContext::stop_recording(bool submit, SurfaceStore *store) {
     if (!is_recording) {
         LOG_ERROR("Stopping recording while not recording");
         return;
     }
 
+    // a mask update pass cannot clear the depth stencil
+    if (is_first_scene_draw && initial_depth_stencil_clear && in_maskupdate_pass)
+        stop_render_pass();
+    // Without draws the scene leaves the depth stencil as it was
+    if (scene_has_draws && is_first_scene_draw && initial_depth_stencil_clear && !in_renderpass) {
+        // no macroblock may be selected, clear the whole target then
+        const bool previous_ignore_macroblock = ignore_macroblock;
+        if (last_macroblock_x == static_cast<uint16_t>(~0))
+            ignore_macroblock = true;
+        start_render_pass(false);
+        ignore_macroblock = previous_ignore_macroblock;
+    }
+
     if (in_renderpass)
         stop_render_pass();
 
-    resolve_visibility_queries();
+    state.surface_cache.flush_scene_writes();
 
-    ColorSurfaceCacheInfo *surface_info = nullptr;
-    if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
-        surface_info = state.surface_cache.perform_surface_sync();
+    if (store)
+        state.surface_cache.start_color_store(render_cmd, *store);
 
     prerender_cmd.end();
     render_cmd.end();
@@ -639,12 +588,6 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 
     if (!submit)
         return;
-
-    if (render_target->multisample_mode && !record.color_surface.downscale) {
-        // revert changes made in set_context
-        render_target->width /= 2;
-        render_target->height /= 2;
-    }
 
     vk::Fence fence = next_fence;
     next_fence = nullptr;
@@ -663,33 +606,9 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         pending_submissions.push_back({ fence, ring_heads() });
     info_blocks_stale = true;
 
-    if (state.features.enable_memory_mapping) {
-        // send it to the wait queue
-        state.request_queue.push(FenceWaitRequest{ fence });
-
-        if (state.mapping_method == MappingMethod::DoubleBuffer) {
-            // sync all the visibility buffers
-            for (const auto &range : visibility_sync_ranges)
-                state.request_queue.push(range);
-
-            // we must sync the two buffers
-            if (surface_info && surface_info->need_buffer_sync)
-                state.request_queue.push(BufferSyncRequest{ surface_info->data.address(), static_cast<uint32_t>(surface_info->total_bytes) });
-        }
-
-        if (surface_info && surface_info->need_post_surface_sync) {
-            state.request_queue.push(PostSurfaceSyncRequest{ surface_info });
-        }
-
-        if (notif1.address || notif2.address) {
-            // notifications last
-            NotificationRequest request = {
-                .notifications = { notif1, notif2 },
-            };
-            state.request_queue.push(request);
-        }
-    }
-    visibility_sync_ranges.clear();
+    // the GPU writes to guest memory itself when it is mapped
+    if (state.features.enable_memory_mapping || store || !visibility_queries.empty())
+        state.completions.push(GpuWait{ reinterpret_cast<uint64_t>(static_cast<VkFence>(fence)) });
 }
 
 void VKContext::check_for_macroblock_change(bool is_draw) {
@@ -719,10 +638,8 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
                 // no need to copy the texture after this renderpass
                 stop_render_pass();
             } else {
-                SceGxmNotification empty_notification{};
-                stop_recording(empty_notification, empty_notification, false);
+                stop_recording(false);
                 start_recording();
-                scene_timestamp++;
             }
         }
     }
@@ -750,14 +667,13 @@ bool VKContext::wait_oldest_submission() {
     return true;
 }
 
-void new_frame(VKContext &context) {
-    VKState &state = context.state;
-    if (state.features.enable_memory_mapping) {
-        FrameDoneRequest request = { state.frame_timestamp };
-        state.request_queue.push(request);
+void new_frame(VKState &state) {
+    // a frame can end while a scene is open, what is recorded of the scene so far belongs to that frame
+    const auto open_scene = std::ranges::find(state.contexts, true, &VKContext::is_recording);
+    if (open_scene != state.contexts.end())
+        (*open_scene)->stop_recording();
 
-        state.surface_cache.clear_surfaces_changed();
-    }
+    state.frame().completion_position = state.completions.position();
 
     state.frame_timestamp++;
     state.current_frame_idx = state.frame_timestamp % MAX_FRAMES_RENDERING;
@@ -768,19 +684,19 @@ void new_frame(VKContext &context) {
     // wait on all fences still present to make sure
     if (!frame.rendered_fences.empty()) {
         // wait for the fences, then reset them
+        // the completion thread may still use them
+        state.completions.finish(frame.completion_position);
 
-        if (state.features.enable_memory_mapping) {
-            // this will underflow for the first MAX_FRAMES_RENDERING frames
-            // but that's not an issue as frame.rendered_fences will be empty
-            uint64_t previous_frame_timestamp = state.frame_timestamp - MAX_FRAMES_RENDERING;
+        // Some Windows AMD drivers return VK_ERROR_UNKNOWN for more than 64 fences.
+        // Wait-all with an infinite timeout can be split safely.
+        constexpr size_t max_batch = 64;
 
-            // the wait is done by the wait thread
-            std::unique_lock<std::mutex> lock(state.new_frame_mutex);
-            state.new_frame_condv.wait(lock, [&]() {
-                return state.last_frame_waited >= previous_frame_timestamp;
-            });
-        } else {
-            auto result = device.waitForFences(frame.rendered_fences, VK_TRUE, std::numeric_limits<uint64_t>::max());
+        // it only waits for the fences of the scenes it has work for
+        const auto &fences = frame.rendered_fences;
+        for (size_t first = 0; first < fences.size(); first += max_batch) {
+            const auto count = static_cast<uint32_t>(std::min(max_batch, fences.size() - first));
+            const vk::ArrayProxy<const vk::Fence> batch(count, fences.data() + first);
+            const auto result = device.waitForFences(batch, VK_TRUE, std::numeric_limits<uint64_t>::max());
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
                 assert(false);
@@ -793,7 +709,7 @@ void new_frame(VKContext &context) {
         for (VKContext *other : state.contexts)
             other->release_completed_submissions(frame.rendered_fences);
 
-        // reset the fences in both case (the wait thread does not do that as they can still be used)
+        // reset the fences in both case (the completion thread does not do that as they can still be used)
         device.resetFences(frame.rendered_fences);
         frame.rendered_fences.clear();
     }
@@ -811,20 +727,15 @@ void new_frame(VKContext &context) {
     // deferred destruction of the objects
     frame.destroy_queue.destroy_objects();
 
-    context.last_vert_texture_count = ~0;
-    context.last_frag_texture_count = ~0;
+    for (VKContext *context : state.contexts) {
+        context->last_vert_texture_count = ~0;
+        context->last_frag_texture_count = ~0;
+    }
 
     frame.frame_timestamp = state.frame_timestamp;
-}
 
-void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t timestamp) {
-    assert(state.features.enable_memory_mapping);
-
-    SyncSignalRequest request{
-        .sync = sync_object,
-        .timestamp = timestamp
-    };
-    state.request_queue.push(request);
+    if (open_scene != state.contexts.end())
+        (*open_scene)->start_recording();
 }
 
 } // namespace renderer::vulkan

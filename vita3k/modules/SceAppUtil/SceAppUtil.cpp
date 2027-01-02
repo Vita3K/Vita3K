@@ -28,6 +28,7 @@
 #include <packages/sfo.h>
 
 #include <util/safe_time.h>
+#include <util/string_utils.h>
 #include <util/tracy.h>
 
 #ifdef _WIN32
@@ -37,8 +38,11 @@
 #endif
 
 #include <algorithm>
+#include <bitset>
+#include <charconv>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 TRACY_MODULE_NAME(SceAppUtil);
@@ -300,7 +304,31 @@ static void sdslot_load_existing(EmuEnvState &emuenv, std::vector<uint8_t> &buf,
 }
 
 static void sdslot_import_legacy(EmuEnvState &emuenv, std::vector<uint8_t> &buf, const char *export_name) {
+    // On the first save most apps have no legacy files. List the directory
+    // once instead of opening all 256 possible names and logging each miss.
+    std::bitset<SDSLOT_MAX_SLOTS> slots;
+    constexpr std::string_view prefix = "slotparam_";
+    constexpr std::string_view suffix = ".bin";
+    std::error_code error;
+    const fs::path save_dir = expand_path(emuenv.io, construct_savedata0_path("").c_str(), emuenv.vita_fs_path);
+    for (fs::directory_iterator it(save_dir, error), end; !error && it != end; it.increment(error)) {
+        const std::string name = string_utils::tolower(fs_utils::path_to_utf8(it->path().filename()));
+        if (!name.starts_with(prefix) || !name.ends_with(suffix))
+            continue;
+        uint32_t id;
+        const char *const id_end = name.data() + name.size() - suffix.size();
+        const auto [ptr, parse_error] = std::from_chars(name.data() + prefix.size(), id_end, id);
+        if (parse_error == std::errc{} && ptr == id_end && id < slots.size())
+            slots.set(id);
+    }
+    // A failed listing must not leave existing slots out of sdslot.dat, so every name is tried. A
+    // directory that isn't there holds no slots.
+    if (error && error != std::errc::no_such_file_or_directory)
+        slots.set();
+
     for (uint32_t i = 0; i < SDSLOT_MAX_SLOTS; i++) {
+        if (!slots.test(i))
+            continue;
         const auto fd = open_file(emuenv.io, construct_slotparam_path(i).c_str(), SCE_O_RDONLY, 0, emuenv.vita_fs_path, export_name);
         if (fd < 0)
             continue;
@@ -389,9 +417,10 @@ bool sdslot_read_slot_param(EmuEnvState &emuenv, uint32_t slot_id, SceAppUtilSav
     return n == static_cast<int>(SDSLOT_PARAM_SIZE);
 }
 
+// Callers hold this across a slot lookup and update when both are required.
+static std::mutex sdslot_write_mutex;
+
 static bool sdslot_write_slot(EmuEnvState &emuenv, uint32_t slot_id, const void *data, const char *export_name) {
-    static std::mutex mutex;
-    const std::lock_guard lock(mutex);
     if (slot_id >= SDSLOT_MAX_SLOTS || !sdslot_ensure_file(emuenv, export_name))
         return false;
 
@@ -411,10 +440,12 @@ static bool sdslot_write_slot(EmuEnvState &emuenv, uint32_t slot_id, const void 
 }
 
 static bool sdslot_write_slot_param(EmuEnvState &emuenv, uint32_t slot_id, const SceAppUtilSaveDataSlotParam *param, const char *export_name) {
+    const std::lock_guard lock(sdslot_write_mutex);
     return sdslot_write_slot(emuenv, slot_id, param, export_name);
 }
 
 static bool sdslot_delete_slot(EmuEnvState &emuenv, uint32_t slot_id, const char *export_name) {
+    const std::lock_guard lock(sdslot_write_mutex);
     return sdslot_write_slot(emuenv, slot_id, nullptr, export_name);
 }
 
@@ -550,13 +581,19 @@ EXPORT(int, sceAppUtilSaveDataSlotDelete, unsigned int slotId, SceAppUtilMountPo
     TRACY_FUNC(sceAppUtilSaveDataSlotDelete, slotId, mountPoint);
     if (slotId >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
-    if (!sdslot_delete_slot(emuenv, slotId, export_name))
+    const std::lock_guard lock(sdslot_write_mutex);
+    SceAppUtilSaveDataSlotParam existing{};
+    if (!sdslot_read_slot_param(emuenv, slotId, &existing, export_name))
+        return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND);
+    if (!sdslot_write_slot(emuenv, slotId, nullptr, export_name))
         return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_NO_SPACE_FS);
     return 0;
 }
 
 EXPORT(int, sceAppUtilSaveDataSlotGetParam, unsigned int slotId, SceAppUtilSaveDataSlotParam *param, SceAppUtilMountPoint *mountPoint) {
     TRACY_FUNC(sceAppUtilSaveDataSlotGetParam, slotId, param, mountPoint);
+    if (slotId >= SCE_APPUTIL_SAVEDATA_SLOT_MAX)
+        return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
     if (!sdslot_read_slot_param(emuenv, slotId, param, export_name))
         return RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND);
     param->status = 0;

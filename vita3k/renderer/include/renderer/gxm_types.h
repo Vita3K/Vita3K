@@ -40,12 +40,17 @@ struct SceGxmColorSurface {
     // opaque start
     struct {
         uint32_t disabled : 1;
-        uint32_t downscale : 1;
+        uint32_t downscale : 2; // SceGxmColorSurfaceScaleMode
         uint32_t gamma : 2;
-        uint32_t : 28;
+        uint32_t clip_x_min : 12;
+        uint32_t clip_y_min : 12;
+        uint32_t : 3;
     };
-    uint32_t width;
-    uint32_t height;
+    uint16_t width;
+    uint16_t height;
+    // The last pixels of the clip
+    uint16_t clip_x_max;
+    uint16_t clip_y_max;
     uint32_t strideInPixels;
     Ptr<void> data;
     SceGxmColorFormat colorFormat;
@@ -106,6 +111,14 @@ struct SceGxmDepthStencilSurface {
     bool disabled() const {
         return (_type_and_format & 0x7EEE) == 0;
     }
+
+    // A surface can come with data for a part that its format doesn't have, which is never read or written
+    void drop_unused_data() {
+        if (!(get_format() & 0x44000))
+            depth_data.reset();
+        if (!(get_format() & 0x22000))
+            stencil_data.reset();
+    }
 };
 
 static_assert(sizeof(SceGxmDepthStencilSurface) == 5 * sizeof(uint32_t));
@@ -160,10 +173,12 @@ struct GxmStencilState {
     uint8_t ref = 0; // TODO What's the default value?
 };
 
-enum class SceGxmLastReserveStatus {
-    Available = 0, // No reservations have happened since last allocation
-    Reserved = 1, // A reservation succeeded and space needs to be allocated
-    AvailableAgain = 2 // TODO: Not sure what's the point of this third state (why libgxm doesn't set this back to Available)
+// Counts the visible samples of the draws in a counter of the visibility buffer
+struct GxmVisibilityTest {
+    bool enabled = false;
+    // Whether the samples are added to the counter, or only set it to 1
+    bool increment = true;
+    uint32_t index = 0;
 };
 
 struct SceGxmSyncObject {
@@ -186,9 +201,8 @@ struct GxmContextState {
     // Constant after initialisation.
     SceGxmContextType type;
 
-    // Surfaces.
-    SceGxmColorSurface color_surface;
-    SceGxmDepthStencilSurface depth_stencil_surface;
+    // The one that the scene stores to
+    SceGxmDepthStencilSurface depth_stencil_surface{};
 
     // Clipping.
     SceGxmRegionClipMode region_clip_mode = SCE_GXM_REGION_CLIP_NONE;
@@ -207,17 +221,6 @@ struct GxmContextState {
     // Uniforms.
     UniformBuffers fragment_uniform_buffers;
     UniformBuffers vertex_uniform_buffers;
-    size_t fragment_ring_buffer_used = 0;
-    size_t vertex_ring_buffer_used = 0;
-    SceGxmLastReserveStatus fragment_last_reserve_status = SceGxmLastReserveStatus::Available;
-    SceGxmLastReserveStatus vertex_last_reserve_status = SceGxmLastReserveStatus::Available;
-
-    Ptr<void> vertex_ring_buffer;
-    uint32_t vertex_ring_buffer_size;
-    Ptr<void> fragment_ring_buffer;
-    uint32_t fragment_ring_buffer_size;
-    Ptr<void> vdm_buffer;
-    uint32_t vdm_buffer_size;
 
     // Vertex streams.
     std::array<StreamData, SCE_GXM_MAX_VERTEX_STREAMS> stream_data;
@@ -263,16 +266,9 @@ struct GxmContextState {
     Ptr<SceGxmPrecomputedVertexState> precomputed_vertex_state;
     Ptr<SceGxmPrecomputedFragmentState> precomputed_fragment_state;
 
-    // Deferred
-    Ptr<SceGxmDeferredContextCallback> vertex_memory_callback;
-    Ptr<SceGxmDeferredContextCallback> fragment_memory_callback;
-    Ptr<SceGxmDeferredContextCallback> vdm_memory_callback;
-    Ptr<void> memory_callback_userdata;
-
-    // Visibility buffer
-    bool visibility_enable = false;
-    uint32_t visibility_index;
-    bool visibility_is_increment = false;
+    // Visibility tests
+    GxmVisibilityTest front_visibility_test;
+    GxmVisibilityTest back_visibility_test;
 
     bool active = false;
 };
@@ -283,6 +279,9 @@ struct SceGxmFragmentProgram {
     // only necessary with async compilation
     std::atomic<uint32_t> compile_threads_on = 0;
     bool is_maskupdate;
+    SceGxmPassType pass_type;
+    // false if it changes neither the color nor the depth of the pixels that it draws, then it doesn't run
+    bool is_enabled;
     std::unique_ptr<renderer::FragmentProgram> renderer_data;
 };
 
@@ -348,27 +347,25 @@ struct SceGxmPrecomputedDraw {
     Ptr<const void> index_data;
     uint32_t vertex_count;
     uint32_t instance_count;
-    int32_t base_vertex;
 };
 
-struct SceGxmPrecomputedFragmentState {
+// What the precomputed states of vertex and fragment programs have in common
+struct PrecomputedState {
+    Ptr<TextureData> textures;
+    uint16_t texture_count;
+
+    uint16_t buffer_count;
+    Ptr<UniformBuffer> uniform_buffers;
+    // The one that was set, even if the program has no default uniforms
+    UniformBuffer default_uniform_buffer;
+};
+
+struct SceGxmPrecomputedFragmentState : PrecomputedState {
     Ptr<const SceGxmFragmentProgram> program;
-
-    Ptr<TextureData> textures;
-    uint16_t texture_count;
-
-    uint16_t buffer_count;
-    Ptr<UniformBuffer> uniform_buffers;
 };
 
-struct SceGxmPrecomputedVertexState {
+struct SceGxmPrecomputedVertexState : PrecomputedState {
     Ptr<const SceGxmVertexProgram> program;
-
-    Ptr<TextureData> textures;
-    uint16_t texture_count;
-
-    uint16_t buffer_count;
-    Ptr<UniformBuffer> uniform_buffers;
 };
 
 static_assert(SCE_GXM_PRECOMPUTED_DRAW_WORD_COUNT * sizeof(uint32_t) >= sizeof(SceGxmPrecomputedDraw), "Precomputed Draw Size Too Big");

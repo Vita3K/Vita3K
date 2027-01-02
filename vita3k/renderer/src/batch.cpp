@@ -34,6 +34,7 @@
 #include <util/log.h>
 
 #include <memory>
+#include <optional>
 #include <thread>
 
 #ifdef TRACY_ENABLE
@@ -79,8 +80,8 @@ static renderer::SyncWaitResult wait_cmd(MemState &mem, CommandList &command_lis
     return renderer::wishlist(sync, timestamp, 500);
 }
 
-// commands that neither signal the guest nor read guest memory written by a surface readback
-static bool can_run_before_readbacks(CommandOpcode opcode) {
+// Commands that neither signal the guest nor use guest memory queued work writes
+static bool can_run_before_completions(CommandOpcode opcode) {
     switch (opcode) {
     case CommandOpcode::Draw:
     case CommandOpcode::SetState:
@@ -145,8 +146,8 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
             break;
         }
 
-        if (state.has_pending_readbacks() && !can_run_before_readbacks(cmd->opcode))
-            state.complete_readbacks(mem, true);
+        if (!can_run_before_completions(cmd->opcode))
+            state.completions.run(state, mem, true);
 
         // draws and state changes neither write guest memory nor let the guest write it in between
         if (cmd->opcode != CommandOpcode::Draw && cmd->opcode != CommandOpcode::SetState)
@@ -187,12 +188,14 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
         if (state.render_tasks_pending.load(std::memory_order_relaxed))
             return batches_processed;
 
-        if (state.has_pending_readbacks()) {
-            state.complete_readbacks(mem, false);
+        // before the next command, which may wait for the thread that reads
+        run_cpu_reads(state);
+        state.completions.run(state, mem, false);
+        if (!state.completions.has_thread() && !state.completions.empty()) {
             // nothing else to do, so waiting for the GPU costs nothing
             auto next = state.command_buffer_queue.top(1);
             if (!next || !is_cmd_ready(mem, *next))
-                state.complete_readbacks(mem, true);
+                state.completions.run(state, mem, true);
         }
 
         // Wait 3 microseconds for a batch
@@ -247,7 +250,7 @@ static size_t process_batches_until_display(renderer::State &state, const Featur
 size_t process_batches(renderer::State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms) {
     const auto batches = process_batches_until_display(state, features, mem, config, max_wait_ms);
     // the game may wait on these notifications while we present
-    state.complete_readbacks(mem, true);
+    state.completions.run(state, mem, true);
     return batches;
 }
 
@@ -276,6 +279,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         ~ClearThreadId() { state.render_thread_id = std::thread::id(); }
     } clear_thread_id{ state };
 
+    renderer::mark_renderer_thread();
     if (state.precompile_requested) {
         auto progress_overlay = state.overlay_manager
             ? state.overlay_manager->create<overlay::shader_precompile_progress>()
@@ -289,21 +293,43 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
         const int total = static_cast<int>(state.precompile_queue.size());
         state.precompile_total = total;
+        const auto precompile_start = std::chrono::steady_clock::now();
+        auto stage_start = precompile_start;
+        auto last_overlay_update = precompile_start;
+        std::optional<renderer::State::PrecompileStage> current_stage;
+        double loading_ms = 0;
 
-        for (int i = 0; i < total && !state.render_abort.load(std::memory_order_relaxed); ++i) {
-            if (!state.set_current())
-                break;
+        if (state.set_current()) {
+            state.precompile_shaders(state.precompile_queue, config, [&](renderer::State::PrecompileStage stage, int done, int stage_total) {
+                using Stage = renderer::State::PrecompileStage;
+                const auto now = std::chrono::steady_clock::now();
+                const bool stage_changed = current_stage != stage;
+                if (stage_changed) {
+                    if (current_stage == Stage::Loading)
+                        loading_ms = std::chrono::duration<double, std::milli>(now - stage_start).count();
+                    current_stage = stage;
+                    stage_start = now;
+                }
+                // the stages count shaders and links, this is in programs
+                if (stage == Stage::Compiling)
+                    state.precompile_progress = stage_total > 0 ? static_cast<int>(static_cast<int64_t>(done) * total / stage_total) : total;
 
-            state.precompile_shader(state.precompile_queue[i]);
-            state.precompile_progress = i + 1;
-            run_render_tasks(state);
-
-            if (progress_overlay) {
-                progress_overlay->set_progress(i + 1, total);
-                state.render_frame(display, gxm, mem);
-                state.swap_window();
-            }
+                run_render_tasks(state);
+                // Show each stage from its start and once it ends, otherwise about once a frame:
+                // fast GPUs go through the whole cache in a few frames
+                if (progress_overlay && (stage_changed || done == stage_total || now - last_overlay_update >= std::chrono::milliseconds(16))) {
+                    progress_overlay->set_progress(stage == Stage::Loading ? overlay::shader_precompile_progress::stage::loading : overlay::shader_precompile_progress::stage::compiling, done, stage_total);
+                    state.render_frame(display, gxm, mem);
+                    state.swap_window();
+                    // after the swap: with v-sync it waits for the next retrace, which must not count as work
+                    last_overlay_update = std::chrono::steady_clock::now();
+                }
+            });
         }
+        const auto precompile_end = std::chrono::steady_clock::now();
+        const double precompile_ms = std::chrono::duration<double, std::milli>(precompile_end - precompile_start).count();
+        LOG_INFO("Processed {} of {} programs to precompile in {:.1f} ms (loading {:.1f} ms, compiling {:.1f} ms)", state.precompile_progress, total, precompile_ms,
+            loading_ms, current_stage == renderer::State::PrecompileStage::Compiling ? std::chrono::duration<double, std::milli>(precompile_end - stage_start).count() : 0.0);
 
         state.precompile_queue.clear();
 
@@ -335,12 +361,12 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             state.swap_window();
         }
     }
-
 #ifdef TRACY_ENABLE
     uint64_t last_vblank_count = display.vblank_count.load(std::memory_order_relaxed);
     auto last_frame_time = std::chrono::steady_clock::now();
 #endif
 
+    auto last_present = std::chrono::steady_clock::now();
     while (!state.render_abort.load(std::memory_order_relaxed)) {
 #ifdef TRACY_ENABLE
         ZoneScopedN("Game rendering");
@@ -357,6 +383,18 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             break;
 
         run_render_tasks(state);
+
+        // OpenGL with vsync returns whenever the queue is empty; presenting the same frame again only burns CPU
+        if (!state.should_display && !state.async_flip_requested.load(std::memory_order_relaxed)
+            && state.current_backend == Backend::OpenGL && config.current_config.v_sync
+            && std::chrono::steady_clock::now() - last_present < std::chrono::milliseconds(100)) {
+            auto next = state.command_buffer_queue.top(1000);
+            // top only waits while the queue is empty, a list waiting on a sync object must be waited on here
+            if (next && !is_cmd_ready(mem, *next))
+                wait_cmd(mem, *next);
+            continue;
+        }
+        last_present = std::chrono::steady_clock::now();
 
         if (state.overlay_manager) {
             auto precompile = state.overlay_manager->get<overlay::shader_precompile_progress>();
@@ -386,11 +424,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         last_frame_time = now;
 
         if (TracyIsConnected) {
-            uint64_t total_mapped = 0;
-            {
-                const std::lock_guard<std::mutex> lock(mem.generation_mutex);
-                total_mapped = (static_cast<uint64_t>(mem.allocator.max_offset) * 4096U) - mem_available(mem);
-            }
+            const uint64_t total_mapped = GiB(4) - mem_available(mem);
 
             TracyPlotConfig("Frame Time (ms)", tracy::PlotFormatType::Number, false, true, 0);
             TracyPlotConfig("VBlanks / Frame", tracy::PlotFormatType::Number, true, false, 0);
@@ -432,6 +466,11 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
     state.render_abort = false;
+    {
+        // The frames of the last run that were dropped are never read
+        const std::lock_guard<std::mutex> lock(state.notification_mutex);
+        state.frames_read = state.frames_ended;
+    }
     state.render_thread = std::make_unique<std::thread>(render_loop, std::ref(state), std::ref(display), std::ref(gxm), std::ref(mem), std::ref(config));
 }
 
@@ -442,6 +481,9 @@ void stop_render_thread(State &state) {
         state.render_thread->join();
     state.render_thread.reset();
     state.render_thread_id = std::thread::id();
+    // Its work writes to guest memory, which goes away before the renderer
+    if (state.completions.has_thread())
+        state.completions.stop(state);
 
     // lists that were never processed still own the payloads of their commands
     auto pending = state.command_buffer_queue.take_all();

@@ -38,7 +38,7 @@ EXPORT(int, _sceKernelGetRandomNumber, Ptr<void> output, unsigned int size) {
         return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
     if (size > RANDOM_NUMBER_MAX)
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
-    if (!is_valid_addr_len(emuenv.mem, output.address(), size))
+    if (!is_writable_addr_len(emuenv.mem, output.address(), size))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
 
     std::array<uint64_t, RANDOM_NUMBER_MAX / sizeof(uint64_t)> values;

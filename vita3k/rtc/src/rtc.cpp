@@ -18,6 +18,7 @@
 #include <rtc/rtc.h>
 
 #include <util/log.h>
+#include <util/safe_time.h>
 
 static std::uint64_t rtc_ticks_since_epoch() {
     const auto now = std::chrono::high_resolution_clock::now();
@@ -33,8 +34,79 @@ std::uint64_t rtc_get_ticks(uint64_t base_ticks) {
     return base_ticks + rtc_ticks_since_epoch();
 }
 
-// The following functions are from PPSSPP
-// Copyright (c) 2012- PPSSPP Project.
+// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, after Howard Hinnant's
+// days_from_civil, exact for every year with no 400 year shifts or host time calls
+static std::int64_t days_from_civil(std::int64_t year, unsigned month, unsigned day) {
+    year -= month <= 2;
+    const std::int64_t era = (year >= 0 ? year : year - 399) / 400;
+    const std::int64_t year_of_era = year - era * 400;
+    // Signed, so an unchecked day 0 is the day before the 1st, as timegm took it, and not a wrap
+    const std::int64_t mp = month > 2 ? static_cast<std::int64_t>(month) - 3 : static_cast<std::int64_t>(month) + 9;
+    const std::int64_t day_of_year = (153 * mp + 2) / 5 + static_cast<std::int64_t>(day) - 1;
+    const std::int64_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+// The date of a number of days since 1970-01-01, the inverse of days_from_civil
+static void civil_from_days(std::int64_t days, std::int64_t &year, unsigned &month, unsigned &day) {
+    days += 719468;
+    const std::int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    const auto day_of_era = static_cast<unsigned>(days - era * 146097);
+    const unsigned year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    const unsigned day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    const unsigned mp = (5 * day_of_year + 2) / 153;
+    day = day_of_year - (153 * mp + 2) / 5 + 1;
+    month = mp < 10 ? mp + 3 : mp - 9;
+    year = static_cast<std::int64_t>(year_of_era) + era * 400 + (month <= 2);
+}
+
+// Days between 0001-01-01, tick 0, and 1970-01-01
+static constexpr std::int64_t RTC_EPOCH_DAYS = 719162;
+static constexpr std::uint64_t RTC_DAY_TICKS = 86400ULL * VITA_CLOCKS_PER_SEC;
+
+bool rtc_is_leap_year(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+int rtc_days_in_month(int year, int month) {
+    static constexpr int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    return (month == 2 && rtc_is_leap_year(year)) ? 29 : days[month - 1];
+}
+
+int rtc_day_of_week(std::uint64_t ticks) {
+    // 0001-01-01 is a Monday, 1, with Sunday as 0
+    return static_cast<int>((ticks / RTC_DAY_TICKS + 1) % 7);
+}
+
+int rtc_check_date(const SceDateTime *date, bool allow_leap_second) {
+    if (date->year < 1 || date->year > 9999)
+        return SCE_RTC_ERROR_INVALID_YEAR;
+    if (date->month < 1 || date->month > 12)
+        return SCE_RTC_ERROR_INVALID_MONTH;
+    if (date->day < 1 || date->day > rtc_days_in_month(date->year, date->month))
+        return SCE_RTC_ERROR_INVALID_DAY;
+    if (date->hour > 23)
+        return SCE_RTC_ERROR_INVALID_HOUR;
+    if (date->minute > 59)
+        return SCE_RTC_ERROR_INVALID_MINUTE;
+    if (date->second > (allow_leap_second ? 60 : 59))
+        return SCE_RTC_ERROR_INVALID_SECOND;
+    if (date->microsecond >= VITA_CLOCKS_PER_SEC)
+        return SCE_RTC_ERROR_INVALID_MICROSECOND;
+    return 0;
+}
+
+int rtc_local_offset_minutes() {
+    const std::time_t now = std::time(nullptr);
+    tm local = {};
+    tm gmt = {};
+    SAFE_LOCALTIME(&now, &local);
+    SAFE_GMTIME(&now, &gmt);
+    const auto minutes = [](const tm &t) {
+        return (days_from_civil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday) * 24 + t.tm_hour) * 60 + t.tm_min;
+    };
+    return static_cast<int>(minutes(local) - minutes(gmt));
+}
 
 void __RtcPspTimeToTm(tm *val, const SceDateTime *pt) {
     val->tm_year = pt->year - 1900;
@@ -49,61 +121,23 @@ void __RtcPspTimeToTm(tm *val, const SceDateTime *pt) {
 }
 
 void __RtcTicksToPspTime(SceDateTime *t, std::uint64_t ticks) {
-    int numYearAdd = 0;
-    if (ticks < VITA_CLOCKS_PER_SEC) {
-        t->year = 1;
-        t->month = 1;
-        t->day = 1;
-        t->hour = 0;
-        t->minute = 0;
-        t->second = 0;
-        t->microsecond = ticks;
-        return;
-    } else if (ticks < RTC_OFFSET) {
-        // Need to get a year past 1970 for gmtime
-        // Add enough 400 year to pass over 1970.
-        numYearAdd = static_cast<int>((RTC_OFFSET - ticks) / RTC_400_YEAR_TICKS + 1);
-        ticks += RTC_400_YEAR_TICKS * numYearAdd;
-    }
-
-    while (ticks >= RTC_OFFSET + RTC_400_YEAR_TICKS) {
-        ticks -= RTC_400_YEAR_TICKS;
-        --numYearAdd;
-    }
-
-    time_t time = (ticks - RTC_OFFSET) / VITA_CLOCKS_PER_SEC;
-    t->microsecond = ticks % VITA_CLOCKS_PER_SEC;
-
-    tm *local = gmtime(&time);
-    if (!local) {
-        LOG_ERROR("Date is too high/low to handle, pretending to work.");
-        return;
-    }
-
-    t->year = local->tm_year + 1900 - numYearAdd * 400;
-    t->month = local->tm_mon + 1;
-    t->day = local->tm_mday;
-    t->hour = local->tm_hour;
-    t->minute = local->tm_min;
-    t->second = local->tm_sec;
+    std::int64_t year;
+    unsigned month, day;
+    civil_from_days(static_cast<std::int64_t>(ticks / RTC_DAY_TICKS) - RTC_EPOCH_DAYS, year, month, day);
+    const std::uint64_t time_of_day = ticks % RTC_DAY_TICKS;
+    const std::uint64_t seconds = time_of_day / VITA_CLOCKS_PER_SEC;
+    // The year of a tick past 9999-12-31 doesn't fit and is cut like on the Vita
+    t->year = static_cast<unsigned short>(year);
+    t->month = static_cast<unsigned short>(month);
+    t->day = static_cast<unsigned short>(day);
+    t->hour = static_cast<unsigned short>(seconds / 3600);
+    t->minute = static_cast<unsigned short>(seconds / 60 % 60);
+    t->second = static_cast<unsigned short>(seconds % 60);
+    t->microsecond = static_cast<unsigned int>(time_of_day % VITA_CLOCKS_PER_SEC);
 }
 
 std::uint64_t __RtcPspTimeToTicks(const SceDateTime *pt) {
-    tm local;
-    __RtcPspTimeToTm(&local, pt);
-
-    std::int64_t tickOffset = 0;
-    while (local.tm_year < 70) {
-        tickOffset -= RTC_400_YEAR_TICKS;
-        local.tm_year += 400;
-    }
-    while (local.tm_year >= 470) {
-        tickOffset += RTC_400_YEAR_TICKS;
-        local.tm_year -= 400;
-    }
-
-    time_t seconds = rtc_timegm(&local);
-    std::uint64_t result = RTC_OFFSET + static_cast<std::uint64_t>(seconds) * VITA_CLOCKS_PER_SEC;
-    result += pt->microsecond;
-    return result + tickOffset;
+    const std::int64_t days = days_from_civil(pt->year, pt->month, pt->day) + RTC_EPOCH_DAYS;
+    const std::int64_t seconds = ((days * 24 + pt->hour) * 60 + pt->minute) * 60 + pt->second;
+    return static_cast<std::uint64_t>(seconds) * VITA_CLOCKS_PER_SEC + pt->microsecond;
 }

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <gxm/types.h>
+#include <renderer/color_store.h>
 #include <renderer/commands.h>
 #include <renderer/gxm_types.h>
 #include <shader/spirv_recompiler.h>
@@ -27,6 +28,8 @@
 #include <array>
 #include <bitset>
 #include <map>
+#include <optional>
+#include <utility>
 #include <vector>
 
 static constexpr auto DEFAULT_RES_WIDTH = 960;
@@ -81,7 +84,7 @@ enum class GXMState : std::uint16_t {
     UniformBuffer,
     FragmentProgramEnable,
     VisibilityBuffer,
-    VisibilityIndex,
+    VisibilityTest,
     TotalState
 };
 
@@ -107,8 +110,15 @@ struct GxmStencilStateValues {
     uint8_t ref = 0; // TODO What's the default value?
 };
 
+// The largest size of a viewport of the host, and the range its edges must be in
+struct HostViewportLimits {
+    std::array<float, 2> max_size{};
+    std::array<float, 2> bounds{};
+};
+
 // we hash the first part of this state as a key for the pipeline cache in vulkan
 struct GxmRecordState {
+    // The shaders translated for the programs and textures, see update_shader_hashes
     Sha256Hash vertex_program_hash;
     Sha256Hash fragment_program_hash;
 
@@ -147,13 +157,15 @@ struct GxmRecordState {
     Ptr<SceGxmFragmentProgram> fragment_program;
     Ptr<SceGxmVertexProgram> vertex_program;
 
-    SceGxmColorSurface color_surface;
+    SceGxmColorSurface color_surface{};
     SceGxmDepthStencilSurface depth_stencil_surface;
 
     bool viewport_flat = false;
     std::array<float, 4> viewport_flip = { 1.0f, 1.0f, 1.0f, 1.0f };
     float z_offset = 0.5f;
     float z_scale = 0.5f;
+    // x offset, y offset, x scale and y scale of the viewport, a negative scale mirrors
+    std::array<float, 4> viewport_xy = { 0.0f, 0.0f, 1.0f, 1.0f };
 
     GxmStencilStateValues front_stencil_state_values;
     GxmStencilStateValues back_stencil_state_values;
@@ -167,6 +179,12 @@ struct GxmRecordState {
     SceIVector2 region_clip_max;
 
     float writing_mask = 0.0f;
+
+    // The counters of the visibility tests
+    Ptr<uint32_t> visibility_buffer;
+    uint32_t visibility_counters = 0;
+    GxmVisibilityTest front_visibility_test;
+    GxmVisibilityTest back_visibility_test;
 };
 
 // whether a draw recorded with this state may modify the depth or the stencil buffer
@@ -194,9 +212,30 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
     return stores(record.vertex_program.get(mem)->program) || stores(record.fragment_program.get(mem)->program);
 }
 
+// Counts the visible samples of a draw, or of several ones after each other that use the same counter
+struct VisibilityQuery {
+    Ptr<uint32_t> counter;
+    // Whether the samples are added to the counter, or only set it to 1
+    bool increment;
+    // The query of the renderer, see State::take_query_result(). 0 for a draw that counts as visible without one.
+    uint32_t query = 0;
+};
+
 struct Context {
     RenderTarget *current_render_target{};
+    // The tiles of the render target that the scene can draw to, all others stay as they were
+    SceGxmValidRegion valid_region{};
     GxmRecordState record;
+    // The depth and stencil samples that the scene stores to guest memory, and the ones it loads from there first
+    DepthStencilDesc stored_samples;
+    DepthStencilDesc loaded_samples;
+    bool scene_has_draws = false;
+    // The visibility tests of the scene, in the order of its draws
+    std::vector<VisibilityQuery> visibility_queries;
+
+    // The pixels of the host images that the scene can draw to, without the resolution multiplier.
+    // Without downscale the images of a multisampled scene are twice as large as its render target.
+    std::pair<uint32_t, uint32_t> get_drawn_size() const;
 
     CommandList command_list;
     CommandAllocFunc alloc_func;
@@ -235,9 +274,16 @@ struct VertexProgram : ShaderProgram {
     shader::usse::AttributeInformationMap attribute_infos;
 };
 
+// A program of the shader cache manifest, shared by both backends. The hashes are those of update_shader_hashes.
 struct ShadersHash {
+    // OpenGL only: the variant of the program which writes the window depth (see shader::Hints::gl_depth_replacement)
+    static constexpr uint32_t GL_DEPTH_REPLACEMENT = 1 << 0;
+
     Sha256Hash frag;
     Sha256Hash vert;
+    uint32_t flags = 0;
+
+    bool operator==(const ShadersHash &) const = default;
 };
 
 struct RenderTarget {
@@ -246,6 +292,9 @@ struct RenderTarget {
     bool has_macroblock_sync;
     // a scene of this render target without color surface read the fragment color back in a way that can affect depth or stencil
     bool color_observed_without_surface = false;
+    // In guest pixels, whatever the resolution multiplier is
+    uint16_t guest_width;
+    uint16_t guest_height;
     uint16_t macroblock_width;
     uint16_t macroblock_height;
     virtual ~RenderTarget() = default;

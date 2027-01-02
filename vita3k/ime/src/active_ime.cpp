@@ -21,33 +21,35 @@
 #include <emuenv/state.h>
 #include <util/string_utils.h>
 
-#include <algorithm>
 #include <cstdio>
-#include <cstring>
 
 bool is_ime_dialog_active(const EmuEnvState &emuenv) {
+    std::lock_guard lock(emuenv.common_dialog.mutex);
     return emuenv.common_dialog.type == IME_DIALOG
         && emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING;
 }
 
+std::shared_ptr<Ime> get_ime_dialog_editor(const EmuEnvState &emuenv) {
+    std::lock_guard lock(emuenv.common_dialog.mutex);
+    return is_ime_dialog_active(emuenv) ? emuenv.common_dialog.active_ime : nullptr;
+}
+
 bool is_any_ime_active(const EmuEnvState &emuenv) {
-    return emuenv.ime.state || is_ime_dialog_active(emuenv);
+    if (is_ime_dialog_active(emuenv))
+        return true;
+    std::lock_guard lock(emuenv.ime.mutex);
+    return emuenv.ime.state;
 }
 
 void finish_ime_dialog(EmuEnvState &emuenv) {
     auto &dialog = emuenv.common_dialog;
-    auto &ime = emuenv.ime;
-
     std::lock_guard<std::recursive_mutex> dialog_lock(dialog.mutex);
+    if (!is_ime_dialog_active(emuenv) || !dialog.active_ime)
+        return;
+    auto &ime = *dialog.active_ime;
     std::lock_guard<std::mutex> ime_lock(ime.mutex);
 
-    const size_t copy_len = std::min(static_cast<size_t>(ime.str.length()),
-        static_cast<size_t>(dialog.ime.max_length));
-    if (dialog.ime.result) {
-        std::memcpy(dialog.ime.result, ime.str.c_str(), copy_len * sizeof(uint16_t));
-        dialog.ime.result[copy_len] = 0;
-    }
-
+    dialog.ime.entered_text = ime.str.substr(0, dialog.ime.max_length);
     const std::string utf8 = string_utils::utf16_to_utf8(ime.str);
     std::snprintf(dialog.ime.text, sizeof(dialog.ime.text), "%s", utf8.c_str());
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_ENTER;
@@ -57,41 +59,34 @@ void finish_ime_dialog(EmuEnvState &emuenv) {
 
 void cancel_ime_dialog(EmuEnvState &emuenv) {
     auto &dialog = emuenv.common_dialog;
-    if (!dialog.ime.cancelable)
-        return;
-
     std::lock_guard<std::recursive_mutex> dialog_lock(dialog.mutex);
+    if (!is_ime_dialog_active(emuenv) || !dialog.ime.cancelable)
+        return;
     dialog.ime.status = SCE_IME_DIALOG_BUTTON_CLOSE;
     dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
     dialog.result = SCE_COMMON_DIALOG_RESULT_USER_CANCELED;
 }
 
-bool submit_current_ime(EmuEnvState &emuenv) {
-    if (!is_any_ime_active(emuenv))
-        return false;
-
+ImeSubmitResult submit_current_ime(EmuEnvState &emuenv) {
+    std::lock_guard dialog_lock(emuenv.common_dialog.mutex);
     if (is_ime_dialog_active(emuenv)) {
+        if (!emuenv.common_dialog.active_ime)
+            return ImeSubmitResult::Failed;
         finish_ime_dialog(emuenv);
-    } else {
-        std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
-        emuenv.ime.events.push_back(SCE_IME_EVENT_PRESS_ENTER);
+        return ImeSubmitResult::Dialog;
     }
 
-    return true;
+    std::lock_guard lock(emuenv.ime.mutex);
+    return emuenv.ime.queue_event(SCE_IME_EVENT_PRESS_ENTER) ? ImeSubmitResult::Regular : ImeSubmitResult::Failed;
 }
 
 bool dismiss_current_ime(EmuEnvState &emuenv) {
-    if (!is_any_ime_active(emuenv))
-        return false;
-
+    std::lock_guard dialog_lock(emuenv.common_dialog.mutex);
     if (is_ime_dialog_active(emuenv)) {
         cancel_ime_dialog(emuenv);
-        if (emuenv.common_dialog.status != SCE_COMMON_DIALOG_STATUS_FINISHED)
-            return false;
-    } else {
-        std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
-        emuenv.ime.events.push_back(SCE_IME_EVENT_PRESS_CLOSE);
+        return emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_FINISHED;
     }
 
-    return true;
+    std::lock_guard lock(emuenv.ime.mutex);
+    return emuenv.ime.queue_event(SCE_IME_EVENT_PRESS_CLOSE);
 }

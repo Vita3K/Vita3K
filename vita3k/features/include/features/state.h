@@ -22,7 +22,6 @@ struct FeatureState {
     bool support_texture_barrier = false; ///< Second option for blending. Slower but work on 3 vendors.
     bool direct_fragcolor = false;
     bool spirv_shader = false;
-    bool support_get_texture_sub_image = false;
     bool preserve_f16_nan_as_u16 = false; ///< Emit store of 4xU16 to draw buffer 1. This buffer is expected to be U16U16U16U16, which can be casted to F16F16F16F16. This is to preserve some drivers's behaviour of casting NaN to default value when store in framebuffer, not keeping its original value.
     bool support_unknown_format = false;
     bool support_rgb_attributes = true; ///< Do the GPU supports RGB (3 components) vertex attribute? If not (AMD GPU), some modifications must be applied to the renderer and the shader recompiler
@@ -30,7 +29,11 @@ struct FeatureState {
     bool enable_memory_mapping = false; ///< Is the host GPU memory directly mapped with gxm memory?
     bool support_scaled_attribute_formats = true; // can we pass integer to the shader and read them as floats? This is not supported on some Android GPUs
     bool use_texture_viewport = false; ///< Are we using texture viewports in the shader
-    bool use_f16_conversion = false; ///< Vulkan: convert halves with OpFConvert, the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains
+    bool use_f16_conversion = false; ///< Convert halves with OpFConvert. Vulkan: the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains. OpenGL: packHalf2x16 truncates on AMD
+    bool emulate_vita_precision = false; ///< High accuracy: the shaders compute like a Vita where it costs, such as the exact packing of halves
+    bool f16_float_controls = false; ///< Vulkan: the shaders state that halves round to nearest even and keep their subnormals (float controls), as a Vita does, so OpFConvert packs them exactly on any GPU
+    bool discard_disabled_side = true; ///< OpenGL only: discard the fragments of a side whose fragment program is disabled
+    bool support_zero_to_one_depth = false; ///< Is the OpenGL clip space depth [0,1] like GXM (glClipControl)?
 
     bool is_programmable_blending_supported() const {
         return support_shader_interlock || support_texture_barrier || direct_fragcolor;

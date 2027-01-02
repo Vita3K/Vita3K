@@ -38,6 +38,7 @@
 #include <packages/sfo.h>
 
 #include <util/bytes.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 // Credits to mmozeiko https://github.com/mmozeiko/pkg2zip
@@ -56,11 +57,23 @@ static int execute(std::string &zrif, fs::path &title_src, fs::path &title_dst, 
     return execute(zrif, title_src_str, title_dst_str, type, f00d_arg, progress);
 }
 
+// Removes the folder of a package whose decryption failed, never throwing so the install reports the failure
+static void remove_failed_install(const fs::path &title_path) {
+    std::error_code error;
+    fs_utils::remove_tree(title_path, error);
+    if (error)
+        LOG_WARN("Failed to remove {}: {}", title_path, error.message());
+}
+
 bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path, const std::function<void(float)> &progress_callback) {
+    // Decrypted in place: writing a decrypted copy beside it and renaming it over the original afterwards
+    // fails on Windows while another program, such as an antivirus, holds a file just written
     fs::path title_id_src = title_path;
-    fs::path title_id_dst = fs_utils::path_concat(title_path, "_dec");
-    std::ifstream binfile(drmlicpath, std::ios::in | std::ios::binary | std::ios::ate);
-    std::string zRIF = rif2zrif(binfile);
+    std::string zRIF;
+    {
+        std::ifstream binfile(drmlicpath, std::ios::in | std::ios::binary | std::ios::ate);
+        zRIF = rif2zrif(binfile);
+    }
     F00DEncryptorTypes f00d_enc_type = F00DEncryptorTypes::native;
     std::string f00d_arg = std::string();
 
@@ -71,14 +84,12 @@ bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, co
         };
     }
 
-    if ((execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg, pfs_progress) < 0) && (title_path.string().find("theme") == std::string::npos))
-        return false;
-
+    // Copied first: decrypting in place removes sce_sys/package, where the license of a NoNpDrm dump is
     if (!emuenv.app_info.app_category.contains("gp"))
         copy_license(emuenv, drmlicpath);
 
-    fs::remove_all(title_id_src);
-    fs::rename(title_id_dst, title_id_src);
+    if ((execute(zRIF, title_id_src, title_id_src, f00d_enc_type, f00d_arg, pfs_progress) < 0) && (title_path.string().find("theme") == std::string::npos))
+        return false;
 
     return true;
 }
@@ -334,7 +345,6 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
 
     evp_cleanup();
     fs::path title_id_src = path;
-    fs::path title_id_dst = fs_utils::path_concat(path, "_dec");
     std::string zRIF = p_zRIF;
     F00DEncryptorTypes f00d_enc_type = F00DEncryptorTypes::native;
     std::string f00d_arg = std::string();
@@ -344,36 +354,25 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     case PkgType::PKG_TYPE_VITA_APP:
     case PkgType::PKG_TYPE_VITA_PATCH:
 
-        if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg) < 0) {
-            fs::remove_all(fs::path(title_id_src));
-            fs::remove_all(fs::path(title_id_dst));
+        if (execute(zRIF, title_id_src, title_id_src, f00d_enc_type, f00d_arg) < 0) {
+            remove_failed_install(title_id_src);
             return false;
         }
-        fs::remove_all(title_id_src);
-        fs::rename(title_id_dst, title_id_src);
 
         break;
     case PkgType::PKG_TYPE_VITA_DLC:
 
-        if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg) < 0) {
-            fs::remove_all(fs::path(title_id_src));
-            fs::remove_all(fs::path(title_id_dst));
+        if (execute(zRIF, title_id_src, title_id_src, f00d_enc_type, f00d_arg) < 0) {
+            remove_failed_install(title_id_src);
             return false;
-        } else {
-            fs::remove_all(title_id_src);
-            fs::rename(title_id_dst, title_id_src);
-            return true;
         }
-        break;
+        return true;
 
     case PkgType::PKG_TYPE_VITA_THEME:
 
         // Theme don't have keystone file, need skip error
-        execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg);
-        fs::remove_all(title_id_src);
-        fs::rename(title_id_dst, title_id_src);
+        execute(zRIF, title_id_src, title_id_src, f00d_enc_type, f00d_arg);
         return true;
-        break;
     }
 
     if (!copy_path(title_id_src, emuenv.vita_fs_path, emuenv.app_info.app_title_id, emuenv.app_info.app_category))

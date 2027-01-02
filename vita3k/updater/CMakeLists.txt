@@ -9,4 +9,4 @@ add_library(
 
 target_include_directories(updater PUBLIC include)
 target_link_libraries(updater PUBLIC config fmt)
-target_link_libraries(updater PRIVATE util miniz)
+target_link_libraries(updater PRIVATE util)

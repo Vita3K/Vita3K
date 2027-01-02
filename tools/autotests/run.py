@@ -10,7 +10,9 @@ The expectations file gives every test one outcome, one "name outcome" per line 
   fail     it exits normally with other output
   crash    Vita3K exits with an error, like after a host crash or a failed assert
   timeout  it doesn't end within the timeout
-  skip     it isn't run, for a test whose outcome on Vita3K depends on how busy the host is
+  skip     it isn't run, for a test whose outcome on Vita3K depends on how busy the host is,
+           or that checks GPU or libgxm internals no app can rely on
+A second outcome like "opengl:fail" is the one with OpenGL, for a test that does something else there.
 Without an expectations file, every test is expected to pass.
 
 A test whose precondition doesn't hold, one a Vita doesn't promise, ends with test_skip() and prints
@@ -18,13 +20,16 @@ only "SKIP: <reason>" and DONE. That run is reported as skipped whatever the tes
 then says how the test does when it runs.
 
 The tests run under pytest, from test_autotests.py next to this script, and with --jobs above 1 under
-pytest-xdist, that many at once, each worker on an emulated Vita of its own with the firmware of the
-default one linked in if it has one. pytest can also run them directly, with its own options, like
+pytest-xdist, that many at once. They run on an emulated Vita of their own, one for each worker, with
+the settings of config.yml next to this script and the firmware of the default one linked in if it has
+one. A portable directory next to the Vita3K binary would be used instead, so there must be none.
+expectations.txt has the outcomes with those settings, Mesa's CPU renderers and no firmware, like
+.ci/run-autotests.sh runs them. pytest can also run them directly, with its own options, like
   pytest tools/autotests --checkout ../vita-autotests --expectations tools/autotests/expectations.txt -n 4
 
-VITA3K is the Vita3K binary to run, VITA3K_ARGS adds options to every run, like "-B Vulkan", and
-TIMEOUT is the seconds a test may take, 60 by default. Exits with 0 when every test has the outcome
-it is expected to have.
+VITA3K is the Vita3K binary to run, VITA3K_ARGS adds options to every run, except -B, which --renderer
+sets, and TIMEOUT is the seconds a test may take, 60 by default. Exits with 0 when every test has the
+outcome it is expected to have.
 """
 
 from __future__ import annotations
@@ -46,10 +51,11 @@ import pytest
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--expectations", type=Path, help="file with the expected outcome of every test")
+    parser.add_argument("--renderer", choices=("Vulkan", "OpenGL"), default="Vulkan", help="the renderer to run the tests with, Vulkan by default")
     parser.add_argument("--jobs", "-j", type=int, default=1, help="how many tests to run at once, 1 by default")
     parser.add_argument("--shard", metavar="I/N", help="run only the Ith of N equal parts of the tests")
     parser.add_argument("checkout", type=Path, help="VitaAutotests checkout with its vpk built in build/")
-    parser.add_argument("names", nargs="*", help="tests to run, all of them by default")
+    parser.add_argument("names", nargs="*", help="tests or folders of tests to run, like render, all of them by default")
     args = parser.parse_args()
 
     checkout = args.checkout.resolve()
@@ -59,6 +65,7 @@ def main() -> int:
         # So the test IDs are short, test_autotests.py::test_autotest[<name>]
         f"--rootdir={here}",
         f"--checkout={checkout}",
+        f"--renderer={args.renderer}",
         # Each test's result as it ends, the failures and unexpected passes at the end, and the slowest tests
         "-v",
         "--tb=short",

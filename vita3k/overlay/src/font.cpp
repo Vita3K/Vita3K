@@ -439,7 +439,7 @@ std::vector<vertex> font::render_text_ex(float &x_advance, float &y_advance, con
             stbtt_aligned_quad quad{};
 
             if (is_whitespace) {
-                if (x_advance <= 0.f) {
+                if (wrap && x_advance <= 0.f) {
                     quad.x0 = quad.x1 = x_advance;
                     quad.y0 = quad.y1 = y_advance;
                 } else {

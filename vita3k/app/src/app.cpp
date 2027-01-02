@@ -257,6 +257,8 @@ bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, const b
     get_license(emuenv, emuenv.io.title_id, emuenv.io.content_id);
     if (update_last_time_used)
         update_last_time_app_used(emuenv, app_path);
+    else
+        continue_app_session(emuenv, app_path);
     set_current_config(emuenv, app_path);
     reset_perf_metrics(emuenv);
     return true;

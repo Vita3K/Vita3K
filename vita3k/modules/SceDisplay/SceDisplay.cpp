@@ -56,16 +56,19 @@ EXPORT(SceInt32, _sceDisplayGetFrameBuf, SceDisplayFrameBuf *pFrameBuf, SceDispl
     else if (sync != SCE_DISPLAY_SETBUF_NEXTFRAME && sync != SCE_DISPLAY_SETBUF_IMMEDIATE)
         return RET_ERROR(SCE_DISPLAY_ERROR_INVALID_UPDATETIMING);
 
-    const std::lock_guard<std::mutex> guard(emuenv.display.display_info_mutex);
-
     // ignore value of sync in GetFrameBuf
-    const DisplayFrameInfo *info = &emuenv.display.next_rendered_frame;
+    DisplayFrameInfo info;
+    {
+        const std::lock_guard<std::mutex> guard(emuenv.display.display_info_mutex);
+        info = emuenv.display.next_rendered_frame;
+    }
 
-    pFrameBuf->base = info->base;
-    pFrameBuf->pitch = info->pitch;
-    pFrameBuf->pixelformat = info->pixelformat;
-    pFrameBuf->width = info->image_size.x;
-    pFrameBuf->height = info->image_size.y;
+    // Without the lock, a write to guest memory can wait for the renderer
+    pFrameBuf->base = info.base;
+    pFrameBuf->pitch = info.pitch;
+    pFrameBuf->pixelformat = info.pixelformat;
+    pFrameBuf->width = info.image_size.x;
+    pFrameBuf->height = info.image_size.y;
 
     return SCE_DISPLAY_ERROR_OK;
 }
@@ -108,9 +111,18 @@ EXPORT(int, _sceDisplayGetResolutionInfoInternal) {
     return UNIMPLEMENTED();
 }
 
-// Tells if the main display shows framebuffers of this size. The 1280 wide sizes are the ones the
-// high resolution titles get, and the 1088 high ones need PS TV mode.
+// Tells if a frame of this size can be sent to the display. By default these are the sizes the main display
+// shows: the 1280 wide sizes are the ones the high resolution titles get, and the 1088 high ones need PS TV mode.
+// With the Stretch the Display Area option the other sizes are accepted too, so that a patch can make an app
+// send a frame with another aspect ratio, for example a 1280x544 one for a 21:9 screen.
 static bool is_display_resolution(EmuEnvState &emuenv, SceUInt32 width, SceUInt32 height) {
+    if (emuenv.cfg.current_config.stretch_the_display_area) {
+        // Only empty and too large frames are refused. The limit keeps the size calculations below in 32 bits
+        // and the frame within what the renderers can handle. The Vulkan renderer leaves a frame larger than the
+        // device image limit black.
+        constexpr SceUInt32 MAX_STRETCH_DIMENSION = 8192;
+        return width != 0 && height != 0 && width <= MAX_STRETCH_DIMENSION && height <= MAX_STRETCH_DIMENSION;
+    }
     if ((width == 480 && height == 272) || (width == 640 && height == 368) || (width == 720 && height == 408) || (width == 704 && height == 488) || (width == 960 && height == 544))
         return true;
     if (width == 1280 && (height == 725 || height == 736))

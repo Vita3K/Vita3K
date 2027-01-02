@@ -125,8 +125,14 @@ bool handle_ime_keydown(EmuEnvState &emuenv, const Hooks &hooks, const SDL_Keybo
     if (!is_any_ime_active(emuenv))
         return false;
 
-    auto &ime = emuenv.ime;
+    const auto dialog_ime = get_ime_dialog_editor(emuenv);
+    auto &ime = dialog_ime ? *dialog_ime : emuenv.ime;
     switch (event.key) {
+    case SDLK_DELETE: {
+        const std::lock_guard<std::mutex> lock(ime.mutex);
+        ime_delete_forward(ime);
+        break;
+    }
     case SDLK_BACKSPACE: {
         const std::lock_guard<std::mutex> lock(ime.mutex);
         ime_backspace(ime);
@@ -157,13 +163,26 @@ bool handle_ime_keydown(EmuEnvState &emuenv, const Hooks &hooks, const SDL_Keybo
     return true;
 }
 
-void handle_ime_text_editing(EmuEnvState &emuenv, const Hooks &hooks, const char *text) {
+void handle_ime_text_editing(EmuEnvState &emuenv, const Hooks &hooks, const SDL_TextEditingEvent &event) {
     if (!is_any_ime_active(emuenv))
         return;
 
     {
-        const std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
-        ime_set_preedit(emuenv.ime, string_utils::utf8_to_utf16(text ? text : ""));
+        const auto dialog_ime = get_ime_dialog_editor(emuenv);
+        auto &ime = dialog_ime ? *dialog_ime : emuenv.ime;
+        const std::lock_guard<std::mutex> lock(ime.mutex);
+        const auto preedit = string_utils::utf8_to_utf16(event.text ? event.text : "");
+        // SDL uses character positions, whereas the guest counts UTF-16 units.
+        int cursor = -1;
+        if (event.start >= 0) {
+            cursor = 0;
+            for (int i = 0; i < event.start && static_cast<size_t>(cursor) < preedit.size(); ++i) {
+                const char16_t ch = preedit[cursor++];
+                if (ch >= 0xD800 && ch <= 0xDBFF && static_cast<size_t>(cursor) < preedit.size())
+                    ++cursor;
+            }
+        }
+        ime_set_preedit(ime, preedit, cursor);
     }
     notify_ime_changed(hooks);
 }
@@ -183,8 +202,10 @@ void handle_ime_text_input(EmuEnvState &emuenv, const Hooks &hooks, const char *
         return;
 
     {
-        const std::lock_guard<std::mutex> lock(emuenv.ime.mutex);
-        ime_commit_text(emuenv.ime, string_utils::utf8_to_utf16(filtered_text));
+        const auto dialog_ime = get_ime_dialog_editor(emuenv);
+        auto &ime = dialog_ime ? *dialog_ime : emuenv.ime;
+        const std::lock_guard<std::mutex> lock(ime.mutex);
+        ime_commit_text(ime, string_utils::utf8_to_utf16(filtered_text));
     }
     notify_ime_changed(hooks);
 }
@@ -412,7 +433,7 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
                     break;
                 }
                 case SDL_EVENT_TEXT_EDITING:
-                    handle_ime_text_editing(emuenv, hooks, event.edit.text);
+                    handle_ime_text_editing(emuenv, hooks, event.edit);
                     break;
 
                 case SDL_EVENT_TEXT_INPUT:

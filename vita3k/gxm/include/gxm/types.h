@@ -21,6 +21,7 @@
 
 #define SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX 0
 #define SCE_GXM_GPU_CORE_COUNT 4U
+#define SCE_GXM_NOTIFICATION_COUNT 512
 #define SCE_GXM_MAX_VERTEX_STREAMS 16
 #define SCE_GXM_MAX_TEXTURE_UNITS 16
 #define SCE_GXM_MAX_UNIFORM_BUFFERS 14
@@ -1143,6 +1144,10 @@ enum SceGxmErrorCode : uint32_t {
     SCE_GXM_ERROR_INVALID_PRECOMPUTED_FRAGMENT_STATE = 0x805B0016,
     SCE_GXM_ERROR_DRIVER = 0x805B0017,
     SCE_GXM_ERROR_INVALID_THREAD = 0x805B0018,
+    SCE_GXM_ERROR_INVALID_TEXTURE_DATA_POINTER = 0x805B0019,
+    SCE_GXM_ERROR_INVALID_DEPTH_STENCIL_CONFIGURATION = 0x805B001F,
+    SCE_GXM_ERROR_HOST_ALLOC_FAILED = 0x805B0021,
+    SCE_GXM_ERROR_OUT_OF_RENDER_TARGETS = 0x805B0027,
     SCE_GXM_ERROR_WITHIN_COMMAND_LIST = 0x805B002C,
     SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST = 0x805B002D
 };
@@ -1498,10 +1503,6 @@ struct SceGxmProgram {
     OFFSET_FUNCTION(SceGxmDependentSampler, texture_buffer_dependent_sampler, texture_buffer_dependent_sampler_offset)
     OFFSET_FUNCTION(SceGxmProgramParameterContainer, container, container_offset)
     // OFFSET_FUNCTION(uint8_t, sampler_query_info, sampler_query_info_offset)
-
-    bool has_no_effect() const {
-        return (program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) && !is_discard_used() && !is_depth_replace_used();
-    }
 };
 
 struct SceGxmProgramParameter {

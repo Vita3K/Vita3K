@@ -65,6 +65,8 @@ struct AppsListState {
     std::vector<AppEntry> apps;
 
     std::map<std::string, std::vector<AppTime>> app_times;
+    // When each app's time played was last counted in this process, by app path
+    std::map<std::string, std::time_t> session_starts;
 
     mutable std::mutex mutex;
 };

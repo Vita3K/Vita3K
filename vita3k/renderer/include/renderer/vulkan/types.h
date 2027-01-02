@@ -19,6 +19,7 @@
 #include <array>
 #include <deque>
 
+#include <renderer/completion.h>
 #include <renderer/texture_cache.h>
 #include <renderer/types.h>
 #include <shader/uniform_block.h>
@@ -74,7 +75,9 @@ struct VKTextureCache : public TextureCache {
     bool is_texture_transfer_ready = false;
 
     VKTextureCache(VKState &state);
-    // get an available staging buffer, wait for one if all are busy
+    // Get a staging buffer with size bytes left after used_so_far for the current scene, wait for one if all are busy.
+    // Its content is copied in the prerender command buffer.
+    TextureStagingBuffer &take_staging_buffer(uint32_t size);
     void prepare_staging_buffer(bool is_configure = false);
 
     bool init(const bool hashless_texture_cache, const fs::path &texture_folder, const std::string_view game_id);
@@ -108,6 +111,8 @@ struct FrameObject {
     std::vector<vk::Fence> rendered_fences;
     // equals to state.frame_timestamp when the frame object is used
     uint64_t frame_timestamp;
+    // where the completion queue was at the end of the frame, it may use the fences until then
+    uint32_t completion_position = 0;
 
     // there are at most 16 different textures for a given stage
     // stage_descriptor[i] is the descriptor when using (i+1) textures
@@ -137,6 +142,9 @@ struct MappedMemory {
     vk::Buffer buffer;
     uint32_t size;
     vk::DeviceAddress buffer_address;
+    // Bytes from the start of the vk::Buffer to the start of the mapped guest memory.
+    // The page table method aligns the host memory to 4 KiB inside its buffer, so this is not always 0.
+    uint32_t buffer_offset = 0;
 };
 
 enum struct BufferType {
@@ -167,75 +175,19 @@ struct BufferTrapping {
     VKState &state;
 
     BufferTrapping(VKState &state);
-    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = false);
+    // A clean trap reuses every byte and the cached maximum index. A write to
+    // just the first or last partial page must invalidate both.
+    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = true);
     void remove_range(Address start, Address end);
 };
 
-// Use vulkan queries to implement visibility buffer
-struct VisibilityBuffer {
-    Address address;
-    vk::Buffer gpu_buffer;
-    uint64_t buffer_offset;
-    uint32_t size;
-    std::map<uint32_t, uint64_t> result_scenes;
-};
+struct VKReadbackBuffer final : public ReadbackBuffer {
+    vkutil::Buffer buffer;
 
-struct VisibilityQuery {
-    VisibilityBuffer *buffer;
-    uint32_t index;
-    bool increment;
-    vk::QueryPool pool;
-    uint32_t slot;
+    const uint8_t *map(size_t size) override {
+        return static_cast<const uint8_t *>(buffer.mapped_data);
+    }
 };
-
-struct FenceWaitRequest {
-    vk::Fence fence;
-};
-
-// request to trigger a notification after the previous fences have been waited for
-struct NotificationRequest {
-    SceGxmNotification notifications[2];
-};
-
-struct FrameDoneRequest {
-    uint64_t frame_timestamp;
-};
-
-struct SyncSignalRequest {
-    SceGxmSyncObject *sync;
-    uint32_t timestamp;
-};
-struct ColorSurfaceCacheInfo;
-
-struct PostSurfaceSyncRequest {
-    ColorSurfaceCacheInfo *cache_info;
-};
-
-using CallbackRequestFunction = std::function<void()>;
-struct CallbackRequest {
-    // use a pointer so the size is similar to other elements of WaitThreadRequest
-    // and not to have to mess with move semantics
-    CallbackRequestFunction *callback;
-};
-
-// only used with the DoubleBuffer Method
-// copy the range [location, location+size] from the GPU buffer to the CPU buffer
-struct BufferSyncRequest {
-    Address location;
-    uint32_t size;
-};
-
-// A parallel thread is handling these request and telling other waiting threads
-// when they are done
-// only used if memory mapping is enabled
-using WaitThreadRequest = std::variant<
-    FenceWaitRequest,
-    NotificationRequest,
-    FrameDoneRequest,
-    BufferSyncRequest,
-    PostSurfaceSyncRequest,
-    SyncSignalRequest,
-    CallbackRequest>;
 
 struct VKContext : public renderer::Context {
     // GXM Context Info
@@ -244,8 +196,6 @@ struct VKContext : public renderer::Context {
     MemState &mem;
 
     uint64_t scene_timestamp = 1;
-    // Unlike scene_timestamp, recording splits do not advance the logical GXM scene.
-    uint64_t gxm_scene_id = 0;
     std::vector<vk::CommandBuffer> cmdbuffers_to_submit = {};
 
     vkutil::HostRingBuffer vertex_stream_ring_buffer;
@@ -306,19 +256,8 @@ struct VKContext : public renderer::Context {
     bool wait_oldest_submission();
     uint8_t shader_info_temp[std::max(shader::RenderVertUniformBlockExtended::get_max_size(), shader::RenderFragUniformBlockExtended::get_max_size())];
 
-    // used to implement the Visibility Buffer
-    std::map<Address, VisibilityBuffer> visibility_buffers;
-    VisibilityBuffer *current_visibility_buffer = nullptr;
-    std::vector<VisibilityQuery> visibility_queries;
-    std::vector<vk::QueryPool> visibility_query_pools;
-    std::vector<BufferSyncRequest> visibility_sync_ranges;
-    vk::ShaderModule visibility_shader;
-    vk::DescriptorSetLayout visibility_descriptor_layout;
-    vk::PipelineLayout visibility_pipeline_layout;
-    vk::Pipeline visibility_pipeline;
+    // Whether the last visibility query still counts
     bool is_in_query = false;
-    int current_query_idx = -1;
-    bool is_query_op_increment = false;
 
     // descriptor pool for dynamic uniforms (allocated once for the whole game)
     vk::DescriptorPool global_descriptor_pool;
@@ -337,7 +276,11 @@ struct VKContext : public renderer::Context {
 
     VKRenderTarget *render_target = nullptr;
     vk::Viewport viewport;
+    // How many times larger than viewport, around its center, the viewport set is (see get_host_guard_band)
+    float viewport_growth = 1.0f;
     vk::Rect2D scissor;
+    // The scissor set, which is scissor or what the guard band leaves of it (see get_guard_band_pixels)
+    vk::Rect2D scissor_set;
     SceGxmPrimitiveType last_primitive;
 
     vk::RenderPass current_render_pass;
@@ -346,12 +289,16 @@ struct VKContext : public renderer::Context {
     vk::Pipeline current_pipeline;
 
     vk::Framebuffer current_framebuffer;
+    vk::Extent2D current_framebuffer_extent;
     vk::Framebuffer current_shader_interlock_framebuffer = nullptr;
     // we need the format or image for some cases
     vkutil::Image *current_color_base_image;
     vk::Format current_color_format;
     vk::ImageView current_color_view;
     vk::ImageView current_ds_view;
+    // surfaces of the current scene (null when it has none), kept to retrieve the framebuffers again
+    SceGxmColorSurface *scene_color_surface = nullptr;
+    SceGxmDepthStencilSurface *scene_ds_surface = nullptr;
 
     bool is_recording = false;
     bool in_renderpass = false;
@@ -383,13 +330,19 @@ struct VKContext : public renderer::Context {
     // TODO: properly destroy the context
     ~VKContext() override;
 
-    void start_recording(bool first_in_scene = false);
+    void start_recording();
     void start_render_pass(bool create_descriptor_set = true, bool maskupdate = false);
     void stop_render_pass();
-    void begin_visibility_query();
+    // Counts the samples of the next draws with this query, or ends the count when there is none
+    void count_visible_samples(const std::optional<VisibilityQuery> &visibility);
     void end_visibility_query();
-    void resolve_visibility_queries();
-    void stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit = true);
+    // clear the mask of the scene, outside of a render pass
+    void clear_mask();
+    // the color surface of the scene became a storage image, use it from now on
+    void refresh_scene_framebuffers();
+    void write_rendertarget_descriptors();
+    // Ends the command buffers and submits them. The color surface of the scene is copied for the guest if store is not null.
+    void stop_recording(bool submit = true, SurfaceStore *store = nullptr);
 
     // check (when the render target has macroblock set) if we are drawing to another block
     void check_for_macroblock_change(bool is_draw);
@@ -397,6 +350,7 @@ struct VKContext : public renderer::Context {
 
 struct VKRenderTarget : public renderer::RenderTarget {
     vk::Device device;
+    VKState &state;
     uint16_t width;
     uint16_t height;
     vkutil::Image color;
@@ -404,6 +358,9 @@ struct VKRenderTarget : public renderer::RenderTarget {
     vkutil::Image mask;
     vk::Framebuffer mask_framebuffer;
     bool mask_may_reject = true;
+    // the mask is cleared with this value before it is first used by the scene
+    bool mask_clear_pending = false;
+    float mask_initial_value = 1.0f;
 
     uint64_t last_used_frame = 0;
 
@@ -420,6 +377,12 @@ struct VKRenderTarget : public renderer::RenderTarget {
 
     VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params);
     ~VKRenderTarget() override;
+
+    // The color image is only used by the scenes without a color surface and the mask by the scenes using it,
+    // so they are only created once needed.
+    // Both must be called while recording, outside of a render pass.
+    void ensure_color(vk::CommandBuffer cmd_buffer);
+    void ensure_mask();
 };
 
 struct VKFragmentProgram : public renderer::FragmentProgram {

@@ -33,6 +33,7 @@ struct TrophyRecord {
     std::string name;
     std::string detail;
     int grade = 0;
+    int group_id = 0;
     bool hidden = false;
     bool earned = false;
     uint64_t timestamp = 0;

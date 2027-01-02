@@ -70,6 +70,7 @@ public:
     QString show_mode;
     QString demo_mode;
     QString boot_fullscreen;
+    QString pause_on_focus_loss;
     QString show_live_area;
     QString show_compile_shaders;
     QString check_for_updates;

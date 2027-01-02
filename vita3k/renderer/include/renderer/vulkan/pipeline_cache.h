@@ -92,6 +92,8 @@ private:
     // because of multithreading, we want the pointers to remain stable
     unordered_map_stable<Sha256Hash, vk::ShaderModule> shaders;
     unordered_map_stable<Sha256Hash, vk::ShaderModule> masked_fetch_shaders;
+    // fragment shaders testing the mask
+    unordered_map_stable<Sha256Hash, vk::ShaderModule> mask_test_shaders;
     unordered_map_stable<uint64_t, vk::Pipeline> pipelines;
 
     vk::PipelineShaderStageCreateInfo retrieve_shader(const SceGxmProgram *program, const Sha256Hash &hash, bool is_vertex, bool maskupdate, MemState &mem, const shader::Hints &hints, bool is_srgb = false);
@@ -136,7 +138,12 @@ public:
     vk::RenderPass retrieve_mask_render_pass();
     vk::Pipeline retrieve_pipeline(VKContext &context, SceGxmPrimitiveType &type, bool consider_for_async, MemState &mem);
 
-    vk::ShaderModule precompile_shader(const Sha256Hash &hash, bool search_first = true);
+    // translate: generate the shader from its record when it is not in the cache
+    vk::ShaderModule precompile_shader(const Sha256Hash &hash, bool search_first = true, bool translate = true);
+    // the two steps of precompile_shader: get the SPIR-V of a listed shader, then make its module
+    std::vector<uint32_t> load_precompiled_source(const Sha256Hash &hash, bool translate);
+    vk::ShaderModule create_precompiled_module(const Sha256Hash &hash, const std::vector<uint32_t> &source);
+    bool has_shader(const Sha256Hash &hash);
 
     void set_async_compilation(bool enable);
 };

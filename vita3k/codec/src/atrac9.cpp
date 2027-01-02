@@ -91,11 +91,16 @@ bool Atrac9DecoderState::send(const uint8_t *data, uint32_t size) {
 
     int decode_used = 0;
 
-    const int res = Atrac9Decode(decoder_handle, data, reinterpret_cast<short *>(result.data()), &decode_used);
+    const uint32_t data_left = superframe_data_left > 0 ? static_cast<uint32_t>(superframe_data_left) : 0;
+    const uint32_t limit = std::min(size, data_left);
+    const int res = Atrac9Decode(decoder_handle, data, static_cast<int>(limit), reinterpret_cast<short *>(result.data()), &decode_used);
     if (res != At9Status::ERR_SUCCESS) {
         LOG_ERROR("Decode failure with code {}", log_hex(res));
         return false;
     }
+
+    if (decode_used > static_cast<int>(limit))
+        decode_used = static_cast<int>(limit);
 
     es_size_used = static_cast<uint32_t>(decode_used);
     superframe_data_left -= decode_used;

@@ -21,6 +21,7 @@
 
 #include <array>
 #include <bitset>
+#include <optional>
 #include <string>
 
 struct EmuEnvState;
@@ -47,8 +48,6 @@ uint32_t get_num_components(SceGxmTextureBaseFormat fmt);
 std::pair<uint32_t, uint32_t> get_block_size(SceGxmTextureBaseFormat base_format);
 uint32_t get_stride_in_bytes(const SceGxmTexture &texture);
 uint32_t bits_per_pixel(SceGxmTextureBaseFormat base_format);
-// get the size of the first mip of the first face
-uint32_t texture_size_first_mip(const SceGxmTexture &texture);
 bool is_bcn_format(SceGxmTextureBaseFormat base_format);
 bool is_pvrt_format(SceGxmTextureBaseFormat base_format);
 bool is_etc_format(SceGxmTextureBaseFormat base_format);
@@ -57,7 +56,10 @@ bool is_paletted_format(SceGxmTextureBaseFormat base_format);
 bool is_yuv_format(SceGxmTextureBaseFormat base_format);
 uint32_t attribute_format_size(SceGxmAttributeFormat format);
 bool is_stream_instancing(SceGxmIndexSource source);
-bool convert_color_format_to_texture_format(SceGxmColorFormat format, SceGxmTextureFormat &dest_format);
+// The format of a texture that reads the pixels of a color surface
+SceGxmTextureFormat get_texture_format(SceGxmColorFormat format);
+// The color format with the pixels of a texture format, if there is one
+std::optional<SceGxmColorBaseFormat> get_color_format(SceGxmTextureBaseFormat format);
 
 // Transfer
 uint32_t get_bits_per_pixel(SceGxmTransferFormat Format);

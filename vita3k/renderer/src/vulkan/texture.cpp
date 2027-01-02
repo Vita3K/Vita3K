@@ -24,35 +24,15 @@
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/functions.h>
+#include <renderer/texture_layout.h>
+#include <shader/gxp_parser.h>
 #include <util/align.h>
 #include <vkutil/vkutil.h>
 
-namespace renderer::vulkan {
+#include <algorithm>
+#include <span>
 
-// return if this format can be used to read a depth stencil buffer
-// Only return the formats we support and make sense for now
-// (technically we can read a D24S8 or D32 as R8R8R8R8, but it is not implemented
-// yet and no game I am aware of does it)
-static bool is_depth_stencil_compatible_format(SceGxmTextureBaseFormat format, bool &can_be_depth) {
-    switch (format) {
-        // D16 format
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
-        // D32 format
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
-        // D32M format
-    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
-        // D24S8 format
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
-        can_be_depth = true;
-        [[fallthrough]];
-        // 8bit stencil
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U8:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S8:
-        return true;
-    default:
-        return false;
-    }
-}
+namespace renderer::vulkan {
 
 VKTextureCache::VKTextureCache(VKState &state)
     : state(state) {}
@@ -99,32 +79,25 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         return;
     }
 
-    if (index >= SCE_GXM_MAX_TEXTURE_UNITS) {
-        // Vertex textures
-        context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] = format;
-    } else {
-        context.shader_hints.fragment_textures[index] = format;
-    }
-
+    SceGxmTextureFormat new_hint = format;
     std::optional<TextureLookupResult> lookup_result = std::nullopt;
-
-    SceGxmColorBaseFormat format_target_of_texture;
 
     TextureViewport texture_viewport{};
 
+    renderer::texture::remove_unused_filters(texture);
     // linear strided textures use the mag filter as the min filter too
     const bool point_sampled = (texture.mag_filter == SCE_GXM_TEXTURE_FILTER_POINT)
         && ((texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) || (texture.min_filter == SCE_GXM_TEXTURE_FILTER_POINT));
 
-    if (renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture)) {
-        // try to retrieve it from the color surface cache
-        lookup_result = context.state.surface_cache.retrieve_color_surface_as_texture(texture, format_target_of_texture, &texture_viewport, point_sampled);
-    }
+    const TextureSource source = context.state.surface_writes.find_source(context.state, texture);
+    if (const auto color_format = gxm::get_color_format(base_format); source.color && color_format)
+        lookup_result = context.state.surface_cache.retrieve_color_surface_as_texture(source.color, texture, *color_format, &texture_viewport, point_sampled);
 
     bool is_depth_surface = false;
-    if (!lookup_result.has_value() && is_depth_stencil_compatible_format(base_format, is_depth_surface)) {
+    if (!lookup_result.has_value() && (source.depth || source.stencil)) {
         // Try to retrieve depth/stencil cache
-        lookup_result = context.state.surface_cache.retrieve_depth_stencil_as_texture(texture, &texture_viewport);
+        is_depth_surface = source.depth != 0;
+        lookup_result = context.state.surface_cache.retrieve_depth_stencil_as_texture(source, texture, &texture_viewport);
     }
 
     if (!is_vertex) {
@@ -140,13 +113,23 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         // surfaces have a single level
         context.state.texture_cache.cache_and_bind_sampler(texture, is_depth_surface, false);
     } else {
+        renderer::texture::finish_writes_to_texture(context.state, mem, texture);
         context.state.texture_cache.cache_and_bind_texture(texture, mem);
+        if (context.state.texture_cache.is_other_format_bound())
+            new_hint = static_cast<SceGxmTextureFormat>(format | shader::REPLACED_TEXTURE);
         auto &image = context.state.texture_cache.current_texture->texture;
         lookup_result = TextureLookupResult{
             image.view,
             image.layout,
             image.format
         };
+    }
+
+    SceGxmTextureFormat &hint = is_vertex ? context.shader_hints.vertex_textures[index - SCE_GXM_MAX_TEXTURE_UNITS] : context.shader_hints.fragment_textures[index];
+    if (hint != new_hint) {
+        // the shaders may differ
+        hint = new_hint;
+        context.refresh_pipeline = true;
     }
 
     const vk::ImageLayout layout = vkutil::get_underlying_layout(lookup_result->layout);
@@ -179,15 +162,15 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     }
 }
 
-void VKTextureCache::prepare_staging_buffer(bool is_configure) {
-    assert(!is_texture_transfer_ready);
+TextureStagingBuffer &VKTextureCache::take_staging_buffer(uint32_t size) {
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
     TextureStagingBuffer *staging_buffer = &staging_buffers[staging_idx];
     // some textures must be 16-bytes aligned, and staging_buffer->buffer.size is 16-bytes aligned
     staging_buffer->used_so_far = align(staging_buffer->used_so_far, 16);
     // we can keep using the same buffer as before if we are in the same scene and there is enough memory left
-    bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && (staging_buffer->buffer.size - staging_buffer->used_so_far) >= current_texture->memory_needed;
+    // the 16-byte alignment can put used_so_far past the end
+    const bool use_previous_buffer = (current_scene_timestamp == staging_buffer->scene_timestamp) && staging_buffer->buffer.size >= static_cast<vk::DeviceSize>(staging_buffer->used_so_far) + size;
 
     if (!use_previous_buffer) {
         staging_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
@@ -221,7 +204,6 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
                 assert(false);
-                return;
             }
             state.device.resetFences(current_fence);
 
@@ -242,29 +224,35 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
                 assert(false);
-                return;
             }
             last_waited_scene = staging_buffer->scene_timestamp;
         }
     }
 
     // then we can use the buffer
-    cmd_buffer = context->prerender_cmd;
     if (!use_previous_buffer) {
         staging_buffer->scene_timestamp = current_scene_timestamp;
         staging_buffer->frame_timestamp = state.frame_timestamp;
         staging_buffer->waiting_fence = current_fence;
         staging_buffer->used_so_far = 0;
 
-        if (staging_buffer->buffer.size < current_texture->memory_needed) {
+        if (staging_buffer->buffer.size < size) {
             // we need to create a bigger buffer
             // destroy the previous one if there is, no need to defer destroy it as we know it is no longer being used
             staging_buffer->buffer.destroy();
 
-            staging_buffer->buffer.size = current_texture->memory_needed;
-            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+            staging_buffer->buffer.size = size;
+            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_staging_alloc);
         }
     }
+
+    return *staging_buffer;
+}
+
+void VKTextureCache::prepare_staging_buffer(bool is_configure) {
+    assert(!is_texture_transfer_ready);
+    take_staging_buffer(current_texture->memory_needed);
+    cmd_buffer = static_cast<VKContext *>(state.context)->prerender_cmd;
 
     // now the transition
     vk::ImageSubresourceRange range{
@@ -295,18 +283,7 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
 
     // check for linear filtering on depth support
     const vk::FormatProperties depth_linear = state.physical_device.getFormatProperties(state.deep_stencil_use);
-    const vk::FormatProperties x8d24_support = state.physical_device.getFormatProperties(vk::Format::eX8D24UnormPack32);
     support_depth_linear_filtering = static_cast<bool>(depth_linear.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
-    support_x8d24 = static_cast<bool>(x8d24_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eDepthStencilAttachment);
-
-    // other format
-    const vk::FormatProperties e5rgb9_support = state.physical_device.getFormatProperties(vk::Format::eE5B9G9R9UfloatPack32);
-    const vk::FormatProperties a2rgb10_support = state.physical_device.getFormatProperties(vk::Format::eA2R10G10B10UnormPack32);
-    support_e5rgb9 = static_cast<bool>(e5rgb9_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
-    support_a2rgb10 = static_cast<bool>(a2rgb10_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
-
-    // TODO: PVRTC is mapped to RGBA8, so keep software decoding until native PVRTC formats are mapped.
-    support_pvrt = false;
 
     // check for dxt support
     const vk::FormatProperties dxt_support = state.physical_device.getFormatProperties(vk::Format::eBc1RgbaSrgbBlock);
@@ -370,35 +347,17 @@ static vk::Format bcn_to_rgba8(const vk::Format format) {
     }
 }
 
-// get an upper bound on the amount of memory needed to upload this texture
-// the bound is only for one face and the base mip
-static uint32_t get_image_memory_upper_bound(const SceGxmTexture &gxm_texture, const vk::Format vk_format, const SceGxmTextureBaseFormat base_format) {
-    // we only want an upper bound, it doesn't matter if because of some conversions we later get the width instead of the stride
-    // aligning to 8 takes care of the default stride values
-    uint32_t stride = std::max(next_power_of_two(gxm::get_width(gxm_texture)), 8U);
-    uint32_t height = std::max(next_power_of_two(gxm::get_height(gxm_texture)), 8U);
-
-    if (gxm_texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        const uint32_t bpp = (gxm::bits_per_pixel(base_format) + 7) / 8;
-        // the max is to handle the case of P4 textures
-        stride = std::max<uint32_t>(stride, gxm::get_stride_in_bytes(gxm_texture) / bpp);
-    }
-
-    return ((stride * height) / vk::texelsPerBlock(vk_format)) * vk::blockSize(vk_format);
-}
-
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
-    const SceGxmTextureFormat format = gxm::get_format(gxm_texture);
+    const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(format);
 
-    const bool is_cube = (gxm_texture.texture_type() == SCE_GXM_TEXTURE_CUBE || gxm_texture.texture_type() == SCE_GXM_TEXTURE_CUBE_ARBITRARY);
-
-    uint32_t width = gxm::get_width(gxm_texture);
-    uint32_t height = gxm::get_height(gxm_texture);
-
-    const uint16_t mip_count = renderer::texture::get_upload_mip(gxm_texture.true_mip_count(), width, height);
+    const renderer::texture::TextureLayout texture_layout = renderer::texture::get_texture_layout(gxm_texture);
+    const bool is_cube = texture_layout.face_count > 1;
+    const uint32_t width = texture_layout.levels[0].width;
+    const uint32_t height = texture_layout.levels[0].height;
+    const uint16_t mip_count = texture_layout.level_count;
 
     vk::Format vk_format = texture::translate_format(base_format);
     if (gxm::is_bcn_format(base_format) && !support_dxt)
@@ -412,17 +371,11 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     current_texture->mip_count = mip_count;
     current_texture->is_cube = is_cube;
-    uint32_t memory_needed = get_image_memory_upper_bound(gxm_texture, vk_format, base_format);
-    if (mip_count > 1)
-        // using mips, the overall memory needed will be 4/3 of the base memory
-        // round up to 3/2
-        memory_needed += memory_needed / 2;
-    if (mip_count > 1 && vk::texelsPerBlock(vk_format) > 1)
-        // the smallest mips still take one whole block, which the estimate above does not cover for small textures
-        memory_needed += 2 * vk::blockSize(vk_format);
-    if (is_cube)
-        memory_needed *= 6;
-    current_texture->memory_needed = align(memory_needed, 16);
+    uint32_t face_size = 0;
+    for (const auto &level : std::span(texture_layout.levels).first(mip_count))
+        // rows that are wider than their stride are uploaded with their width
+        face_size += std::max(level.stride, level.width) * level.rows / vk::texelsPerBlock(vk_format) * vk::blockSize(vk_format);
+    current_texture->memory_needed = align(face_size * texture_layout.face_count, 16);
     vkutil::Image &image = current_texture->texture;
 
     // In case the cache is full, no need to put the previous image in the destroy queue
@@ -582,10 +535,8 @@ void VKTextureCache::upload_done() {
 
 void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {
     vk::Sampler &sampler = samplers[index];
-    if (sampler) {
-        // the previous one has not been used for a while, we can destroy it
-        state.device.destroy(sampler);
-    }
+    // draws of this frame may still use the previous one
+    state.frame().destroy_queue.add(sampler);
 
     // linear strided textures use the mag filter as the min filter too
     const bool is_linear_strided = texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED;

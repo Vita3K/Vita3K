@@ -33,7 +33,7 @@ static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
 // texture unit of the mask in OpenGL SPIR-V shaders, after the fragment and vertex textures
 static constexpr int MASK_TEXTURE_SLOT_SAMPLER = 32;
-static constexpr uint32_t CURRENT_VERSION = 24;
+static constexpr uint32_t CURRENT_VERSION = 32;
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
@@ -57,10 +57,13 @@ struct Hints {
     SceGxmColorFormat color_format;
     bool masked_framebuffer_fetch = false;
     bool gl_depth_replacement = false;
+    // the fragments are tested against the mask image, which is not needed while no fragment is rejected by it
+    bool mask_test = false;
 
-    // we need to have the texture formats of the sampled textures in two cases:
+    // we need to have the texture formats of the sampled textures in three cases:
     // - when doing dependent texture queries with unknown format we need to know the format
     // - when sampling, we need to know the component count of a texture
+    // - when sampling into halves, a Vita converts U16 and S16 textures in another way (has_low_byte_halves)
     SceGxmTextureFormat vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS];
     SceGxmTextureFormat fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS];
 };
@@ -78,7 +81,6 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     bool force_shader_debug = false, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper = nullptr);
 
 usse::SpirvCode create_mask_test_shader();
-usse::SpirvCode create_visibility_reduce_shader();
 
 void convert_gxp_to_glsl_from_filepath(const std::string &shader_filepath_utf8);
 

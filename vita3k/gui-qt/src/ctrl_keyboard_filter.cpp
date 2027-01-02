@@ -20,6 +20,7 @@
 
 #include <config/state.h>
 #include <ctrl/functions.h>
+#include <ime/functions.h>
 #include <touch/functions.h>
 #include <util/log.h>
 
@@ -55,6 +56,11 @@ bool CtrlKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
             return false;
 
         const bool pressed = (event->type() == QEvent::KeyPress);
+        // Keys deferred to the host IME must not activate game bindings.
+        // Still release keys held before the editor opened.
+        if (pressed && is_any_ime_active(m_emuenv))
+            return false;
+
         const auto key = physical_key_from_qt_event(*ke);
         update_state(key, pressed);
 
@@ -115,8 +121,8 @@ void CtrlKeyboardFilter::update_state(const input::PhysicalKeyCode key, const bo
 
     if (pressed)
         m_pressed_keys.insert(key);
-    else
-        m_pressed_keys.erase(key);
+    else if (!m_pressed_keys.erase(key))
+        return;
 
     update_keyboard_state(m_emuenv, [this](input::PhysicalKeyCode held_key) {
         return m_pressed_keys.contains(held_key);

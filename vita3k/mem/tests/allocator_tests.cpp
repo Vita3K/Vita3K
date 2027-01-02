@@ -278,3 +278,23 @@ TEST(bitmap_allocator, find_aligned) {
     ASSERT_EQ(alloc.find_aligned(0, 64, 1, 1), -1);
     ASSERT_EQ(BitmapAllocator().find_aligned(0, 64, 1, 1), -1);
 }
+
+TEST(bitmap_allocator, free_run) {
+    BitmapAllocator alloc(64);
+
+    // Slots 3, 4 and 40 are allocated
+    alloc.words[0] = ~(0x80000000U >> 3 | 0x80000000U >> 4);
+    alloc.words[1] = ~(0x80000000U >> 8);
+
+    ASSERT_EQ(alloc.free_run(0, 64), std::make_pair(0U, 3U));
+    // A run from an allocated slot starts at the next free one, and goes on in the next word
+    ASSERT_EQ(alloc.free_run(3, 64), std::make_pair(5U, 40U));
+    // A run is cut at the end of the range and at the end of the bitmap
+    ASSERT_EQ(alloc.free_run(10, 32), std::make_pair(10U, 32U));
+    ASSERT_EQ(alloc.free_run(60, 80), std::make_pair(60U, 64U));
+    // A range of allocated slots has no run
+    ASSERT_EQ(alloc.free_run(3, 5), std::make_pair(5U, 5U));
+    // A reset bitmap has no slots
+    alloc.reset();
+    ASSERT_EQ(alloc.free_run(0, 64), std::make_pair(0U, 0U));
+}

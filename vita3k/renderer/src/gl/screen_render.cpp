@@ -84,6 +84,7 @@ bool ScreenRenderer::init(const fs::path &static_assets, bool support_srgb_decod
         LOG_CRITICAL("Couldn't compile essential shaders for rendering. Exiting");
         return false;
     }
+    m_fxaa_inv_frame_size_loc = glGetUniformLocation(*m_render_shader_fxaa, "inv_frame_size");
 
     glGenSamplers(1, &m_sampler_linear);
     glSamplerParameteri(m_sampler_linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -124,6 +125,7 @@ bool ScreenRenderer::init(const fs::path &static_assets, bool support_srgb_decod
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), vertex_buffer_data, GL_DYNAMIC_DRAW);
 
     setup_vertex_attributes(*m_render_shader_nofilter);
+    m_last_vao_program = *m_render_shader_nofilter;
 
     glClearColor(32.0f / 255.0f, 178.0f / 255.0f, 170.0f / 255.0f, 1.0f);
     glClearDepthf(1.0f);
@@ -177,6 +179,10 @@ bool ScreenRenderer::init_smaa(const fs::path &static_assets) {
         m_smaa_shader_neighborhood.reset();
         return false;
     }
+
+    m_smaa_edge_rt_metrics_loc = glGetUniformLocation(*m_smaa_shader_edge, "rt_metrics");
+    m_smaa_blend_rt_metrics_loc = glGetUniformLocation(*m_smaa_shader_blend, "rt_metrics");
+    m_smaa_neighborhood_rt_metrics_loc = glGetUniformLocation(*m_smaa_shader_neighborhood, "rt_metrics");
 
     // bind each sampler to the texture unit it is given in render_smaa_offscreen / render
     glUseProgram(*m_smaa_shader_blend);
@@ -272,12 +278,12 @@ void ScreenRenderer::render_smaa_offscreen(GLuint texture, const SceFVector2 &te
     glBindVertexArray(m_smaa_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_smaa_vbo);
 
-    const auto run_pass = [&](GLuint fbo, GLuint program) {
+    const auto run_pass = [&](GLuint fbo, GLuint program, GLint rt_metrics_loc) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         glUseProgram(program);
-        glUniform4f(glGetUniformLocation(program, "rt_metrics"),
+        glUniform4f(rt_metrics_loc,
             1.0f / texture_size.x, 1.0f / texture_size.y, texture_size.x, texture_size.y);
         setup_vertex_attributes(program);
         glDrawArrays(GL_TRIANGLE_FAN, 0, screen_vertex_count);
@@ -292,7 +298,7 @@ void ScreenRenderer::render_smaa_offscreen(GLuint texture, const SceFVector2 &te
     // pass 1: edge detection, reads the source color
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    run_pass(m_smaa_edges_fbo, *m_smaa_shader_edge);
+    run_pass(m_smaa_edges_fbo, *m_smaa_shader_edge, m_smaa_edge_rt_metrics_loc);
 
     // pass 2: blending weight calculation, reads the edges and both lookup tables
     glBindTexture(GL_TEXTURE_2D, m_smaa_edges_texture);
@@ -300,7 +306,7 @@ void ScreenRenderer::render_smaa_offscreen(GLuint texture, const SceFVector2 &te
     glBindTexture(GL_TEXTURE_2D, m_smaa_area_texture);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, m_smaa_search_texture);
-    run_pass(m_smaa_blend_fbo, *m_smaa_shader_blend);
+    run_pass(m_smaa_blend_fbo, *m_smaa_shader_blend, m_smaa_blend_rt_metrics_loc);
 
     // leave the lookup tables behind, pass 3 needs unit 1 for the blend texture
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -327,15 +333,19 @@ bool ScreenRenderer::init_fsr(const fs::path &static_assets) {
                          "#define packHalf2x16(v) 0u\n";
 #ifdef __ANDROID__
     // GLSL ES 3.0 has neither textureGather nor the bitfield functions (the library only
-    // uses the latter in helpers we do not call), and defaults to mediump integers
+    // uses the latter in helpers we do not call), and defaults to mediump integers.
+    // Some drivers (Adreno) still declare the bitfield functions in GLSL ES 3.0 and refuse
+    // a redefinition, so the replacements get their own names.
     config += "precision highp int;\n"
               "precision highp sampler2D;\n"
               "#define FSR_EMULATE_GATHER 1\n"
-              "uint bitfieldExtract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
-              "uint bitfieldInsert(uint base, uint insert, int offset, int bits) {\n"
+              "uint fsr_bitfield_extract(uint value, int offset, int bits) { return (value >> uint(offset)) & ((1u << uint(bits)) - 1u); }\n"
+              "uint fsr_bitfield_insert(uint base, uint insert, int offset, int bits) {\n"
               "    uint mask = ((1u << uint(bits)) - 1u) << uint(offset);\n"
               "    return (base & ~mask) | ((insert << uint(offset)) & mask);\n"
-              "}\n";
+              "}\n"
+              "#define bitfieldExtract fsr_bitfield_extract\n"
+              "#define bitfieldInsert fsr_bitfield_insert\n";
 #endif
 
     const std::string library = std::string(ffx_a.data(), ffx_a.size()) + std::string(ffx_fsr1.data(), ffx_fsr1.size());
@@ -354,6 +364,12 @@ bool ScreenRenderer::init_fsr(const fs::path &static_assets) {
         m_fsr_shader_rcas.reset();
         return false;
     }
+
+    m_fsr_easu_input_region_loc = glGetUniformLocation(*m_fsr_shader_easu, "input_region");
+    m_fsr_easu_texture_size_loc = glGetUniformLocation(*m_fsr_shader_easu, "texture_size");
+    m_fsr_easu_output_size_loc = glGetUniformLocation(*m_fsr_shader_easu, "output_size");
+    m_fsr_rcas_output_origin_loc = glGetUniformLocation(*m_fsr_shader_rcas, "output_origin");
+    m_fsr_rcas_sharpness_loc = glGetUniformLocation(*m_fsr_shader_rcas, "sharpness");
 
     return true;
 }
@@ -397,11 +413,11 @@ void ScreenRenderer::render_fsr(const SceFVector2 &viewport_pos, const SceFVecto
     glViewport(0, 0, width, height);
     glUseProgram(*m_fsr_shader_easu);
     setup_vertex_attributes(*m_fsr_shader_easu);
-    glUniform4f(glGetUniformLocation(*m_fsr_shader_easu, "input_region"),
+    glUniform4f(m_fsr_easu_input_region_loc,
         uvs[0] * texture_size.x, uvs[1] * texture_size.y,
         (uvs[2] - uvs[0]) * texture_size.x, (uvs[3] - uvs[1]) * texture_size.y);
-    glUniform2f(glGetUniformLocation(*m_fsr_shader_easu, "texture_size"), texture_size.x, texture_size.y);
-    glUniform2f(glGetUniformLocation(*m_fsr_shader_easu, "output_size"), static_cast<float>(width), static_cast<float>(height));
+    glUniform2f(m_fsr_easu_texture_size_loc, texture_size.x, texture_size.y);
+    glUniform2f(m_fsr_easu_output_size_loc, static_cast<float>(width), static_cast<float>(height));
     glDrawArrays(GL_TRIANGLE_FAN, 0, screen_vertex_count);
 
     // pass 2: sharpen it onto the screen, one to one
@@ -413,9 +429,10 @@ void ScreenRenderer::render_fsr(const SceFVector2 &viewport_pos, const SceFVecto
     glBindSampler(0, m_sampler_nearest);
     glUseProgram(*m_fsr_shader_rcas);
     setup_vertex_attributes(*m_fsr_shader_rcas);
-    glUniform2f(glGetUniformLocation(*m_fsr_shader_rcas, "output_origin"), static_cast<float>(origin_x), static_cast<float>(origin_y));
+    m_last_vao_program = *m_fsr_shader_rcas;
+    glUniform2f(m_fsr_rcas_output_origin_loc, static_cast<float>(origin_x), static_cast<float>(origin_y));
     // in stops, same default as the vulkan backend
-    glUniform1f(glGetUniformLocation(*m_fsr_shader_rcas, "sharpness"), 0.2f);
+    glUniform1f(m_fsr_rcas_sharpness_loc, 0.2f);
     glDrawArrays(GL_TRIANGLE_FAN, 0, screen_vertex_count);
 }
 
@@ -443,8 +460,8 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
     GLint last_polygon_mode[2];
     glGetIntegerv(GL_POLYGON_MODE, last_polygon_mode);
 #endif
-    GLint last_viewport[4];
-    glGetIntegerv(GL_VIEWPORT, last_viewport);
+    GLfloat last_viewport[4];
+    glGetFloatv(GL_VIEWPORT, last_viewport);
     GLboolean last_enable_blend = glIsEnabled(GL_BLEND);
     GLboolean last_enable_cull_face = glIsEnabled(GL_CULL_FACE);
     GLboolean last_enable_depth_test = glIsEnabled(GL_DEPTH_TEST);
@@ -480,14 +497,13 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
 
     // Clear the whole default framebuffer (covers the letterbox area as well).
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClearDepthf(1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    // should not be needed, but just in case
+    glClear(GL_COLOR_BUFFER_BIT);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 
     const auto &shader = current_shader();
+    const GLuint shader_id = *shader;
 
-    glUseProgram(*shader);
+    glUseProgram(shader_id);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
 
@@ -523,12 +539,13 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         last_uvs[2] = uvs[2];
         last_uvs[3] = uvs[3];
 
-        glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), nullptr, GL_DYNAMIC_DRAW);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(vertex_buffer_data), vertex_buffer_data, GL_DYNAMIC_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertex_buffer_data), vertex_buffer_data);
     }
 
-    setup_vertex_attributes(*shader);
+    if (m_last_vao_program != shader_id) {
+        setup_vertex_attributes(shader_id);
+        m_last_vao_program = shader_id;
+    }
 
     glBindTexture(GL_TEXTURE_2D, texture);
     glBindSampler(0, current_sampler());
@@ -564,8 +581,7 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
-        const GLint invScreenLocation = glGetUniformLocation(*shader, "inv_frame_size");
-        glUniform2f(invScreenLocation, 1.0f / texture_size.x, 1.0f / texture_size.y);
+        glUniform2f(m_fxaa_inv_frame_size_loc, 1.0f / texture_size.x, 1.0f / texture_size.y);
 
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
 
@@ -582,8 +598,7 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         render_fsr(viewport_pos, viewport_size, uvs, texture_size, default_fbo);
     } else {
         if (m_filter == ScreenFilter::SMAA) {
-            const GLint rt_metrics_location = glGetUniformLocation(*shader, "rt_metrics");
-            glUniform4f(rt_metrics_location, 1 / texture_size.x, 1 / texture_size.y, texture_size.x, texture_size.y);
+            glUniform4f(m_smaa_neighborhood_rt_metrics_loc, 1 / texture_size.x, 1 / texture_size.y, texture_size.x, texture_size.y);
             // the blending weights computed by the offscreen passes cover the whole source,
             // so they are addressed with the same uvs as the color texture
             glActiveTexture(GL_TEXTURE1);
@@ -632,8 +647,12 @@ void ScreenRenderer::render(const SceFVector2 &viewport_pos, const SceFVector2 &
         glDisable(GL_STENCIL_TEST);
 #ifndef __ANDROID__
     glPolygonMode(GL_FRONT_AND_BACK, (GLenum)last_polygon_mode[0]);
+    // the viewport of the game can be between two pixels
+    glViewportIndexedf(0, last_viewport[0], last_viewport[1], last_viewport[2], last_viewport[3]);
+#else
+    glViewport(static_cast<GLint>(last_viewport[0]), static_cast<GLint>(last_viewport[1]),
+        static_cast<GLsizei>(last_viewport[2]), static_cast<GLsizei>(last_viewport[3]));
 #endif
-    glViewport(last_viewport[0], last_viewport[1], (GLsizei)last_viewport[2], (GLsizei)last_viewport[3]);
     glColorMask(last_color_mask[0], last_color_mask[1], last_color_mask[2], last_color_mask[3]);
 }
 
@@ -663,6 +682,7 @@ void ScreenRenderer::destroy() {
 
     glDeleteVertexArrays(1, &m_vao);
     m_vao = 0;
+    m_last_vao_program = 0;
 
     glDeleteTextures(1, &m_screen_texture);
     m_screen_texture = 0;

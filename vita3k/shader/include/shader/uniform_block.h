@@ -11,6 +11,9 @@
 namespace shader {
 
 struct RenderVertUniformBlock {
+    // What the position of a vertex is multiplied by for the host, with a viewport: x and y shrink to the viewport of
+    // the host, which is larger by the guard band of a PS Vita (renderer::get_host_guard_band), x is mirrored for a
+    // viewport of a negative width, and on OpenGL y also takes the flip. Without a viewport, the flip of OpenGL only.
     std::array<float, 4> viewport_flip;
     float viewport_flag;
     float screen_width;
@@ -18,6 +21,17 @@ struct RenderVertUniformBlock {
     float z_offset;
     float z_scale;
     float unclamped_depth = 0.0f;
+    // The x and y of the viewport of the Vita (a negative scale mirrors), in the units of screen_width, where a Vita
+    // snaps vertices
+    float viewport_x_offset = 0.0f;
+    float viewport_y_offset = 0.0f;
+    float viewport_x_scale = 1.0f;
+    float viewport_y_scale = 1.0f;
+    // How many units of screen_width a pixel takes: 2 with MSAA and no downscale, where the surface is twice as large
+    float units_per_pixel = 1.0f;
+    // Not 0 when triangles are drawn as the points of their corners (SCE_GXM_POLYGON_MODE_TRIANGLE_POINT): the side of
+    // the square a Vita draws for each corner, which is the width of the points and lines, in pixels of the host
+    float corner_size = 0.0f;
 };
 
 // used internally to identify the field by the shader recompiler
@@ -29,7 +43,13 @@ enum VertUniformFieldId : uint32_t {
     VERT_UNIFORM_screen_height,
     VERT_UNIFORM_z_offset,
     VERT_UNIFORM_z_scale,
-    VERT_UNIFORM_unclamped_depth
+    VERT_UNIFORM_unclamped_depth,
+    VERT_UNIFORM_viewport_x_offset,
+    VERT_UNIFORM_viewport_y_offset,
+    VERT_UNIFORM_viewport_x_scale,
+    VERT_UNIFORM_viewport_y_scale,
+    VERT_UNIFORM_units_per_pixel,
+    VERT_UNIFORM_corner_size
 };
 
 struct RenderFragUniformBlock {
