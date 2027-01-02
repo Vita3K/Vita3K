@@ -147,6 +147,7 @@ bool TrophyFilterProxy::lessThan(const QModelIndex &left, const QModelIndex &rig
         return QString::localeAwareCompare(left.data().toString(), right.data().toString()) < 0;
     case TrophyCollectionDialog::TC_Grade: // From platinum to bronze
     case TrophyCollectionDialog::TC_Id:
+    case TrophyCollectionDialog::TC_Group:
         return left.data(RoleRawValue).toInt() < right.data(RoleRawValue).toInt();
     case TrophyCollectionDialog::TC_Status: {
         const auto is_earned = [](const QModelIndex &idx) {
@@ -235,7 +236,7 @@ TrophyCollectionDialog::TrophyCollectionDialog(EmuEnvState &emuenv,
 
     m_trophy_model = new QStandardItemModel(0, TC_Count, this);
     m_trophy_model->setHorizontalHeaderLabels({ tr("Icon"), tr("Name"), tr("Description"),
-        tr("Grade"), tr("Status"), tr("ID"), tr("Earned") });
+        tr("Grade"), tr("Status"), tr("ID"), tr("Earned"), tr("Group") });
 
     auto *proxy = new TrophyFilterProxy(this);
     proxy->setSourceModel(m_trophy_model);
@@ -265,6 +266,7 @@ TrophyCollectionDialog::TrophyCollectionDialog(EmuEnvState &emuenv,
     m_trophy_table->horizontalHeader()->setSectionResizeMode(TC_Status, QHeaderView::ResizeToContents);
     m_trophy_table->horizontalHeader()->setSectionResizeMode(TC_Id, QHeaderView::ResizeToContents);
     m_trophy_table->horizontalHeader()->setSectionResizeMode(TC_Time, QHeaderView::ResizeToContents);
+    m_trophy_table->horizontalHeader()->setSectionResizeMode(TC_Group, QHeaderView::ResizeToContents);
     m_trophy_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_trophy_table->setItemDelegateForColumn(TC_Icon, new CenteredIconDelegate(m_trophy_table));
 
@@ -519,6 +521,12 @@ void TrophyCollectionDialog::populate_trophy_table(int app_idx) {
         auto *status_item = new QStandardItem(t.earned ? tr("Earned") : tr("Not Earned"));
         auto *id_item = new QStandardItem(QString::number(t.id));
         auto *time_item = new QStandardItem(t.earned ? format_timestamp(t.timestamp) : tr("—"));
+        QString group_label = tr("Unknown");
+        if (t.group_id == 0)
+            group_label = tr("Base Game");
+        else if (t.group_id > 0)
+            group_label = tr("DLC %1").arg(t.group_id);
+        auto *group_item = new QStandardItem(group_label);
 
         icon_item->setData(t.hidden, RoleHidden);
         icon_item->setData(t.earned, RoleEarned);
@@ -527,14 +535,33 @@ void TrophyCollectionDialog::populate_trophy_table(int app_idx) {
         id_item->setData(t.id, RoleRawValue);
         time_item->setData(QVariant::fromValue<quint64>(t.timestamp), RoleTimestamp);
         grade_item->setData(t.grade, RoleRawValue);
+        group_item->setData(t.group_id, RoleRawValue);
 
         m_trophy_model->appendRow({ icon_item, name_item, detail_item,
-            grade_item, status_item, id_item, time_item });
+            grade_item, status_item, id_item, time_item, group_item });
 
         load_trophy_icon_async(row, QString::fromUtf8(t.icon_path.c_str()));
     }
 
     adjust_trophy_icon_column();
+    auto *header = m_trophy_table->horizontalHeader();
+    if (m_trophy_model->rowCount() > 0
+        && (m_migrate_trophy_header_state
+            || (!m_has_saved_trophy_header_state && header->sectionResizeMode(TC_Group) == QHeaderView::ResizeToContents))) {
+        // Size from the source items: the active filters may hide some or all of them.
+        QStyleOptionViewItem option;
+        option.initFrom(m_trophy_table);
+        option.widget = m_trophy_table;
+        option.font = m_trophy_table->font();
+        int width = header->sectionSizeHint(TC_Group);
+        for (int row = 0; row < m_trophy_model->rowCount(); ++row) {
+            const auto index = m_trophy_model->index(row, TC_Group);
+            width = std::max(width, m_trophy_table->itemDelegateForIndex(index)->sizeHint(option, index).width());
+        }
+        header->setSectionResizeMode(TC_Group, QHeaderView::Interactive);
+        header->resizeSection(TC_Group, width);
+        m_migrate_trophy_header_state = false;
+    }
     if (!m_has_saved_trophy_header_state)
         initialize_trophy_column_layout();
 }
@@ -705,6 +732,7 @@ void TrophyCollectionDialog::enable_trophy_column_resizing() {
     header->setSectionResizeMode(TC_Status, QHeaderView::Interactive);
     header->setSectionResizeMode(TC_Id, QHeaderView::Interactive);
     header->setSectionResizeMode(TC_Time, QHeaderView::Interactive);
+    header->setSectionResizeMode(TC_Group, QHeaderView::Interactive);
 }
 
 void TrophyCollectionDialog::initialize_app_column_layout() {
@@ -955,11 +983,29 @@ void TrophyCollectionDialog::restore_persistent_state() {
     }
 
     const QByteArray trophy_header_state = m_gui_settings->get_value(gui::tr_trophyHeaderState).toByteArray();
-    if (!trophy_header_state.isEmpty()) {
-        m_trophy_table->horizontalHeader()->restoreState(trophy_header_state);
+    if (!trophy_header_state.isEmpty() && m_trophy_table->horizontalHeader()->restoreState(trophy_header_state)) {
         enable_trophy_column_resizing();
         restore_sort(m_trophy_table, TC_Id);
         m_has_saved_trophy_header_state = true;
+    } else {
+        // Group is appended, so the saved logical indices still describe the same columns.
+        const QByteArray legacy_state = m_gui_settings->get_value(gui::tr_legacyTrophyHeaderState).toByteArray();
+        if (!legacy_state.isEmpty()) {
+            QStandardItemModel legacy_model(0, TC_Group);
+            QHeaderView legacy_header(Qt::Horizontal);
+            legacy_header.setModel(&legacy_model);
+            if (legacy_header.restoreState(legacy_state) && legacy_header.count() == TC_Group) {
+                auto *header = m_trophy_table->horizontalHeader();
+                enable_trophy_column_resizing();
+                for (int col = TC_Name; col < TC_Group; ++col)
+                    header->resizeSection(col, legacy_header.sectionSize(col));
+                // Size the new group column only after the first game's rows are present.
+                header->setSectionResizeMode(TC_Group, QHeaderView::ResizeToContents);
+                restore_sort(m_trophy_table, TC_Id, &legacy_header);
+                m_has_saved_trophy_header_state = true;
+                m_migrate_trophy_header_state = true;
+            }
+        }
     }
 }
 
@@ -970,7 +1016,9 @@ void TrophyCollectionDialog::save_persistent_state() const {
     auto *filter_proxy = static_cast<TrophyFilterProxy *>(m_trophy_proxy);
     m_gui_settings->set_value(gui::tr_geometry, saveGeometry(), false);
     m_gui_settings->set_value(gui::tr_appHeaderState, m_app_table->horizontalHeader()->saveState(), false);
-    m_gui_settings->set_value(gui::tr_trophyHeaderState, m_trophy_table->horizontalHeader()->saveState(), false);
+    // Don't save an unpopulated new layout, which would freeze the group column at its empty width.
+    if (!m_migrate_trophy_header_state && (m_has_saved_trophy_header_state || m_trophy_model->rowCount() > 0))
+        m_gui_settings->set_value(gui::tr_trophyHeaderState, m_trophy_table->horizontalHeader()->saveState(), false);
     m_gui_settings->set_value(gui::tr_showLocked, filter_proxy->show_locked, false);
     m_gui_settings->set_value(gui::tr_showUnlocked, filter_proxy->show_unlocked, false);
     m_gui_settings->set_value(gui::tr_showHidden, filter_proxy->show_hidden, false);
