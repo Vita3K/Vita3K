@@ -662,7 +662,7 @@ Java_org_vita3k_emulator_NativeLib_setCurrentEmulatorPath(JNIEnv *env, jclass, j
 }
 
 JNIEXPORT jintArray JNICALL
-Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring title_id_str, jobject config_obj) {
+Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring title_id_str, jobject config_obj, jboolean fsr_sharpness_changed) {
     auto *emuenv = get_emuenv();
     if (!emuenv || !config_obj)
         return make_restart_required_array(env, {});
@@ -677,7 +677,7 @@ Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring tit
     read_config_object(env, config_obj, fields, desired_cfg.current_config, desired_cfg);
 
     const int previous_log_level = emuenv->cfg.log_level;
-    const auto result = app::commit_settings(*emuenv, desired_cfg, title_id);
+    const auto result = app::commit_settings(*emuenv, desired_cfg, title_id, fsr_sharpness_changed != JNI_FALSE);
 
     if (title_id.empty()) {
         if (emuenv->cfg.log_level != previous_log_level)

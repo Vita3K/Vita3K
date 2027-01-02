@@ -738,7 +738,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     app::sync_perf_overlay_config(emuenv);
 }
 
-SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_cfg, const std::string &scope_app_path) {
+SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_cfg, const std::string &scope_app_path, bool fsr_sharpness_changed) {
     SettingsCommitResult result;
     const bool scope_is_custom = !scope_app_path.empty();
     const bool active_profile = applies_to_active_profile(emuenv, scope_app_path);
@@ -758,7 +758,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
     saved_scope_cfg = emuenv.cfg;
     config::set_current_config(saved_scope_cfg, emuenv.config_path, scope_app_path);
     auto desired_current = desired_cfg.current_config;
-    if (desired_current.fsr_sharpness == previous_current.fsr_sharpness)
+    if (!fsr_sharpness_changed && desired_current.fsr_sharpness == previous_current.fsr_sharpness)
         desired_current.fsr_sharpness = saved_scope_cfg.current_config.fsr_sharpness;
 
     if (scope_is_custom) {
