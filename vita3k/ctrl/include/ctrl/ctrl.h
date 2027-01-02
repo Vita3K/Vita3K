@@ -58,7 +58,8 @@ enum SceCtrlButtons : uint32_t {
 enum SceCtrlPadInputMode {
     SCE_CTRL_MODE_DIGITAL = 0,
     SCE_CTRL_MODE_ANALOG = 1,
-    SCE_CTRL_MODE_ANALOG_WIDE = 2
+    SCE_CTRL_MODE_ANALOG_WIDE = 2,
+    SCE_CTRL_MODE_ANALOG_EXTENDED = 3
 };
 
 struct SceCtrlData {

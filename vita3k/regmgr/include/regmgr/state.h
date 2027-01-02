@@ -19,8 +19,11 @@
 
 #include <util/fs.h>
 
+#include <array>
+#include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,13 +38,30 @@ struct RegValue {
     RegType type;
     uint32_t size;
     std::vector<char> init_value;
+    bool wifi_reset_supported = false;
+};
+
+struct RegMgrCallback {
+    int32_t callback_id;
+    int32_t owner_thread_id;
+    bool started = false;
+    std::vector<std::string> paths;
+};
+
+struct RegMgrCallbackNotification {
+    int32_t callback_id;
+    int32_t owner_thread_id;
+    int32_t notify_arg;
 };
 
 struct RegMgrState {
     std::mutex mutex;
-    fs::path system_dreg_path;
+    std::mutex callback_mutex;
+    fs::path system_vreg_path;
+    bool system_vreg_valid = false;
 
-    std::map<std::string, std::map<std::string, std::vector<char>>> system_dreg;
+    std::map<std::string, std::map<std::string, std::vector<char>>> system_vreg;
     std::vector<std::string> reg_category_template;
     std::map<std::string, std::vector<RegValue>> reg_template;
+    std::array<std::optional<RegMgrCallback>, 16> callbacks;
 };

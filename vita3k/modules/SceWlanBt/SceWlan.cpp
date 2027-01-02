@@ -17,22 +17,45 @@
 
 #include <module/module.h>
 
-EXPORT(int, sceWlanGetConfiguration) {
-    return UNIMPLEMENTED();
+#include "../SceAppMgr/SceAppMgr.h"
+
+#include <appmgr/functions.h>
+#include <kernel/state.h>
+#include <net/state.h>
+#include <net/types.h>
+
+EXPORT(unsigned int, sceWlanGetConfiguration) {
+    const auto process_network_context = get_process_network_context(emuenv, thread_id, export_name);
+    if (!process_network_context)
+        return static_cast<unsigned int>(process_network_context.error());
+
+    const auto configuration = emuenv.net.wlan_configuration.get();
+    return configuration.value;
 }
 
 EXPORT(int, sceWlanGetWakeOnTargetProcess) {
+    LOG_INFO("sceWlanGetWakeOnTargetProcess called, Unimplemented");
     return UNIMPLEMENTED();
 }
 
 EXPORT(int, sceWlanRegisterCallback) {
+    LOG_INFO("sceWlanRegisterCallback called, Unimplemented");
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceWlanSetConfiguration) {
-    return UNIMPLEMENTED();
+EXPORT(int, sceWlanSetConfiguration, int configuration) {
+    if (configuration < 0 || configuration > 3)
+        return RET_ERROR(SCE_NET_ERROR_EINVAL);
+
+    const auto process_network_context = get_process_network_context(emuenv, thread_id, export_name);
+    if (!process_network_context)
+        return RET_ERROR(process_network_context.error());
+
+    emuenv.net.wlan_configuration.set(configuration);
+    return 0;
 }
 
 EXPORT(int, sceWlanUnregisterCallback) {
+    LOG_INFO("sceWlanUnregisterCallback called, Unimplemented");
     return UNIMPLEMENTED();
 }

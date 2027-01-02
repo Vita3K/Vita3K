@@ -21,6 +21,7 @@
 #include <renderer/state.h>
 #include <renderer/surface_tracking.h>
 
+#include <gxm/functions.h>
 #include <mem/functions.h>
 #include <mem/ptr.h>
 #include <util/log.h>
@@ -76,15 +77,55 @@ static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
     }
 
     if (pixels) {
-        uint8_t *guest = Ptr<uint8_t>(surface.address).get(mem);
-        if (surface.samples)
-            store_depth_stencil(surface, guest, pixels);
-        else
-            store_color_surface(surface, guest, store.pixels, pixels, store.row_bytes,
-                { 0, 0, surface.drawn_width ? surface.drawn_width : surface.width, surface.drawn_height ? surface.drawn_height : surface.height });
-        // The next CPU access must be seen before the guest knows the pixels are there
-        if (store.tracking)
-            track_surface(mem, store.tracking);
+        const GuestMemoryRange range{ surface.address, surface.end() - surface.address };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&range, 1));
+        if (!pin || !is_writable_addr_len(mem, range.address, range.size) || !prepare_guest_memory_write(mem, range.address, range.size)) {
+            LOG_ERROR("Could not write surface to guest memory at {}", log_hex(surface.address));
+        } else {
+            std::vector<uint8_t> staging;
+            uint8_t *guest;
+            if (mem.use_page_table) {
+                staging.resize(range.size);
+                guest = staging.data();
+            } else {
+                guest = Ptr<uint8_t>(surface.address).get(mem);
+            }
+            if (guest) {
+                const layout::Rect rect{ 0, 0,
+                    std::min({ surface.drawn_width ? surface.drawn_width : surface.width, surface.width, MAX_ROW_PIXELS }),
+                    std::min(surface.drawn_height ? surface.drawn_height : surface.height, surface.height) };
+                if (surface.samples)
+                    store_depth_stencil(surface, guest, pixels);
+                else
+                    store_color_surface(surface, guest, store.pixels, pixels, store.row_bytes, rect);
+                bool written = true;
+                if (mem.use_page_table) {
+                    const uint32_t bpp = gxm::bits_per_pixel(gxm::get_base_format(surface.format)) / 8;
+                    const layout::Image image{ surface.layout, surface.width, surface.height, surface.stride, bpp };
+                    const layout::Rect written_rect = surface.samples ? layout::Rect{ 0, 0, std::min(surface.width, MAX_ROW_PIXELS), surface.height } : rect;
+                    std::vector<GuestMemoryRange> writes;
+                    written = bpp && layout::for_each_span(image, written_rect, [&](uint32_t first, uint32_t count) {
+                        const uint64_t offset = uint64_t(first) * bpp;
+                        const uint64_t size = uint64_t(count) * bpp;
+                        if (offset + size > range.size)
+                            return false;
+                        writes.push_back({ range.address + static_cast<uint32_t>(offset), static_cast<uint32_t>(size) });
+                        return true;
+                    });
+                    if (written && !write_pinned_guest_memory_ranges(mem, range, staging.data(), writes))
+                        written = false;
+                }
+                if (!written)
+                    LOG_ERROR("Could not write surface to guest memory at {}", log_hex(surface.address));
+                // The next CPU access must be seen before the guest knows the pixels are there
+                if (written && store.tracking)
+                    track_surface(mem, store.tracking);
+            } else {
+                LOG_ERROR("Could not access guest surface at {}", log_hex(surface.address));
+            }
+        }
+        if (pin)
+            unpin_guest_memory(mem, pin);
     }
 
     // The GPU wrote to guest memory itself, which doesn't end the protection
@@ -94,7 +135,7 @@ static void run_color_store(State &state, MemState &mem, SurfaceStore &store) {
     if (store.buffer)
         store.buffer->unmap();
     if (store.watch_reads)
-        state.cpu_read_watch.watch(state, mem, surface);
+        state.surface_state(mem)->cpu_read_watch.watch(state, mem, surface);
 }
 
 void CompletionQueue::push(CompletionWork &&work) {
@@ -173,11 +214,11 @@ bool CompletionQueue::run_front(State &state, MemState &mem, bool wait) {
                                          return state.wait_fence(gpu.fence, wait);
                                      },
                                      [&](SurfaceStore &store) {
-                                         run_color_store(state, mem, store);
+                                         run_color_store(state, *store.mem, store);
                                          return true;
                                      },
                                      [&](NotificationSignal &signal) {
-                                         signal_notifications(state, mem, signal.vertex, signal.fragment);
+                                         signal_notifications(state, *signal.mem, signal.vertex, signal.fragment);
                                          return true;
                                      },
                                      [&](SyncObjectSignal &signal) {

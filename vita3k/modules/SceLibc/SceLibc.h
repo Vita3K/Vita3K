@@ -21,5 +21,5 @@
 
 #include <rtc/rtc.h>
 
-DECL_EXPORT(Ptr<char>, sceClibStrstr, Ptr<const char> s1, const char *s2);
+DECL_EXPORT(Ptr<char>, sceClibStrstr, Ptr<const char> s1, Ptr<const char> s2);
 DECL_EXPORT(VitaTime, sceKernelLibcTime, VitaTime *time);

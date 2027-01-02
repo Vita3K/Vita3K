@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 // Where the pixels of a guest texture, surface or transfer image are in memory, and copies between
 // that layout and a linear buffer
@@ -62,6 +63,9 @@ uint32_t swizzled_index(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
 
 // The pixel index of (x, y) in image
 uint32_t pixel_index(const Image &image, uint32_t x, uint32_t y);
+
+// Visits contiguous guest pixel ranges in rect. Stops if the callback returns false.
+bool for_each_span(const Image &image, const Rect &rect, const std::function<bool(uint32_t, uint32_t)> &visit);
 
 // Copies the pixels of rect from guest, laid out as image says, to linear, where pixel (x, y) is at
 // y * linear_stride + x * bytes_per_pixel

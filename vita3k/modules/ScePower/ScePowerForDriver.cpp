@@ -17,6 +17,7 @@
 
 #include <module/module.h>
 
+#include <ctrl/state.h>
 #include <util/tracy.h>
 
 TRACY_MODULE_NAME(ScePowerForDriver);
@@ -29,5 +30,11 @@ EXPORT(int, kscePowerGetSysClockFrequency) {
 EXPORT(int, kscePowerSetSysClockFrequency, int freq) {
     TRACY_FUNC(kscePowerSetSysClockFrequency, freq);
     // No-op in the emulator — CPU speed is not tied to Vita clock frequency
+    return 0;
+}
+
+EXPORT(int, kscePowerSetPsButtonPushTime, uint32_t time) {
+    TRACY_FUNC(kscePowerSetPsButtonPushTime, time);
+    emuenv.ctrl.ps_button_push_time_us.store(time, std::memory_order_release);
     return 0;
 }

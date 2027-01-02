@@ -26,6 +26,8 @@ QString restart_required_setting_label(config::RestartRequiredSetting setting) {
     switch (setting) {
     case config::RestartRequiredSetting::CpuOpt:
         return QCoreApplication::translate("SettingsDialogTooltips", "Enable CPU Optimizations");
+    case config::RestartRequiredSetting::CpuFastmem:
+        return QCoreApplication::translate("SettingsDialogTooltips", "Enable Fastmem");
     case config::RestartRequiredSetting::BackendRenderer:
         return QCoreApplication::translate("SettingsDialogTooltips", "Backend Renderer");
     case config::RestartRequiredSetting::GraphicsDevice:
@@ -44,6 +46,8 @@ QString restart_required_setting_label(config::RestartRequiredSetting setting) {
         return QCoreApplication::translate("SettingsDialogTooltips", "Vulkan Validation Layer");
     case config::RestartRequiredSetting::DisableMaskBit:
         return QCoreApplication::translate("SettingsDialogTooltips", "Disable Mask Bit Emulation");
+    case config::RestartRequiredSetting::ThreadScheduler:
+        return QCoreApplication::translate("SettingsDialogTooltips", "Thread Scheduler");
     }
 
     return {};
@@ -86,6 +90,8 @@ QString SettingsDialogTooltips::category_summary(SettingsTab tab) const {
         return tr("Choose how front and back camera input should be simulated.");
     case SettingsTab::System:
         return tr("Set regional behavior, and emulated console system related settings here.");
+    case SettingsTab::Shell:
+        return tr("Configure automatic creation of application metadata.");
     case SettingsTab::Emulator:
         return tr("Configure app-level behavior in this section.");
     case SettingsTab::Interface:
@@ -108,6 +114,7 @@ SettingsDialogTooltips::SettingsDialogTooltips(QObject *parent)
     , modules_auto_manual(tr("Select this mode to load modules automatically in addition to selected modules from the list on the right."))
     , modules_manual(tr("Only load the modules selected from the list. Advanced users only."))
     , cpu_opt(tr("Enable Dynarmic JIT optimizations. Improves performance."))
+    , cpu_fastmem(tr("Use Dynarmic Fastmem for faster memory access. It may cause crashes on Android. Changing this setting requires restarting the game."))
     , backend_renderer(tr("Select the preferred backend renderer. Vulkan is recommended for most systems."))
     , renderer_accuracy(tr("Set the renderer accuracy level. High accuracy may improve visuals but reduce performance."))
     , vsync(tr("Enable V-Sync for OpenGL. Reduces screen tearing."))
@@ -138,8 +145,9 @@ SettingsDialogTooltips::SettingsDialogTooltips(QObject *parent)
     , boot_fullscreen(tr("Automatically enter fullscreen when booting an app."))
     , pause_on_focus_loss(tr("Pause the emulation and audio when the window loses focus."))
     , show_live_area(tr("Show an imitated PS Vita Live Area screen before booting an app."))
+    , auto_create_appmeta(tr("The PS Vita Shell uses ux0:appmeta to detect installed games, show them in its app list, and launch them. When enabled, Vita3K creates missing ux0:appmeta while scanning apps and after PKG installs."))
     , show_compile_shaders(tr("Show a hint when shaders are being compiled during gameplay."))
-    , check_for_updates(tr("Choose whether Vita3K checks for updates at startup.\n\"Check\" notifies you when a newer build is available, and \"Don't Check\" disables startup checks."))
+    , check_for_updates(tr("Choose how Vita3K checks for updates at startup. Off disables checks, Prompt notifies you when an update is available, and Background checks quietly. Auto currently behaves like Prompt."))
     , log_compat_warn(tr("Log compatibility database related warnings."))
     , texture_cache(tr("Enable the texture cache. Improves performance in games at the cost of additional VRAM usage."))
     , archive_log(tr("Keep a duplicate of the log file named after the current title when an app runs."))
@@ -160,7 +168,7 @@ SettingsDialogTooltips::SettingsDialogTooltips(QObject *parent)
     , http_timeout_sleep(tr("How long to wait between connection retries. Could be useful if you have very unstable or VERY SLOW internet."))
     , http_read_end_attempts(tr("How many retries to attempt when there isn't more data to read, lower can improve performance but can make games unstable if you have bad enough internet."))
     , http_read_end_sleep(tr("How long to wait between read attempt retries, lower can improve performance but can make games unstable if you have bad enough internet"))
-    , adhoc_address(tr("Select the IP address to be used in adhoc networking."))
+    , adhoc_address(tr("Select the IP address to be used in Ad-Hoc networking. This list includes addresses from all network interfaces."))
     , log_imports(tr("Log module import symbols."))
     , log_exports(tr("Log module export symbols."))
     , log_active_shaders(tr("Log active shader programs."))

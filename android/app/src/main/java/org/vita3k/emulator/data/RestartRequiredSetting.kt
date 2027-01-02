@@ -5,6 +5,7 @@ import org.vita3k.emulator.R
 
 enum class RestartRequiredSetting(val nativeId: Int, @StringRes val labelResId: Int) {
     CpuOpt(0, R.string.settings_cpu_opt),
+    CpuFastmem(11, R.string.settings_cpu_fastmem),
     BackendRenderer(1, R.string.settings_gpu_backend),
     GraphicsDevice(2, R.string.settings_gpu_graphics_device),
     CustomDriver(3, R.string.settings_gpu_custom_driver),

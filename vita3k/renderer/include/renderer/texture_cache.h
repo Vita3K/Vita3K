@@ -47,6 +47,7 @@ enum class Backend : uint32_t;
 static constexpr size_t TextureCacheSize = 1024;
 
 typedef std::array<uint32_t, 4> TextureGxmDataRepr;
+using TextureCacheKey = std::array<uint64_t, 5>;
 struct TextureCacheInfo {
     // used for the file names of imported and exported textures
     uint64_t hash = 0;
@@ -54,6 +55,10 @@ struct TextureCacheInfo {
     uint64_t memory_hash = 0;
     // hash_generation of the texture cache when memory_hash was computed
     uint64_t hashed_generation = 0;
+    uint64_t writable_alias_generation = 0;
+    uint64_t data_hash = 0;
+    const MemState *address_space = nullptr;
+    bool use_hash = true;
     SceGxmTexture texture;
     int index = 0;
     uint32_t texture_size = 0;
@@ -123,7 +128,7 @@ public:
     int anisotropic_filtering = 1;
 
     // used to quickly get the info from a hash of a gxm_texture
-    unordered_map_fast<TextureGxmDataRepr, TextureCacheInfo *> texture_lookup;
+    unordered_map_fast<TextureCacheKey, TextureCacheInfo *> texture_lookup;
     lru::Queue<TextureCacheInfo> texture_queue;
 
     // when use_sampler_cache is set to true, used to quickly get a cached sampler
@@ -151,6 +156,7 @@ public:
     bool support_etc = false;
 
     bool init(const bool hashless_texture_cache, const fs::path &texture_folder, const std::string_view game_id, const size_t sampler_cache_size = 0);
+    void cleanup();
     void set_replacement_state(bool import_textures, bool export_textures, bool export_as_png);
 
     virtual void select(size_t index, const SceGxmTexture &texture) = 0;
@@ -161,11 +167,11 @@ public:
     virtual void configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {}
 
     void upload_texture(const SceGxmTexture &gxm_texture, MemState &mem);
-    void cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem);
+    bool cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem);
 
     // is called by cache_and_bind_texture if use_sampler_cache is set to true
     // has_mipmaps tells whether the bound image has more than one level (anisotropy is only applied then)
-    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth, bool has_mipmaps);
+    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool no_linear, bool has_mipmaps);
 
     // look at the texture folder and update the available imported / exported hashes
     void refresh_available_textures();

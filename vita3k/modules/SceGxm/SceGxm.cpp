@@ -18,11 +18,13 @@
 #include "SceGxm.h"
 #include "../SceProcessmgr/SceProcessmgr.h"
 
+#include <appmgr/functions.h>
 #include <kernel/memory.h>
 #include <modules/module_parent.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -31,6 +33,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
 #if defined(__x86_64__) && !defined(__APPLE__)
 #include <xxh_x86dispatch.h>
 #else
@@ -44,7 +47,10 @@
 #include <gxm/state.h>
 #include <gxm/types.h>
 #include <kernel/state.h>
+#include <kernel/sysmem_state.h>
+#include <kernel/thread/thread_state.h>
 #include <mem/state.h>
+#include <module/vargs.h>
 
 #include <io/state.h>
 #include <mem/mempool.h>
@@ -57,6 +63,18 @@
 
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceGxm);
+
+static constexpr uint32_t GXM_RENDER_TARGET_PUBLIC_FLAGS = 0x0000FF13;
+static constexpr uint32_t GXM_RENDER_TARGET_INTERNAL_FLAGS = 0x0000FF1F;
+static constexpr uint32_t GXM_RENDER_TARGET_SYSTEM_POOL = 0x00000004;
+static constexpr uint32_t GXM_RENDER_TARGET_SYSTEM_SINGLE = 0x00000008;
+
+static bool valid_render_target_flags(uint32_t flags, bool internal_api) {
+    const uint32_t allowed_flags = internal_api ? GXM_RENDER_TARGET_INTERNAL_FLAGS : GXM_RENDER_TARGET_PUBLIC_FLAGS;
+    const uint32_t system_budget_flags = GXM_RENDER_TARGET_SYSTEM_POOL | GXM_RENDER_TARGET_SYSTEM_SINGLE;
+    return !(flags & ~allowed_flags)
+        && (!internal_api || (flags & system_budget_flags) != system_budget_flags);
+}
 
 template <>
 std::string to_debug_str<SceGxmColorFormat>(const MemState &mem, SceGxmColorFormat type) {
@@ -924,12 +942,31 @@ static int64_t steady_milliseconds() {
 }
 
 // Flips every entry whose frame is done. Returns false if the thread or the emulator ends.
-static bool display_queue_flip(EmuEnvState &emuenv, ThreadState &thread) {
-    DisplayQueue &queue = emuenv.gxm.display_queue;
+static bool display_queue_flip(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, ThreadState &thread) {
+    DisplayQueue &queue = gxm.display_queue;
     while (queue.read_index != queue.write_index) {
         const DisplayQueueEntry &entry = queue.entries[queue.read_index & queue.mask];
-        SceGxmSyncObject *old_sync = entry.old_sync.get(emuenv.mem);
-        SceGxmSyncObject *new_sync = entry.new_sync.get(emuenv.mem);
+        SceGxmSyncObject *old_sync = entry.old_sync.get(mem);
+        SceGxmSyncObject *new_sync = entry.new_sync.get(mem);
+        struct DisplaySyncRefs {
+            GxmState &gxm;
+            SceGxmSyncObject *old_sync;
+            SceGxmSyncObject *new_sync;
+            bool secondary;
+            ~DisplaySyncRefs() {
+                if (!secondary)
+                    return;
+                const std::lock_guard lock(gxm.sync_objects_mutex);
+                const auto release = [&](SceGxmSyncObject *sync) {
+                    const auto it = gxm.display_sync_refs.find(sync);
+                    if (it != gxm.display_sync_refs.end() && --it->second == 0)
+                        gxm.display_sync_refs.erase(it);
+                };
+                release(old_sync);
+                if (old_sync != new_sync)
+                    release(new_sync);
+            }
+        } refs{ gxm, old_sync, new_sync, !emuenv.kernel.is_primary_address_space(mem) };
         {
             const ThreadState::HostWait waiting(thread);
             if (renderer::wishlist(old_sync, entry.old_sync_timestamp) == renderer::SyncWaitResult::Shutdown)
@@ -1033,8 +1070,11 @@ enum class DefaultUniforms : uint8_t {
     Used,
     App, // in memory that the app has set, which stays for other programs and scenes
 };
+// A callback may destroy and recreate a context at the same guest address.
+static std::atomic<uint64_t> next_context_generation{ 0 };
 
 struct SceGxmContext {
+    const uint64_t generation = next_context_generation.fetch_add(1, std::memory_order_relaxed);
     GxmContextState state;
 
     std::unique_ptr<renderer::Context> renderer;
@@ -1069,6 +1109,13 @@ struct SceGxmContext {
 
     DefaultUniforms vertex_default_uniforms = DefaultUniforms::None;
     DefaultUniforms fragment_default_uniforms = DefaultUniforms::None;
+    bool is_vert_default_uniform_buffer_set = false;
+    bool is_frag_default_uniform_buffer_set = false;
+    bool last_precomputed = false;
+
+    void reset_recording() {
+        last_precomputed = false;
+    }
 
     // Adds the new commands to the list. They take the memory up to end, so what was recorded there before is freed
     void keep_commands(Address end) {
@@ -1135,8 +1182,8 @@ static void destroy_pending_deferred_commands(SceGxmContext *context) {
         free_commands(recorded.commands);
 }
 
-static void wait_for_notification(EmuEnvState &emuenv, const SceGxmNotification &notification) {
-    const uint32_t volatile *value = notification.address.get(emuenv.mem);
+static void wait_for_notification(EmuEnvState &emuenv, const MemState &mem, const SceGxmNotification &notification) {
+    const uint32_t volatile *value = notification.address.get(mem);
     // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
     // page of a synced surface, can't wait for the renderer to sync that surface
     const renderer::NoCpuSync no_sync;
@@ -1154,7 +1201,7 @@ static void flush_scene(EmuEnvState &emuenv, SceGxmContext &context, const SceGx
 // Goes on in the other half of the memory of an immediate context, which was in use during the turn before this one
 static void use_other_half(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, ContextMemory &memory) {
     const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-    wait_for_notification(emuenv, { memory.turns_read, memory.turn - 1 });
+    wait_for_notification(emuenv, emuenv.kernel.get_thread(thread_id)->cpu->mem, { memory.turns_read, memory.turn - 1 });
     flush_scene(emuenv, context, { memory.turns_read, memory.turn });
     memory.turn++;
     const uint32_t size = memory.end - memory.start;
@@ -1163,7 +1210,7 @@ static void use_other_half(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext 
 
 // Finds free bytes in the memory of a context, which stay free until next is moved. When they don't fit, an immediate context
 // takes the other half of its memory and a deferred one asks the app for new memory. Returns NULL when that isn't enough
-static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, ContextMemory &memory, uint32_t size) {
+static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, ContextMemory &memory, uint32_t size, std::unique_lock<std::mutex> &process_lock) {
     memory.next = align(memory.next, 4);
     if (memory.next < memory.end && size <= memory.end - memory.next)
         return Ptr<void>(memory.next);
@@ -1180,9 +1227,37 @@ static Ptr<void> find_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContex
     const uint32_t requested = std::max(size + 4, SCE_GXM_DEFERRED_CONTEXT_MINIMUM_BUFFER_SIZE);
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
     const Ptr<uint32_t> given(thread->cpu->stack_alloc(4));
-    *given.get(emuenv.mem) = 0;
-    const std::optional<uint32_t> address = thread->call_guest(memory.callback.address(), { context.memory_callback_data.address(), requested, given.address() });
-    const uint32_t given_size = *given.get(emuenv.mem);
+    MemState &mem = thread->cpu->mem;
+    *given.get(mem) = 0;
+    SceGxmContext *const context_ptr = &context;
+    const uint64_t generation = context.generation;
+    const Address callback = memory.callback.address();
+    const Address callback_data = context.memory_callback_data.address();
+    std::shared_ptr<GxmState> process_state;
+    if (process_lock.owns_lock()) {
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end()) {
+            thread->cpu->stack_free(4);
+            return {};
+        }
+        process_state = process->second;
+        process_lock.unlock();
+    }
+    const std::optional<uint32_t> address = thread->call_guest(callback, { callback_data, requested, given.address() });
+    if (process_state) {
+        {
+            const ThreadState::HostWait waiting(*thread);
+            process_lock.lock();
+        }
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (emuenv.gxm.process_states_shutdown || process == emuenv.gxm.process_states.end()
+            || process->second != process_state || !process_state->deferred_contexts.contains(context_ptr)
+            || context_ptr->generation != generation) {
+            thread->cpu->stack_free(4);
+            return {};
+        }
+    }
+    const uint32_t given_size = *given.get(mem);
     thread->cpu->stack_free(4);
 
     // The end of the thread or the app also ends the call, without a result
@@ -1243,7 +1318,7 @@ static void add_context(GxmState &gxm, SceGxmContext *context) {
 }
 
 // Frees what a context has, after it was taken out of the set of contexts
-static void free_context(EmuEnvState &emuenv, SceGxmContext *context, const bool force_backend_destroy) {
+static void free_context(EmuEnvState &emuenv, GxmState &gxm, SceGxmContext *context, const bool force_backend_destroy) {
     if (context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
         destroy_pending_immediate_commands(context);
 
@@ -1252,62 +1327,134 @@ static void free_context(EmuEnvState &emuenv, SceGxmContext *context, const bool
         } else {
             renderer::destroy_context(*emuenv.renderer, context->renderer);
         }
-        // Not earlier, the renderer may have written to it until now
-        free_context_slot(emuenv.gxm, context->slot);
+        free_context_slot(gxm, context->slot);
     } else {
         destroy_pending_deferred_commands(context);
     }
-
+    auto &registry = context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? gxm.immediate_contexts : gxm.deferred_contexts;
+    if (const auto it = registry.find(context); it != registry.end()) {
+        if (gxm.last_immediate_context == it->second)
+            gxm.last_immediate_context = 0;
+        gxm.context_host_regions.erase(it->second);
+        registry.erase(it);
+    }
     context->~SceGxmContext();
 }
 
-static int destroy_gxm_context(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, SceGxmContextType type) {
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+static int destroy_gxm_context(EmuEnvState &emuenv, GxmState &gxm, SceGxmContext *context, Address context_addr, bool force_backend_destroy) {
     if (!context)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (context->state.type != type)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
     {
-        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
-        if (!emuenv.gxm.contexts.contains(context))
-            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-        if (context->state.active)
-            return RET_ERROR(type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? SCE_GXM_ERROR_WITHIN_SCENE : SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
-        emuenv.gxm.contexts.erase(context);
+        const std::lock_guard<std::mutex> guard(gxm.contexts_mutex);
+        if (!gxm.contexts.contains(context))
+            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+        auto &registry = context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? gxm.immediate_contexts : gxm.deferred_contexts;
+        const auto it = registry.find(context);
+        if (it == registry.end() || (context_addr && it->second != context_addr))
+            return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+        if (context->state.active && !force_backend_destroy)
+            return static_cast<int>(context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE ? SCE_GXM_ERROR_WITHIN_SCENE : SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
+        gxm.contexts.erase(context);
     }
-    free_context(emuenv, context, false);
+    free_context(emuenv, gxm, context, force_backend_destroy);
     return 0;
+}
+
+static bool unmap_process_mappings(EmuEnvState &emuenv, MemState &mem, GxmState &gxm, bool renderer_stopped) {
+    while (!gxm.memory_mapped_regions.empty()) {
+        const auto it = gxm.memory_mapped_regions.begin();
+        if (it->heap == GpuHeap::Memory && emuenv.renderer->features.enable_memory_mapping && it->size > 0) {
+            if (renderer_stopped) {
+                if (!emuenv.renderer->unmap_memory(mem, Ptr<void>(it->base))) {
+                    LOG_ERROR("Failed to unmap process GXM memory at {} during shutdown", log_hex(it->base));
+                    return false;
+                }
+            } else if (renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, &mem, it->base) != renderer::CommandErrorCodeNone) {
+                LOG_ERROR("Failed to unmap process GXM memory at {}", log_hex(it->base));
+                return false;
+            }
+        }
+        gxm.memory_mapped_regions.erase(it);
+    }
+    return true;
 }
 
 namespace gxm {
 
-void destroy_all_contexts(EmuEnvState &emuenv, const bool force_backend_destroy) {
-    std::vector<SceGxmContext *> contexts;
-    {
-        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
-        contexts.assign(emuenv.gxm.contexts.begin(), emuenv.gxm.contexts.end());
-        emuenv.gxm.contexts.clear();
+void destroy_process_mappings(EmuEnvState &emuenv) {
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+    for (auto &[mem, state] : emuenv.gxm.process_states)
+        unmap_process_mappings(emuenv, *mem, *state, true);
+}
+
+static bool destroy_contexts(EmuEnvState &emuenv, GxmState &state, const bool force_backend_destroy, const bool abandon_active_contexts) {
+    bool success = true;
+    for (auto immediate_context = state.immediate_contexts.begin(); immediate_context != state.immediate_contexts.end();) {
+        // destroy_gxm_context erases this entry on success, so advance the iterator first.
+        const auto current_context = immediate_context++;
+        const auto [context, context_addr] = *current_context;
+        if (abandon_active_contexts)
+            context->state.active = false;
+        const int result = destroy_gxm_context(emuenv, state, context, context_addr, force_backend_destroy);
+        if (result < 0) {
+            LOG_WARN("Failed to destroy immediate GXM context during cleanup: {}", log_hex(result));
+            success = false;
+        }
     }
-    // A scene or a command list that is still open ends with its context. Such a scene can have the commands of deferred
-    // contexts, so the immediate contexts go first
-    std::ranges::partition(contexts, [](const SceGxmContext *context) { return context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE; });
-    for (SceGxmContext *context : contexts)
-        free_context(emuenv, context, force_backend_destroy);
-    emuenv.gxm.scene_open = false;
+
+    if (success)
+        state.scene_open = false;
+
+    while (!state.deferred_contexts.empty()) {
+        const auto [context, context_addr] = *state.deferred_contexts.begin();
+        if (abandon_active_contexts)
+            context->state.active = false;
+        const int result = destroy_gxm_context(emuenv, state, context, context_addr, force_backend_destroy);
+        if (result < 0) {
+            LOG_WARN("Failed to destroy deferred GXM context during cleanup: {}", log_hex(result));
+            success = false;
+            break;
+        }
+    }
+    return success;
+}
+
+void destroy_all_contexts(EmuEnvState &emuenv, const bool force_backend_destroy) {
+    destroy_contexts(emuenv, emuenv.gxm, force_backend_destroy, true);
+    if (!force_backend_destroy)
+        return;
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+    for (auto &[mem, state] : emuenv.gxm.process_states) {
+        destroy_contexts(emuenv, *state, force_backend_destroy, true);
+        if (force_backend_destroy) {
+            const std::lock_guard sync_lock(state->sync_objects_mutex);
+            for (SceGxmSyncObject *sync : state->sync_objects) {
+                deallocate(*mem, Ptr<SceGxmSyncObject>(sync, *mem));
+            }
+            state->sync_objects.clear();
+        }
+    }
+}
+
+static void invalidate_sync_objects(GxmState &gxm, bool invalidate_shared) {
+    std::lock_guard<std::mutex> lock(gxm.sync_objects_mutex);
+    for (const auto *objects : { &gxm.sync_objects, &gxm.destroyed_sync_objects }) {
+        for (SceGxmSyncObject *sync_object : *objects) {
+            if (sync_object->shared_state && !invalidate_shared)
+                continue;
+            auto &sync_state = sync_object->state();
+            {
+                std::lock_guard<std::mutex> sync_lock(sync_state.lock);
+                sync_state.being_deleted = true;
+            }
+
+            sync_state.cond.notify_all();
+        }
+    }
 }
 
 void invalidate_sync_objects(GxmState &gxm) {
-    std::lock_guard<std::mutex> lock(gxm.sync_objects_mutex);
-    for (const auto *sync_objects : { &gxm.sync_objects, &gxm.destroyed_sync_objects }) {
-        for (SceGxmSyncObject *sync_object : *sync_objects) {
-            {
-                std::lock_guard<std::mutex> sync_lock(sync_object->lock);
-                sync_object->being_deleted = true;
-            }
-            sync_object->cond.notify_all();
-        }
-    }
+    invalidate_sync_objects(gxm, false);
 }
 
 void shutdown(EmuEnvState &emuenv) {
@@ -1321,14 +1468,26 @@ void shutdown(EmuEnvState &emuenv) {
         const std::lock_guard<std::mutex> lock(emuenv.renderer->command_finish_one_mutex);
     }
     emuenv.renderer->notification_ready.notify_all();
-    invalidate_sync_objects(emuenv.gxm);
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        emuenv.gxm.process_states_shutdown = true;
+        for (auto &[_, state] : emuenv.gxm.process_states) {
+            state->display_queue.exit = true;
+            set_event_flag(emuenv.kernel, state->display_queue.ready_event, 1);
+            set_event_flag(emuenv.kernel, state->display_queue.complete_event, 1);
+            invalidate_sync_objects(*state, true);
+        }
+    }
+    invalidate_sync_objects(emuenv.gxm, true);
     emuenv.renderer->command_finish_one.notify_all();
+    // wait for any deferred GXM callback to finish before continuing shutdown
+    {
+        const std::lock_guard<std::mutex> callback_guard(emuenv.gxm.callback_lock);
+    }
 }
 
-// Compatibility mask libgxm computes at module start, older apps get more permissive checks
-void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
+static SceUInt32 compat_mask_for_process(uint32_t version, std::string_view title_id) {
     static constexpr std::array<std::string_view, 8> titles = { "PCSC00006", "PCSC90003", "PCSA00015", "PCSA00020", "PCSA00025", "PCSF00007", "PCSD00005", "PCSG00178" };
-    const uint32_t version = CALL_EXPORT(sceKernelGetMainModuleSdkVersion);
     SceUInt32 mask = 0;
     if (version < 0x01600000)
         mask = 0xFFFFE;
@@ -1344,9 +1503,28 @@ void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
         mask = 0xFE000;
     else if (version < 0x03100000)
         mask = 0xF8000;
-    if (std::ranges::contains(titles, emuenv.io.title_id))
+    if (std::ranges::contains(titles, title_id))
         mask |= 1;
-    emuenv.gxm.compat_mask = mask;
+    return mask;
+}
+
+static std::expected<SceUInt32, SceInt32> get_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
+    const auto context = get_process_io_context(emuenv, thread_id, "GXM compatibility mask");
+    if (!context)
+        return std::unexpected(context.error());
+    const int version = CALL_EXPORT(sceKernelGetMainModuleSdkVersion);
+    if (version < 0) {
+        LOG_ERROR("Cannot determine GXM compatibility mask: SDK version lookup failed for thread {}", thread_id);
+        return std::unexpected(version);
+    }
+    return compat_mask_for_process(static_cast<uint32_t>(version), context->io->title_id);
+}
+
+// Compatibility mask libgxm computes at module start, older apps get more permissive checks
+void init_compat_mask(EmuEnvState &emuenv, SceUID thread_id) {
+    const auto mask = get_compat_mask(emuenv, thread_id);
+    if (mask)
+        emuenv.gxm.compat_mask = *mask;
 }
 
 } // namespace gxm
@@ -1403,7 +1581,7 @@ static void unregister_memblock(EmuEnvState &emuenv, SceUID uid) {
 
 // Takes a mapping away from the GPU, which gives the lock ref on its block back, with
 // gpu_mem_blocks_mutex held
-static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iterator mapping) {
+static bool remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iterator mapping) {
     const Address base = mapping->base;
     const uint32_t size = mapping->size;
     // The renderer only knows the mappings of sceGxmMapMemory
@@ -1417,11 +1595,17 @@ static void remove_mapping(EmuEnvState &emuenv, std::vector<MemoryMapInfo>::iter
             *addr = *addr;
         }
 
-        if (emuenv.renderer->features.enable_memory_mapping && size > 0)
-            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, base);
+        if (emuenv.renderer->features.enable_memory_mapping && size > 0) {
+            const int result = renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, &emuenv.mem, base);
+            if (result != renderer::CommandErrorCodeNone) {
+                LOG_ERROR("Failed to unmap GXM memory at {}: {}", log_hex(base), result);
+                return false;
+            }
+        }
     }
 
     emuenv.gxm.memory_mapped_regions.erase(mapping);
+    return true;
 }
 
 // The first system software version whose apps may map size 0 at the base of a mapping
@@ -1480,6 +1664,7 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
     const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
     // It keeps the block that holds the base with a lock ref
     auto lock = lock_block_at(*emuenv.kernel.obj_store.get<SysmemState>(), address);
+    const uint64_t end = static_cast<uint64_t>(address) + size;
     if (!lock)
         return std::nullopt;
     const MemBlock &block = *lock->block();
@@ -1492,8 +1677,6 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
         return std::nullopt;
     if ((attribs & SCE_GXM_MEMORY_ATTRIB_WRITE) && !(access & SCE_KERNEL_MEMORY_ACCESS_W))
         return std::nullopt;
-    // The whole range is in the block, in pages the app has
-    const uint64_t end = static_cast<uint64_t>(address) + size;
     if (end > static_cast<uint64_t>(block.vbase) + block.size || (size && !is_valid_addr_len(emuenv.mem, address, size)))
         return std::nullopt;
 
@@ -1517,11 +1700,17 @@ static std::optional<uint32_t> map_gpu_range(EmuEnvState &emuenv, SceUID thread_
     const std::optional<uint32_t> heap_offset = heap == GpuHeap::Memory ? std::optional<uint32_t>(0) : find_usse_heap_offset(mappings, heap, size);
     if (!heap_offset)
         return std::nullopt;
-    mappings.emplace(next, address, size, attribs, heap, *heap_offset, std::move(*lock));
+    const auto inserted = mappings.emplace(next, address, size, attribs, heap, *heap_offset, std::move(lock));
 
     // little big planet maps regions of size 0
-    if (heap == GpuHeap::Memory && emuenv.renderer->features.enable_memory_mapping && size > 0)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, address, size);
+    if (heap == GpuHeap::Memory && emuenv.renderer->features.enable_memory_mapping && size > 0) {
+        const int result = renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, &emuenv.mem, address, size);
+        if (result != renderer::CommandErrorCodeNone) {
+            LOG_ERROR("Failed to map GXM memory at {}: {}", log_hex(address), result);
+            mappings.erase(inserted);
+            return std::nullopt;
+        }
+    }
     return heap_offset;
 }
 
@@ -1534,8 +1723,7 @@ static bool unmap_gpu_range(EmuEnvState &emuenv, GpuHeap heap, Address base) {
     // The first mapping at the base that is of the heap or of sceGxmMapMemory goes. So the size 0
     // mappings there go before the one with a size, and a USSE unmap removes a sceGxmMapMemory
     // mapping that was made at its base before the USSE one.
-    remove_mapping(emuenv, std::ranges::find_if(mappings, [&](const MemoryMapInfo &mapped) { return mapped.base == base && (mapped.heap == heap || mapped.heap == GpuHeap::Memory); }));
-    return true;
+    return remove_mapping(emuenv, std::ranges::find_if(mappings, [&](const MemoryMapInfo &mapped) { return mapped.base == base && (mapped.heap == heap || mapped.heap == GpuHeap::Memory); }));
 }
 
 // The offset libgxm gives for a place in a USSE heap: the place in its bank, and in the top byte the
@@ -1550,7 +1738,6 @@ static constexpr uint32_t FRAGMENT_USSE_FIRST_BANK = 4;
 static constexpr uint32_t FRAGMENT_USSE_INTERNAL_BANK = 9;
 
 // The render target flags the create takes, and the ones the parameter check takes
-static constexpr SceUInt32 RENDER_TARGET_CREATE_FLAGS = 0xFF13;
 static constexpr SceUInt32 RENDER_TARGET_FLAGS = 0xFF1F;
 // The flag that splits a render target into tiles, with their counts in bits 8 to 11 and 12 to 15
 static constexpr SceUInt32 RENDER_TARGET_SPLIT = 0x2;
@@ -1650,6 +1837,40 @@ static SceSize render_target_driver_memory_size(const EmuEnvState &emuenv, const
     return align(linear_size, KiB(4)) + align(scene_offset, KiB(4)) + buffered_size + align(render_offset, KiB(4));
 }
 
+namespace gxm {
+
+SceInt32 sce_gxm_get_render_target_mem_size(EmuEnvState &emuenv, SceUID thread_id, Ptr<const SceGxmRenderTargetParams> params,
+    Ptr<uint32_t> hostMemSize, bool internal_api, const char *export_name) {
+    if (!params)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    const SceGxmRenderTargetParams *const params_data = params.get(mem);
+    uint32_t *const host_mem_size = hostMemSize.get(mem);
+    if (!params_data || !host_mem_size)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (!valid_render_target_flags(params_data->flags, internal_api)) {
+        LOG_ERROR("{}: rejected render-target params at {}: flags={}, size={}x{}, scenes={}, multisample={}, locations={}, driver_mem_block={} (unsupported {} flags)",
+            export_name, log_hex(params.address()), log_hex(params_data->flags), params_data->width, params_data->height,
+            params_data->scenesPerFrame, static_cast<uint32_t>(params_data->multisampleMode), log_hex(params_data->multisampleLocations),
+            params_data->driverMemBlock, internal_api ? "internal" : "public");
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+    if (const int error = check_render_target_params(emuenv, *params_data)) {
+        LOG_ERROR("{}: rejected render-target params at {}: flags={}, size={}x{}, scenes={}, multisample={}, locations={}, driver_mem_block={}, error={}",
+            export_name, log_hex(params.address()), log_hex(params_data->flags), params_data->width, params_data->height,
+            params_data->scenesPerFrame, static_cast<uint32_t>(params_data->multisampleMode), log_hex(params_data->multisampleLocations),
+            params_data->driverMemBlock, log_hex(error));
+        return RET_ERROR(error);
+    }
+    *host_mem_size = render_target_driver_memory_size(emuenv, *params_data);
+    return 0;
+}
+
+} // namespace gxm
+
 struct SceGxmRenderTarget {
     std::unique_ptr<renderer::RenderTarget> renderer;
     std::uint16_t width;
@@ -1661,26 +1882,68 @@ struct SceGxmRenderTarget {
     SceUID driver_block;
 };
 
-static void free_render_target(EmuEnvState &emuenv, SceGxmRenderTarget *render_target, const Address address, const bool force_backend_destroy) {
+static int destroy_gxm_render_target(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, SceGxmRenderTarget *render_target, const Address render_target_addr, const bool force_backend_destroy) {
+    if (!render_target) {
+        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto tracked_render_target = gxm.render_targets.find(render_target);
+    if (tracked_render_target == gxm.render_targets.end() || tracked_render_target->second != render_target_addr) {
+        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
     if (force_backend_destroy) {
         renderer::destroy_render_target_during_shutdown(*emuenv.renderer, render_target->renderer);
     } else {
         renderer::destroy_render_target(*emuenv.renderer, render_target->renderer);
-        // The GPU driver gives its lock ref on the driver memory back, and libgxm's own block is
-        // freed. On shutdown the blocks go with sysmem.
-        unregister_memblock(emuenv, render_target->driver_block);
-        if (render_target->driverMemBlock == -1)
-            free_block_by_uid(emuenv.kernel, emuenv.mem, *emuenv.kernel.obj_store.get<SysmemState>(), render_target->driver_block, 0);
+        if (emuenv.kernel.is_primary_address_space(mem)) {
+            // Secondary render targets do not register or own driver memblocks.
+            unregister_memblock(emuenv, render_target->driver_block);
+            if (render_target->driverMemBlock == -1)
+                free_block_by_uid(emuenv.kernel, mem, *emuenv.kernel.obj_store.get<SysmemState>(), render_target->driver_block, 0);
+        }
     }
-    deallocate(emuenv.mem, Ptr<SceGxmRenderTarget>(address));
+    gxm.render_targets.erase(tracked_render_target);
+    deallocate(mem, render_target_addr);
+    return 0;
+}
+
+static int destroy_gxm_render_target(EmuEnvState &emuenv, Ptr<SceGxmRenderTarget> render_target, const bool force_backend_destroy) {
+    if (!render_target) {
+        return static_cast<int>(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    return destroy_gxm_render_target(emuenv, emuenv.gxm, emuenv.mem, render_target.get(emuenv.mem), render_target.address(), force_backend_destroy);
 }
 
 namespace gxm {
 
 void destroy_all_render_targets(EmuEnvState &emuenv, const bool force_backend_destroy) {
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.render_targets_mutex);
-    for (const auto &[render_target, address] : std::exchange(emuenv.gxm.render_targets, {}))
-        free_render_target(emuenv, render_target, address, force_backend_destroy);
+    {
+        const std::lock_guard guard(emuenv.gxm.render_targets_mutex);
+        while (!emuenv.gxm.render_targets.empty()) {
+            const auto [render_target, render_target_addr] = *emuenv.gxm.render_targets.begin();
+            const int result = destroy_gxm_render_target(emuenv, emuenv.gxm, emuenv.mem, render_target, render_target_addr, force_backend_destroy);
+            if (result < 0) {
+                LOG_WARN("Failed to destroy render target during cleanup: {}", log_hex(result));
+                emuenv.gxm.render_targets.erase(render_target);
+            }
+        }
+    }
+    if (!force_backend_destroy)
+        return;
+    const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+    for (auto &[mem, state] : emuenv.gxm.process_states) {
+        const std::lock_guard target_lock(state->render_targets_mutex);
+        while (!state->render_targets.empty()) {
+            const auto [render_target, address] = *state->render_targets.begin();
+            const int result = destroy_gxm_render_target(emuenv, *state, *mem, render_target, address, force_backend_destroy);
+            if (result < 0) {
+                LOG_WARN("Failed to destroy process render target during cleanup: {}", log_hex(result));
+                state->render_targets.erase(render_target);
+            }
+        }
+    }
 }
 
 } // namespace gxm
@@ -1758,7 +2021,8 @@ static bool operator<(const VertexProgramCacheKey &a, const VertexProgramCacheKe
     return b.hash < a.hash;
 }
 
-static int init_texture_base(const char *export_name, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat tex_format, uint32_t width, uint32_t height, uint32_t mipCount,
+static int init_texture_base(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, SceGxmTexture *texture,
+    Ptr<const void> data, SceGxmTextureFormat tex_format, uint32_t width, uint32_t height, uint32_t mipCount,
     const SceGxmTextureType &texture_type) {
     if (!width || !height || width > 4096 || height > 4096 || mipCount > 13)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
@@ -1818,29 +2082,42 @@ static void update_viewport(renderer::State &state, SceGxmContext *context) {
     }
 }
 
-EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, SceGxmContext *context, uint32_t xMax, uint32_t yMax) {
-    TRACY_FUNC(sceGxmSetDefaultRegionClipAndViewport, context, xMax, yMax);
+static void set_default_region_clip_and_viewport(EmuEnvState &emuenv, SceGxmContext &context_data, uint32_t xMax, uint32_t yMax) {
     const std::uint32_t xMin = 0;
     const std::uint32_t yMin = 0;
 
-    context->state.viewport.offset.x = 0.5f * (1.0f + xMin + xMax);
-    context->state.viewport.offset.y = 0.5f * (1.0f + yMin + yMax);
-    context->state.viewport.offset.z = 0.5f;
-    context->state.viewport.scale.x = 0.5f * (1.0f + xMax - xMin);
-    context->state.viewport.scale.y = -0.5f * (1.0f + yMax - yMin);
-    context->state.viewport.scale.z = 0.5f;
+    context_data.state.viewport.offset.x = 0.5f * (1.0f + xMin + xMax);
+    context_data.state.viewport.offset.y = 0.5f * (1.0f + yMin + yMax);
+    context_data.state.viewport.offset.z = 0.5f;
+    context_data.state.viewport.scale.x = 0.5f * (1.0f + xMax - xMin);
+    context_data.state.viewport.scale.y = -0.5f * (1.0f + yMax - yMin);
+    context_data.state.viewport.scale.z = 0.5f;
 
-    context->state.region_clip_min.x = xMin;
-    context->state.region_clip_max.x = xMax;
-    context->state.region_clip_min.y = yMin;
-    context->state.region_clip_max.y = yMax;
-    context->state.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
+    context_data.state.region_clip_min.x = xMin;
+    context_data.state.region_clip_max.x = xMax;
+    context_data.state.region_clip_min.y = yMin;
+    context_data.state.region_clip_max.y = yMax;
+    context_data.state.region_clip_mode = SCE_GXM_REGION_CLIP_OUTSIDE;
 
-    // Set default region clip and viewport
-    renderer::set_region_clip(*emuenv.renderer, context->renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
+    renderer::set_region_clip(*emuenv.renderer, context_data.renderer.get(), SCE_GXM_REGION_CLIP_OUTSIDE,
         xMin, xMax, yMin, yMax);
+    update_viewport(*emuenv.renderer, &context_data);
+}
 
-    update_viewport(*emuenv.renderer, context);
+EXPORT(void, sceGxmSetDefaultRegionClipAndViewport, Ptr<SceGxmContext> context, uint32_t xMax, uint32_t yMax) {
+    TRACY_FUNC(sceGxmSetDefaultRegionClipAndViewport, context, xMax, yMax);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return;
+    MemState &mem = caller->cpu->mem;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return;
+    SceGxmContext &context_data = *context_ptr;
+    set_default_region_clip_and_viewport(emuenv, context_data, xMax, yMax);
 }
 
 static void gxmContextStateRestore(renderer::State &state, SceGxmContext *context) {
@@ -1888,38 +2165,50 @@ static void gxmContextStateRestore(renderer::State &state, SceGxmContext *contex
     }
 }
 
-EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
+EXPORT(int, sceGxmBeginCommandList, Ptr<SceGxmContext> deferredContext) {
     TRACY_FUNC(sceGxmBeginCommandList, deferredContext);
     if (!deferredContext) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    GxmContextAccess access(emuenv, thread_id, deferredContext, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = deferredContext.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = *context_ptr;
+
+    if (context_data.state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (deferredContext->state.active) {
+    if (context_data.state.active) {
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
     }
 
-    if (!find_memory(emuenv, thread_id, *deferredContext, deferredContext->command_memory, 4)) {
+    if (!find_memory(emuenv, thread_id, context_data, context_data.command_memory, 4, access.get_process_lock())) {
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
     }
-    deferredContext->list = {};
-    deferredContext->list_start = deferredContext->command_memory.next;
+    context_data.list = {};
+    context_data.list_start = context_data.command_memory.next;
+    free_commands(context_data.renderer->command_list);
 
     // The commands from outside of a list are part of the state that the list starts with
-    free_commands(deferredContext->renderer->command_list);
-    gxmContextStateRestore(*emuenv.renderer, deferredContext);
+    gxmContextStateRestore(*emuenv.renderer, &context_data);
 
-    deferredContext->state.active = true;
+    context_data.state.active = true;
 
     return 0;
 }
 
 // Returns the error the surfaces and the valid region of a scene give, or 0
-static int check_scene_surfaces(const EmuEnvState &emuenv, const SceGxmRenderTarget &target, const SceGxmValidRegion &region, const SceGxmColorSurface *color, const SceGxmDepthStencilSurface *depth_stencil) {
-    const bool enabled_by_data = emuenv.gxm.compat_mask & COMPAT_COLOR_ENABLED_BY_DATA;
+static int check_scene_surfaces(const GxmState &gxm, const SceGxmRenderTarget &target, const SceGxmValidRegion &region, const SceGxmColorSurface *color, const SceGxmDepthStencilSurface *depth_stencil) {
+    const bool enabled_by_data = gxm.compat_mask & COMPAT_COLOR_ENABLED_BY_DATA;
     const bool has_color = color && (enabled_by_data ? static_cast<bool>(color->data) : !color->disabled);
     const bool has_depth_stencil = depth_stencil && !depth_stencil->disabled();
     if (!has_color && !has_depth_stencil)
@@ -1949,7 +2238,7 @@ static int check_scene_surfaces(const EmuEnvState &emuenv, const SceGxmRenderTar
     }
 
     if (has_depth_stencil) {
-        const bool only_pixels = emuenv.gxm.compat_mask & COMPAT_DEPTH_STRIDE_PIXELS;
+        const bool only_pixels = gxm.compat_mask & COMPAT_DEPTH_STRIDE_PIXELS;
         const uint32_t row = only_pixels ? region.xMax + 1 : align(region.xMax + 1, SCE_GXM_TILE_SIZEX);
         if (depth_stencil->get_stride() < row * samples_x)
             return SCE_GXM_ERROR_INVALID_VALUE;
@@ -1960,7 +2249,7 @@ static int check_scene_surfaces(const EmuEnvState &emuenv, const SceGxmRenderTar
     return 0;
 }
 
-EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *loadDepthStencilSurface, const SceGxmDepthStencilSurface *storeDepthStencilSurface) {
+EXPORT(int, sceGxmBeginSceneEx, Ptr<SceGxmContext> context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *loadDepthStencilSurface, const SceGxmDepthStencilSurface *storeDepthStencilSurface) {
     TRACY_FUNC(sceGxmBeginSceneEx, context, flags, renderTarget, validRegion, vertexSyncObject, fragmentSyncObject, colorSurface, loadDepthStencilSurface, storeDepthStencilSurface);
     if (!context) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -1990,40 +2279,71 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
         }
     }
 
-    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = *context_ptr;
+    GxmState *gxm = &emuenv.gxm;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        gxm = process->second.get();
+        if (!gxm->immediate_contexts.contains(&context_data) || !gxm->render_targets.contains(const_cast<SceGxmRenderTarget *>(renderTarget)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (fragmentSyncObject) {
+            const std::lock_guard sync_lock(gxm->sync_objects_mutex);
+            if (!gxm->sync_objects.contains(fragmentSyncObject.get(mem)))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+    }
+
+    if (context_data.state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (context->state.active) {
+    if (context_data.state.active) {
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
     }
 
     const SceGxmValidRegion region = validRegion ? *validRegion : SceGxmValidRegion{ renderTarget->width - 1u, renderTarget->height - 1u };
-    if (const int error = check_scene_surfaces(emuenv, *renderTarget, region, colorSurface, loadDepthStencilSurface))
+    if (const int error = check_scene_surfaces(*gxm, *renderTarget, region, colorSurface, loadDepthStencilSurface))
         return RET_ERROR(error);
 
-    if (emuenv.gxm.scene_open.exchange(true))
+    if (gxm->scene_open.exchange(true))
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
 
-    context->state.fragment_sync_object = fragmentSyncObject;
+    context_data.state.fragment_sync_object = fragmentSyncObject;
 
     if (fragmentSyncObject) {
-        SceGxmSyncObject *sync = fragmentSyncObject.get(emuenv.mem);
+        SceGxmSyncObject *sync = fragmentSyncObject.get(mem);
 
         // Wait for the display queue to be done.
         // If it's offline render, the sync object already has the display queue subject done, so don't worry.
-        renderer::add_command(context->renderer.get(), renderer::CommandOpcode::WaitSyncObject,
-            nullptr, fragmentSyncObject, sync->last_display.load());
+        renderer::add_command(context_data.renderer.get(), renderer::CommandOpcode::WaitSyncObject,
+            nullptr, fragmentSyncObject, sync->state().last_display.load());
     }
 
     // It's legal to set at client.
-    context->state.active = true;
-    context->state.depth_stencil_surface = storeDepthStencilSurface ? *storeDepthStencilSurface : SceGxmDepthStencilSurface{};
+    context_data.state.active = true;
+    context_data.state.depth_stencil_surface = storeDepthStencilSurface ? *storeDepthStencilSurface : SceGxmDepthStencilSurface{};
+    context_data.last_precomputed = false;
 
     // set all textures as dirty, in case their content is modified (even though I really don't think it would)
     // or some texture is the current framebuffer
-    context->is_vert_texture_dirty.set();
-    context->is_frag_texture_dirty.set();
+    context_data.is_vert_texture_dirty.set();
+    context_data.is_frag_texture_dirty.set();
 
     SceGxmColorSurface *color_surface_copy = nullptr;
     SceGxmDepthStencilSurface *depth_stencil_surface_copy = nullptr;
@@ -2044,25 +2364,17 @@ EXPORT(int, sceGxmBeginSceneEx, SceGxmContext *context, uint32_t flags, const Sc
         *load_surface_copy = *loadDepthStencilSurface;
     }
 
-    renderer::set_context(*emuenv.renderer, context->renderer.get(), renderTarget->renderer.get(), color_surface_copy,
+    renderer::set_context(*emuenv.renderer, context_data.renderer.get(), renderTarget->renderer.get(), color_surface_copy,
         depth_stencil_surface_copy, load_surface_copy, region);
 
-    CALL_EXPORT(sceGxmSetDefaultRegionClipAndViewport, context, region.xMax, region.yMax);
+    set_default_region_clip_and_viewport(emuenv, context_data, region.xMax, region.yMax);
     return 0;
 }
 
-EXPORT(int, sceGxmBeginScene, SceGxmContext *context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *depthStencil) {
+EXPORT(int, sceGxmBeginScene, Ptr<SceGxmContext> context, uint32_t flags, const SceGxmRenderTarget *renderTarget, const SceGxmValidRegion *validRegion, SceGxmSyncObject *vertexSyncObject, Ptr<SceGxmSyncObject> fragmentSyncObject, const SceGxmColorSurface *colorSurface, const SceGxmDepthStencilSurface *depthStencil) {
     TRACY_FUNC(sceGxmBeginScene, context, flags, renderTarget, validRegion, vertexSyncObject, fragmentSyncObject, colorSurface, depthStencil);
     return CALL_EXPORT(sceGxmBeginSceneEx, context, flags, renderTarget, validRegion, vertexSyncObject, fragmentSyncObject, colorSurface, depthStencil, depthStencil);
 }
-
-DECL_EXPORT(int, sceGxmTextureInitLinear, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount);
-DECL_EXPORT(int, sceGxmTextureInitLinearStrided, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t byteStride);
-DECL_EXPORT(int, sceGxmTextureInitSwizzled, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount);
-DECL_EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount);
-DECL_EXPORT(int, sceGxmTextureSetData, SceGxmTexture *texture, Ptr<const void> data);
-DECL_EXPORT(int, sceGxmTextureSetFormat, SceGxmTexture *texture, SceGxmTextureFormat texFormat);
-DECL_EXPORT(int, sceGxmTextureSetGammaMode, SceGxmTexture *texture, SceGxmTextureGammaMode gammaMode);
 
 EXPORT(void, sceGxmColorSurfaceGetClip, const SceGxmColorSurface *surface, uint32_t *xMin, uint32_t *yMin, uint32_t *xMax, uint32_t *yMax) {
     TRACY_FUNC(sceGxmColorSurfaceGetClip, surface, xMin, yMin, xMax, yMax);
@@ -2177,8 +2489,19 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
     if (!surface)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    SceUInt32 compat_mask = emuenv.gxm.compat_mask;
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem)) {
+        const auto mask = gxm::get_compat_mask(emuenv, thread_id);
+        if (!mask)
+            return mask.error();
+        compat_mask = *mask;
+    }
+
     const SceGxmColorBaseFormat base_format = gxm::get_base_format(colorFormat);
-    const std::optional<ColorFormatSupport> support = get_color_format_support(base_format, emuenv.gxm.compat_mask);
+    const std::optional<ColorFormatSupport> support = get_color_format_support(base_format, compat_mask);
     if (!support)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
@@ -2191,7 +2514,7 @@ EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorForm
     if ((strideInPixels < width) || ((data.address() & 3) != 0))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    if (!(emuenv.gxm.compat_mask & COMPAT_NO_SURFACE_MODE_CHECKS)) {
+    if (!(compat_mask & COMPAT_NO_SURFACE_MODE_CHECKS)) {
         if (scaleMode > SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE)
             return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
@@ -2370,11 +2693,274 @@ EXPORT(void, sceGxmColorSurfaceSetScaleMode, SceGxmColorSurface *surface, SceGxm
     surface->downscale = scaleMode;
 }
 
-EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmContext> *context) {
-    TRACY_FUNC(sceGxmCreateContext, params, context);
+static int create_process_gxm_context(EmuEnvState &emuenv, const ThreadStatePtr &caller, const char *export_name,
+    Ptr<const SceGxmContextParams> params_ptr, Ptr<Ptr<SceGxmContext>> context_ptr) {
+    MemState &mem = caller->cpu->mem;
+    const ThreadHostWait host_wait(caller);
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+    if (emuenv.gxm.process_states_shutdown)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    const auto process = emuenv.gxm.process_states.find(&mem);
+    if (process == emuenv.gxm.process_states.end())
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    GxmState &gxm = *process->second;
+
+    struct PinGuard {
+        MemState &mem;
+        uint64_t pin;
+        ~PinGuard() { unpin_guest_memory(mem, pin); }
+    };
+    const std::array<GuestMemoryRange, 2> args{ GuestMemoryRange{ params_ptr.address(), sizeof(SceGxmContextParams) },
+        GuestMemoryRange{ context_ptr.address(), sizeof(Address) } };
+    const uint64_t args_pin = pin_guest_memory(mem, args);
+    if (!args_pin)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const PinGuard args_guard{ mem, args_pin };
+    SceGxmContextParams params{};
+    auto *params_bytes = reinterpret_cast<uint8_t *>(&params);
+    for (size_t i = 0; i < sizeof(params); ++i)
+        params_bytes[i] = *Ptr<const uint8_t>(params_ptr.address() + static_cast<Address>(i)).get(mem);
+
+    const uint64_t base = params.hostMem.address();
+    const uint64_t aligned = align(base, 8);
+    const uint64_t end = aligned + sizeof(SceGxmContext);
+    if (!base || params.hostMemSize < sizeof(SceGxmContext) || end > base + params.hostMemSize || end > (uint64_t(1) << 32)) {
+        LOG_ERROR("{}: invalid secondary context host memory: hostMem={} hostMemSize={} contextSize={} alignedEnd={} hostEnd={}",
+            export_name, log_hex(base), params.hostMemSize, sizeof(SceGxmContext), log_hex(end), log_hex(base + params.hostMemSize));
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+    if (!params.vdmRingBufferMem || params.vdmRingBufferMemSize < sizeof(renderer::Command)) {
+        LOG_ERROR("{}: invalid secondary context VDM buffer: vdmMem={} vdmSize={} minimumSize={}",
+            export_name, log_hex(params.vdmRingBufferMem.address()), params.vdmRingBufferMemSize, sizeof(renderer::Command));
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+    if (uint64_t(context_ptr.address()) < end && uint64_t(context_ptr.address()) + sizeof(Address) > aligned)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    for (const auto &[address, size] : gxm.context_host_regions) {
+        if (uint64_t(address) < end && uint64_t(address) + size > aligned)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    const GuestMemoryRange host_range{ static_cast<Address>(aligned), sizeof(SceGxmContext) };
+    const uint64_t host_pin = pin_guest_memory(mem, std::span(&host_range, 1));
+    if (!host_pin)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const PinGuard host_guard{ mem, host_pin };
+    uint8_t *host = Ptr<uint8_t>(host_range.address).get(mem);
+    if (Ptr<uint8_t>(host_range.address + host_range.size - 1).get(mem) != host + host_range.size - 1)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const std::array<std::pair<Ptr<void>, uint32_t>, 3> rings = { {
+        { params.vdmRingBufferMem, params.vdmRingBufferMemSize },
+        { params.vertexRingBufferMem, params.vertexRingBufferMemSize },
+        { params.fragmentRingBufferMem, params.fragmentRingBufferMemSize },
+    } };
+    for (size_t i = 0; i < rings.size(); ++i) {
+        if (const int error = check_context_memory(rings[i].first, rings[i].second, MINIMUM_RING_BUFFER_SIZES[i]))
+            return RET_ERROR(error);
+    }
+    if (is_any_overlapping(rings))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    const auto slot = take_context_slot(gxm);
+    if (!slot)
+        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+    SceGxmContext *ctx = new (host) SceGxmContext();
+    ctx->slot = *slot;
+    const Ptr<uint32_t> words = gxm.context_slots + *slot * CONTEXT_SLOT_WORDS;
+    std::fill_n(words.get(mem), CONTEXT_SLOT_WORDS, 0);
+    ctx->vertex_memory.turns_read = words + 1;
+    ctx->vertex_memory.set_halves(params.vertexRingBufferMem.address(), params.vertexRingBufferMemSize);
+    ctx->fragment_memory.turns_read = words + 2;
+    ctx->fragment_memory.set_halves(params.fragmentRingBufferMem.address(), params.fragmentRingBufferMemSize);
+    ctx->state.type = SCE_GXM_CONTEXT_TYPE_IMMEDIATE;
+    if (!renderer::create_context(*emuenv.renderer, ctx->renderer, mem, false)) {
+        free_context_slot(gxm, *slot);
+        ctx->~SceGxmContext();
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+    }
+    ctx->command_ring = params.vdmRingBufferMem.cast<renderer::Command>();
+    ctx->command_allocator_size = params.vdmRingBufferMemSize / sizeof(renderer::Command);
+    ctx->command_last_free_pos = ctx->command_allocator_size - 1;
+    ctx->renderer->alloc_func = [ctx, &mem]() {
+        return ctx->allocate_new_command(mem);
+    };
+    ctx->renderer->free_func = [ctx](renderer::Command *cmd) {
+        ctx->free_new_command(cmd);
+    };
+    add_context(gxm, ctx);
+    gxm.immediate_contexts.emplace(ctx, host_range.address);
+    gxm.context_host_regions.emplace(host_range.address, host_range.size);
+    if (gxm.last_immediate_context == 0)
+        gxm.last_immediate_context = host_range.address;
+    for (size_t i = 0; i < sizeof(Address); ++i)
+        *Ptr<uint8_t>(context_ptr.address() + static_cast<Address>(i)).get(mem) = static_cast<uint8_t>(host_range.address >> (i * 8));
+    return 0;
+}
+
+static int create_gxm_deferred_context(EmuEnvState &emuenv, const ThreadStatePtr &caller, Ptr<const SceGxmDeferredContextParams> params,
+    Ptr<Ptr<SceGxmContext>> deferredContext, const char *export_name) {
+    MemState &mem = caller->cpu->mem;
+    const Address params_address = params.address();
+    const Address context_address = deferredContext.address();
+    if (!params_address || !context_address || uint64_t(params_address) + sizeof(SceGxmDeferredContextParams) > (uint64_t(1) << 32)
+        || uint64_t(context_address) + sizeof(Address) > (uint64_t(1) << 32))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadHostWait host_wait(caller);
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+    if (emuenv.gxm.process_states_shutdown)
+        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+
+    GxmState *gxm = &emuenv.gxm;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        gxm = process->second.get();
+    }
+
+    struct PinGuard {
+        MemState &mem;
+        uint64_t pin;
+        ~PinGuard() { unpin_guest_memory(mem, pin); }
+    };
+    const std::array<GuestMemoryRange, 2> args{ GuestMemoryRange{ params_address, sizeof(SceGxmDeferredContextParams) },
+        GuestMemoryRange{ context_address, sizeof(Address) } };
+    const uint64_t args_pin = pin_guest_memory(mem, args);
+    if (!args_pin)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const PinGuard args_guard{ mem, args_pin };
+
+    bool args_valid = params_address && context_address;
+    {
+        const std::lock_guard protect_lock(mem.protect_mutex);
+        for (size_t i = 0; args_valid && i < args.size(); ++i) {
+            const uint64_t end = uint64_t(args[i].address) + args[i].size;
+            if (end > (uint64_t(1) << 32)) {
+                args_valid = false;
+                break;
+            }
+            for (const auto &[start, segment] : mem.protect_tree) {
+                const bool denied = segment.perm == MemPerm::None || (i == 0 && segment.perm == MemPerm::WriteOnly) || (i == 1 && segment.perm == MemPerm::ReadOnly);
+                if (denied && uint64_t(start) < end && uint64_t(start) + segment.size > args[i].address)
+                    args_valid = false;
+            }
+        }
+    }
+    if (!args_valid)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    SceGxmDeferredContextParams context_params{};
+    auto *params_bytes = reinterpret_cast<uint8_t *>(&context_params);
+    for (size_t i = 0; i < sizeof(context_params); ++i)
+        params_bytes[i] = *Ptr<const uint8_t>(params_address + static_cast<Address>(i)).get(mem);
+    if (!gxm->initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (const int error = check_context_memory(context_params.hostMem, context_params.hostMemSize, SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE))
+        return RET_ERROR(error);
+    if (!context_params.vdmCallback || !context_params.vertexCallback || !context_params.fragmentCallback)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const std::array<std::pair<Ptr<void>, uint32_t>, 3> buffers = { {
+        { context_params.vdmBufferMem, context_params.vdmBufferMemSize },
+        { context_params.vertexBufferMem, context_params.vertexBufferMemSize },
+        { context_params.fragmentBufferMem, context_params.fragmentBufferMemSize },
+    } };
+    for (const auto &[buffer, size] : buffers) {
+        if (const int error = check_deferred_memory(buffer, size))
+            return RET_ERROR(error);
+    }
+    if (is_any_overlapping(buffers))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    const uint64_t base = context_params.hostMem.address();
+    const uint64_t aligned = align(base, 8);
+    const uint64_t end = aligned + sizeof(SceGxmContext);
+    if (!base || context_params.hostMemSize < sizeof(SceGxmContext) || aligned < base || end > base + context_params.hostMemSize || end > (uint64_t(1) << 32))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (uint64_t(context_address) < end && uint64_t(context_address) + sizeof(Address) > aligned)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    for (const auto &[address, size] : gxm->context_host_regions) {
+        if (uint64_t(address) < end && uint64_t(address) + size > aligned)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const GuestMemoryRange host_range{ static_cast<Address>(aligned), sizeof(SceGxmContext) };
+    const uint64_t host_pin = pin_guest_memory(mem, std::span(&host_range, 1));
+    if (!host_pin)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const PinGuard host_guard{ mem, host_pin };
+    bool host_accessible = true;
+    {
+        const std::lock_guard protect_lock(mem.protect_mutex);
+        const uint64_t host_end = uint64_t(host_range.address) + host_range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if ((segment.perm == MemPerm::None || segment.perm == MemPerm::ReadOnly || segment.perm == MemPerm::WriteOnly)
+                && uint64_t(start) < host_end && uint64_t(start) + segment.size > host_range.address)
+                host_accessible = false;
+        }
+    }
+    const Ptr<SceGxmContext> context(host_range.address);
+    const Ptr<uint8_t> host_bytes(host_range.address);
+    uint8_t *host_data = host_bytes.get(mem);
+    if (!host_accessible || !host_data
+        || Ptr<uint8_t>(static_cast<Address>(end - 1)).get(mem) != host_data + host_range.size - 1)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    new (context_ptr) SceGxmContext();
+    SceGxmContext &context_data = *context_ptr;
+    context_data.command_memory.callback = context_params.vdmCallback;
+    context_data.command_memory.set(context_params.vdmBufferMem.address(), context_params.vdmBufferMemSize);
+    context_data.vertex_memory.callback = context_params.vertexCallback;
+    context_data.vertex_memory.set(context_params.vertexBufferMem.address(), context_params.vertexBufferMemSize);
+    context_data.fragment_memory.callback = context_params.fragmentCallback;
+    context_data.fragment_memory.set(context_params.fragmentBufferMem.address(), context_params.fragmentBufferMemSize);
+    context_data.memory_callback_data = context_params.userData;
+    context_data.state.type = SCE_GXM_CONTEXT_TYPE_DEFERRED;
+    context_data.renderer = std::make_unique<renderer::Context>();
+    context_data.renderer->alloc_func = [] {
+        auto *cmd = new renderer::Command;
+        cmd->flags |= renderer::Command::FLAG_NO_FREE;
+        return cmd;
+    };
+    context_data.renderer->free_func = [](renderer::Command *) {};
+
+    if (!gxm->deferred_contexts.emplace(&context_data, host_range.address).second) {
+        context_data.~SceGxmContext();
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    if (!gxm->context_host_regions.emplace(host_range.address, host_range.size).second) {
+        gxm->deferred_contexts.erase(&context_data);
+        context_data.~SceGxmContext();
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    const Ptr<Ptr<SceGxmContext>> output(context_address);
+    if (!output.get(mem)) {
+        gxm->context_host_regions.erase(host_range.address);
+        gxm->deferred_contexts.erase(&context_data);
+        context_data.~SceGxmContext();
+        LOG_ERROR("{}: failed to write deferred context to guest memory", export_name);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    *output.get(mem) = context;
+    add_context(*gxm, &context_data);
+    return 0;
+}
+
+EXPORT(int, sceGxmCreateContext, Ptr<const SceGxmContextParams> params_ptr, Ptr<Ptr<SceGxmContext>> context_ptr) {
+    TRACY_FUNC(sceGxmCreateContext, params_ptr, context_ptr);
+    if (!params_ptr || !context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem))
+        return create_process_gxm_context(emuenv, caller, export_name, params_ptr, context_ptr);
     if (!emuenv.gxm.initialized)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (!params)
+    const SceGxmContextParams *params = params_ptr.get(emuenv.mem);
+    Ptr<SceGxmContext> *context = context_ptr.get(emuenv.mem);
+    if (!params || !context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (const int error = check_context_memory(params->hostMem, params->hostMemSize, SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE))
         return RET_ERROR(error);
@@ -2421,7 +3007,7 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
 
     ctx->state.type = SCE_GXM_CONTEXT_TYPE_IMMEDIATE;
 
-    if (!renderer::create_context(*emuenv.renderer, ctx->renderer)) {
+    if (!renderer::create_context(*emuenv.renderer, ctx->renderer, emuenv.mem, true)) {
         free_context_slot(emuenv.gxm, *slot);
         ctx->~SceGxmContext();
         context->reset();
@@ -2443,82 +3029,123 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
     };
 
     add_context(emuenv.gxm, ctx);
+    emuenv.gxm.immediate_contexts.emplace(ctx, context->address());
+    emuenv.gxm.context_host_regions.emplace(context->address(), static_cast<uint32_t>(sizeof(SceGxmContext)));
     return 0;
 }
 
-EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Ptr<SceGxmContext> *deferredContext) {
+EXPORT(int, sceGxmCreateDeferredContext, Ptr<const SceGxmDeferredContextParams> params, Ptr<Ptr<SceGxmContext>> deferredContext) {
     TRACY_FUNC(sceGxmCreateDeferredContext, params, deferredContext);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (!params)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (const int error = check_context_memory(params->hostMem, params->hostMemSize, SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE))
-        return RET_ERROR(error);
-    if (!params->vdmCallback || !params->vertexCallback || !params->fragmentCallback)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    const std::array<std::pair<Ptr<void>, uint32_t>, 3> buffers = { {
-        { params->vdmBufferMem, params->vdmBufferMemSize },
-        { params->vertexBufferMem, params->vertexBufferMemSize },
-        { params->fragmentBufferMem, params->fragmentBufferMemSize },
-    } };
-    for (const auto &[mem, size] : buffers) {
-        if (const int error = check_deferred_memory(mem, size))
-            return RET_ERROR(error);
-    }
-    if (is_any_overlapping(buffers))
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    if (!deferredContext)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    *deferredContext = Ptr<SceGxmContext>(align(params->hostMem.address(), 8));
-    SceGxmContext *ctx = deferredContext->get(emuenv.mem);
-    new (ctx) SceGxmContext();
-
-    ctx->command_memory.callback = params->vdmCallback;
-    ctx->command_memory.set(params->vdmBufferMem.address(), params->vdmBufferMemSize);
-    ctx->vertex_memory.callback = params->vertexCallback;
-    ctx->vertex_memory.set(params->vertexBufferMem.address(), params->vertexBufferMemSize);
-    ctx->fragment_memory.callback = params->fragmentCallback;
-    ctx->fragment_memory.set(params->fragmentBufferMem.address(), params->fragmentBufferMemSize);
-    ctx->memory_callback_data = params->userData;
-
-    ctx->state.type = SCE_GXM_CONTEXT_TYPE_DEFERRED;
-
-    // Create a generic context. This is only used for storing command list
-    ctx->renderer = std::make_unique<renderer::Context>();
-    ctx->renderer->alloc_func = [] {
-        auto *cmd = new renderer::Command;
-        cmd->flags |= renderer::Command::FLAG_NO_FREE;
-        return cmd;
-    };
-    ctx->renderer->free_func = [](renderer::Command *cmd) {
-        // do not delete here, commands will be deleted when they are overwritten
-    };
-    add_context(emuenv.gxm, ctx);
-    return 0;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    return create_gxm_deferred_context(emuenv, caller, params, deferredContext, export_name);
 }
 
 // How many render targets a process can have at once
 static constexpr size_t MAX_RENDER_TARGETS = 48;
 
-EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Ptr<SceGxmRenderTarget> *renderTarget) {
-    TRACY_FUNC(sceGxmCreateRenderTarget, params, renderTarget);
-    if (!params)
+SceInt32 gxm::sce_gxm_create_render_target(EmuEnvState &emuenv, SceUID thread_id, Ptr<const SceGxmRenderTargetParams> params, Ptr<SceGxmRenderTarget> *renderTarget, bool internal_api, const char *export_name) {
+    if (!params) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (params->flags & ~RENDER_TARGET_CREATE_FLAGS)
+    }
+
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        if (!renderTarget)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        const std::array ranges{ GuestMemoryRange{ params.address(), sizeof(SceGxmRenderTargetParams) },
+            GuestMemoryRange{ caller->cpu->get_reg(1), sizeof(Address) } };
+        const uint64_t pin = pin_guest_memory(mem, ranges);
+        if (!pin)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        bool valid = true;
+        SceGxmRenderTargetParams copied{};
+        {
+            const std::lock_guard protect_lock(mem.protect_mutex);
+            for (size_t i = 0; i < ranges.size(); ++i) {
+                const uint64_t end = uint64_t(ranges[i].address) + ranges[i].size;
+                for (const auto &[start, segment] : mem.protect_tree) {
+                    const bool denied = segment.perm == MemPerm::None || (i == 0 && segment.perm == MemPerm::WriteOnly) || (i == 1 && segment.perm == MemPerm::ReadOnly);
+                    if (denied && uint64_t(start) < end && uint64_t(start) + segment.size > ranges[i].address)
+                        valid = false;
+                }
+            }
+            auto *bytes = reinterpret_cast<uint8_t *>(&copied);
+            for (size_t i = 0; valid && i < sizeof(copied); ++i)
+                bytes[i] = *Ptr<const uint8_t>(ranges[0].address + static_cast<Address>(i)).get(mem);
+        }
+        if (!valid || !valid_render_target_flags(copied.flags, internal_api)) {
+            if (valid)
+                LOG_WARN("{}: rejecting secondary render target with flags {}", export_name, log_hex(copied.flags));
+            unpin_guest_memory(mem, pin);
+            return RET_ERROR(valid ? SCE_GXM_ERROR_INVALID_VALUE : SCE_GXM_ERROR_INVALID_POINTER);
+        }
+        const Ptr<SceGxmRenderTarget> target = alloc<SceGxmRenderTarget>(mem, export_name);
+        if (!target) {
+            unpin_guest_memory(mem, pin);
+            return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        }
+        SceGxmRenderTarget *rt = target.get(mem);
+        if (!renderer::create_render_target(*emuenv.renderer, rt->renderer, &copied)) {
+            deallocate(mem, target);
+            unpin_guest_memory(mem, pin);
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        }
+        rt->width = copied.width;
+        rt->height = copied.height;
+        rt->scenesPerFrame = copied.scenesPerFrame;
+        rt->driverMemBlock = copied.driverMemBlock;
+        {
+            const std::lock_guard protect_lock(mem.protect_mutex);
+            const uint64_t end = uint64_t(ranges[1].address) + ranges[1].size;
+            for (const auto &[start, segment] : mem.protect_tree) {
+                if ((segment.perm == MemPerm::None || segment.perm == MemPerm::ReadOnly) && uint64_t(start) < end && uint64_t(start) + segment.size > ranges[1].address)
+                    valid = false;
+            }
+            if (valid) {
+                const Address address = target.address();
+                for (size_t i = 0; i < sizeof(address); ++i)
+                    *Ptr<uint8_t>(ranges[1].address + static_cast<Address>(i)).get(mem) = static_cast<uint8_t>(address >> (i * 8));
+            }
+        }
+        unpin_guest_memory(mem, pin);
+        if (!valid) {
+            renderer::destroy_render_target(*emuenv.renderer, rt->renderer);
+            deallocate(mem, target);
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+        process->second->render_targets.emplace(rt, target.address());
+        return 0;
+    }
+
+    const SceGxmRenderTargetParams *const params_data = params.get(mem);
+    if (!params_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (!valid_render_target_flags(params_data->flags, internal_api)) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
     if (!emuenv.gxm.initialized)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (const int error = check_render_target_params(emuenv, *params))
+    if (const int error = check_render_target_params(emuenv, *params_data))
         return RET_ERROR(error);
     if (!renderTarget)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    const SceSize size = render_target_driver_memory_size(emuenv, *params);
+    const SceSize size = render_target_driver_memory_size(emuenv, *params_data);
 
     // The driver memory: a block libgxm makes, or the app's, which must hold the size
     SysmemState &sysmem = *emuenv.kernel.obj_store.get<SysmemState>();
-    SceUID driver_block = params->driverMemBlock;
+    SceUID driver_block = params_data->driverMemBlock;
     const bool owned = driver_block == -1;
     bool cdram = false;
     if (owned) {
@@ -2550,7 +3177,7 @@ EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Pt
         error = SCE_GXM_ERROR_DRIVER;
     } else if (!(target = alloc<SceGxmRenderTarget>(emuenv.mem, __FUNCTION__))) {
         error = SCE_GXM_ERROR_OUT_OF_MEMORY;
-    } else if (!renderer::create_render_target(*emuenv.renderer, target.get(emuenv.mem)->renderer, params)) {
+    } else if (!renderer::create_render_target(*emuenv.renderer, target.get(emuenv.mem)->renderer, params_data)) {
         deallocate(emuenv.mem, target);
         error = SCE_GXM_ERROR_DRIVER;
     }
@@ -2563,14 +3190,68 @@ EXPORT(int, sceGxmCreateRenderTarget, const SceGxmRenderTargetParams *params, Pt
     }
 
     SceGxmRenderTarget *const rt = target.get(emuenv.mem);
-    rt->width = params->width;
-    rt->height = params->height;
-    rt->scenesPerFrame = params->scenesPerFrame;
+    rt->width = params_data->width;
+    rt->height = params_data->height;
+    rt->scenesPerFrame = params_data->scenesPerFrame;
     rt->driverMemBlock = owned ? -1 : driver_block;
     rt->driver_block = driver_block;
     emuenv.gxm.render_targets.emplace(rt, target.address());
     *renderTarget = target;
     return 0;
+}
+
+bool gxm::sce_gxm_rendering_context_is_within_scene(EmuEnvState &emuenv, SceUID thread_id) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return false;
+
+    MemState &mem = caller->cpu->mem;
+    const ThreadHostWait host_wait(caller);
+
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            const std::lock_guard lock(emuenv.gxm.display_queue_add_mutex);
+            if (!emuenv.gxm.initialized || emuenv.gxm.display_queue_closed)
+                return false;
+        }
+
+        for (const auto &[context, _] : emuenv.gxm.immediate_contexts) {
+            if (context->state.active)
+                return true;
+        }
+        return false;
+    }
+
+    std::shared_ptr<GxmState> process_state;
+    {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (emuenv.gxm.process_states_shutdown || process == emuenv.gxm.process_states.end())
+            return false;
+        process_state = process->second;
+    }
+
+    {
+        const std::lock_guard lock(process_state->display_queue_add_mutex);
+        if (!process_state->initialized || process_state->display_queue_closed)
+            return false;
+    }
+
+    const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+    const auto process = emuenv.gxm.process_states.find(&mem);
+    if (emuenv.gxm.process_states_shutdown || process == emuenv.gxm.process_states.end() || process->second != process_state)
+        return false;
+
+    for (const auto &[context, _] : process_state->immediate_contexts) {
+        if (context->state.active)
+            return true;
+    }
+    return false;
+}
+
+EXPORT(int, sceGxmCreateRenderTarget, Ptr<const SceGxmRenderTargetParams> params, Ptr<SceGxmRenderTarget> *renderTarget) {
+    TRACY_FUNC(sceGxmCreateRenderTarget, params, renderTarget);
+    return gxm::sce_gxm_create_render_target(emuenv, thread_id, params, renderTarget, false, "sceGxmCreateRenderTarget");
 }
 
 EXPORT(float, sceGxmDepthStencilSurfaceGetBackgroundDepth, const SceGxmDepthStencilSurface *surface) {
@@ -2743,58 +3424,160 @@ EXPORT(void, sceGxmDepthStencilSurfaceSetForceStoreMode, SceGxmDepthStencilSurfa
     surface->force_store = static_cast<bool>(forceStore);
 }
 
-EXPORT(int, sceGxmDestroyContext, SceGxmContext *context) {
+EXPORT(int, sceGxmDestroyContext, Ptr<SceGxmContext> context) {
     TRACY_FUNC(sceGxmDestroyContext, context);
-    return destroy_gxm_context(emuenv, export_name, thread_id, context, SCE_GXM_CONTEXT_TYPE_IMMEDIATE);
+    if (!context)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        GxmState &gxm = *process->second;
+        SceGxmContext *ctx = context.get(mem);
+        const auto it = gxm.immediate_contexts.find(ctx);
+        if (it == gxm.immediate_contexts.end() || it->second != context.address())
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const int result = destroy_gxm_context(emuenv, gxm, ctx, context.address(), false);
+        if (result < 0)
+            return RET_ERROR(result);
+        return 0;
+    }
+    auto *ctx = context.get(mem);
+    if (!ctx || !emuenv.gxm.immediate_contexts.contains(ctx))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const int result = destroy_gxm_context(emuenv, emuenv.gxm, ctx, context.address(), false);
+    return result < 0 ? RET_ERROR(result) : 0;
 }
 
-EXPORT(int, sceGxmDestroyDeferredContext, SceGxmContext *deferredContext) {
+EXPORT(int, sceGxmDestroyDeferredContext, Ptr<SceGxmContext> deferredContext) {
     TRACY_FUNC(sceGxmDestroyDeferredContext, deferredContext);
-    return destroy_gxm_context(emuenv, export_name, thread_id, deferredContext, SCE_GXM_CONTEXT_TYPE_DEFERRED);
+    if (!deferredContext)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    GxmContextAccess access(emuenv, thread_id, deferredContext, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (access.get_context().state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    const int result = destroy_gxm_context(emuenv, *access.gxm_state(), deferredContext.get(caller->cpu->mem), deferredContext.address(), false);
+    if (result < 0)
+        return RET_ERROR(result);
+    return 0;
 }
 
 EXPORT(int, sceGxmDestroyRenderTarget, Ptr<SceGxmRenderTarget> renderTarget) {
     TRACY_FUNC(sceGxmDestroyRenderTarget, renderTarget);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!renderTarget)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    const std::lock_guard<std::mutex> guard(emuenv.gxm.render_targets_mutex);
-    SceGxmRenderTarget *const target = renderTarget.get(emuenv.mem);
-    // It may have been destroyed before
-    if (emuenv.gxm.render_targets.erase(target) == 0)
-        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    free_render_target(emuenv, target, renderTarget.address(), false);
-    return 0;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        for (const auto &[context, _] : process->second->immediate_contexts) {
+            if (context->state.active)
+                return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
+        }
+        const int result = destroy_gxm_render_target(emuenv, *process->second, mem, renderTarget.get(mem), renderTarget.address(), false);
+        if (result < 0)
+            return RET_ERROR(result);
+        return 0;
+    }
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    const std::lock_guard lock(emuenv.gxm.render_targets_mutex);
+    return destroy_gxm_render_target(emuenv, renderTarget, false);
 }
 
 EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<SceGxmSyncObject> newBuffer, Ptr<const void> callbackData) {
     TRACY_FUNC(sceGxmDisplayQueueAddEntry, oldBuffer, newBuffer, callbackData);
-    DisplayQueue &queue = emuenv.gxm.display_queue;
-    if (!queue.thread)
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    const bool secondary = !emuenv.kernel.is_primary_address_space(mem);
+    std::shared_ptr<GxmState> process_gxm;
+    GxmState *gxm = &emuenv.gxm;
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem)) {
+        if (emuenv.renderer->current_backend != renderer::Backend::Vulkan || !emuenv.renderer->features.enable_memory_mapping
+            || emuenv.renderer->disable_surface_sync) {
+            LOG_ERROR_ONCE("Secondary GXM display requires Vulkan memory mapping and surface synchronization");
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        }
+        {
+            const ThreadHostWait host_wait(caller);
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            if (emuenv.gxm.process_states_shutdown)
+                return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process == emuenv.gxm.process_states.end())
+                return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+            process_gxm = process->second;
+            gxm = process_gxm.get();
+        }
+    }
+    std::unique_lock<std::mutex> add_lock(gxm->display_queue_add_mutex, std::defer_lock);
+    {
+        ThreadHostWait host_wait(caller);
+        add_lock.lock();
+    }
+    DisplayQueue &queue = gxm->display_queue;
+    if (!queue.thread || gxm->display_queue_closed)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!oldBuffer || !newBuffer || (!callbackData && queue.callback_data_size != 0))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    ThreadState &thread = *emuenv.kernel.get_thread(thread_id);
     while (queue.write_index - queue.read_index == queue.max_pending) {
-        if (wait_event_flag(emuenv.kernel, thread, queue.complete_event, 1) == SCE_KERNEL_ERROR_THREAD_STOPPED)
+        if (queue.exit)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        if (wait_event_flag(emuenv.kernel, *caller, queue.complete_event, 1) == SCE_KERNEL_ERROR_THREAD_STOPPED)
             return 0;
     }
     DisplayQueueEntry &entry = queue.entries[queue.write_index & queue.mask];
 
-    SceGxmSyncObject *oldBufferSync = oldBuffer.get(emuenv.mem);
-    SceGxmSyncObject *newBufferSync = newBuffer.get(emuenv.mem);
+    SceGxmSyncObject *oldBufferSync = oldBuffer.get(mem);
+    SceGxmSyncObject *newBufferSync = newBuffer.get(mem);
+    std::unique_lock<std::mutex> sync_lock(gxm->sync_objects_mutex, std::defer_lock);
+    if (secondary) {
+        sync_lock.lock();
+        if (!gxm->sync_objects.contains(oldBufferSync) || !gxm->sync_objects.contains(newBufferSync))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        std::vector<uint8_t> data(queue.callback_data_size);
+        if (!read_guest_memory(mem, callbackData.address(), data.data(), data.size())
+            || !write_guest_memory(mem, entry.callback_data, data.data(), data.size()))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        ++gxm->display_sync_refs[oldBufferSync];
+        if (oldBufferSync != newBufferSync)
+            ++gxm->display_sync_refs[newBufferSync];
+    } else {
+        memcpy(Ptr<uint8_t>(entry.callback_data).get(mem), callbackData.get(mem), queue.callback_data_size);
+    }
     entry.old_sync = oldBuffer;
     entry.new_sync = newBuffer;
-    entry.old_sync_timestamp = oldBufferSync->timestamp_ahead;
-    entry.new_sync_timestamp = newBufferSync->timestamp_ahead;
-    oldBufferSync->last_display = ++oldBufferSync->timestamp_ahead;
+    entry.old_sync_timestamp = oldBufferSync->state().timestamp_ahead;
+    entry.new_sync_timestamp = newBufferSync->state().timestamp_ahead;
+    oldBufferSync->state().last_display = ++oldBufferSync->state().timestamp_ahead;
     if (oldBufferSync != newBufferSync)
-        newBufferSync->last_display = ++newBufferSync->timestamp_ahead;
+        newBufferSync->state().last_display = ++newBufferSync->state().timestamp_ahead;
 
-    memcpy(Ptr<uint8_t>(entry.callback_data).get(emuenv.mem), callbackData.get(emuenv.mem), queue.callback_data_size);
     queue.write_index++;
     set_event_flag(emuenv.kernel, queue.ready_event, 1);
 
@@ -2806,7 +3589,7 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
     // The renderer can wait for the callback of an entry, and that one for the caller: go on if it takes much longer
     // than one that only waits for the display.
     constexpr int64_t LONG_CALLBACK_MS = 100;
-    const ThreadState::HostWait waiting(thread);
+    const ThreadHostWait waiting(caller);
     while (!renderer::wait_for_vertices(*emuenv.renderer, 10)) {
         const int64_t start = queue.callback_start;
         if (start != 0 && steady_milliseconds() - start > LONG_CALLBACK_MS)
@@ -2818,24 +3601,38 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
 
 EXPORT(int, sceGxmDisplayQueueFinish) {
     TRACY_FUNC(sceGxmDisplayQueueFinish);
-    DisplayQueue &queue = emuenv.gxm.display_queue;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    std::shared_ptr<GxmState> state;
+    GxmState *gxm = &emuenv.gxm;
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem)) {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&caller->cpu->mem);
+        if (emuenv.gxm.process_states_shutdown || process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        state = process->second;
+        gxm = state.get();
+    }
+    DisplayQueue &queue = gxm->display_queue;
     if (!queue.thread)
         return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    ThreadState &thread = *emuenv.kernel.get_thread(thread_id);
     while (queue.write_index != queue.read_index) {
-        if (wait_event_flag(emuenv.kernel, thread, queue.complete_event, 1) == SCE_KERNEL_ERROR_THREAD_STOPPED)
+        if (queue.exit)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        if (wait_event_flag(emuenv.kernel, *caller, queue.complete_event, 1) == SCE_KERNEL_ERROR_THREAD_STOPPED)
             return 0;
     }
     return 0;
 }
 
 // The entry of the thread SceGxmDisplayQueue
-static uint32_t display_queue_thread(EmuEnvState &emuenv, ThreadState &thread) {
-    DisplayQueue &queue = emuenv.gxm.display_queue;
+static uint32_t display_queue_thread(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, ThreadState &thread) {
+    DisplayQueue &queue = gxm.display_queue;
     set_event_flag(emuenv.kernel, queue.complete_event, 1);
 
     while (!queue.exit) {
-        if (!display_queue_flip(emuenv, thread))
+        if (!display_queue_flip(emuenv, gxm, mem, thread))
             return 0;
         if (wait_event_flag(emuenv.kernel, thread, queue.ready_event, 1) == SCE_KERNEL_ERROR_THREAD_STOPPED)
             return 0;
@@ -2845,7 +3642,7 @@ static uint32_t display_queue_thread(EmuEnvState &emuenv, ThreadState &thread) {
     while (queue.read_index != queue.write_index) {
         if (thread.delay_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(10), false) != SCE_KERNEL_OK)
             return 0;
-        if (!display_queue_flip(emuenv, thread))
+        if (!display_queue_flip(emuenv, gxm, mem, thread))
             return 0;
     }
     thread.exit_delete(0);
@@ -2895,11 +3692,11 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
 }
 
 // Takes the memory that the commands of a draw need in a deferred context
-static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context) {
+static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext &context, std::unique_lock<std::mutex> &process_lock) {
     if (context.state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
         return true;
     const Address used_end = context.command_memory.next;
-    if (!find_memory(emuenv, thread_id, context, context.command_memory, DRAW_COMMAND_SIZE))
+    if (!find_memory(emuenv, thread_id, context, context.command_memory, DRAW_COMMAND_SIZE, process_lock))
         return false;
     if (context.command_memory.next != used_end) {
         // The app gave new memory, the commands so far stay with the old one
@@ -2908,6 +3705,15 @@ static bool use_draw_memory(EmuEnvState &emuenv, SceUID thread_id, SceGxmContext
     }
     context.command_memory.next += DRAW_COMMAND_SIZE;
     return true;
+}
+
+// Uses up the memory reserved for the default uniforms of a program. Returns false if it needs some and has none
+static bool use_default_uniforms(DefaultUniforms &uniforms, ContextMemory &memory, const SceGxmProgram &program) {
+    if (uniforms == DefaultUniforms::Reserved) {
+        memory.next += program.default_uniform_buffer_count * 4;
+        uniforms = DefaultUniforms::Used;
+    }
+    return uniforms != DefaultUniforms::None || program.default_uniform_buffer_count == 0;
 }
 
 // Sends the uniform buffers and textures of a program to the renderer, those of the precomputed state if there is one
@@ -2932,15 +3738,6 @@ static void gxmSetProgramInputs(EmuEnvState &emuenv, SceGxmContext *context, con
         if (units[i] && i < textures.size())
             renderer::set_texture(*emuenv.renderer, context->renderer.get(), first_unit + i, textures[i]);
     }
-}
-
-// Uses up the memory reserved for the default uniforms of a program. Returns false if it needs some and has none
-static bool use_default_uniforms(DefaultUniforms &uniforms, ContextMemory &memory, const SceGxmProgram &program) {
-    if (uniforms == DefaultUniforms::Reserved) {
-        memory.next += program.default_uniform_buffer_count * 4;
-        uniforms = DefaultUniforms::Used;
-    }
-    return uniforms != DefaultUniforms::None || program.default_uniform_buffer_count == 0;
 }
 
 // Default uniforms in memory of the context belong to one program in one scene.
@@ -2970,6 +3767,7 @@ static uint32_t get_needed_parts(const GxmContextState &state, const SceGxmFragm
 // Every draw goes through here. It takes the vertex streams of the context if it has none of its own.
 static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
     const MemState &mem = emuenv.mem;
+    std::unique_lock<std::mutex> process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
     GxmContextState &state = context->state;
     if (!state.active) {
         if (state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED)
@@ -2980,8 +3778,9 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
     if (!draw)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!state.fragment_program || !state.vertex_program)
+    if (!state.fragment_program || !state.vertex_program) {
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    }
 
     const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
     const SceGxmFragmentProgram &fragment_program = *state.fragment_program.get(mem);
@@ -3004,8 +3803,9 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
             return RET_ERROR(SCE_GXM_ERROR_UNIFORM_BUFFER_NOT_RESERVED);
     }
 
-    if (!use_draw_memory(emuenv, thread_id, *context))
+    if (!use_draw_memory(emuenv, thread_id, *context, process_lock)) {
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
+    }
 
     if (draw->vertex_count == 0 || draw->instance_count == 0)
         return 0;
@@ -3059,6 +3859,107 @@ static int gxmDraw(EmuEnvState &emuenv, const char *export_name, SceUID thread_i
     return 0;
 }
 
+static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, Ptr<SceGxmContext> context_ptr, SceGxmPrimitiveType prim_type, SceGxmIndexFormat index_type, Ptr<const void> index_data, uint32_t index_count, uint32_t instance_count) {
+    if (!context_ptr || !index_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context = context_ptr.get(mem);
+    if (!context)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    GxmState *gxm = &emuenv.gxm;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        gxm = process->second.get();
+        if (!gxm->immediate_contexts.contains(context) && !gxm->deferred_contexts.contains(context))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    if (!context->state.active)
+        return RET_ERROR(context->state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED ? SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST : SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+    if (!context->state.fragment_program || !context->state.vertex_program)
+        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    if (!use_draw_memory(emuenv, thread_id, *context, process_lock))
+        return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
+    if (index_count == 0 || instance_count == 0)
+        return 0;
+
+    const int32_t base_vertex = static_cast<int32_t>(static_cast<uint32_t>(index_type) & 0x00FFFFFFu);
+    const SceGxmIndexFormat actual_index_type = static_cast<SceGxmIndexFormat>(static_cast<uint32_t>(index_type) & 0xFF000000u);
+    const SceGxmFragmentProgram *fragment_program = context->state.fragment_program.get(mem);
+    const SceGxmVertexProgram *vertex_program = context->state.vertex_program.get(mem);
+    if (!fragment_program || !vertex_program || !fragment_program->program || !vertex_program->program
+        || !fragment_program->renderer_data || !vertex_program->renderer_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const SceGxmProgram *vertex_gxp = vertex_program->program.get(mem);
+    const SceGxmProgram *fragment_gxp = fragment_program->program.get(mem);
+    const void *indices = index_data.get(mem);
+    if (!vertex_gxp || !fragment_gxp || !indices)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    gxmSetUniformBuffers(*emuenv.renderer, *gxm, context, *vertex_gxp, context->state.vertex_uniform_buffers, vertex_program->renderer_data->uniform_buffer_sizes, mem);
+    gxmSetUniformBuffers(*emuenv.renderer, *gxm, context, *fragment_gxp, context->state.fragment_uniform_buffers, fragment_program->renderer_data->uniform_buffer_sizes, mem);
+    if (context->last_precomputed) {
+        renderer::set_program(*emuenv.renderer, context->renderer.get(), context->state.vertex_program, false);
+        renderer::set_program(*emuenv.renderer, context->renderer.get(), context->state.fragment_program, true);
+        context->last_precomputed = false;
+    }
+
+    const gxp::TextureInfo vertex_textures = vertex_program->renderer_data->textures_used & context->is_vert_texture_dirty;
+    context->is_vert_texture_dirty &= ~vertex_textures;
+    const gxp::TextureInfo fragment_textures = fragment_program->renderer_data->textures_used & context->is_frag_texture_dirty;
+    context->is_frag_texture_dirty &= ~fragment_textures;
+    for (uint16_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++) {
+        if (vertex_textures[i])
+            renderer::set_texture(*emuenv.renderer, context->renderer.get(), SCE_GXM_MAX_TEXTURE_UNITS + i, context->state.textures[SCE_GXM_MAX_TEXTURE_UNITS + i]);
+        if (fragment_textures[i])
+            renderer::set_texture(*emuenv.renderer, context->renderer.get(), i, context->state.textures[i]);
+    }
+
+    uint32_t max_index = 0;
+    if (!emuenv.renderer->features.enable_memory_mapping) {
+        if (actual_index_type == SCE_GXM_INDEX_FORMAT_U16)
+            max_index = std::ranges::max(std::span(static_cast<const uint16_t *>(indices), index_count));
+        else
+            max_index = std::ranges::max(std::span(static_cast<const uint32_t *>(indices), index_count));
+        if (base_vertex > 0)
+            max_index += static_cast<uint32_t>(base_vertex);
+    }
+
+    std::array<size_t, SCE_GXM_MAX_VERTEX_STREAMS> stream_sizes{};
+    std::bitset<SCE_GXM_MAX_VERTEX_STREAMS> streams_used;
+    for (const SceGxmVertexAttribute &attribute : vertex_program->attributes) {
+        streams_used.set(attribute.streamIndex);
+        if (emuenv.renderer->features.enable_memory_mapping)
+            continue;
+        const SceGxmVertexStream &stream = vertex_program->streams[attribute.streamIndex];
+        const size_t last_element = gxm::is_stream_instancing(static_cast<SceGxmIndexSource>(stream.indexSource)) ? instance_count - 1 : max_index;
+        const size_t attribute_size = gxm::attribute_format_size(attribute.format) * attribute.componentCount;
+        stream_sizes[attribute.streamIndex] = std::max(stream_sizes[attribute.streamIndex], attribute.offset + last_element * stream.stride + attribute_size);
+    }
+    for (uint32_t i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++) {
+        if (streams_used[i])
+            renderer::set_vertex_stream(*emuenv.renderer, context->renderer.get(), i, stream_sizes[i], context->state.stream_data[i]);
+    }
+
+    renderer::draw(*emuenv.renderer, context->renderer.get(), prim_type, actual_index_type, index_data, index_count, instance_count, base_vertex);
+    use_default_uniforms(context->vertex_default_uniforms, context->vertex_memory, *vertex_gxp);
+    use_default_uniforms(context->fragment_default_uniforms, context->fragment_memory, *fragment_gxp);
+    return 0;
+}
+
 // index_wrap is the number of indices of each instance
 static void set_draw_params(SceGxmPrecomputedDraw &draw, SceGxmPrimitiveType type, SceGxmIndexFormat index_format, Ptr<const void> index_data, uint32_t index_count, uint32_t index_wrap) {
     if (index_wrap != 0 && index_count % index_wrap != 0)
@@ -3071,183 +3972,531 @@ static void set_draw_params(SceGxmPrecomputedDraw &draw, SceGxmPrimitiveType typ
     draw.instance_count = index_wrap != 0 ? index_count / index_wrap : 0;
 }
 
-EXPORT(int, sceGxmDraw, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount) {
+EXPORT(int, sceGxmDraw, Ptr<SceGxmContext> context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount) {
     TRACY_FUNC(sceGxmDraw, context, primType, indexType, indexData, indexCount);
     if (!context || !indexData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem))
+        return gxmDrawElementGeneral(emuenv, export_name, thread_id, context, primType, indexType, indexData, indexCount, 1);
+    SceGxmContext *context_data = context.get(mem);
+    if (!context_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
     SceGxmPrecomputedDraw draw{};
     set_draw_params(draw, primType, indexType, indexData, indexCount, indexCount);
-    return gxmDraw(emuenv, export_name, thread_id, context, &draw);
+    return gxmDraw(emuenv, export_name, thread_id, context_data, &draw);
 }
 
-EXPORT(int, sceGxmDrawInstanced, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t indexWrap) {
+EXPORT(int, sceGxmDrawInstanced, Ptr<SceGxmContext> context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t indexWrap) {
     TRACY_FUNC(sceGxmDrawInstanced, context, primType, indexType, indexData, indexCount, indexWrap);
     if (!context || !indexData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        if (indexWrap && indexCount % indexWrap != 0)
+            LOG_WARN("Extra vertexes are requested to be drawn (ignored)");
+        return gxmDrawElementGeneral(emuenv, export_name, thread_id, context, primType, indexType, indexData,
+            indexWrap, indexWrap ? indexCount / indexWrap : 0);
+    }
+    SceGxmContext *context_data = context.get(mem);
+    if (!context_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
     SceGxmPrecomputedDraw draw{};
     set_draw_params(draw, primType, indexType, indexData, indexCount, indexWrap);
-    return gxmDraw(emuenv, export_name, thread_id, context, &draw);
+    return gxmDraw(emuenv, export_name, thread_id, context_data, &draw);
 }
 
-EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, const SceGxmPrecomputedDraw *draw) {
-    TRACY_FUNC(sceGxmDrawPrecomputed, context, draw);
+EXPORT(int, sceGxmDrawPrecomputed, Ptr<SceGxmContext> context, Ptr<const SceGxmPrecomputedDraw> draw_ptr) {
+    TRACY_FUNC(sceGxmDrawPrecomputed, context, draw_ptr);
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    return gxmDraw(emuenv, export_name, thread_id, context, draw);
-}
-
-EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandList *commandList) {
-    TRACY_FUNC(sceGxmEndCommandList, deferredContext, commandList);
-    if (!deferredContext) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const bool secondary = !emuenv.kernel.is_primary_address_space(mem);
+    if (!secondary) {
+        const SceGxmPrecomputedDraw *draw = draw_ptr.get(mem);
+        if (!draw)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return gxmDraw(emuenv, export_name, thread_id, context_ptr, draw);
+    }
+    if (!draw_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    SceGxmContext &context_data = *context_ptr;
+    const SceGxmPrecomputedDraw *draw = nullptr;
+    GxmState *gxm = &emuenv.gxm;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (secondary) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        gxm = process->second.get();
+        if (!gxm->immediate_contexts.contains(&context_data) && !gxm->deferred_contexts.contains(&context_data))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (deferredContext->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
+    if (!context_data.state.active) {
+        if (context_data.state.type == SCE_GXM_CONTEXT_TYPE_DEFERRED) {
+            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
+        } else {
+            return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
+        }
+    }
+
+    renderer::PrecomputedDrawSnapshot snapshot;
+    if (secondary && !renderer::read_precomputed_draw(mem, caller->cpu->get_reg(1), context_data.state.precomputed_vertex_state.address(), context_data.state.precomputed_fragment_state.address(), snapshot))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (secondary)
+        draw = &snapshot.draw;
+    const uint32_t encoded_index_format = static_cast<uint32_t>(draw->index_format);
+    const int32_t base_vertex = static_cast<int32_t>(encoded_index_format & 0x00FFFFFFu);
+    const auto index_format = static_cast<SceGxmIndexFormat>(encoded_index_format & 0xFF000000u);
+    if (secondary && (!draw->index_data || !draw->vertex_count || !draw->instance_count || (index_format != SCE_GXM_INDEX_FORMAT_U16 && index_format != SCE_GXM_INDEX_FORMAT_U32)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    SceGxmPrecomputedVertexState *vertex_state = secondary ? (snapshot.has_vertex ? &snapshot.vertex : nullptr)
+                                                           : context_data.state.precomputed_vertex_state.get(mem);
+    SceGxmPrecomputedFragmentState *fragment_state = secondary ? (snapshot.has_fragment ? &snapshot.fragment : nullptr)
+                                                               : context_data.state.precomputed_fragment_state.get(mem);
+
+    // not sure if precomputed uses current program... maybe it does?
+    // anyway states have to be made on a program to program basis so this should be safe
+    const Ptr<const SceGxmFragmentProgram> fragment_program_gptr = fragment_state ? fragment_state->program : context_data.state.fragment_program;
+    const Ptr<const SceGxmVertexProgram> vertex_program_gptr = vertex_state ? vertex_state->program : context_data.state.vertex_program;
+
+    if (!vertex_program_gptr || !fragment_program_gptr) {
+        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    }
+    if (!use_draw_memory(emuenv, thread_id, context_data, process_lock)) {
+        return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
+    }
+    if (secondary) {
+        const std::lock_guard info_lock(gxm->program_info_mutex);
+        if (!gxm->vertex_program_info.contains(vertex_program_gptr.address()) || !gxm->fragment_program_info.contains(fragment_program_gptr.address()))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    const GuestMemoryRange program_ranges[] = {
+        { vertex_program_gptr.address(), sizeof(SceGxmVertexProgram) },
+        { fragment_program_gptr.address(), sizeof(SceGxmFragmentProgram) }
+    };
+    const uint64_t program_pin = secondary ? pin_guest_memory(mem, program_ranges) : 0;
+    if (secondary && !program_pin)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const auto unpin_programs = [program_pin](MemState *state) {
+        if (program_pin)
+            unpin_guest_memory(*state, program_pin);
+    };
+    const std::unique_ptr<MemState, decltype(unpin_programs)> program_guard(&mem, unpin_programs);
+    const SceGxmFragmentProgram *fragment_program = fragment_program_gptr.get(mem);
+    const SceGxmVertexProgram *vertex_program = vertex_program_gptr.get(mem);
+    if (!vertex_program->renderer_data || !fragment_program->renderer_data)
+        return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
+    renderer::set_program(*emuenv.renderer, context_data.renderer.get(), fragment_program_gptr, true);
+    renderer::set_program(*emuenv.renderer, context_data.renderer.get(), vertex_program_gptr, false);
+
+    // Set uniforms
+    SceGxmProgram vertex_header{};
+    SceGxmProgram fragment_header{};
+    if (secondary && (!vertex_program->program || !fragment_program->program || !read_guest_memory(mem, vertex_program->program.address(), &vertex_header, sizeof(vertex_header)) || !read_guest_memory(mem, fragment_program->program.address(), &fragment_header, sizeof(fragment_header))))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const SceGxmProgram &vertex_program_gxp = secondary ? vertex_header : *vertex_program->program.get(mem);
+    const SceGxmProgram &fragment_program_gxp = secondary ? fragment_header : *fragment_program->program.get(mem);
+
+    std::span<UniformBuffer> vertex_buffers = vertex_state ? std::span(secondary ? snapshot.vertex_buffers.data() : vertex_state->uniform_buffers.get(mem), vertex_state->buffer_count) : context_data.state.vertex_uniform_buffers;
+    std::span<UniformBuffer> fragment_buffers = fragment_state ? std::span(secondary ? snapshot.fragment_buffers.data() : fragment_state->uniform_buffers.get(mem), fragment_state->buffer_count) : context_data.state.fragment_uniform_buffers;
+
+    const gxp::TextureInfo vert_textures_sync = vertex_program->renderer_data->textures_used;
+    const gxp::TextureInfo frag_textures_sync = fragment_program->renderer_data->textures_used;
+    if (secondary) {
+        for (size_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; ++i) {
+            if ((vertex_state && vert_textures_sync[i] && i >= vertex_state->texture_count) || (fragment_state && frag_textures_sync[i] && i >= fragment_state->texture_count))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        }
+        for (const SceGxmVertexAttribute &attribute : vertex_program->attributes) {
+            if (attribute.streamIndex >= draw->stream_count || attribute.streamIndex >= vertex_program->streams.size())
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        }
+    }
+
+    // Update vertex data. We should stores a copy of the data to pass it to GPU later, since another scene
+    // may start to overwrite stuff when this scene is being processed in our queue (in case of OpenGL).
+    uint32_t max_index = 0;
+    if (!emuenv.renderer->features.enable_memory_mapping) {
+        // we don't need to get the vertex buffer size with memory mapping
+        if (secondary) {
+            if (!renderer::read_precomputed_max_index(mem, draw->index_data, index_format, draw->vertex_count, max_index))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        } else if (index_format == SCE_GXM_INDEX_FORMAT_U16) {
+            const uint16_t *const data = draw->index_data.cast<const uint16_t>().get(mem);
+            max_index = *std::max_element(&data[0], &data[draw->vertex_count]);
+        } else {
+            const uint32_t *const data = draw->index_data.cast<const uint32_t>().get(mem);
+            max_index = *std::max_element(&data[0], &data[draw->vertex_count]);
+        }
+        // Account for base vertex offset when computing vertex buffer size
+        if (base_vertex > 0)
+            max_index += static_cast<uint32_t>(base_vertex);
+    }
+
+    renderer::set_program(*emuenv.renderer, context_data.renderer.get(), fragment_program_gptr, true);
+    renderer::set_program(*emuenv.renderer, context_data.renderer.get(), vertex_program_gptr, false);
+    gxmSetUniformBuffers(*emuenv.renderer, *gxm, &context_data, vertex_program_gxp, vertex_buffers, vertex_program->renderer_data->uniform_buffer_sizes, mem);
+    gxmSetUniformBuffers(*emuenv.renderer, *gxm, &context_data, fragment_program_gxp, fragment_buffers, fragment_program->renderer_data->uniform_buffer_sizes, mem);
+
+    // set all textures that are used and mark them as dirty
+    context_data.is_vert_texture_dirty |= vert_textures_sync;
+    context_data.is_frag_texture_dirty |= frag_textures_sync;
+    const SceGxmTexture *frag_textures = fragment_state ? (secondary ? snapshot.fragment_textures.data() : fragment_state->textures.get(mem)) : context_data.state.textures.data();
+    const SceGxmTexture *vert_textures = vertex_state ? (secondary ? snapshot.vertex_textures.data() : vertex_state->textures.get(mem)) : (context_data.state.textures.data() + SCE_GXM_MAX_TEXTURE_UNITS);
+    for (uint16_t texture_index = 0; texture_index < SCE_GXM_MAX_TEXTURE_UNITS; texture_index++) {
+        if (vert_textures_sync[texture_index]) {
+            const uint16_t index_position = SCE_GXM_MAX_TEXTURE_UNITS + texture_index;
+            renderer::set_texture(*emuenv.renderer, context_data.renderer.get(), index_position, vert_textures[texture_index]);
+        }
+
+        if (frag_textures_sync[texture_index])
+            renderer::set_texture(*emuenv.renderer, context_data.renderer.get(), texture_index, frag_textures[texture_index]);
+    }
+
+    size_t max_data_length[SCE_GXM_MAX_VERTEX_STREAMS] = {};
+    std::uint32_t stream_used = 0;
+    for (const SceGxmVertexAttribute &attribute : vertex_program->attributes) {
+        if (!emuenv.renderer->features.enable_memory_mapping) {
+            const size_t attribute_size = gxm::attribute_format_size(attribute.format) * attribute.componentCount;
+            const SceGxmVertexStream &stream = vertex_program->streams[attribute.streamIndex];
+            const SceGxmIndexSource index_source = static_cast<SceGxmIndexSource>(stream.indexSource);
+            const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? (static_cast<size_t>(draw->instance_count - 1) * stream.stride) : (static_cast<size_t>(max_index) * stream.stride);
+            const size_t data_length = attribute.offset + data_passed_length + attribute_size;
+            max_data_length[attribute.streamIndex] = std::max<size_t>(max_data_length[attribute.streamIndex], data_length);
+        }
+
+        stream_used |= (1 << attribute.streamIndex);
+    }
+
+    auto stream_data = secondary ? snapshot.streams.data() : draw->stream_data.get(mem);
+    // Copy and queue upload
+    for (size_t stream_index = 0; stream_index < SCE_GXM_MAX_VERTEX_STREAMS; ++stream_index) {
+        // Upload it
+        if (stream_used & (1 << static_cast<std::uint16_t>(stream_index))) {
+            const size_t data_length = max_data_length[stream_index];
+            const Ptr<const void> data = stream_data[stream_index];
+
+            renderer::set_vertex_stream(*emuenv.renderer, context_data.renderer.get(), stream_index,
+                data_length, data);
+        }
+    }
+
+    renderer::draw(*emuenv.renderer, context_data.renderer.get(), draw->type, index_format, draw->index_data,
+        draw->vertex_count, draw->instance_count, base_vertex);
+
+    // even in a precomputed draw, this is needed as some parts of the pipeline can be not precomputed
+    if (!vertex_state)
+        use_default_uniforms(context_data.vertex_default_uniforms, context_data.vertex_memory, vertex_program_gxp);
+    if (!fragment_state)
+        use_default_uniforms(context_data.fragment_default_uniforms, context_data.fragment_memory, fragment_program_gxp);
+
+    context_data.last_precomputed = true;
+    return 0;
+}
+
+EXPORT(int, sceGxmEndCommandList, Ptr<SceGxmContext> deferredContext, Ptr<SceGxmCommandList> commandList) {
+    TRACY_FUNC(sceGxmEndCommandList, deferredContext, commandList);
+    if (!deferredContext || !commandList)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    GxmContextAccess access(emuenv, thread_id, deferredContext, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    MemState &mem = caller->cpu->mem;
+
+    SceGxmContext &context = access.get_context();
+    SceGxmCommandList *list = commandList.get(mem);
+    if (!list)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (context.state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (!commandList) {
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    if (!deferredContext->state.active) {
+    if (!context.state.active) {
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_COMMAND_LIST);
     }
-
-    deferredContext->command_memory.next += LIST_END_COMMAND_SIZE;
-    deferredContext->keep_commands(deferredContext->command_memory.next);
-    commandList->commands = deferredContext->list;
+    context.command_memory.next += LIST_END_COMMAND_SIZE;
+    context.keep_commands(context.command_memory.next);
+    list->commands = context.list;
 
     // Reset active state
-    deferredContext->state.active = false;
-    drop_default_uniforms(deferredContext->vertex_default_uniforms);
-    drop_default_uniforms(deferredContext->fragment_default_uniforms);
+    context.state.active = false;
+    drop_default_uniforms(context.vertex_default_uniforms);
+    drop_default_uniforms(context.fragment_default_uniforms);
+    context.reset_recording();
 
     return 0;
 }
 
-EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNotification, SceGxmNotification *fragmentNotification) {
+EXPORT(int, sceGxmEndScene, Ptr<SceGxmContext> context, SceGxmNotification *vertexNotification, SceGxmNotification *fragmentNotification) {
     TRACY_FUNC(sceGxmEndScene, context, vertexNotification, fragmentNotification);
-    const MemState &mem = emuenv.mem;
-
     if (!context) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = *context_ptr;
+    GxmState *gxm = &emuenv.gxm;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        gxm = process->second.get();
+        if (!gxm->immediate_contexts.contains(context_ptr))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (context_data.state.fragment_sync_object) {
+            const std::lock_guard sync_lock(gxm->sync_objects_mutex);
+            if (!gxm->sync_objects.contains(context_data.state.fragment_sync_object.get(mem)))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+    }
+
+    if (context_data.state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (!context->state.active) {
+    if (!context_data.state.active) {
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
     }
 
     SceGxmNotification empty_notification = { Ptr<uint32_t>(0), 0 };
 
     // Add command to end the scene
-    renderer::sync_surface_data(*emuenv.renderer, context->renderer.get(), vertexNotification ? *vertexNotification : empty_notification, fragmentNotification ? *fragmentNotification : empty_notification);
+    {
+        ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+        renderer::sync_surface_data(*emuenv.renderer, context_data.renderer.get(), vertexNotification ? *vertexNotification : empty_notification, fragmentNotification ? *fragmentNotification : empty_notification);
+    }
 
-    if (context->state.fragment_sync_object) {
-        SceGxmSyncObject *sync = context->state.fragment_sync_object.get(mem);
-        uint32_t cmd_timestamp = ++sync->timestamp_ahead;
+    if (context_data.state.fragment_sync_object) {
+        SceGxmSyncObject *sync = context_data.state.fragment_sync_object.get(mem);
+        uint32_t cmd_timestamp = ++sync->state().timestamp_ahead;
 
-        renderer::add_command(context->renderer.get(), renderer::CommandOpcode::SignalSyncObject,
-            nullptr, context->state.fragment_sync_object, cmd_timestamp);
+        renderer::add_command(context_data.renderer.get(), renderer::CommandOpcode::SignalSyncObject,
+            nullptr, context_data.state.fragment_sync_object, cmd_timestamp);
     }
 
     // Submit our command list
-    renderer::submit_command_list(*emuenv.renderer, context->renderer.get(), context->renderer->command_list);
-    renderer::reset_command_list(context->renderer->command_list);
+    renderer::submit_command_list(*emuenv.renderer, context_data.renderer.get(), context_data.renderer->command_list);
+    renderer::reset_command_list(context_data.renderer->command_list);
 
-    context->state.active = false;
-    drop_default_uniforms(context->vertex_default_uniforms);
-    drop_default_uniforms(context->fragment_default_uniforms);
-    emuenv.gxm.scene_open = false;
+    const auto immediate_context = gxm->immediate_contexts.find(context_ptr);
+    if (immediate_context != gxm->immediate_contexts.end())
+        gxm->last_immediate_context = immediate_context->second;
+
+    context_data.state.active = false;
+    drop_default_uniforms(context_data.vertex_default_uniforms);
+    drop_default_uniforms(context_data.fragment_default_uniforms);
+    gxm->scene_open = false;
     return 0;
 }
 
-EXPORT(int, sceGxmExecuteCommandList, SceGxmContext *context, SceGxmCommandList *commandList) {
+EXPORT(int, sceGxmExecuteCommandList, Ptr<SceGxmContext> context, Ptr<SceGxmCommandList> commandList) {
     TRACY_FUNC(sceGxmExecuteCommandList, context, commandList);
-    if (!context) {
+    if (!context || !commandList) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    GxmState &gxm = *access.gxm_state();
+    SceGxmContext &context_data = access.get_context();
+    SceGxmCommandList *command_list_data = commandList.get(mem);
+    if (!command_list_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (context_data.state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (!context->state.active) {
+    if (!context_data.state.active) {
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
     }
 
-    if (!commandList || !commandList->commands.first)
+    if (!command_list_data->commands.first)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    // The commands of the list become a part of the scene
-    append_commands(context->renderer->command_list, commandList->commands);
+    const bool registered_command_list = std::ranges::any_of(gxm.deferred_contexts, [&](const auto &entry) {
+        return std::ranges::any_of(entry.first->recorded_commands, [&](const auto &record) {
+            return record.second.commands.first == command_list_data->commands.first;
+        });
+    });
+    if (!registered_command_list)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    append_commands(context_data.renderer->command_list, command_list_data->commands);
 
     // Restore back our GXM state
-    gxmContextStateRestore(*emuenv.renderer, context);
+    gxmContextStateRestore(*emuenv.renderer, &context_data);
 
     return 0;
 }
 
-EXPORT(int, sceGxmFinish, SceGxmContext *context) {
-    TRACY_FUNC(sceGxmFinish, context);
+EXPORT(int, sceGxmFinish, Ptr<SceGxmContext> context_ptr) {
+    TRACY_FUNC(sceGxmFinish, context_ptr);
 
-    if (!context)
+    if (!context_ptr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    {
-        const std::lock_guard<std::mutex> guard(emuenv.gxm.contexts_mutex);
-        if (!emuenv.gxm.contexts.contains(context))
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    const ThreadHostWait host_wait(caller);
+
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        if (thread_id == process->second->display_queue.thread)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+        const auto &deferred_contexts = process->second->deferred_contexts;
+        if (std::ranges::any_of(deferred_contexts, [&](const auto &entry) {
+                return entry.second == context_ptr.address();
+            }))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        const auto &contexts = process->second->immediate_contexts;
+        const auto immediate_context = std::ranges::find_if(contexts, [&](const auto &entry) {
+            return entry.second == context_ptr.address();
+        });
+        if (immediate_context == contexts.end() || !immediate_context->first->renderer)
             return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+        // A global queue barrier avoids selecting the secondary context as the Shell's active context.
+        renderer::finish(*emuenv.renderer, nullptr);
+        return 0;
     }
-    if (context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     if (thread_id == emuenv.gxm.display_queue.thread)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
 
+    SceGxmContext *context = context_ptr.get(mem);
+    if (!context)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (emuenv.gxm.deferred_contexts.contains(context))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    const auto immediate_context = emuenv.gxm.immediate_contexts.find(context);
+    if (immediate_context == emuenv.gxm.immediate_contexts.end()
+        || immediate_context->second != context_ptr.address() || context->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     renderer::Context *renderer_context = context->renderer.get();
     if (!renderer_context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    // Wait on this context's rendering finish code.
-    const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
     renderer::finish(*emuenv.renderer, renderer_context);
 
     return 0;
 }
 
-EXPORT(SceGxmPassType, sceGxmFragmentProgramGetPassType, const SceGxmFragmentProgram *fragmentProgram) {
+EXPORT(SceGxmPassType, sceGxmFragmentProgramGetPassType, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramGetPassType, fragmentProgram);
-    assert(fragmentProgram);
-    return fragmentProgram->pass_type;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmFragmentProgramGetPassType: unknown thread {}", thread_id);
+        return {};
+    }
+    const auto *program = fragmentProgram.get(caller->cpu->mem);
+    if (!program) {
+        LOG_ERROR("sceGxmFragmentProgramGetPassType: invalid fragment program {}", log_hex(fragmentProgram.address()));
+        return {};
+    }
+    return program->pass_type;
 }
 
-EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, const SceGxmFragmentProgram *fragmentProgram) {
+EXPORT(Ptr<const SceGxmProgram>, sceGxmFragmentProgramGetProgram, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramGetProgram, fragmentProgram);
-    assert(fragmentProgram);
-    return fragmentProgram->program;
+    if (!fragmentProgram) {
+        LOG_ERROR("sceGxmFragmentProgramGetProgram: null fragment program");
+        return {};
+    }
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmFragmentProgramGetProgram: unknown thread {}", thread_id);
+        return {};
+    }
+    const MemState &mem = caller->cpu->mem;
+    if (!fragmentProgram.get(mem)) {
+        LOG_ERROR("sceGxmFragmentProgramGetProgram: invalid fragment program {}", log_hex(fragmentProgram.address()));
+        return {};
+    }
+    return fragmentProgram.get(mem)->program;
 }
 
-EXPORT(bool, sceGxmFragmentProgramIsEnabled, const SceGxmFragmentProgram *fragmentProgram) {
+EXPORT(bool, sceGxmFragmentProgramIsEnabled, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmFragmentProgramIsEnabled, fragmentProgram);
-    assert(fragmentProgram);
-    return fragmentProgram->is_enabled;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmFragmentProgramIsEnabled: unknown thread {}", thread_id);
+        return false;
+    }
+    const auto *program = fragmentProgram.get(caller->cpu->mem);
+    if (!program) {
+        LOG_ERROR("sceGxmFragmentProgramIsEnabled: invalid fragment program {}", log_hex(fragmentProgram.address()));
+        return false;
+    }
+    return program->is_enabled;
 }
 
-EXPORT(int, sceGxmGetContextType, const SceGxmContext *context, SceGxmContextType *type) {
+EXPORT(int, sceGxmGetContextType, Ptr<const SceGxmContext> context, SceGxmContextType *type) {
     TRACY_FUNC(sceGxmGetContextType, context, type);
     if (!context || !type) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    *type = context->state.type;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    const SceGxmContext *context_data = context.get(caller->cpu->mem);
+    if (!context_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    *type = context_data->state.type;
 
     return 0;
 }
@@ -3265,24 +4514,51 @@ static int get_deferred_memory(const char *export_name, SceUID thread_id, const 
     return 0;
 }
 
-EXPORT(int, sceGxmGetDeferredContextFragmentBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
+EXPORT(int, sceGxmGetDeferredContextFragmentBuffer, Ptr<const SceGxmContext> deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextFragmentBuffer, deferredContext, mem);
-    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::fragment_memory, mem);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    return get_deferred_memory(export_name, thread_id, deferredContext.get(caller->cpu->mem), &SceGxmContext::fragment_memory, mem);
 }
 
-EXPORT(int, sceGxmGetDeferredContextVdmBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
+EXPORT(int, sceGxmGetDeferredContextVdmBuffer, Ptr<const SceGxmContext> deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextVdmBuffer, deferredContext, mem);
-    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::command_memory, mem);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    return get_deferred_memory(export_name, thread_id, deferredContext.get(caller->cpu->mem), &SceGxmContext::command_memory, mem);
 }
 
-EXPORT(int, sceGxmGetDeferredContextVertexBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
+EXPORT(int, sceGxmGetDeferredContextVertexBuffer, Ptr<const SceGxmContext> deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextVertexBuffer, deferredContext, mem);
-    return get_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::vertex_memory, mem);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    return get_deferred_memory(export_name, thread_id, deferredContext.get(caller->cpu->mem), &SceGxmContext::vertex_memory, mem);
 }
 
 EXPORT(Ptr<uint32_t>, sceGxmGetNotificationRegion) {
     TRACY_FUNC(sceGxmGetNotificationRegion);
-    return emuenv.gxm.notification_region;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("Cannot get GXM notification region for unknown thread {}", thread_id);
+        return Ptr<uint32_t>(0);
+    }
+    Ptr<uint32_t> notification_region;
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        notification_region = emuenv.gxm.notification_region;
+    } else {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        const auto it = emuenv.gxm.process_states.find(&mem);
+        if (it == emuenv.gxm.process_states.end()) {
+            LOG_ERROR("Cannot get notification region for an uninitialized process GXM");
+            return Ptr<uint32_t>(0);
+        }
+        notification_region = it->second->notification_region;
+    }
+    return notification_region;
 }
 
 EXPORT(int, sceGxmGetParameterBufferThreshold, uint32_t *parameterBufferSize) {
@@ -3305,11 +4581,31 @@ static uint16_t get_stream_count(const SceGxmVertexProgram &program) {
     return last_stream + 1;
 }
 
-EXPORT(uint32_t, sceGxmGetPrecomputedDrawSize, const SceGxmVertexProgram *vertexProgram) {
-    TRACY_FUNC(sceGxmGetPrecomputedDrawSize, vertexProgram);
-    assert(vertexProgram);
+static bool get_process_precomputed_program_info(EmuEnvState &emuenv, MemState &mem, Address program_address, bool fragment,
+    GxmPrecomputedProgramInfo &info);
 
-    return static_cast<uint32_t>(get_stream_count(*vertexProgram) * sizeof(StreamData));
+EXPORT(uint32_t, sceGxmGetPrecomputedDrawSize, Ptr<const SceGxmVertexProgram> vertexProgram) {
+    TRACY_FUNC(sceGxmGetPrecomputedDrawSize, vertexProgram);
+    if (!vertexProgram)
+        return 0;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return 0;
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        GxmPrecomputedProgramInfo info{};
+        if (!get_process_precomputed_program_info(emuenv, mem, caller->cpu->get_reg(0), false, info)) {
+            LOG_ERROR_ONCE("{}: unknown secondary vertex program {:#x}", export_name, caller->cpu->get_reg(0));
+            return 0;
+        }
+        return static_cast<uint32_t>(info.stream_count * sizeof(StreamData));
+    }
+
+    const SceGxmVertexProgram *const program = vertexProgram.get(mem);
+    if (!program)
+        return 0;
+    return static_cast<uint32_t>(get_stream_count(*program) * sizeof(StreamData));
 }
 
 // Fallback value returned when computed size is zero.
@@ -3325,39 +4621,84 @@ static SceUInt32 get_precomputed_state_size(const uint16_t buffer_count, const u
     return state_size > 0 ? state_size : SCE_GXM_PRECOMPUTED_OVERHEAD;
 }
 
-EXPORT(SceUInt32, sceGxmGetPrecomputedFragmentStateSize, const SceGxmFragmentProgram *fragmentProgram) {
+static bool get_process_precomputed_program_info(EmuEnvState &emuenv, MemState &mem, Address program_address, bool fragment,
+    GxmPrecomputedProgramInfo &info) {
+    std::shared_ptr<GxmState> process_state;
+    {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return false;
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return false;
+        process_state = process->second;
+    }
+
+    const std::lock_guard info_lock(process_state->program_info_mutex);
+    const auto &programs = fragment ? process_state->fragment_program_info : process_state->vertex_program_info;
+    const auto program = programs.find(program_address);
+    if (program == programs.end())
+        return false;
+    info = program->second;
+    return true;
+}
+
+EXPORT(SceUInt32, sceGxmGetPrecomputedFragmentStateSize, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmGetPrecomputedFragmentStateSize, fragmentProgram);
-    assert(fragmentProgram);
+    if (!fragmentProgram)
+        return 0;
 
-    auto &renderer_data = fragmentProgram->renderer_data;
-    return get_precomputed_state_size(renderer_data->buffer_count, renderer_data->texture_count);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return 0;
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        GxmPrecomputedProgramInfo info{};
+        if (!get_process_precomputed_program_info(emuenv, mem, caller->cpu->get_reg(0), true, info)) {
+            LOG_ERROR_ONCE("{}: unknown secondary fragment program {:#x}", export_name, caller->cpu->get_reg(0));
+            return 0;
+        }
+        return get_precomputed_state_size(info.buffer_count, info.texture_count);
+    }
+
+    const SceGxmFragmentProgram *const program = fragmentProgram.get(mem);
+    if (!program || !program->renderer_data)
+        return 0;
+    return get_precomputed_state_size(program->renderer_data->buffer_count, program->renderer_data->texture_count);
 }
 
-EXPORT(SceUInt32, sceGxmGetPrecomputedVertexStateSize, const SceGxmVertexProgram *vertexProgram) {
+EXPORT(SceUInt32, sceGxmGetPrecomputedVertexStateSize, Ptr<const SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmGetPrecomputedVertexStateSize, vertexProgram);
-    assert(vertexProgram);
+    if (!vertexProgram)
+        return 0;
 
-    auto &renderer_data = vertexProgram->renderer_data;
-    return get_precomputed_state_size(renderer_data->buffer_count, renderer_data->texture_count);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return 0;
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        GxmPrecomputedProgramInfo info{};
+        if (!get_process_precomputed_program_info(emuenv, mem, caller->cpu->get_reg(0), false, info)) {
+            LOG_ERROR_ONCE("{}: unknown secondary vertex program {:#x}", export_name, caller->cpu->get_reg(0));
+            return 0;
+        }
+        return get_precomputed_state_size(info.buffer_count, info.texture_count);
+    }
+
+    const SceGxmVertexProgram *const program = vertexProgram.get(mem);
+    if (!program || !program->renderer_data)
+        return 0;
+    return get_precomputed_state_size(program->renderer_data->buffer_count, program->renderer_data->texture_count);
 }
 
-EXPORT(int, sceGxmGetRenderTargetMemSize, const SceGxmRenderTargetParams *params, uint32_t *hostMemSize) {
+EXPORT(int, sceGxmGetRenderTargetMemSize, Ptr<const SceGxmRenderTargetParams> params, Ptr<uint32_t> hostMemSize) {
     TRACY_FUNC(sceGxmGetRenderTargetMemSize, params, hostMemSize);
-    if (!params)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (params->flags & ~RENDER_TARGET_CREATE_FLAGS)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    if (const int error = check_render_target_params(emuenv, *params))
-        return RET_ERROR(error);
-    if (!hostMemSize)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    *hostMemSize = render_target_driver_memory_size(emuenv, *params);
-    return 0;
+    return gxm::sce_gxm_get_render_target_mem_size(emuenv, thread_id, params, hostMemSize, false, export_name);
 }
 
 // Sets up the display queue of entry_count entries and starts its thread
-static int display_queue_init(EmuEnvState &emuenv, SceUID thread_id, uint32_t max_pending_count, uint32_t entry_count, Address callback, SceSize callback_data_size) {
-    DisplayQueue &queue = emuenv.gxm.display_queue;
+static int display_queue_init(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, SceUID thread_id, uint32_t max_pending_count, uint32_t entry_count, Address callback, SceSize callback_data_size) {
+    DisplayQueue &queue = gxm.display_queue;
     queue.max_pending = max_pending_count;
     queue.read_index = 0;
     queue.write_index = 0;
@@ -3369,30 +4710,38 @@ static int display_queue_init(EmuEnvState &emuenv, SceUID thread_id, uint32_t ma
     queue.exit = false;
     queue.ready_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueReady", 0), emuenv.kernel.get_next_uid());
     queue.complete_event = emuenv.kernel.objects.add(Ref<EventFlag>::make(0, "SceGxmDisplayQueueComplete", 0), emuenv.kernel.get_next_uid());
-    const HostEntry entry = [&emuenv](ThreadState &queue_thread) { return display_queue_thread(emuenv, queue_thread); };
-    const auto thread = emuenv.kernel.create_thread(emuenv.mem, "SceGxmDisplayQueue", entry, SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
+    const HostEntry entry = [&emuenv, &gxm, &mem](ThreadState &queue_thread) { return display_queue_thread(emuenv, gxm, mem, queue_thread); };
+    const auto thread = emuenv.kernel.create_thread(mem, "SceGxmDisplayQueue", entry, SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, 0x1000, 0);
     if (!thread) {
         emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
         emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
         return thread.error();
     }
     queue.thread = (*thread)->id;
-    if (const int err = (*thread)->start(0, Ptr<void>()))
+    gxm.display_queue_thread = (*thread)->id;
+    gxm.display_queue_closed = false;
+    if (const int err = (*thread)->start(0, Ptr<void>())) {
+        (*thread)->remove();
+        emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
+        emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
+        queue.thread = 0;
+        gxm.display_queue_thread = 0;
         return err;
+    }
     // The thread is running once it signals
     wait_event_flag(emuenv.kernel, *emuenv.kernel.get_thread(thread_id), queue.complete_event, 1);
     return 0;
 }
 
 // Creates the display queue: a power of two entries, and their callback data in one block
-static int display_queue_create(EmuEnvState &emuenv, SceUID thread_id, uint32_t max_pending_count, Address callback, SceSize callback_data_size) {
+static int display_queue_create(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, SceUID thread_id, uint32_t max_pending_count, Address callback, SceSize callback_data_size) {
     const uint32_t entry_count = std::bit_ceil(max_pending_count);
-    DisplayQueue &queue = emuenv.gxm.display_queue;
-    queue.callback_data = alloc(emuenv.mem, entry_count * callback_data_size, "SceGxmDisplayQueue");
+    DisplayQueue &queue = gxm.display_queue;
+    queue.callback_data = alloc(mem, entry_count * callback_data_size, "SceGxmDisplayQueue");
     if (!queue.callback_data)
         return SCE_GXM_ERROR_OUT_OF_MEMORY;
-    if (const int err = display_queue_init(emuenv, thread_id, max_pending_count, entry_count, callback, callback_data_size)) {
-        deallocate(emuenv.mem, queue.callback_data);
+    if (const int err = display_queue_init(emuenv, gxm, mem, thread_id, max_pending_count, entry_count, callback, callback_data_size)) {
+        deallocate(mem, queue.callback_data);
         return err;
     }
     return 0;
@@ -3400,8 +4749,8 @@ static int display_queue_create(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
 
 // Lets the display queue thread flip what is left, waits for its end and frees the queue. Returns the
 // error of the wait, and the queue stays if the wait fails.
-static int display_queue_destroy(EmuEnvState &emuenv, SceUID thread_id) {
-    DisplayQueue &queue = emuenv.gxm.display_queue;
+static int display_queue_destroy(EmuEnvState &emuenv, GxmState &gxm, MemState &mem, SceUID thread_id) {
+    DisplayQueue &queue = gxm.display_queue;
     queue.exit = true;
     set_event_flag(emuenv.kernel, queue.ready_event, 1);
     // A caller that ends before the thread leaves the queue to the thread
@@ -3412,8 +4761,9 @@ static int display_queue_destroy(EmuEnvState &emuenv, SceUID thread_id) {
     }
     emuenv.kernel.objects.remove<EventFlag>(queue.complete_event, thread_id);
     emuenv.kernel.objects.remove<EventFlag>(queue.ready_event, thread_id);
-    deallocate(emuenv.mem, queue.callback_data);
+    deallocate(mem, queue.callback_data);
     queue.thread = 0;
+    gxm.display_queue_thread = 0;
     return SCE_KERNEL_OK;
 }
 
@@ -3484,37 +4834,90 @@ static int take_memory(EmuEnvState &emuenv, SceUID thread_id, SceSize parameter_
     return 0;
 }
 
-EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
+EXPORT(int, sceGxmInitialize, Ptr<const SceGxmInitializeParams> params) {
     TRACY_FUNC(sceGxmInitialize, params);
-    if (emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_ALREADY_INITIALIZED);
     if (!params) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (((params->flags != 0x00000000U) && (params->flags != 0x00010000U) && (params->flags != 0x00020000U)) || (params->parameterBufferSize & 0x3FFFF)) {
+    const ThreadStatePtr main_thread = emuenv.kernel.get_thread(thread_id);
+    if (!main_thread)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = main_thread->cpu->mem;
+    const bool uses_process_state = !emuenv.kernel.is_primary_address_space(mem);
+    if (!uses_process_state && emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_ALREADY_INITIALIZED);
+    SceGxmInitializeParams copied_params{};
+    const SceGxmInitializeParams *params_data = nullptr;
+    if (uses_process_state) {
+        const GuestMemoryRange range{ params.address(), sizeof(copied_params) };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&range, 1));
+        if (!pin)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        auto *bytes = reinterpret_cast<uint8_t *>(&copied_params);
+        for (size_t i = 0; i < sizeof(copied_params); ++i)
+            bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        unpin_guest_memory(mem, pin);
+        params_data = &copied_params;
+    } else {
+        params_data = params.get(mem);
+        if (!params_data)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    if (((params_data->flags != 0x00000000U) && (params_data->flags != 0x00010000U) && (params_data->flags != 0x00020000U)) || (params_data->parameterBufferSize & 0x3FFFF)) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
     // The callback data of all the pending entries fits in 0x200 bytes, checked without a wrap of the product
-    if (params->displayQueueCallbackDataSize != 0 && params->displayQueueMaxPendingCount > 0x200 / params->displayQueueCallbackDataSize) {
+    if (params_data->displayQueueCallbackDataSize != 0 && params_data->displayQueueMaxPendingCount > 0x200 / params_data->displayQueueCallbackDataSize) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    if (params->displayQueueCallback && (params->displayQueueMaxPendingCount == 0 || params->displayQueueMaxPendingCount > 16 || params->displayQueueCallbackDataSize == 0)) {
+    if (params_data->displayQueueCallback && (params_data->displayQueueMaxPendingCount == 0 || params_data->displayQueueMaxPendingCount > 16 || params_data->displayQueueCallbackDataSize == 0)) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    // Set before the display queue thread starts, so a second initialize meanwhile is refused
+    if (uses_process_state) {
+        const auto mask = gxm::get_compat_mask(emuenv, thread_id);
+        if (!mask)
+            return mask.error();
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        if (emuenv.gxm.process_states.contains(&mem))
+            return RET_ERROR(SCE_GXM_ERROR_ALREADY_INITIALIZED);
+
+        auto state = std::make_shared<GxmState>();
+        state->compat_mask = *mask;
+        state->params = *params_data;
+        state->initialized = true;
+        state->notification_region = Ptr<uint32_t>(alloc(mem, MiB(1), "SceGxmNotificationRegion"));
+        if (!state->notification_region)
+            return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        memset(state->notification_region.get(mem), 0, MiB(1));
+        state->context_slots = state->notification_region + 0x10000 / sizeof(uint32_t);
+
+        if (params_data->displayQueueCallback) {
+            if (const int error = display_queue_create(emuenv, *state, mem, thread_id, params_data->displayQueueMaxPendingCount, params_data->displayQueueCallback.address(), params_data->displayQueueCallbackDataSize)) {
+                free(mem, state->notification_region.address());
+                return RET_ERROR(error);
+            }
+        }
+        emuenv.gxm.process_states.emplace(&mem, std::move(state));
+        LOG_WARN("Process GXM initialized (display callback={}); secondary graphics support is experimental",
+            log_hex(params_data->displayQueueCallback.address()));
+        return 0;
+    }
+
     emuenv.gxm.initialized = true;
-    emuenv.gxm.params = *params;
-    if (const int error = take_memory(emuenv, thread_id, params->parameterBufferSize)) {
+    emuenv.gxm.params = *params_data;
+    if (const int error = take_memory(emuenv, thread_id, params_data->parameterBufferSize)) {
         emuenv.gxm.initialized = false;
         return RET_ERROR(error);
     }
-    // Without a callback there is no display queue
-    if (params->displayQueueCallback) {
-        if (const int error = display_queue_create(emuenv, thread_id, params->displayQueueMaxPendingCount, params->displayQueueCallback.address(), params->displayQueueCallbackDataSize)) {
+    if (params_data->displayQueueCallback) {
+        if (const int error = display_queue_create(emuenv, emuenv.gxm, mem, thread_id, params_data->displayQueueMaxPendingCount, params_data->displayQueueCallback.address(), params_data->displayQueueCallbackDataSize)) {
             give_back_memory(emuenv, thread_id);
             emuenv.gxm.initialized = false;
             return RET_ERROR(error);
@@ -3528,102 +4931,276 @@ EXPORT(int, sceGxmIsDebugVersion) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmMapFragmentUsseMemory, Ptr<void> base, uint32_t size, uint32_t *offset) {
-    TRACY_FUNC(sceGxmMapFragmentUsseMemory, base, size, offset);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+static int map_gxm_usse_memory(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, Ptr<void> base, uint32_t size, Ptr<uint32_t> offset, GpuHeap heap, uint32_t first_bank) {
     if (!base || !offset)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    // An older app gets SCE_GXM_ERROR_DRIVER for a size over a bank
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        if (!emuenv.gxm.process_states.contains(&mem))
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        STUBBED("USSE mapping is not emulated for secondary processes; offset is the guest base address");
+        const uint32_t value = base.address();
+        if (!write_guest_memory(mem, offset.address(), &value, sizeof(value)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (size > USSE_BANK_SIZE)
         return RET_ERROR(emuenv.gxm.compat_mask & COMPAT_USSE_ANY_SIZE ? SCE_GXM_ERROR_DRIVER : SCE_GXM_ERROR_INVALID_VALUE);
-
-    const auto heap_offset = map_gpu_range(emuenv, thread_id, GpuHeap::FragmentUsse, base.address(), size, SCE_GXM_MEMORY_ATTRIB_READ);
+    if (!is_valid_addr_len(mem, offset.address(), sizeof(uint32_t)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const auto heap_offset = map_gpu_range(emuenv, thread_id, heap, base.address(), size, SCE_GXM_MEMORY_ATTRIB_READ);
     if (!heap_offset)
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    *offset = usse_offset(*heap_offset, FRAGMENT_USSE_FIRST_BANK);
+    const uint32_t value = usse_offset(*heap_offset, first_bank);
+    if (!write_guest_memory(mem, offset.address(), &value, sizeof(value))) {
+        const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+        auto &mappings = emuenv.gxm.memory_mapped_regions;
+        const auto mapping = std::ranges::find_if(mappings, [&](const MemoryMapInfo &mapped) {
+            return mapped.heap == heap && mapped.base == base.address() && mapped.heap_offset == *heap_offset;
+        });
+        if (mapping != mappings.end())
+            mappings.erase(mapping);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
     return 0;
+}
+
+EXPORT(int, sceGxmMapFragmentUsseMemory, Ptr<void> base, uint32_t size, Ptr<uint32_t> offset) {
+    TRACY_FUNC(sceGxmMapFragmentUsseMemory, base, size, offset);
+    return map_gxm_usse_memory(emuenv, thread_id, export_name, base, size, offset, GpuHeap::FragmentUsse, FRAGMENT_USSE_FIRST_BANK);
 }
 
 EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
     TRACY_FUNC(sceGxmMapMemory, base, size, attribs);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+
+        if ((base.address() % KiB(4) != 0) || (size % KiB(4) != 0))
+            LOG_WARN_ONCE("Mapping unaligned GPU memory");
+        const Address aligned_base = align_down(base.address(), KiB(4));
+        const uint64_t aligned_end = align(uint64_t(base.address()) + size, KiB(4));
+        const uint64_t aligned_size = aligned_end - aligned_base;
+        if (aligned_end > (uint64_t(1) << 32) || aligned_size > UINT32_MAX - KiB(4))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        const uint32_t mapped_size = static_cast<uint32_t>(aligned_size);
+        const GuestMemoryRange range{ aligned_base, mapped_size ? mapped_size : 1 };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&range, 1));
+        if (!pin) {
+            LOG_ERROR("{}: cannot pin GPU memory range {}-{}", export_name, log_hex(aligned_base), log_hex(aligned_end));
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+
+        auto &regions = process->second->memory_mapped_regions;
+        const bool overlap = std::ranges::any_of(regions, [&](const MemoryMapInfo &mapped) {
+            if (mapped.heap != GpuHeap::Memory)
+                return false;
+            if (mapped.base == aligned_base)
+                return true;
+            return emuenv.renderer->features.enable_memory_mapping && mapped_size > 0 && mapped.size > 0
+                && uint64_t(mapped.base) < aligned_end && uint64_t(mapped.base) + mapped.size > aligned_base;
+        });
+        for (const auto &[address, length] : process->second->context_host_regions) {
+            if (mapped_size && uint64_t(address) < aligned_end && uint64_t(address) + length > aligned_base) {
+                unpin_guest_memory(mem, pin);
+                LOG_ERROR("Cannot map process GXM memory over a live context at {}", log_hex(address));
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+            }
+        }
+        if (overlap) {
+            unpin_guest_memory(mem, pin);
+            LOG_ERROR("Overlapping process GXM memory mapping at {}", log_hex(aligned_base));
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+
+        if (emuenv.renderer->features.enable_memory_mapping && mapped_size > 0) {
+            const int result = renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, &mem, aligned_base, mapped_size);
+            if (result != renderer::CommandErrorCodeNone) {
+                unpin_guest_memory(mem, pin);
+                LOG_ERROR("Failed to map process GXM memory at {}: {}", log_hex(aligned_base), result);
+                return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            }
+        }
+        regions.emplace_back(aligned_base, mapped_size, attribs, GpuHeap::Memory, 0, std::nullopt);
+        unpin_guest_memory(mem, pin);
+        return 0;
+    }
+
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!map_gpu_range(emuenv, thread_id, GpuHeap::Memory, base.address(), size, attribs))
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
 }
 
-EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, uint32_t *offset) {
+EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, Ptr<uint32_t> offset) {
     TRACY_FUNC(sceGxmMapVertexUsseMemory, base, size, offset);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (!base || !offset)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    // An older app gets SCE_GXM_ERROR_DRIVER for a size over a bank
-    if (size > USSE_BANK_SIZE)
-        return RET_ERROR(emuenv.gxm.compat_mask & COMPAT_USSE_ANY_SIZE ? SCE_GXM_ERROR_DRIVER : SCE_GXM_ERROR_INVALID_VALUE);
-
-    const auto heap_offset = map_gpu_range(emuenv, thread_id, GpuHeap::VertexUsse, base.address(), size, SCE_GXM_MEMORY_ATTRIB_READ);
-    if (!heap_offset)
-        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    *offset = usse_offset(*heap_offset, VERTEX_USSE_FIRST_BANK);
-    return 0;
+    return map_gxm_usse_memory(emuenv, thread_id, export_name, base, size, offset, GpuHeap::VertexUsse, VERTEX_USSE_FIRST_BANK);
 }
 
-EXPORT(int, sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
+EXPORT(int, sceGxmMidSceneFlush, Ptr<SceGxmContext> immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
     TRACY_FUNC(sceGxmMidSceneFlush, immediateContext, flags, vertexSyncObject, vertexNotification);
     if (!immediateContext)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if ((flags & 0xFFFFFFFE) || (immediateContext->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE))
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_data = immediateContext.get(mem);
+    if (!context_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if ((flags & 0xFFFFFFFE) || (context_data->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     if (vertexSyncObject != nullptr)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!immediateContext->state.active)
+    if (!context_data->state.active)
         return RET_ERROR(SCE_GXM_ERROR_NOT_WITHIN_SCENE);
 
-    if (!(flags & SCE_GXM_MIDSCENE_PRESERVE_DEFAULT_UNIFORM_BUFFERS))
-        drop_default_uniforms(immediateContext->vertex_default_uniforms);
+    const bool preserve_default_uniform_buffers = flags & SCE_GXM_MIDSCENE_PRESERVE_DEFAULT_UNIFORM_BUFFERS;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        if (!preserve_default_uniform_buffers) {
+            drop_default_uniforms(context_data->vertex_default_uniforms);
+            drop_default_uniforms(context_data->fragment_default_uniforms);
+        }
+        if (vertexNotification)
+            flush_scene(emuenv, *context_data, *vertexNotification);
+        else
+            renderer::add_command(context_data->renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, SceGxmNotification{});
+        return 0;
+    }
 
-    if (vertexNotification)
-        flush_scene(emuenv, *immediateContext, *vertexNotification);
-    else
-        renderer::add_command(immediateContext->renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, SceGxmNotification{});
+    if (!preserve_default_uniform_buffers) {
+        drop_default_uniforms(context_data->vertex_default_uniforms);
+        drop_default_uniforms(context_data->fragment_default_uniforms);
+        if (!context_data->is_vert_default_uniform_buffer_set)
+            context_data->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = Ptr<void>();
+        if (!context_data->is_frag_default_uniform_buffer_set)
+            context_data->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = Ptr<void>();
+    }
+
+    SceGxmNotification notification = vertexNotification ? *vertexNotification : SceGxmNotification{ Ptr<uint32_t>(0), 0 };
+    renderer::add_command(context_data->renderer.get(), renderer::CommandOpcode::MidSceneFlush, nullptr, notification);
+
+    if (vertexNotification) {
+        // this is necessary only if the program could wait for a notification
+        renderer::submit_command_list(*emuenv.renderer, context_data->renderer.get(), context_data->renderer->command_list);
+        renderer::reset_command_list(context_data->renderer->command_list);
+    }
 
     return 0;
 }
 
-EXPORT(int, _sceGxmMidSceneFlush, SceGxmContext *immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
+EXPORT(int, _sceGxmMidSceneFlush, Ptr<SceGxmContext> immediateContext, uint32_t flags, SceGxmSyncObject *vertexSyncObject, const SceGxmNotification *vertexNotification) {
     TRACY_FUNC(_sceGxmMidSceneFlush, immediateContext, flags, vertexSyncObject, vertexNotification);
     return CALL_EXPORT(sceGxmMidSceneFlush, immediateContext, flags, vertexSyncObject, vertexNotification);
 }
 
-EXPORT(int, sceGxmNotificationWait, const SceGxmNotification *notification) {
+EXPORT(int, sceGxmNotificationWait, Ptr<const SceGxmNotification> notification) {
     TRACY_FUNC(sceGxmNotificationWait, notification);
-    // Unlike Finish, the display queue thread check precedes argument validation.
-    if (thread_id == emuenv.gxm.display_queue.thread)
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    std::shared_ptr<GxmState> process_state;
+    GxmState *gxm = &emuenv.gxm;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        process_state = process->second;
+        gxm = process_state.get();
+    }
+    // The display queue thread cannot wait on a notification that it must signal itself.
+    if (thread_id == gxm->display_queue.thread)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
     if (!notification)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    const auto region = emuenv.gxm.notification_region;
-    const Address offset = notification->address.address() - region.address();
-    if (!region || offset > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
+    SceGxmNotification saved_notification{};
+    const GuestMemoryRange notification_range{ notification.address(), sizeof(saved_notification) };
+    if (!module::read_pinned_guest_memory(mem, notification_range, [&] {
+            auto *bytes = reinterpret_cast<uint8_t *>(&saved_notification);
+            for (size_t i = 0; i < sizeof(saved_notification); ++i)
+                bytes[i] = *Ptr<const uint8_t>(notification.address() + static_cast<Address>(i)).get(mem);
+        }))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (!saved_notification.address)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (saved_notification.address.address() % alignof(uint32_t) != 0)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+
+    const auto region = gxm->notification_region;
+    const Address region_address = region.address();
+    const Address notification_address = saved_notification.address.address();
+    if (!region || notification_address < region_address
+        || notification_address - region_address > (SCE_GXM_NOTIFICATION_COUNT - 1) * sizeof(uint32_t))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-    wait_for_notification(emuenv, *notification);
+    const GuestMemoryRange value_range{ saved_notification.address.address(), sizeof(uint32_t) };
+    bool invalid_value = false;
+    const auto ready = [&] {
+        if (emuenv.display.abort.load())
+            return true;
+        uint32_t value = 0;
+        if (!module::read_pinned_guest_memory(mem, value_range, [&] { value = *saved_notification.address.get(mem); })) {
+            invalid_value = true;
+            return true;
+        }
+        return value == saved_notification.value;
+    };
+
+    // The renderer thread needs the lock to signal a notification, so a read of the value, which may be on a
+    // page of a synced surface, can't wait for the renderer to sync that surface
+    const renderer::NoCpuSync no_sync;
+    std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
+    if (!ready()) {
+        lock.unlock();
+        {
+            ThreadHostWait host_wait(caller);
+            lock.lock();
+            emuenv.renderer->notification_ready.wait(lock, ready);
+            lock.unlock();
+        }
+        lock.lock();
+    }
+    lock.unlock();
+
+    if (invalid_value)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     // The GPU of a Vita processes the vertices of a frame while it shades the frame before it. Soul Sacrifice relies on
     // it: after frame N it only waits for frame N-2, then it writes to the memory frame N-1 has its vertices in.
-    renderer::wait_for_vertices(*emuenv.renderer);
-
+    {
+        ThreadHostWait host_wait(caller);
+        renderer::wait_for_vertices(*emuenv.renderer);
+    }
     return 0;
 }
 
@@ -3655,10 +5232,38 @@ EXPORT(int, sceGxmPrecomputedDrawInit, SceGxmPrecomputedDraw *state, Ptr<const S
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    *state = {};
-    state->program = program;
-    state->stream_data = extra_data.cast<StreamData>();
-    state->stream_count = get_stream_count(*program.get(emuenv.mem));
+    SceGxmPrecomputedDraw new_draw{};
+    new_draw.program = program;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        const SceGxmVertexProgram *gxm_vertex_program = program.get(mem);
+        if (!gxm_vertex_program)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        new_draw.stream_count = get_stream_count(*gxm_vertex_program);
+    } else {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        const std::lock_guard info_lock(process->second->program_info_mutex);
+        const auto info = process->second->vertex_program_info.find(program.address());
+        if (info == process->second->vertex_program_info.end())
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        new_draw.stream_count = info->second.stream_count;
+    }
+
+    new_draw.stream_data = extra_data.cast<StreamData>();
+
+    new_draw.stream_data = extra_data.cast<StreamData>();
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        *state = new_draw;
+    } else if (!write_guest_memory(mem, caller->cpu->get_reg(0), &new_draw, sizeof(new_draw))) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
     return 0;
 }
@@ -3669,7 +5274,27 @@ EXPORT(int, sceGxmPrecomputedDrawSetAllVertexStreams, SceGxmPrecomputedDraw *sta
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    std::ranges::copy_n(stream_data, state->stream_count, state->stream_data.get(emuenv.mem));
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedDraw copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)) || !stream_data)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.stream_count > SCE_GXM_MAX_VERTEX_STREAMS)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        const uint32_t size = copied_state.stream_count * sizeof(StreamData);
+        std::array<StreamData, SCE_GXM_MAX_VERTEX_STREAMS> streams{};
+        if (!copied_state.stream_data || !read_guest_memory(mem, caller->cpu->get_reg(1), streams.data(), size) || !write_guest_memory(mem, copied_state.stream_data.address(), streams.data(), size))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+
+    if (state->stream_count > SCE_GXM_MAX_VERTEX_STREAMS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    if (state->stream_count)
+        std::ranges::copy_n(stream_data, state->stream_count, state->stream_data.get(mem));
 
     return 0;
 }
@@ -3678,6 +5303,25 @@ EXPORT(int, sceGxmPrecomputedDrawSetParams, SceGxmPrecomputedDraw *state, SceGxm
     TRACY_FUNC(sceGxmPrecomputedDrawSetParams, state, type, index_format, index_data, vertex_count);
     if (!state || !index_data) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedDraw copied_state{};
+        const Address address = caller->cpu->get_reg(0);
+        if (!read_guest_memory(mem, address, &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        copied_state.type = type;
+        copied_state.index_format = index_format;
+        copied_state.index_data = index_data;
+        copied_state.vertex_count = vertex_count;
+        copied_state.instance_count = 1;
+        if (!write_guest_memory(mem, address, &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
     }
 
     set_draw_params(*state, type, index_format, index_data, vertex_count, vertex_count);
@@ -3689,6 +5333,25 @@ EXPORT(int, sceGxmPrecomputedDrawSetParamsInstanced, SceGxmPrecomputedDraw *prec
     TRACY_FUNC(sceGxmPrecomputedDrawSetParamsInstanced, precomputedDraw, primType, indexType, indexData, indexCount, indexWrap);
     if (!precomputedDraw || !indexData) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedDraw copied_state{};
+        const Address address = caller->cpu->get_reg(0);
+        if (!read_guest_memory(mem, address, &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        copied_state.type = primType;
+        copied_state.index_format = indexType;
+        copied_state.index_data = indexData;
+        copied_state.vertex_count = indexWrap;
+        copied_state.instance_count = indexWrap ? indexCount / indexWrap : 0;
+        if (!write_guest_memory(mem, address, &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
     }
 
     set_draw_params(*precomputedDraw, primType, indexType, indexData, indexCount, indexWrap);
@@ -3710,8 +5373,24 @@ EXPORT(int, sceGxmPrecomputedDrawSetVertexStream, SceGxmPrecomputedDraw *state, 
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedDraw copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const auto result = gxm::set_guest_vertex_stream(mem, copied_state.stream_data.address(), copied_state.stream_count, streamIndex, streamData.address());
+        if (result == gxm::GuestVertexStreamResult::invalid_index)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (result == gxm::GuestVertexStreamResult::invalid_pointer)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+
     if (streamIndex < state->stream_count)
-        state->stream_data.get(emuenv.mem)[streamIndex] = streamData;
+        state->stream_data.get(mem)[streamIndex] = streamData;
 
     return 0;
 }
@@ -3784,20 +5463,44 @@ static int set_precomputed_default_uniforms(const MemState &mem, const char *exp
     return 0;
 }
 
+template <typename PrecomputedState>
+static UniformBuffer get_precomputed_default_uniform_buffer(MemState &mem, Address state_address, const char *export_name) {
+    PrecomputedState state{};
+    if (!state_address || !read_guest_memory(mem, state_address, &state, sizeof(state))) {
+        LOG_ERROR_ONCE("{}: unreadable secondary precomputed state {:#x}", export_name, state_address);
+        return {};
+    }
+    if (state.buffer_count <= SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX)
+        return {};
+
+    const uint64_t buffer_address = uint64_t(state.uniform_buffers.address()) + SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX * sizeof(UniformBuffer);
+    UniformBuffer result{};
+    if (!state.uniform_buffers || buffer_address + sizeof(result) > (uint64_t{ 1 } << 32)
+        || !read_guest_memory(mem, static_cast<Address>(buffer_address), &result, sizeof(result))) {
+        LOG_ERROR_ONCE("{}: invalid secondary default uniform buffer for state {:#x} (count {}, storage {:#x})",
+            export_name, state_address, state.buffer_count, state.uniform_buffers.address());
+        return {};
+    }
+    return result;
+}
+
 EXPORT(Ptr<const void>, sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, const SceGxmPrecomputedFragmentState *state) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateGetDefaultUniformBuffer, state);
-    return state->default_uniform_buffer;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("{}: unknown thread {}", export_name, thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem))
+        return get_precomputed_default_uniform_buffer<SceGxmPrecomputedFragmentState>(mem, caller->cpu->get_reg(0), export_name);
+    return state ? state->default_uniform_buffer : Ptr<const void>{};
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateInit, SceGxmPrecomputedFragmentState *state, Ptr<const SceGxmFragmentProgram> program, Ptr<void> extra_data) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateInit, state, program, extra_data);
     if (!state || !program) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    }
-
-    const SceGxmFragmentProgram &fragment_program = *program.get(emuenv.mem);
-    if (fragment_program.is_maskupdate) {
-        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
     }
 
     if (!extra_data) {
@@ -3808,8 +5511,47 @@ EXPORT(int, sceGxmPrecomputedFragmentStateInit, SceGxmPrecomputedFragmentState *
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    state->program = program;
-    init_precomputed_state(*state, *fragment_program.renderer_data, extra_data);
+    SceGxmPrecomputedFragmentState new_state{};
+    new_state.program = program;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        const SceGxmFragmentProgram *fragment_program = program.get(mem);
+        if (!fragment_program || !fragment_program->renderer_data)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (fragment_program->is_maskupdate)
+            return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+        const renderer::ShaderProgram &renderer_data = *fragment_program->renderer_data;
+        new_state.texture_count = renderer_data.texture_count;
+        new_state.buffer_count = renderer_data.buffer_count;
+    } else {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        const std::lock_guard info_lock(process->second->program_info_mutex);
+        const auto info = process->second->fragment_program_info.find(program.address());
+        if (info == process->second->fragment_program_info.end())
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        new_state.texture_count = info->second.texture_count;
+        new_state.buffer_count = info->second.buffer_count;
+    }
+
+    const uint64_t extra_end = uint64_t(extra_data.address()) + uint64_t(new_state.texture_count) * sizeof(TextureData) + uint64_t(new_state.buffer_count) * sizeof(UniformBuffer);
+    if (!emuenv.kernel.is_primary_address_space(mem) && extra_end >= (uint64_t{ 1 } << 32))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    new_state.textures = extra_data.cast<TextureData>();
+    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
+
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        *state = new_state;
+    } else if (!write_guest_memory(mem, caller->cpu->get_reg(0), &new_state, sizeof(new_state))) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
     return 0;
 }
@@ -3821,32 +5563,153 @@ EXPORT(int, sceGxmPrecomputedFragmentStateSetAllAuxiliarySurfaces) {
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllTextures, SceGxmPrecomputedFragmentState *state, Ptr<const SceGxmTexture> textures) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllTextures, state, textures);
-    return set_precomputed_textures(emuenv.mem, export_name, state, textures);
+    if (!state || !textures) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedFragmentState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.texture_count > SCE_GXM_MAX_TEXTURE_UNITS)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (copied_state.texture_count == 0)
+            return 0;
+        std::array<SceGxmTexture, SCE_GXM_MAX_TEXTURE_UNITS> copied_textures{};
+        const uint32_t size = copied_state.texture_count * sizeof(SceGxmTexture);
+        if (!copied_state.textures || !read_guest_memory(mem, textures.address(), copied_textures.data(), size) || !write_guest_memory(mem, copied_state.textures.address(), copied_textures.data(), size))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_textures(mem, export_name, state, textures);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetAllUniformBuffers, SceGxmPrecomputedFragmentState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
+    if (!precomputedState || !bufferDataArray)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedFragmentState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)) || !copied_state.uniform_buffers)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.buffer_count > SCE_GXM_REAL_MAX_UNIFORM_BUFFER)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (copied_state.buffer_count <= SCE_GXM_UNIFORM_BUFFER_OFFSET)
+            return 0;
+        std::array<UniformBuffer, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> buffers{};
+        const uint32_t size = (copied_state.buffer_count - SCE_GXM_UNIFORM_BUFFER_OFFSET) * sizeof(UniformBuffer);
+        const uint64_t destination = uint64_t(copied_state.uniform_buffers.address()) + SCE_GXM_UNIFORM_BUFFER_OFFSET * sizeof(UniformBuffer);
+        if (destination + size > (uint64_t{ 1 } << 32) || !read_guest_memory(mem, caller->cpu->get_reg(1), buffers.data(), size) || !write_guest_memory(mem, static_cast<Address>(destination), buffers.data(), size))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_uniform_buffers(mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, SceGxmPrecomputedFragmentState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetDefaultUniformBuffer, state, buffer);
-    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
+    if (!state || !buffer) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedFragmentState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.buffer_count == 0)
+            return 0;
+        const uint64_t address = uint64_t(copied_state.uniform_buffers.address()) + SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX * sizeof(UniformBuffer);
+        if (!copied_state.uniform_buffers || address + sizeof(buffer) > (uint64_t{ 1 } << 32) || !write_guest_memory(mem, static_cast<Address>(address), &buffer, sizeof(buffer)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_default_uniforms(mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetTexture, SceGxmPrecomputedFragmentState *state, uint32_t index, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetTexture, state, index, texture);
-    return set_precomputed_texture(emuenv.mem, export_name, state, index, texture);
+    if (!state)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if (index >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    if (!texture)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedFragmentState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (index >= copied_state.texture_count)
+            return 0;
+        if (!gxm::copy_guest_texture(mem, copied_state.textures.address(), index, caller->cpu->get_reg(2)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_texture(mem, export_name, state, index, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedFragmentStateSetUniformBuffer, SceGxmPrecomputedFragmentState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedFragmentStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
+    if (!precomputedState) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if (!bufferData) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedFragmentState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET >= copied_state.buffer_count)
+            return 0;
+        const uint64_t address = uint64_t(copied_state.uniform_buffers.address()) + uint64_t(bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET) * sizeof(UniformBuffer);
+        if (!copied_state.uniform_buffers || address + sizeof(bufferData) > (uint64_t{ 1 } << 32) || !write_guest_memory(mem, static_cast<Address>(address), &bufferData, sizeof(bufferData)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_uniform_buffer(mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
 EXPORT(Ptr<const void>, sceGxmPrecomputedVertexStateGetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateGetDefaultUniformBuffer, state);
-    return state->default_uniform_buffer;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("{}: unknown thread {}", export_name, thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem))
+        return get_precomputed_default_uniform_buffer<SceGxmPrecomputedVertexState>(mem, caller->cpu->get_reg(0), export_name);
+    return state ? state->default_uniform_buffer : Ptr<const void>{};
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateInit, SceGxmPrecomputedVertexState *state, Ptr<const SceGxmVertexProgram> program, Ptr<void> extra_data) {
@@ -3859,8 +5722,45 @@ EXPORT(int, sceGxmPrecomputedVertexStateInit, SceGxmPrecomputedVertexState *stat
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
     }
 
-    state->program = program;
-    init_precomputed_state(*state, *program.get(emuenv.mem)->renderer_data, extra_data);
+    SceGxmPrecomputedVertexState new_state{};
+    new_state.program = program;
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        const SceGxmVertexProgram *vertex_program = program.get(mem);
+        if (!vertex_program || !vertex_program->renderer_data)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const renderer::ShaderProgram &renderer_data = *vertex_program->renderer_data;
+        new_state.texture_count = renderer_data.texture_count;
+        new_state.buffer_count = renderer_data.buffer_count;
+    } else {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        const std::lock_guard info_lock(process->second->program_info_mutex);
+        const auto info = process->second->vertex_program_info.find(program.address());
+        if (info == process->second->vertex_program_info.end())
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        new_state.texture_count = info->second.texture_count;
+        new_state.buffer_count = info->second.buffer_count;
+    }
+
+    const uint64_t extra_end = uint64_t(extra_data.address()) + uint64_t(new_state.texture_count) * sizeof(TextureData) + uint64_t(new_state.buffer_count) * sizeof(UniformBuffer);
+    if (!emuenv.kernel.is_primary_address_space(mem) && extra_end >= (uint64_t{ 1 } << 32))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    new_state.textures = extra_data.cast<TextureData>();
+    new_state.uniform_buffers = (extra_data.cast<TextureData>() + new_state.texture_count).cast<UniformBuffer>();
+
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        *state = new_state;
+    } else if (!write_guest_memory(mem, caller->cpu->get_reg(0), &new_state, sizeof(new_state))) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
     return 0;
 }
@@ -3870,62 +5770,263 @@ EXPORT(int, sceGxmPrecomputedVertexStateSetAllTextures, SceGxmPrecomputedVertexS
     if (!precomputedState || !textureArray)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    const auto &textures_used = precomputedState->program.get(emuenv.mem)->renderer_data->textures_used;
-    for (uint32_t i = 0; i < precomputedState->texture_count; i++) {
-        if (textures_used[i] && !is_vertex_texture(textureArray.get(emuenv.mem)[i]))
-            return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedVertexState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.texture_count > SCE_GXM_MAX_TEXTURE_UNITS)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (copied_state.texture_count == 0)
+            return 0;
+        std::array<SceGxmTexture, SCE_GXM_MAX_TEXTURE_UNITS> copied_textures{};
+        const uint32_t size = copied_state.texture_count * sizeof(SceGxmTexture);
+        if (!copied_state.textures || !read_guest_memory(mem, textureArray.address(), copied_textures.data(), size) || !write_guest_memory(mem, copied_state.textures.address(), copied_textures.data(), size))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
     }
 
-    return set_precomputed_textures(emuenv.mem, export_name, precomputedState, textureArray);
+    const SceGxmVertexProgram *program = precomputedState->program.get(mem);
+    const SceGxmTexture *textures = textureArray.get(mem);
+    if (!program || !program->renderer_data || !textures)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const auto &textures_used = program->renderer_data->textures_used;
+    for (uint32_t i = 0; i < precomputedState->texture_count; i++) {
+        if (textures_used[i] && !is_vertex_texture(textures[i]))
+            return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
+    return set_precomputed_textures(mem, export_name, precomputedState, textureArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetAllUniformBuffers, SceGxmPrecomputedVertexState *precomputedState, Ptr<const void> const *bufferDataArray) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetAllUniformBuffers, precomputedState, bufferDataArray);
-    return set_precomputed_uniform_buffers(emuenv.mem, export_name, precomputedState, bufferDataArray);
+    if (!precomputedState || !bufferDataArray)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedVertexState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)) || !copied_state.uniform_buffers)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.buffer_count > SCE_GXM_REAL_MAX_UNIFORM_BUFFER)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+        if (copied_state.buffer_count <= SCE_GXM_UNIFORM_BUFFER_OFFSET)
+            return 0;
+        std::array<UniformBuffer, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> buffers{};
+        const uint32_t size = (copied_state.buffer_count - SCE_GXM_UNIFORM_BUFFER_OFFSET) * sizeof(UniformBuffer);
+        const uint64_t destination = uint64_t(copied_state.uniform_buffers.address()) + SCE_GXM_UNIFORM_BUFFER_OFFSET * sizeof(UniformBuffer);
+        if (destination + size > (uint64_t{ 1 } << 32) || !read_guest_memory(mem, caller->cpu->get_reg(1), buffers.data(), size) || !write_guest_memory(mem, static_cast<Address>(destination), buffers.data(), size))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_uniform_buffers(mem, export_name, precomputedState, bufferDataArray);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, SceGxmPrecomputedVertexState *state, Ptr<const void> buffer) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetDefaultUniformBuffer, state, buffer);
-    return set_precomputed_default_uniforms(emuenv.mem, export_name, state, buffer);
+    if (!state || !buffer) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedVertexState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (copied_state.buffer_count == 0)
+            return 0;
+        const uint64_t address = uint64_t(copied_state.uniform_buffers.address()) + SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX * sizeof(UniformBuffer);
+        if (!copied_state.uniform_buffers || address + sizeof(buffer) > (uint64_t{ 1 } << 32) || !write_guest_memory(mem, static_cast<Address>(address), &buffer, sizeof(buffer)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_default_uniforms(mem, export_name, state, buffer);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetTexture, SceGxmPrecomputedVertexState *precomputedState, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetTexture, precomputedState, textureIndex, texture);
     if (!precomputedState || !texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (textureIndex < SCE_GXM_MAX_TEXTURE_UNITS && !is_vertex_texture(*texture))
-        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
 
-    return set_precomputed_texture(emuenv.mem, export_name, precomputedState, textureIndex, texture);
+    if (textureIndex >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
+    if (!texture)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedVertexState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (textureIndex >= copied_state.texture_count)
+            return 0;
+        if (!gxm::copy_guest_texture(mem, copied_state.textures.address(), textureIndex, caller->cpu->get_reg(2)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    if (!is_vertex_texture(*texture))
+        return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    return set_precomputed_texture(mem, export_name, precomputedState, textureIndex, texture);
 }
 
 EXPORT(int, sceGxmPrecomputedVertexStateSetUniformBuffer, SceGxmPrecomputedVertexState *precomputedState, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmPrecomputedVertexStateSetUniformBuffer, precomputedState, bufferIndex, bufferData);
-    return set_precomputed_uniform_buffer(emuenv.mem, export_name, precomputedState, bufferIndex, bufferData);
+    if (!precomputedState) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    }
+
+    if (!bufferData) {
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmPrecomputedVertexState copied_state{};
+        if (!read_guest_memory(mem, caller->cpu->get_reg(0), &copied_state, sizeof(copied_state)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        if (bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET >= copied_state.buffer_count)
+            return 0;
+        const uint64_t address = uint64_t(copied_state.uniform_buffers.address()) + uint64_t(bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET) * sizeof(UniformBuffer);
+        if (!copied_state.uniform_buffers || address + sizeof(bufferData) > (uint64_t{ 1 } << 32) || !write_guest_memory(mem, static_cast<Address>(address), &bufferData, sizeof(bufferData)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        return 0;
+    }
+    return set_precomputed_uniform_buffer(mem, export_name, precomputedState, bufferIndex, bufferData);
 }
 
-EXPORT(int, sceGxmProgramCheck, const SceGxmProgram *program) {
+EXPORT(int, sceGxmProgramCheck, Ptr<const SceGxmProgram> program) {
     TRACY_FUNC(sceGxmProgramCheck, program);
     if (!program)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (Ptr<const SceGxmProgram>(program, emuenv.mem).address() % 4 != 0)
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (program.address() % 4 != 0)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
-    if (memcmp(&program->magic, "GXP", 4) != 0 || program->major_version != 1 || (program->minor_version != 4 && program->minor_version != 5))
+    SceGxmProgram header{};
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        const SceGxmProgram *program_data = program.get(mem);
+        if (!program_data)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        header = *program_data;
+    } else {
+        if (!read_guest_memory(mem, program.address(), &header, sizeof(header)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    if (memcmp(&header.magic, "GXP", 4) != 0 || header.major_version != 1 || (header.minor_version != 4 && header.minor_version != 5))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     return 0;
 }
 
-EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramFindParameterByName, Ptr<const SceGxmProgram> program_ptr, const char *name) {
+EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramFindParameterByName, Ptr<const SceGxmProgram> program_ptr, Ptr<const char> name) {
     TRACY_FUNC(sceGxmProgramFindParameterByName, program_ptr, name);
     if (!program_ptr || !name)
         return Ptr<SceGxmProgramParameter>();
 
-    auto program = program_ptr.get(emuenv.mem);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramFindParameterByName: unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        SceGxmProgram header{};
+        const GuestMemoryRange header_range{ program_ptr.address(), sizeof(header) };
+        if (!module::read_pinned_guest_memory(mem, header_range, [&] {
+                auto *bytes = reinterpret_cast<uint8_t *>(&header);
+                for (size_t i = 0; i < sizeof(header); ++i)
+                    bytes[i] = *Ptr<const uint8_t>(header_range.address + static_cast<Address>(i)).get(mem);
+            })) {
+            LOG_ERROR("sceGxmProgramFindParameterByName: invalid program header");
+            return {};
+        }
+        constexpr uint32_t max_program_size = 16 * 1024 * 1024;
+        const uint64_t table_offset = uint64_t(offsetof(SceGxmProgram, parameters_offset)) + header.parameters_offset;
+        const uint64_t table_end = table_offset + uint64_t(header.parameter_count) * sizeof(SceGxmProgramParameter);
+        if (header.size < sizeof(header) || header.size > max_program_size || (header.parameter_count && (!header.parameters_offset || table_end > header.size))) {
+            LOG_ERROR("sceGxmProgramFindParameterByName: invalid or unsupported program size or parameter table");
+            return {};
+        }
+        std::string requested;
+        constexpr size_t max_name_size = 4096;
+        bool terminated = false;
+        for (size_t i = 0; i < max_name_size; ++i) {
+            const uint64_t address = uint64_t(name.address()) + i;
+            if (address > UINT32_MAX)
+                break;
+            char character = 0;
+            const GuestMemoryRange range{ static_cast<Address>(address), 1 };
+            if (!module::read_pinned_guest_memory(mem, range, [&] { character = *Ptr<const char>(range.address).get(mem); })) {
+                LOG_ERROR("sceGxmProgramFindParameterByName: invalid parameter name");
+                return {};
+            }
+            if (!character) {
+                terminated = true;
+                break;
+            }
+            requested.push_back(character);
+        }
+        if (!terminated) {
+            LOG_ERROR("sceGxmProgramFindParameterByName: parameter name is too long or unterminated");
+            return {};
+        }
+        std::vector<uint8_t> image(header.size);
+        const GuestMemoryRange image_range{ program_ptr.address(), header.size };
+        if (!module::read_pinned_guest_memory(mem, image_range, [&] {
+                for (size_t i = 0; i < image.size(); ++i)
+                    image[i] = *Ptr<const uint8_t>(image_range.address + static_cast<Address>(i)).get(mem);
+            })) {
+            LOG_ERROR("sceGxmProgramFindParameterByName: invalid program image");
+            return {};
+        }
+        for (uint32_t i = 0; i < header.parameter_count; ++i) {
+            const size_t parameter_offset = static_cast<size_t>(table_offset + uint64_t(i) * sizeof(SceGxmProgramParameter));
+            SceGxmProgramParameter parameter{};
+            std::memcpy(&parameter, image.data() + parameter_offset, sizeof(parameter));
+            const int64_t name_offset = static_cast<int64_t>(parameter_offset) + parameter.name_offset;
+            if (name_offset < 0 || static_cast<uint64_t>(name_offset) >= image.size()) {
+                LOG_ERROR("sceGxmProgramFindParameterByName: invalid program parameter name offset");
+                return {};
+            }
+            const char *parameter_name = reinterpret_cast<const char *>(image.data() + name_offset);
+            const size_t remaining = image.size() - static_cast<size_t>(name_offset);
+            const void *end = std::memchr(parameter_name, 0, remaining);
+            if (!end) {
+                LOG_ERROR("sceGxmProgramFindParameterByName: unterminated program parameter name");
+                return {};
+            }
+            if (requested == std::string_view(parameter_name, static_cast<const char *>(end) - parameter_name))
+                return Ptr<SceGxmProgramParameter>(program_ptr.address() + static_cast<Address>(parameter_offset));
+        }
+        return {};
+    }
+    auto program = program_ptr.get(mem);
     auto parameters = program->program_parameters();
     for (uint32_t i = 0; i < program->parameter_count; ++i) {
         auto parameter = &parameters[i];
-        if (strcmp(parameter->name(), name) == 0) {
+        if (strcmp(parameter->name(), name.get(mem)) == 0) {
             return Ptr<SceGxmProgramParameter>(program_ptr.address() + int(size_t(parameter) - size_t(program)));
         }
     }
@@ -3939,11 +6040,23 @@ EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramFindParameterBySemantic, Ptr<co
         return Ptr<SceGxmProgramParameter>();
     }
 
-    assert(program_ptr);
     if (!program_ptr)
         return Ptr<SceGxmProgramParameter>();
 
-    auto program = program_ptr.get(emuenv.mem);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramFindParameterBySemantic: unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        Ptr<SceGxmProgramParameter> result;
+        const auto status = gxp::find_guest_parameter_by_semantic(mem, program_ptr, semantic, index, result);
+        if (status == gxp::ParameterLookupResult::invalid)
+            LOG_ERROR("sceGxmProgramFindParameterBySemantic: invalid program or parameter table at {}", log_hex(program_ptr.address()));
+        return result;
+    }
+    auto program = program_ptr.get(mem);
     auto parameters = program->program_parameters();
     for (uint32_t i = 0; i < program->parameter_count; ++i) {
         auto parameter = &parameters[i];
@@ -3968,7 +6081,21 @@ EXPORT(uint32_t, sceGxmProgramGetDefaultUniformBufferSize, const SceGxmProgram *
 
 EXPORT(uint32_t, sceGxmProgramGetFragmentProgramInputs, Ptr<const SceGxmProgram> program_) {
     TRACY_FUNC(sceGxmProgramGetFragmentProgramInputs, program_);
-    const auto program = program_.get(emuenv.mem);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !program_) {
+        LOG_ERROR("sceGxmProgramGetFragmentProgramInputs: invalid thread or program");
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!is_valid_addr_len(mem, program_.address(), sizeof(SceGxmProgram))) {
+        LOG_ERROR("sceGxmProgramGetFragmentProgramInputs: invalid program at {}", log_hex(program_.address()));
+        return 0;
+    }
+    const auto program = program_.get(mem);
+    if (!program) {
+        LOG_ERROR("sceGxmProgramGetFragmentProgramInputs: invalid program at {}", log_hex(program_.address()));
+        return 0;
+    }
 
     return static_cast<uint32_t>(gxp::get_fragment_inputs(*program));
 }
@@ -3989,7 +6116,24 @@ EXPORT(int, sceGxmProgramGetOutputRegisterFormat, const SceGxmProgram *program, 
 EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramGetParameter, Ptr<const SceGxmProgram> program_ptr, uint32_t index) {
     TRACY_FUNC(sceGxmProgramGetParameter, program_ptr, index);
 
-    auto program = program_ptr.get(emuenv.mem);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramGetParameter: unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        Ptr<SceGxmProgramParameter> result;
+        const auto status = gxp::get_guest_program_parameter(mem, program_ptr, index, result);
+        if (status == gxp::ParameterLookupResult::invalid)
+            LOG_ERROR("sceGxmProgramGetParameter: invalid program or parameter table at {}", log_hex(program_ptr.address()));
+        return result;
+    }
+    if (!program_ptr) {
+        LOG_ERROR("sceGxmProgramGetParameter: null program");
+        return {};
+    }
+    auto program = program_ptr.get(mem);
     if (index >= program->parameter_count)
         return Ptr<SceGxmProgramParameter>(0);
     auto parameters = program->program_parameters();
@@ -3997,16 +6141,42 @@ EXPORT(Ptr<SceGxmProgramParameter>, sceGxmProgramGetParameter, Ptr<const SceGxmP
     return Ptr<SceGxmProgramParameter>(program_ptr.address() + int(size_t(parameter) - size_t(program)));
 }
 
-EXPORT(uint32_t, sceGxmProgramGetParameterCount, const SceGxmProgram *program) {
+EXPORT(uint32_t, sceGxmProgramGetParameterCount, Ptr<const SceGxmProgram> program) {
     TRACY_FUNC(sceGxmProgramGetParameterCount, program);
-    assert(program);
-    return program->parameter_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramGetParameterCount: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        assert(program);
+        return program.get(mem)->parameter_count;
+    }
+    const uint64_t address = uint64_t(program.address()) + offsetof(SceGxmProgram, parameter_count);
+    uint32_t count = 0;
+    if (!program || address > UINT32_MAX || !read_guest_memory(mem, static_cast<Address>(address), &count, sizeof(count))) {
+        LOG_ERROR("sceGxmProgramGetParameterCount: invalid program {}", log_hex(program.address()));
+        return 0;
+    }
+    return count;
 }
 
-EXPORT(uint32_t, sceGxmProgramGetSize, const SceGxmProgram *program) {
+EXPORT(uint32_t, sceGxmProgramGetSize, Ptr<const SceGxmProgram> program) {
     TRACY_FUNC(sceGxmProgramGetSize, program);
-    assert(program);
-    return program->size;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !program) {
+        LOG_ERROR("sceGxmProgramGetSize: invalid thread or program");
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return program.get(mem)->size;
+    const uint64_t address = uint64_t(program.address()) + offsetof(SceGxmProgram, size);
+    uint32_t size = 0;
+    if (address > UINT32_MAX || !read_guest_memory(mem, static_cast<Address>(address), &size, sizeof(size)))
+        LOG_ERROR("sceGxmProgramGetSize: invalid program {}", log_hex(program.address()));
+    return size;
 }
 
 EXPORT(SceGxmProgramType, sceGxmProgramGetType, const SceGxmProgram *program) {
@@ -4017,7 +6187,21 @@ EXPORT(SceGxmProgramType, sceGxmProgramGetType, const SceGxmProgram *program) {
 
 EXPORT(uint32_t, sceGxmProgramGetVertexProgramOutputs, Ptr<const SceGxmProgram> program_) {
     TRACY_FUNC(sceGxmProgramGetVertexProgramOutputs, program_);
-    const auto program = program_.get(emuenv.mem);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !program_) {
+        LOG_ERROR("sceGxmProgramGetVertexProgramOutputs: invalid thread or program");
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (!is_valid_addr_len(mem, program_.address(), sizeof(SceGxmProgram))) {
+        LOG_ERROR("sceGxmProgramGetVertexProgramOutputs: invalid program at {}", log_hex(program_.address()));
+        return 0;
+    }
+    const auto program = program_.get(mem);
+    if (!program) {
+        LOG_ERROR("sceGxmProgramGetVertexProgramOutputs: invalid program at {}", log_hex(program_.address()));
+        return 0;
+    }
 
     return static_cast<uint32_t>(gxp::get_vertex_outputs(*program));
 }
@@ -4062,22 +6246,106 @@ EXPORT(bool, sceGxmProgramIsSpriteCoordUsed, const SceGxmProgram *program) {
     return program->is_sprite_coord_used();
 }
 
-EXPORT(uint32_t, sceGxmProgramParameterGetArraySize, const SceGxmProgramParameter *parameter) {
+EXPORT(uint32_t, sceGxmProgramParameterGetArraySize, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetArraySize, parameter);
-    assert(parameter);
-    return parameter->array_size;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetArraySize: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        assert(parameter);
+        return parameter.get(mem)->array_size;
+    }
+    SceGxmProgramParameter copy{};
+    const GuestMemoryRange range{ parameter.address(), sizeof(copy) };
+    bool readable = true;
+    const bool pinned = module::read_pinned_guest_memory(mem, range, [&] {
+        const uint64_t end = uint64_t(range.address) + range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                readable = false;
+        }
+        if (readable) {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        }
+    });
+    if (!pinned || !readable) {
+        LOG_ERROR("sceGxmProgramParameterGetArraySize: invalid secondary parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.array_size;
 }
 
-EXPORT(int, sceGxmProgramParameterGetCategory, const SceGxmProgramParameter *parameter) {
+EXPORT(int, sceGxmProgramParameterGetCategory, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetCategory, parameter);
-    assert(parameter);
-    return parameter->category;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetCategory: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        assert(parameter);
+        return parameter.get(mem)->category;
+    }
+    SceGxmProgramParameter copy{};
+    const GuestMemoryRange range{ parameter.address(), sizeof(copy) };
+    bool readable = true;
+    const bool pinned = module::read_pinned_guest_memory(mem, range, [&] {
+        const uint64_t end = uint64_t(range.address) + range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                readable = false;
+        }
+        if (readable) {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        }
+    });
+    if (!pinned || !readable) {
+        LOG_ERROR("sceGxmProgramParameterGetCategory: invalid secondary parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.category;
 }
 
-EXPORT(uint32_t, sceGxmProgramParameterGetComponentCount, const SceGxmProgramParameter *parameter) {
+EXPORT(uint32_t, sceGxmProgramParameterGetComponentCount, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetComponentCount, parameter);
-    assert(parameter);
-    return parameter->component_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetComponentCount: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        assert(parameter);
+        return parameter.get(mem)->component_count;
+    }
+    SceGxmProgramParameter copy{};
+    const GuestMemoryRange range{ parameter.address(), sizeof(copy) };
+    bool readable = true;
+    const bool pinned = module::read_pinned_guest_memory(mem, range, [&] {
+        const uint64_t end = uint64_t(range.address) + range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                readable = false;
+        }
+        if (readable) {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        }
+    });
+    if (!pinned || !readable) {
+        LOG_ERROR("sceGxmProgramParameterGetComponentCount: invalid secondary parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.component_count;
 }
 
 EXPORT(uint32_t, sceGxmProgramParameterGetContainerIndex, const SceGxmProgramParameter *parameter) {
@@ -4097,40 +6365,145 @@ EXPORT(uint32_t, sceGxmProgramParameterGetIndex, const SceGxmProgram *program, c
 
 EXPORT(Ptr<const char>, sceGxmProgramParameterGetName, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetName, parameter);
-    if (!parameter)
+    if (!parameter) {
+        LOG_ERROR("sceGxmProgramParameterGetName: null parameter");
         return {};
-    return Ptr<const char>(parameter.address() + parameter.get(emuenv.mem)->name_offset);
+    }
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetName: unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return Ptr<const char>(parameter.address() + parameter.get(mem)->name_offset);
+    Ptr<const char> result;
+    if (!gxp::get_guest_parameter_name(mem, parameter, result)) {
+        LOG_ERROR("sceGxmProgramParameterGetName: invalid parameter or name {}", log_hex(parameter.address()));
+        return {};
+    }
+    return result;
 }
 
-EXPORT(uint32_t, sceGxmProgramParameterGetResourceIndex, const SceGxmProgramParameter *parameter) {
+EXPORT(uint32_t, sceGxmProgramParameterGetResourceIndex, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetResourceIndex, parameter);
-    assert(parameter);
-    return parameter->resource_index;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetResourceIndex: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        assert(parameter);
+        return parameter.get(mem)->resource_index;
+    }
+    SceGxmProgramParameter copy{};
+    const GuestMemoryRange range{ parameter.address(), sizeof(copy) };
+    bool readable = true;
+    const bool pinned = module::read_pinned_guest_memory(mem, range, [&] {
+        const uint64_t end = uint64_t(range.address) + range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                readable = false;
+        }
+        if (readable) {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        }
+    });
+    if (!pinned || !readable) {
+        LOG_ERROR("sceGxmProgramParameterGetResourceIndex: invalid secondary parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.resource_index;
 }
 
-EXPORT(int, sceGxmProgramParameterGetSemantic, const SceGxmProgramParameter *parameter) {
+EXPORT(int, sceGxmProgramParameterGetSemantic, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetSemantic, parameter);
-    assert(parameter);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetSemantic: unknown thread {}", thread_id);
+        return SCE_GXM_PARAMETER_SEMANTIC_NONE;
+    }
+    MemState &mem = caller->cpu->mem;
+    SceGxmProgramParameter copy{};
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        if (!read_guest_memory(mem, parameter.address(), &copy, sizeof(copy))) {
+            LOG_ERROR("sceGxmProgramParameterGetSemantic: invalid parameter {}", log_hex(parameter.address()));
+            return SCE_GXM_PARAMETER_SEMANTIC_NONE;
+        }
+    } else {
+        if (!parameter) {
+            LOG_ERROR("sceGxmProgramParameterGetSemantic: null parameter");
+            return SCE_GXM_PARAMETER_SEMANTIC_NONE;
+        }
+        copy = *parameter.get(mem);
+    }
 
-    if (parameter->category != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE)
+    if (copy.category != SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE)
         return SCE_GXM_PARAMETER_SEMANTIC_NONE;
 
-    return parameter->semantic;
+    return copy.semantic;
 }
 
-EXPORT(int, _sceGxmProgramParameterGetSemantic, const SceGxmProgramParameter *parameter) {
+EXPORT(int, _sceGxmProgramParameterGetSemantic, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(_sceGxmProgramParameterGetSemantic, parameter);
     return CALL_EXPORT(sceGxmProgramParameterGetSemantic, parameter);
 }
 
-EXPORT(uint32_t, sceGxmProgramParameterGetSemanticIndex, const SceGxmProgramParameter *parameter) {
+EXPORT(uint32_t, sceGxmProgramParameterGetSemanticIndex, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetSemanticIndex, parameter);
-    return parameter->semantic_index & 0xf;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetSemanticIndex: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    SceGxmProgramParameter copy{};
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        if (!parameter) {
+            LOG_ERROR("sceGxmProgramParameterGetSemanticIndex: null parameter");
+            return 0;
+        }
+        copy = *parameter.get(mem);
+    } else if (!read_guest_memory(mem, parameter.address(), &copy, sizeof(copy))) {
+        LOG_ERROR("sceGxmProgramParameterGetSemanticIndex: invalid parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.semantic_index & 0xf;
 }
 
-EXPORT(int, sceGxmProgramParameterGetType, const SceGxmProgramParameter *parameter) {
+EXPORT(int, sceGxmProgramParameterGetType, Ptr<const SceGxmProgramParameter> parameter) {
     TRACY_FUNC(sceGxmProgramParameterGetType, parameter);
-    return parameter->type;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmProgramParameterGetType: unknown thread {}", thread_id);
+        return 0;
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return parameter.get(mem)->type;
+    SceGxmProgramParameter copy{};
+    const GuestMemoryRange range{ parameter.address(), sizeof(copy) };
+    bool readable = true;
+    const bool pinned = module::read_pinned_guest_memory(mem, range, [&] {
+        const uint64_t end = uint64_t(range.address) + range.size;
+        for (const auto &[start, segment] : mem.protect_tree) {
+            if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                readable = false;
+        }
+        if (readable) {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(range.address + static_cast<Address>(i)).get(mem);
+        }
+    });
+    if (!pinned || !readable) {
+        LOG_ERROR("sceGxmProgramParameterGetType: invalid secondary parameter {}", log_hex(parameter.address()));
+        return 0;
+    }
+    return copy.type;
 }
 
 EXPORT(bool, sceGxmProgramParameterIsRegFormat, const SceGxmProgram *program, const SceGxmProgramParameter *parameter) {
@@ -4173,7 +6546,11 @@ EXPORT(int, sceGxmRenderTargetGetDriverMemBlock, const SceGxmRenderTarget *rende
     return 0;
 }
 
-static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, SceGxmContext *context, bool is_vertex, Ptr<void> *uniform_buffer) {
+static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, Ptr<SceGxmContext> context_ptr, bool is_vertex, Ptr<void> *uniform_buffer) {
+    GxmContextAccess access(emuenv, thread_id, context_ptr, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext *context = &access.get_context();
     if (!context || !uniform_buffer)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (!context->state.active)
@@ -4181,24 +6558,36 @@ static int reserve_default_uniform_buffer(EmuEnvState &emuenv, const char *expor
     if (is_vertex ? !context->state.vertex_program : !context->state.fragment_program)
         return RET_ERROR(SCE_GXM_ERROR_NULL_PROGRAM);
 
-    const Ptr<const SceGxmProgram> program = is_vertex ? context->state.vertex_program.get(emuenv.mem)->program : context->state.fragment_program.get(emuenv.mem)->program;
-    const uint32_t size = program.get(emuenv.mem)->default_uniform_buffer_count * 4;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    const MemState &mem = caller->cpu->mem;
+    const auto *vertex = is_vertex ? context->state.vertex_program.get(mem) : nullptr;
+    const auto *fragment = is_vertex ? nullptr : context->state.fragment_program.get(mem);
+    if ((is_vertex && !vertex) || (!is_vertex && !fragment))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const Ptr<const SceGxmProgram> program = is_vertex ? vertex->program : fragment->program;
+    const SceGxmProgram *program_data = program.get(mem);
+    if (!program_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const uint32_t size = program_data->default_uniform_buffer_count * 4;
     DefaultUniforms &uniforms = is_vertex ? context->vertex_default_uniforms : context->fragment_default_uniforms;
     uniforms = DefaultUniforms::None;
     Ptr<void> buffer;
     if (size != 0) {
-        buffer = find_memory(emuenv, thread_id, *context, is_vertex ? context->vertex_memory : context->fragment_memory, size);
+        buffer = find_memory(emuenv, thread_id, *context, is_vertex ? context->vertex_memory : context->fragment_memory, size, access.get_process_lock());
         if (!buffer)
             return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
         uniforms = DefaultUniforms::Reserved;
     }
 
     *uniform_buffer = buffer;
+    (is_vertex ? context->is_vert_default_uniform_buffer_set : context->is_frag_default_uniform_buffer_set) = false;
     (is_vertex ? context->state.vertex_uniform_buffers : context->state.fragment_uniform_buffers)[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = buffer;
     return 0;
 }
 
-EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {
+EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, Ptr<SceGxmContext> context, Ptr<void> *uniformBuffer) {
     TRACY_FUNC(sceGxmReserveFragmentDefaultUniformBuffer, context, uniformBuffer);
     return reserve_default_uniform_buffer(emuenv, export_name, thread_id, context, false, uniformBuffer);
 }
@@ -4208,7 +6597,7 @@ EXPORT(int, sceGxmRenderTargetGetHostMem) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmReserveVertexDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {
+EXPORT(int, sceGxmReserveVertexDefaultUniformBuffer, Ptr<SceGxmContext> context, Ptr<void> *uniformBuffer) {
     TRACY_FUNC(sceGxmReserveVertexDefaultUniformBuffer, context, uniformBuffer);
     return reserve_default_uniform_buffer(emuenv, export_name, thread_id, context, true, uniformBuffer);
 }
@@ -4218,125 +6607,176 @@ EXPORT(int, sceGxmSetAuxiliarySurface) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(void, sceGxmSetBackDepthBias, SceGxmContext *context, int32_t factor, int32_t units) {
+EXPORT(void, sceGxmSetBackDepthBias, Ptr<SceGxmContext> context, int32_t factor, int32_t units) {
     TRACY_FUNC(sceGxmSetBackDepthBias, context, factor, units);
-    if ((context->state.back_depth_bias_factor != factor) || (context->state.back_depth_bias_units != units)) {
-        context->state.back_depth_bias_factor = factor;
-        context->state.back_depth_bias_units = units;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if ((context_data.state.back_depth_bias_factor != factor) || (context_data.state.back_depth_bias_units != units)) {
+        context_data.state.back_depth_bias_factor = factor;
+        context_data.state.back_depth_bias_units = units;
 
-        renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), false, factor, units);
+        renderer::set_depth_bias(*emuenv.renderer, context_data.renderer.get(), false, factor, units);
     }
 }
 
-EXPORT(void, sceGxmSetBackDepthFunc, SceGxmContext *context, SceGxmDepthFunc depthFunc) {
+EXPORT(void, sceGxmSetBackDepthFunc, Ptr<SceGxmContext> context, SceGxmDepthFunc depthFunc) {
     TRACY_FUNC(sceGxmSetBackDepthFunc, context, depthFunc);
-    if (context->state.back_depth_func != depthFunc) {
-        context->state.back_depth_func = depthFunc;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_depth_func != depthFunc) {
+        context_data.state.back_depth_func = depthFunc;
 
-        renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), false, depthFunc);
+        renderer::set_depth_func(*emuenv.renderer, context_data.renderer.get(), false, depthFunc);
     }
 }
 
-EXPORT(void, sceGxmSetBackDepthWriteEnable, SceGxmContext *context, SceGxmDepthWriteMode enable) {
+EXPORT(void, sceGxmSetBackDepthWriteEnable, Ptr<SceGxmContext> context, SceGxmDepthWriteMode enable) {
     TRACY_FUNC(sceGxmSetBackDepthWriteEnable, context, enable);
-    if (context->state.back_depth_write_enable != enable) {
-        context->state.back_depth_write_enable = enable;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_depth_write_enable != enable) {
+        context_data.state.back_depth_write_enable = enable;
 
-        renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), false, enable);
+        renderer::set_depth_write_enable_mode(*emuenv.renderer, context_data.renderer.get(), false, enable);
     }
 }
 
-EXPORT(void, sceGxmSetBackFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
+EXPORT(void, sceGxmSetBackFragmentProgramEnable, Ptr<SceGxmContext> context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetBackFragmentProgramEnable, context, enable);
-    if (context->state.back_side_fragment_program_mode != enable) {
-        context->state.back_side_fragment_program_mode = enable;
-
-        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), false, enable);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_side_fragment_program_mode != enable) {
+        context_data.state.back_side_fragment_program_mode = enable;
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context_data.renderer.get(), false, enable);
     }
 }
 
-EXPORT(void, sceGxmSetBackLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
+EXPORT(void, sceGxmSetBackLineFillLastPixelEnable, Ptr<SceGxmContext> context, SceGxmLineFillLastPixelMode enable) {
     TRACY_FUNC(sceGxmSetBackLineFillLastPixelEnable, context, enable);
     UNIMPLEMENTED();
 }
 
-EXPORT(void, sceGxmSetBackPointLineWidth, SceGxmContext *context, uint32_t width) {
+EXPORT(void, sceGxmSetBackPointLineWidth, Ptr<SceGxmContext> context, uint32_t width) {
     TRACY_FUNC(sceGxmSetBackPointLineWidth, context, width);
-    if (context->state.back_point_line_width != width) {
-        context->state.back_point_line_width = width;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_point_line_width != width) {
+        context_data.state.back_point_line_width = width;
 
-        renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), false, width);
+        renderer::set_point_line_width(*emuenv.renderer, context_data.renderer.get(), false, width);
     }
 }
 
-EXPORT(void, sceGxmSetBackPolygonMode, SceGxmContext *context, SceGxmPolygonMode mode) {
+EXPORT(void, sceGxmSetBackPolygonMode, Ptr<SceGxmContext> context, SceGxmPolygonMode mode) {
     TRACY_FUNC(sceGxmSetBackPolygonMode, context, mode);
-    if (context->state.back_polygon_mode != mode) {
-        context->state.back_polygon_mode = mode;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_polygon_mode != mode) {
+        context_data.state.back_polygon_mode = mode;
 
-        renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), false, mode);
+        renderer::set_polygon_mode(*emuenv.renderer, context_data.renderer.get(), false, mode);
     }
 }
 
-EXPORT(void, sceGxmSetBackStencilFunc, SceGxmContext *context, SceGxmStencilFunc func, SceGxmStencilOp stencilFail, SceGxmStencilOp depthFail, SceGxmStencilOp depthPass, int32_t compareMask, uint32_t writeMask) {
+EXPORT(void, sceGxmSetBackStencilFunc, Ptr<SceGxmContext> context, SceGxmStencilFunc func, SceGxmStencilOp stencilFail, SceGxmStencilOp depthFail, SceGxmStencilOp depthPass, int32_t compareMask, uint32_t writeMask) {
     TRACY_FUNC(sceGxmSetBackStencilFunc, context, func, stencilFail, depthFail, depthPass, compareMask, writeMask);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     // compareMask and depthMask should be uint8_t, however the compiler optimizes the call if this is the case...
     const uint8_t compare_mask = static_cast<uint8_t>(compareMask);
     const uint8_t write_mask = static_cast<uint8_t>(writeMask);
-    if ((context->state.back_stencil.func != func)
-        || (context->state.back_stencil.stencil_fail != stencilFail)
-        || (context->state.back_stencil.depth_fail != depthFail)
-        || (context->state.back_stencil.depth_pass != depthPass)
-        || (context->state.back_stencil.compare_mask != compare_mask)
-        || (context->state.back_stencil.write_mask != write_mask)) {
-        context->state.back_stencil.func = func;
-        context->state.back_stencil.stencil_fail = stencilFail;
-        context->state.back_stencil.depth_fail = depthFail;
-        context->state.back_stencil.depth_pass = depthPass;
-        context->state.back_stencil.compare_mask = compare_mask;
-        context->state.back_stencil.write_mask = write_mask;
+    if ((context_data.state.back_stencil.func != func)
+        || (context_data.state.back_stencil.stencil_fail != stencilFail)
+        || (context_data.state.back_stencil.depth_fail != depthFail)
+        || (context_data.state.back_stencil.depth_pass != depthPass)
+        || (context_data.state.back_stencil.compare_mask != compare_mask)
+        || (context_data.state.back_stencil.write_mask != write_mask)) {
+        context_data.state.back_stencil.func = func;
+        context_data.state.back_stencil.stencil_fail = stencilFail;
+        context_data.state.back_stencil.depth_fail = depthFail;
+        context_data.state.back_stencil.depth_pass = depthPass;
+        context_data.state.back_stencil.compare_mask = compare_mask;
+        context_data.state.back_stencil.write_mask = write_mask;
 
-        renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), false, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
+        renderer::set_stencil_func(*emuenv.renderer, context_data.renderer.get(), false, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
     }
 }
 
-EXPORT(void, sceGxmSetBackStencilRef, SceGxmContext *context, uint8_t sref) {
+EXPORT(void, sceGxmSetBackStencilRef, Ptr<SceGxmContext> context, uint8_t sref) {
     TRACY_FUNC(sceGxmSetBackStencilRef, context, sref);
-    if (context->state.back_stencil.ref != sref) {
-        context->state.back_stencil.ref = sref;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.back_stencil.ref != sref) {
+        context_data.state.back_stencil.ref = sref;
 
-        renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), false, sref);
+        renderer::set_stencil_ref(*emuenv.renderer, context_data.renderer.get(), false, sref);
     }
 }
 
-EXPORT(void, sceGxmSetBackVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
+EXPORT(void, sceGxmSetBackVisibilityTestEnable, Ptr<SceGxmContext> context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestEnable, context, enable);
-    context->state.back_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.back_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), false, context_data.state.back_visibility_test);
 }
 
-EXPORT(void, sceGxmSetBackVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
+EXPORT(void, sceGxmSetBackVisibilityTestIndex, Ptr<SceGxmContext> context, uint32_t index) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestIndex, context, index);
-    context->state.back_visibility_test.index = index;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.back_visibility_test.index = index;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), false, context_data.state.back_visibility_test);
 }
 
-EXPORT(void, sceGxmSetBackVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
+EXPORT(void, sceGxmSetBackVisibilityTestOp, Ptr<SceGxmContext> context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetBackVisibilityTestOp, context, op);
-    context->state.back_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), false, context->state.back_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.back_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), false, context_data.state.back_visibility_test);
 }
 
-EXPORT(void, sceGxmSetCullMode, SceGxmContext *context, SceGxmCullMode mode) {
+EXPORT(void, sceGxmSetCullMode, Ptr<SceGxmContext> context, SceGxmCullMode mode) {
     TRACY_FUNC(sceGxmSetCullMode, context, mode);
-    if (context->state.cull_mode != mode) {
-        context->state.cull_mode = mode;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.cull_mode != mode) {
+        context_data.state.cull_mode = mode;
 
-        renderer::set_cull_mode(*emuenv.renderer, context->renderer.get(), mode);
+        renderer::set_cull_mode(*emuenv.renderer, context_data.renderer.get(), mode);
     }
 }
 
-static int set_deferred_memory(const char *export_name, SceUID thread_id, SceGxmContext *context, ContextMemory SceGxmContext::*memory, Ptr<void> mem, uint32_t size) {
+static int set_deferred_memory(EmuEnvState &emuenv, const char *export_name, SceUID thread_id, Ptr<SceGxmContext> context_ptr, ContextMemory SceGxmContext::*memory, Ptr<void> mem, uint32_t size) {
+    GxmContextAccess access(emuenv, thread_id, context_ptr, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext *context = &access.get_context();
     if (!context)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (context->state.type != SCE_GXM_CONTEXT_TYPE_DEFERRED)
@@ -4350,44 +6790,53 @@ static int set_deferred_memory(const char *export_name, SceUID thread_id, SceGxm
     return 0;
 }
 
-EXPORT(int, sceGxmSetDeferredContextFragmentBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
+EXPORT(int, sceGxmSetDeferredContextFragmentBuffer, Ptr<SceGxmContext> deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextFragmentBuffer, deferredContext, mem, size);
-    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::fragment_memory, mem, size);
+    return set_deferred_memory(emuenv, export_name, thread_id, deferredContext, &SceGxmContext::fragment_memory, mem, size);
 }
 
-EXPORT(int, sceGxmSetDeferredContextVdmBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
+EXPORT(int, sceGxmSetDeferredContextVdmBuffer, Ptr<SceGxmContext> deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextVdmBuffer, deferredContext, mem, size);
-    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::command_memory, mem, size);
+    return set_deferred_memory(emuenv, export_name, thread_id, deferredContext, &SceGxmContext::command_memory, mem, size);
 }
 
-EXPORT(int, sceGxmSetDeferredContextVertexBuffer, SceGxmContext *deferredContext, Ptr<void> mem, uint32_t size) {
+EXPORT(int, sceGxmSetDeferredContextVertexBuffer, Ptr<SceGxmContext> deferredContext, Ptr<void> mem, uint32_t size) {
     TRACY_FUNC(sceGxmSetDeferredContextVertexBuffer, deferredContext, mem, size);
-    return set_deferred_memory(export_name, thread_id, deferredContext, &SceGxmContext::vertex_memory, mem, size);
+    return set_deferred_memory(emuenv, export_name, thread_id, deferredContext, &SceGxmContext::vertex_memory, mem, size);
 }
 
-EXPORT(int, sceGxmSetFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<const void> bufferData) {
+EXPORT(int, sceGxmSetFragmentDefaultUniformBuffer, Ptr<SceGxmContext> context, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmSetFragmentDefaultUniformBuffer, context, bufferData);
     if (!context || !bufferData) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    context->state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
-    context->fragment_default_uniforms = DefaultUniforms::App;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.fragment_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context_data.fragment_default_uniforms = DefaultUniforms::App;
+    context_data.is_frag_default_uniform_buffer_set = true;
     return 0;
 }
 
-EXPORT(void, sceGxmSetFragmentProgram, SceGxmContext *context, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
+EXPORT(void, sceGxmSetFragmentProgram, Ptr<SceGxmContext> context, Ptr<const SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmSetFragmentProgram, context, fragmentProgram);
     if (!context)
         return;
 
-    drop_default_uniforms(context->fragment_default_uniforms, context->state.fragment_program == fragmentProgram);
-    context->state.fragment_program = fragmentProgram;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    drop_default_uniforms(context_data.fragment_default_uniforms, context_data.state.fragment_program == fragmentProgram);
+    context_data.state.fragment_program = fragmentProgram;
     if (fragmentProgram)
-        renderer::set_program(*emuenv.renderer, context->renderer.get(), fragmentProgram, true);
+        renderer::set_program(*emuenv.renderer, context_data.renderer.get(), fragmentProgram, true);
 }
 
-EXPORT(int, sceGxmSetFragmentTexture, SceGxmContext *context, uint32_t textureIndex, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmSetFragmentTexture, Ptr<SceGxmContext> context, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmSetFragmentTexture, context, textureIndex, texture);
     if (!context || !texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4396,13 +6845,36 @@ EXPORT(int, sceGxmSetFragmentTexture, SceGxmContext *context, uint32_t textureIn
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    context->state.textures[textureIndex] = *texture;
-    context->is_frag_texture_dirty[textureIndex] = true;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = *context_ptr;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        if (!process->second->immediate_contexts.contains(&context_data) && !process->second->deferred_contexts.contains(&context_data))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    context_data.state.textures[textureIndex] = *texture;
+    context_data.is_frag_texture_dirty[textureIndex] = true;
 
     return 0;
 }
 
-EXPORT(int, sceGxmSetFragmentUniformBuffer, SceGxmContext *context, uint32_t bufferIndex, Ptr<const void> bufferData) {
+EXPORT(int, sceGxmSetFragmentUniformBuffer, Ptr<SceGxmContext> context, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmSetFragmentUniformBuffer, context, bufferIndex, bufferData);
     if (!context || !bufferData) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4412,167 +6884,232 @@ EXPORT(int, sceGxmSetFragmentUniformBuffer, SceGxmContext *context, uint32_t buf
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
     }
 
-    context->state.fragment_uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.fragment_uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
     return 0;
 }
 
-EXPORT(void, sceGxmSetFrontDepthBias, SceGxmContext *context, int32_t factor, int32_t units) {
+EXPORT(void, sceGxmSetFrontDepthBias, Ptr<SceGxmContext> context, int32_t factor, int32_t units) {
     TRACY_FUNC(sceGxmSetFrontDepthBias, context, factor, units);
-    if ((context->state.front_depth_bias_factor != factor) || (context->state.front_depth_bias_units != units)) {
-        context->state.front_depth_bias_factor = factor;
-        context->state.front_depth_bias_units = units;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if ((context_data.state.front_depth_bias_factor != factor) || (context_data.state.front_depth_bias_units != units)) {
+        context_data.state.front_depth_bias_factor = factor;
+        context_data.state.front_depth_bias_units = units;
 
-        renderer::set_depth_bias(*emuenv.renderer, context->renderer.get(), true, factor, units);
+        renderer::set_depth_bias(*emuenv.renderer, context_data.renderer.get(), true, factor, units);
     }
 }
 
-EXPORT(void, sceGxmSetFrontDepthFunc, SceGxmContext *context, SceGxmDepthFunc depthFunc) {
+EXPORT(void, sceGxmSetFrontDepthFunc, Ptr<SceGxmContext> context, SceGxmDepthFunc depthFunc) {
     TRACY_FUNC(sceGxmSetFrontDepthFunc, context, depthFunc);
-    if (context->state.front_depth_func != depthFunc) {
-        context->state.front_depth_func = depthFunc;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_depth_func != depthFunc) {
+        context_data.state.front_depth_func = depthFunc;
 
-        renderer::set_depth_func(*emuenv.renderer, context->renderer.get(), true, depthFunc);
+        renderer::set_depth_func(*emuenv.renderer, context_data.renderer.get(), true, depthFunc);
     }
 }
 
-EXPORT(void, sceGxmSetFrontDepthWriteEnable, SceGxmContext *context, SceGxmDepthWriteMode enable) {
+EXPORT(void, sceGxmSetFrontDepthWriteEnable, Ptr<SceGxmContext> context, SceGxmDepthWriteMode enable) {
     TRACY_FUNC(sceGxmSetFrontDepthWriteEnable, context, enable);
-    if (context->state.front_depth_write_enable != enable) {
-        context->state.front_depth_write_enable = enable;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_depth_write_enable != enable) {
+        context_data.state.front_depth_write_enable = enable;
 
-        renderer::set_depth_write_enable_mode(*emuenv.renderer, context->renderer.get(), true, enable);
+        renderer::set_depth_write_enable_mode(*emuenv.renderer, context_data.renderer.get(), true, enable);
     }
 }
 
-EXPORT(void, sceGxmSetFrontFragmentProgramEnable, SceGxmContext *context, SceGxmFragmentProgramMode enable) {
+EXPORT(void, sceGxmSetFrontFragmentProgramEnable, Ptr<SceGxmContext> context, SceGxmFragmentProgramMode enable) {
     TRACY_FUNC(sceGxmSetFrontFragmentProgramEnable, context, enable);
-    if (context->state.front_side_fragment_program_mode != enable) {
-        context->state.front_side_fragment_program_mode = enable;
-
-        renderer::set_side_fragment_program_enable(*emuenv.renderer, context->renderer.get(), true, enable);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_side_fragment_program_mode != enable) {
+        context_data.state.front_side_fragment_program_mode = enable;
+        renderer::set_side_fragment_program_enable(*emuenv.renderer, context_data.renderer.get(), true, enable);
     }
 }
 
-EXPORT(void, sceGxmSetFrontLineFillLastPixelEnable, SceGxmContext *context, SceGxmLineFillLastPixelMode enable) {
+EXPORT(void, sceGxmSetFrontLineFillLastPixelEnable, Ptr<SceGxmContext> context, SceGxmLineFillLastPixelMode enable) {
     TRACY_FUNC(sceGxmSetFrontLineFillLastPixelEnable, context, enable);
     UNIMPLEMENTED();
 }
 
-EXPORT(void, sceGxmSetFrontPointLineWidth, SceGxmContext *context, uint32_t width) {
+EXPORT(void, sceGxmSetFrontPointLineWidth, Ptr<SceGxmContext> context, uint32_t width) {
     TRACY_FUNC(sceGxmSetFrontPointLineWidth, context, width);
-    if (context->state.front_point_line_width != width) {
-        context->state.front_point_line_width = width;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_point_line_width != width) {
+        context_data.state.front_point_line_width = width;
 
-        renderer::set_point_line_width(*emuenv.renderer, context->renderer.get(), true, width);
+        renderer::set_point_line_width(*emuenv.renderer, context_data.renderer.get(), true, width);
     }
 }
 
-EXPORT(void, sceGxmSetFrontPolygonMode, SceGxmContext *context, SceGxmPolygonMode mode) {
+EXPORT(void, sceGxmSetFrontPolygonMode, Ptr<SceGxmContext> context, SceGxmPolygonMode mode) {
     TRACY_FUNC(sceGxmSetFrontPolygonMode, context, mode);
-    if (context->state.front_polygon_mode != mode) {
-        context->state.front_polygon_mode = mode;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_polygon_mode != mode) {
+        context_data.state.front_polygon_mode = mode;
 
-        renderer::set_polygon_mode(*emuenv.renderer, context->renderer.get(), true, mode);
+        renderer::set_polygon_mode(*emuenv.renderer, context_data.renderer.get(), true, mode);
     }
 }
 
-EXPORT(void, sceGxmSetFrontStencilFunc, SceGxmContext *context, SceGxmStencilFunc func, SceGxmStencilOp stencilFail, SceGxmStencilOp depthFail, SceGxmStencilOp depthPass, int32_t compareMask, uint32_t writeMask) {
+EXPORT(void, sceGxmSetFrontStencilFunc, Ptr<SceGxmContext> context, SceGxmStencilFunc func, SceGxmStencilOp stencilFail, SceGxmStencilOp depthFail, SceGxmStencilOp depthPass, int32_t compareMask, uint32_t writeMask) {
     TRACY_FUNC(sceGxmSetFrontStencilFunc, context, func, stencilFail, depthFail, depthPass, compareMask, writeMask);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     // compareMask and depthMask should be uint8_t, however the compiler optimizes the call if this is the case...
     const uint8_t compare_mask = static_cast<uint8_t>(compareMask);
     const uint8_t write_mask = static_cast<uint8_t>(writeMask);
-    if ((context->state.front_stencil.func != func)
-        || (context->state.front_stencil.stencil_fail != stencilFail)
-        || (context->state.front_stencil.depth_fail != depthFail)
-        || (context->state.front_stencil.depth_pass != depthPass)
-        || (context->state.front_stencil.compare_mask != compare_mask)
-        || (context->state.front_stencil.write_mask != write_mask)) {
-        context->state.front_stencil.func = func;
-        context->state.front_stencil.depth_fail = depthFail;
-        context->state.front_stencil.depth_pass = depthPass;
-        context->state.front_stencil.stencil_fail = stencilFail;
-        context->state.front_stencil.compare_mask = compare_mask;
-        context->state.front_stencil.write_mask = write_mask;
+    if ((context_data.state.front_stencil.func != func)
+        || (context_data.state.front_stencil.stencil_fail != stencilFail)
+        || (context_data.state.front_stencil.depth_fail != depthFail)
+        || (context_data.state.front_stencil.depth_pass != depthPass)
+        || (context_data.state.front_stencil.compare_mask != compare_mask)
+        || (context_data.state.front_stencil.write_mask != write_mask)) {
+        context_data.state.front_stencil.func = func;
+        context_data.state.front_stencil.depth_fail = depthFail;
+        context_data.state.front_stencil.depth_pass = depthPass;
+        context_data.state.front_stencil.stencil_fail = stencilFail;
+        context_data.state.front_stencil.compare_mask = compare_mask;
+        context_data.state.front_stencil.write_mask = write_mask;
 
-        renderer::set_stencil_func(*emuenv.renderer, context->renderer.get(), true, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
+        renderer::set_stencil_func(*emuenv.renderer, context_data.renderer.get(), true, func, stencilFail, depthFail, depthPass, compare_mask, write_mask);
     }
 }
 
-EXPORT(void, sceGxmSetFrontStencilRef, SceGxmContext *context, uint8_t sref) {
+EXPORT(void, sceGxmSetFrontStencilRef, Ptr<SceGxmContext> context, uint8_t sref) {
     TRACY_FUNC(sceGxmSetFrontStencilRef, context, sref);
-    if (context->state.front_stencil.ref != sref) {
-        context->state.front_stencil.ref = sref;
-        renderer::set_stencil_ref(*emuenv.renderer, context->renderer.get(), true, sref);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.front_stencil.ref != sref) {
+        context_data.state.front_stencil.ref = sref;
+        renderer::set_stencil_ref(*emuenv.renderer, context_data.renderer.get(), true, sref);
     }
 }
 
-EXPORT(void, sceGxmSetFrontVisibilityTestEnable, SceGxmContext *context, SceGxmVisibilityTestMode enable) {
+EXPORT(void, sceGxmSetFrontVisibilityTestEnable, Ptr<SceGxmContext> context, SceGxmVisibilityTestMode enable) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestEnable, context, enable);
-    context->state.front_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.front_visibility_test.enabled = enable != SCE_GXM_VISIBILITY_TEST_DISABLED;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), true, context_data.state.front_visibility_test);
 }
 
-EXPORT(void, sceGxmSetFrontVisibilityTestIndex, SceGxmContext *context, uint32_t index) {
+EXPORT(void, sceGxmSetFrontVisibilityTestIndex, Ptr<SceGxmContext> context, uint32_t index) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestIndex, context, index);
-    context->state.front_visibility_test.index = index;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+
+    context_data.state.front_visibility_test.index = index;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), true, context_data.state.front_visibility_test);
 }
 
-EXPORT(void, sceGxmSetFrontVisibilityTestOp, SceGxmContext *context, SceGxmVisibilityTestOp op) {
+EXPORT(void, sceGxmSetFrontVisibilityTestOp, Ptr<SceGxmContext> context, SceGxmVisibilityTestOp op) {
     TRACY_FUNC(sceGxmSetFrontVisibilityTestOp, context, op);
-    context->state.front_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
-    renderer::set_visibility_test(*emuenv.renderer, context->renderer.get(), true, context->state.front_visibility_test);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+
+    context_data.state.front_visibility_test.increment = op == SCE_GXM_VISIBILITY_TEST_OP_INCREMENT;
+    renderer::set_visibility_test(*emuenv.renderer, context_data.renderer.get(), true, context_data.state.front_visibility_test);
 }
 
-EXPORT(void, sceGxmSetPrecomputedFragmentState, SceGxmContext *context, Ptr<SceGxmPrecomputedFragmentState> state) {
+EXPORT(void, sceGxmSetPrecomputedFragmentState, Ptr<SceGxmContext> context, Ptr<SceGxmPrecomputedFragmentState> state) {
     TRACY_FUNC(sceGxmSetPrecomputedFragmentState, context, state);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     if (!state) {
-        context->state.precomputed_fragment_state.reset();
+        context_data.state.precomputed_fragment_state.reset();
         return;
     }
 
-    context->state.precomputed_fragment_state = state;
+    context_data.state.precomputed_fragment_state = state;
 }
 
-EXPORT(void, sceGxmSetPrecomputedVertexState, SceGxmContext *context, Ptr<SceGxmPrecomputedVertexState> state) {
+EXPORT(void, sceGxmSetPrecomputedVertexState, Ptr<SceGxmContext> context, Ptr<SceGxmPrecomputedVertexState> state) {
     TRACY_FUNC(sceGxmSetPrecomputedVertexState, context, state);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     if (!state) {
-        context->state.precomputed_vertex_state.reset();
+        context_data.state.precomputed_vertex_state.reset();
         return;
     }
 
-    context->state.precomputed_vertex_state = state;
+    context_data.state.precomputed_vertex_state = state;
 }
 
-EXPORT(void, sceGxmSetRegionClip, SceGxmContext *context, SceGxmRegionClipMode mode, uint32_t xMin, uint32_t yMin, uint32_t xMax, uint32_t yMax) {
+EXPORT(void, sceGxmSetRegionClip, Ptr<SceGxmContext> context, SceGxmRegionClipMode mode, uint32_t xMin, uint32_t yMin, uint32_t xMax, uint32_t yMax) {
     TRACY_FUNC(sceGxmSetRegionClip, context, mode, xMin, yMin, xMax, yMax);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     bool change_detected = false;
 
-    if (context->state.region_clip_mode != mode) {
-        context->state.region_clip_mode = mode;
+    if (context_data.state.region_clip_mode != mode) {
+        context_data.state.region_clip_mode = mode;
         change_detected = true;
     }
     // Set it right here now
-    if ((context->state.region_clip_min.x != xMin) || (context->state.region_clip_min.y != yMin) || (context->state.region_clip_max.x != xMax)
-        || (context->state.region_clip_max.y != yMax)) {
-        context->state.region_clip_min.x = xMin;
-        context->state.region_clip_min.y = yMin;
-        context->state.region_clip_max.x = xMax;
-        context->state.region_clip_max.y = yMax;
+    if ((context_data.state.region_clip_min.x != xMin) || (context_data.state.region_clip_min.y != yMin) || (context_data.state.region_clip_max.x != xMax)
+        || (context_data.state.region_clip_max.y != yMax)) {
+        context_data.state.region_clip_min.x = xMin;
+        context_data.state.region_clip_min.y = yMin;
+        context_data.state.region_clip_max.x = xMax;
+        context_data.state.region_clip_max.y = yMax;
 
         change_detected = true;
     }
 
     if (change_detected)
-        renderer::set_region_clip(*emuenv.renderer, context->renderer.get(), mode, xMin, xMax, yMin, yMax);
+        renderer::set_region_clip(*emuenv.renderer, context_data.renderer.get(), mode, xMin, xMax, yMin, yMax);
 }
 
-EXPORT(void, sceGxmSetTwoSidedEnable, SceGxmContext *context, SceGxmTwoSidedMode mode) {
+EXPORT(void, sceGxmSetTwoSidedEnable, Ptr<SceGxmContext> context, SceGxmTwoSidedMode mode) {
     TRACY_FUNC(sceGxmSetTwoSidedEnable, context, mode);
-    if (context->state.two_sided != mode) {
-        context->state.two_sided = mode;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.two_sided != mode) {
+        context_data.state.two_sided = mode;
 
-        renderer::set_two_sided_enable(*emuenv.renderer, context->renderer.get(), mode);
+        renderer::set_two_sided_enable(*emuenv.renderer, context_data.renderer.get(), mode);
     }
 }
 
@@ -4662,29 +7199,38 @@ EXPORT(int, sceGxmSetValidationEnable) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmSetVertexDefaultUniformBuffer, SceGxmContext *context, Ptr<const void> bufferData) {
+EXPORT(int, sceGxmSetVertexDefaultUniformBuffer, Ptr<SceGxmContext> context, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmSetVertexDefaultUniformBuffer, context, bufferData);
     if (!context || !bufferData) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    context->state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
-    context->vertex_default_uniforms = DefaultUniforms::App;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.vertex_uniform_buffers[SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX] = bufferData;
+    context_data.vertex_default_uniforms = DefaultUniforms::App;
+    context_data.is_vert_default_uniform_buffer_set = true;
     return 0;
 }
 
-EXPORT(void, sceGxmSetVertexProgram, SceGxmContext *context, Ptr<const SceGxmVertexProgram> vertexProgram) {
+EXPORT(void, sceGxmSetVertexProgram, Ptr<SceGxmContext> context, Ptr<const SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmSetVertexProgram, context, vertexProgram);
     if (!context)
         return;
 
-    drop_default_uniforms(context->vertex_default_uniforms, context->state.vertex_program == vertexProgram);
-    context->state.vertex_program = vertexProgram;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
+    drop_default_uniforms(context_data.vertex_default_uniforms, context_data.state.vertex_program == vertexProgram);
+    context_data.state.vertex_program = vertexProgram;
     if (vertexProgram)
-        renderer::set_program(*emuenv.renderer, context->renderer.get(), vertexProgram, false);
+        renderer::set_program(*emuenv.renderer, context_data.renderer.get(), vertexProgram, false);
 }
 
-EXPORT(int, sceGxmSetVertexStream, SceGxmContext *context, uint32_t streamIndex, Ptr<const void> streamData) {
+EXPORT(int, sceGxmSetVertexStream, Ptr<SceGxmContext> context, uint32_t streamIndex, Ptr<const void> streamData) {
     TRACY_FUNC(sceGxmSetVertexStream, context, streamIndex, streamData);
     if (!context || !streamData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4692,11 +7238,34 @@ EXPORT(int, sceGxmSetVertexStream, SceGxmContext *context, uint32_t streamIndex,
     if (streamIndex > (SCE_GXM_MAX_VERTEX_STREAMS - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    context->state.stream_data[streamIndex] = streamData;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmContext *context_ptr = context.get(mem);
+    if (!context_ptr)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = *context_ptr;
+    std::unique_lock process_lock(emuenv.gxm.process_states_mutex, std::defer_lock);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        {
+            ThreadHostWait host_wait(caller);
+            process_lock.lock();
+        }
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        if (!process->second->immediate_contexts.contains(&context_data) && !process->second->deferred_contexts.contains(&context_data))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+
+    context_data.state.stream_data[streamIndex] = streamData;
     return 0;
 }
 
-EXPORT(int, sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureIndex, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmSetVertexTexture, Ptr<SceGxmContext> context, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(sceGxmSetVertexTexture, context, textureIndex, texture);
     if (!context || !texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4708,13 +7277,17 @@ EXPORT(int, sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureInde
     if (!is_vertex_texture(*texture))
         return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
 
-    context->state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
-    context->is_vert_texture_dirty[textureIndex] = true;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
+    context_data.is_vert_texture_dirty[textureIndex] = true;
 
     return 0;
 }
 
-EXPORT(int, _sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureIndex, const SceGxmTexture *texture) {
+EXPORT(int, _sceGxmSetVertexTexture, Ptr<SceGxmContext> context, uint32_t textureIndex, const SceGxmTexture *texture) {
     TRACY_FUNC(_sceGxmSetVertexTexture, context, textureIndex, texture);
     if (!context || !texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4726,13 +7299,17 @@ EXPORT(int, _sceGxmSetVertexTexture, SceGxmContext *context, uint32_t textureInd
     if (textureIndex >= SCE_GXM_MAX_TEXTURE_UNITS)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    context->state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
-    context->is_vert_texture_dirty[textureIndex] = true;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.textures[textureIndex + SCE_GXM_MAX_TEXTURE_UNITS] = *texture;
+    context_data.is_vert_texture_dirty[textureIndex] = true;
 
     return 0;
 }
 
-EXPORT(int, sceGxmSetVertexUniformBuffer, SceGxmContext *context, uint32_t bufferIndex, Ptr<const void> bufferData) {
+EXPORT(int, sceGxmSetVertexUniformBuffer, Ptr<SceGxmContext> context, uint32_t bufferIndex, Ptr<const void> bufferData) {
     TRACY_FUNC(sceGxmSetVertexUniformBuffer, context, bufferIndex, bufferData);
     if (!context || !bufferData)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
@@ -4740,62 +7317,86 @@ EXPORT(int, sceGxmSetVertexUniformBuffer, SceGxmContext *context, uint32_t buffe
     if (bufferIndex >= SCE_GXM_MAX_UNIFORM_BUFFERS)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    context->state.vertex_uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    context_data.state.vertex_uniform_buffers[bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET] = bufferData;
     return 0;
 }
 
-EXPORT(void, sceGxmSetViewport, SceGxmContext *context, float xOffset, float xScale, float yOffset, float yScale, float zOffset, float zScale) {
+EXPORT(void, sceGxmSetViewport, Ptr<SceGxmContext> context, float xOffset, float xScale, float yOffset, float yScale, float zOffset, float zScale) {
     TRACY_FUNC(sceGxmSetViewport, context, xOffset, xScale, yOffset, yScale, zOffset, zScale);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     // Set viewport to enable, enable more offset and scale to set
-    if (context->state.viewport.offset.x != xOffset || (context->state.viewport.offset.y != yOffset) || (context->state.viewport.offset.z != zOffset)
-        || (context->state.viewport.scale.x != xScale) || (context->state.viewport.scale.y != yScale) || (context->state.viewport.scale.z != zScale)) {
-        context->state.viewport.offset.x = xOffset;
-        context->state.viewport.offset.y = yOffset;
-        context->state.viewport.offset.z = zOffset;
-        context->state.viewport.scale.x = xScale;
-        context->state.viewport.scale.y = yScale;
-        context->state.viewport.scale.z = zScale;
+    if (context_data.state.viewport.offset.x != xOffset || (context_data.state.viewport.offset.y != yOffset) || (context_data.state.viewport.offset.z != zOffset)
+        || (context_data.state.viewport.scale.x != xScale) || (context_data.state.viewport.scale.y != yScale) || (context_data.state.viewport.scale.z != zScale)) {
+        context_data.state.viewport.offset.x = xOffset;
+        context_data.state.viewport.offset.y = yOffset;
+        context_data.state.viewport.offset.z = zOffset;
+        context_data.state.viewport.scale.x = xScale;
+        context_data.state.viewport.scale.y = yScale;
+        context_data.state.viewport.scale.z = zScale;
 
-        if (!context->state.active) {
+        if (!context_data.state.active) {
             LOG_WARN_ONCE("The call was made outside of the Scene. It will be ignored.");
             return;
         }
 
-        update_viewport(*emuenv.renderer, context);
+        update_viewport(*emuenv.renderer, &context_data);
     }
 }
 
-EXPORT(void, sceGxmSetViewportEnable, SceGxmContext *context, SceGxmViewportMode enable) {
+EXPORT(void, sceGxmSetViewportEnable, Ptr<SceGxmContext> context, SceGxmViewportMode enable) {
     TRACY_FUNC(sceGxmSetViewportEnable, context, enable);
+    GxmContextAccess access(emuenv, thread_id, context, export_name);
+    if (!access)
+        return;
+    SceGxmContext &context_data = access.get_context();
     // Set viewport to enable/disable, no additional offset and scale to set.
-    if (context->state.viewport.enable != enable) {
-        context->state.viewport.enable = enable;
+    if (context_data.state.viewport.enable != enable) {
+        context_data.state.viewport.enable = enable;
 
-        if (!context->state.active) {
+        if (!context_data.state.active) {
             LOG_WARN_ONCE("The call was made outside of the Scene. It will be applied when the next Scene is called.");
             return;
         }
 
-        update_viewport(*emuenv.renderer, context);
+        update_viewport(*emuenv.renderer, &context_data);
     }
 }
 
-EXPORT(int, sceGxmSetVisibilityBuffer, SceGxmContext *immediateContext, Ptr<void> bufferBase, uint32_t stridePerCore) {
+EXPORT(int, sceGxmSetVisibilityBuffer, Ptr<SceGxmContext> immediateContext, Ptr<void> bufferBase, uint32_t stridePerCore) {
     TRACY_FUNC(sceGxmSetVisibilityBuffer, immediateContext, bufferBase, stridePerCore);
     if (!immediateContext) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (immediateContext->state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    GxmContextAccess access(emuenv, thread_id, immediateContext, export_name);
+    if (!access)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    SceGxmContext &context_data = access.get_context();
+    if (context_data.state.type != SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     if ((bufferBase.address() | stridePerCore) & (SCE_GXM_VISIBILITY_ALIGNMENT - 1))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    if (immediateContext->state.active)
+    if (context_data.state.active)
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
 
-    renderer::set_visibility_buffer(*emuenv.renderer, immediateContext->renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
+    const uint64_t buffer_size = uint64_t(SCE_GXM_GPU_CORE_COUNT) * stridePerCore;
+    if (bufferBase && (buffer_size > UINT32_MAX || !is_valid_addr_len(mem, bufferBase.address(), static_cast<uint32_t>(buffer_size))))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    renderer::set_visibility_buffer(*emuenv.renderer, context_data.renderer.get(), bufferBase.cast<uint32_t>(), stridePerCore);
 
     return 0;
 }
@@ -4810,7 +7411,7 @@ EXPORT(void, sceGxmSetWClampEnable) {
     UNIMPLEMENTED();
 }
 
-EXPORT(void, sceGxmSetWClampValue, SceGxmContext *context, float clampValue) {
+EXPORT(void, sceGxmSetWClampValue, Ptr<SceGxmContext> context, float clampValue) {
     TRACY_FUNC(sceGxmSetWClampValue, context, clampValue);
     UNIMPLEMENTED();
 }
@@ -4825,72 +7426,255 @@ EXPORT(int, sceGxmSetYuvProfile) {
     return UNIMPLEMENTED();
 }
 
+static void invoke_host_free_callback(EmuEnvState &emuenv, SceUID thread_id, const SceGxmShaderPatcherParams &shaderPatcherParams, Address data) {
+    if (!shaderPatcherParams.hostFreeCallback) {
+        LOG_ERROR("Empty hostFreeCallback");
+        return;
+    }
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Shader patcher deallocation from unknown thread {}", thread_id);
+        return;
+    }
+    thread->call_guest(shaderPatcherParams.hostFreeCallback.address(), { shaderPatcherParams.userData.address(), data });
+}
+
 static Address alloc_callbacked(EmuEnvState &emuenv, SceUID thread_id, const SceGxmShaderPatcherParams &shaderPatcherParams, unsigned int size) {
     if (!shaderPatcherParams.hostAllocCallback) {
         LOG_ERROR("Empty hostAllocCallback");
         return 0;
     }
-    const std::optional<uint32_t> address = emuenv.kernel.get_thread(thread_id)->call_guest(shaderPatcherParams.hostAllocCallback.address(), { shaderPatcherParams.userData.address(), size });
+    const Address callback = shaderPatcherParams.hostAllocCallback.address();
+    const std::optional<uint32_t> address = emuenv.kernel.get_thread(thread_id)->call_guest(callback, { shaderPatcherParams.userData.address(), size });
     // A call the thread's or the app's end cut short gives no memory
-    if (!address)
+    if (!address) {
+        LOG_ERROR("Shader patcher hostAlloc callback {} produced no result (thread={}, userData={}, size={})",
+            log_hex(callback), thread_id, log_hex(shaderPatcherParams.userData.address()), size);
         return 0;
+    }
+    if (!*address) {
+        LOG_ERROR("Shader patcher hostAlloc callback {} returned null (thread={}, userData={}, size={})",
+            log_hex(callback), thread_id, log_hex(shaderPatcherParams.userData.address()), size);
+        return 0;
+    }
     return *address;
+}
+
+struct GxmProcessStateRef {
+    GxmState *state = nullptr;
+    std::shared_ptr<GxmState> lifetime;
+};
+
+static GxmProcessStateRef get_callback_allocation_state(EmuEnvState &emuenv, MemState &mem) {
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return { &emuenv.gxm, {} };
+
+    const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+    if (emuenv.gxm.process_states_shutdown)
+        return {};
+    const auto process = emuenv.gxm.process_states.find(&mem);
+    if (process == emuenv.gxm.process_states.end())
+        return {};
+    return { process->second.get(), process->second };
+}
+
+static Address take_callback_allocation_base(EmuEnvState &emuenv, MemState &mem, Address address) {
+    const GxmProcessStateRef process_gxm = get_callback_allocation_state(emuenv, mem);
+    if (!process_gxm.state)
+        return address;
+
+    const std::lock_guard lock(process_gxm.state->callback_allocations_mutex);
+    const auto allocation = process_gxm.state->callback_allocation_bases.find(address);
+    if (allocation == process_gxm.state->callback_allocation_bases.end())
+        return address;
+
+    const Address base = allocation->second;
+    process_gxm.state->callback_allocation_bases.erase(allocation);
+    return base;
+}
+
+template <typename T>
+static bool write_guest_ptr(MemState &mem, Ptr<Ptr<T>> destination, Ptr<T> value) {
+    return destination && write_guest_memory(mem, destination.address(), &value, sizeof(value));
 }
 
 template <typename T>
 static Ptr<T> alloc_callbacked(EmuEnvState &emuenv, SceUID thread_id, const SceGxmShaderPatcherParams &shaderPatcherParams) {
-    const Address address = alloc_callbacked(emuenv, thread_id, shaderPatcherParams, sizeof(T));
-    const Ptr<T> ptr(address);
-    if (!ptr) {
-        return ptr;
+    constexpr uint64_t allocation_size64 = sizeof(T) + alignof(T) - 1;
+    static_assert(allocation_size64 <= UINT32_MAX);
+    constexpr unsigned int allocation_size = static_cast<unsigned int>(allocation_size64);
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Shader patcher allocation from unknown thread {}", thread_id);
+        return {};
     }
-    T *const memory = ptr.get(emuenv.mem);
-    new (memory) T;
+    MemState &mem = thread->cpu->mem;
+    const GxmProcessStateRef process_gxm = get_callback_allocation_state(emuenv, mem);
+    if (!process_gxm.state) {
+        LOG_ERROR("Shader patcher allocation without GXM state for the caller process");
+        return {};
+    }
+    const Address base = alloc_callbacked(emuenv, thread_id, shaderPatcherParams, allocation_size);
+    if (!base) {
+        return {};
+    }
+    if (uint64_t(base) + allocation_size64 > (UINT64_C(1) << 32)) {
+        LOG_ERROR("Shader patcher callback allocation exceeds guest address space {}", log_hex(base));
+        invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+        return {};
+    }
+    uint64_t pin = 0;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const GuestMemoryRange range{ base, allocation_size };
+        pin = pin_guest_memory(mem, std::span(&range, 1));
+        if (!pin) {
+            LOG_ERROR("Shader patcher callback returned invalid allocation {}", log_hex(base));
+            invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+            return {};
+        }
+    }
+    uint8_t *const base_memory = Ptr<uint8_t>(base).get(mem);
+    if (!base_memory) {
+        if (pin)
+            unpin_guest_memory(mem, pin);
+        LOG_ERROR("Shader patcher callback returned invalid allocation {}", log_hex(base));
+        invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+        return {};
+    }
+
+    const uintptr_t base_host_address = reinterpret_cast<uintptr_t>(base_memory);
+    const uintptr_t aligned_host_address = (base_host_address + alignof(T) - 1) & ~(uintptr_t(alignof(T) - 1));
+    const uint64_t offset = aligned_host_address - base_host_address;
+    const uint64_t address64 = uint64_t(base) + offset;
+    if (address64 > UINT32_MAX || address64 + sizeof(T) > uint64_t(base) + allocation_size64 || offset + sizeof(T) > allocation_size64) {
+        if (pin)
+            unpin_guest_memory(mem, pin);
+        LOG_ERROR("Shader patcher callback allocation cannot fit aligned object {}", log_hex(base));
+        invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+        return {};
+    }
+
+    const Address address = static_cast<Address>(address64);
+    const Ptr<T> ptr(address);
+    T *const memory = reinterpret_cast<T *>(aligned_host_address);
+    if (ptr.get(mem) != memory || Ptr<uint8_t>(address + sizeof(T) - 1).get(mem) != reinterpret_cast<uint8_t *>(memory) + sizeof(T) - 1) {
+        if (pin)
+            unpin_guest_memory(mem, pin);
+        LOG_ERROR("Shader patcher callback returned non-contiguous allocation {}", log_hex(base));
+        invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+        return {};
+    }
+    bool writable = true;
+    if (pin) {
+        {
+            const std::lock_guard lock(mem.protect_mutex);
+            const uint64_t end = uint64_t(address) + sizeof(T);
+            for (const auto &[start, segment] : mem.protect_tree) {
+                if ((segment.perm == MemPerm::None || segment.perm == MemPerm::ReadOnly) && uint64_t(start) < end && uint64_t(start) + segment.size > address)
+                    writable = false;
+            }
+            if (writable)
+                new (memory) T;
+        }
+        unpin_guest_memory(mem, pin);
+        if (!writable) {
+            LOG_ERROR("Shader patcher callback returned non-writable allocation {}", log_hex(base));
+            invoke_host_free_callback(emuenv, thread_id, shaderPatcherParams, base);
+            return {};
+        }
+    } else {
+        new (memory) T;
+    }
+    {
+        const std::lock_guard lock(process_gxm.state->callback_allocations_mutex);
+        process_gxm.state->callback_allocation_bases.emplace(ptr.address(), base);
+    }
     return ptr;
 }
 
 template <typename T>
-static Ptr<T> alloc_callbacked(EmuEnvState &emuenv, SceUID thread_id, SceGxmShaderPatcher *shaderPatcher) {
-    return alloc_callbacked<T>(emuenv, thread_id, shaderPatcher->params);
+static Ptr<T> alloc_callbacked(EmuEnvState &emuenv, SceUID thread_id, Ptr<SceGxmShaderPatcher> shaderPatcher) {
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Shader patcher allocation from unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = thread->cpu->mem;
+    if (!shaderPatcher.get(mem)) {
+        LOG_ERROR("Shader patcher allocation with invalid patcher {}", log_hex(shaderPatcher.address()));
+        return {};
+    }
+    return alloc_callbacked<T>(emuenv, thread_id, shaderPatcher.get(mem)->params);
 }
 
-static void free_callbacked(EmuEnvState &emuenv, SceUID thread_id, SceGxmShaderPatcher *shaderPatcher, Address data) {
-    if (!shaderPatcher->params.hostFreeCallback) {
-        LOG_ERROR("Empty hostFreeCallback");
+static void free_callbacked(EmuEnvState &emuenv, SceUID thread_id, Ptr<SceGxmShaderPatcher> shaderPatcher, Address data) {
+    const auto thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread) {
+        LOG_ERROR("Shader patcher deallocation from unknown thread {}", thread_id);
         return;
     }
-    const auto thread = emuenv.kernel.get_thread(thread_id);
-    thread->call_guest(shaderPatcher->params.hostFreeCallback.address(), { shaderPatcher->params.userData.address(), data });
+    if (!shaderPatcher.get(thread->cpu->mem)) {
+        LOG_ERROR("Shader patcher deallocation with invalid patcher {}", log_hex(shaderPatcher.address()));
+        return;
+    }
+    const Address callback_allocation_base = take_callback_allocation_base(emuenv, thread->cpu->mem, data);
+    invoke_host_free_callback(emuenv, thread_id, shaderPatcher.get(thread->cpu->mem)->params, callback_allocation_base);
 }
 
 template <typename T>
-static void free_callbacked(EmuEnvState &emuenv, SceUID thread_id, SceGxmShaderPatcher *shaderPatcher, Ptr<T> data) {
+static void free_callbacked(EmuEnvState &emuenv, SceUID thread_id, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<T> data) {
     free_callbacked(emuenv, thread_id, shaderPatcher, data.address());
 }
 
-EXPORT(int, sceGxmShaderPatcherAddRefFragmentProgram, SceGxmShaderPatcher *shaderPatcher, SceGxmFragmentProgram *fragmentProgram) {
+EXPORT(int, sceGxmShaderPatcherAddRefFragmentProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmShaderPatcherAddRefFragmentProgram, shaderPatcher, fragmentProgram);
     if (!shaderPatcher || !fragmentProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    ++fragmentProgram->reference_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !fragmentProgram.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    ++fragmentProgram.get(mem)->reference_count;
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherAddRefVertexProgram, SceGxmShaderPatcher *shaderPatcher, SceGxmVertexProgram *vertexProgram) {
+EXPORT(int, sceGxmShaderPatcherAddRefVertexProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmShaderPatcherAddRefVertexProgram, shaderPatcher, vertexProgram);
     if (!shaderPatcher || !vertexProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    ++vertexProgram->reference_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !vertexProgram.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    ++vertexProgram.get(mem)->reference_count;
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherCreate, const SceGxmShaderPatcherParams *params, Ptr<SceGxmShaderPatcher> *shaderPatcher) {
+EXPORT(int, sceGxmShaderPatcherCreate, Ptr<const SceGxmShaderPatcherParams> params, Ptr<Ptr<SceGxmShaderPatcher>> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherCreate, params, shaderPatcher);
-    if (!params || !shaderPatcher || !params->hostAllocCallback || !params->hostFreeCallback)
+    if (!params || !shaderPatcher)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmShaderPatcherParams copied_params{};
+    if (!read_guest_memory(mem, params.address(), &copied_params, sizeof(copied_params))) {
+        LOG_ERROR("sceGxmShaderPatcherCreate: invalid params {}", log_hex(params.address()));
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    if (!copied_params.hostAllocCallback || !copied_params.hostFreeCallback)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     // Each pool uses either a pair of callbacks or a fixed region.
@@ -4899,32 +7683,38 @@ EXPORT(int, sceGxmShaderPatcherCreate, const SceGxmShaderPatcherParams *params, 
             return alloc && free && !base && !size;
         return base && size;
     };
-    if (!valid_pool(params->bufferAllocCallback, params->bufferFreeCallback, params->bufferMem, params->bufferMemSize)
-        || !valid_pool(params->vertexUsseAllocCallback, params->vertexUsseFreeCallback, params->vertexUsseMem, params->vertexUsseMemSize)
-        || !valid_pool(params->fragmentUsseAllocCallback, params->fragmentUsseFreeCallback, params->fragmentUsseMem, params->fragmentUsseMemSize))
+    if (!valid_pool(copied_params.bufferAllocCallback, copied_params.bufferFreeCallback, copied_params.bufferMem, copied_params.bufferMemSize)
+        || !valid_pool(copied_params.vertexUsseAllocCallback, copied_params.vertexUsseFreeCallback, copied_params.vertexUsseMem, copied_params.vertexUsseMemSize)
+        || !valid_pool(copied_params.fragmentUsseAllocCallback, copied_params.fragmentUsseFreeCallback, copied_params.fragmentUsseMem, copied_params.fragmentUsseMemSize))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
     // Only the two USSE pools may share memory, and only the entire region.
     const auto overlaps = [](uint64_t a, uint32_t a_size, uint64_t b, uint32_t b_size) {
         return a < b + b_size && b < a + a_size;
     };
-    const auto buffer = params->bufferMem.address();
-    const auto vertex = params->vertexUsseMem.address();
-    const auto fragment = params->fragmentUsseMem.address();
-    const bool shared_usse = vertex == fragment && params->vertexUsseMemSize == params->fragmentUsseMemSize;
-    if (overlaps(buffer, params->bufferMemSize, vertex, params->vertexUsseMemSize)
-        || overlaps(buffer, params->bufferMemSize, fragment, params->fragmentUsseMemSize)
-        || (!shared_usse && overlaps(vertex, params->vertexUsseMemSize, fragment, params->fragmentUsseMemSize)))
+    const auto buffer = copied_params.bufferMem.address();
+    const auto vertex = copied_params.vertexUsseMem.address();
+    const auto fragment = copied_params.fragmentUsseMem.address();
+    const bool shared_usse = vertex == fragment && copied_params.vertexUsseMemSize == copied_params.fragmentUsseMemSize;
+    if (overlaps(buffer, copied_params.bufferMemSize, vertex, copied_params.vertexUsseMemSize)
+        || overlaps(buffer, copied_params.bufferMemSize, fragment, copied_params.fragmentUsseMemSize)
+        || (!shared_usse && overlaps(vertex, copied_params.vertexUsseMemSize, fragment, copied_params.fragmentUsseMemSize)))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    *shaderPatcher = alloc_callbacked<SceGxmShaderPatcher>(emuenv, thread_id, *params);
-    if (!*shaderPatcher) {
-        return RET_ERROR(SCE_GXM_ERROR_HOST_ALLOC_FAILED);
+    const Ptr<SceGxmShaderPatcher> patcher = alloc_callbacked<SceGxmShaderPatcher>(emuenv, thread_id, copied_params);
+    if (!patcher)
+        return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+
+    patcher.get(mem)->params = copied_params;
+    if (!write_guest_ptr(mem, shaderPatcher, patcher)) {
+        patcher.get(mem)->~SceGxmShaderPatcher();
+        const Address callback_allocation_base = take_callback_allocation_base(emuenv, mem, patcher.address());
+        invoke_host_free_callback(emuenv, thread_id, copied_params, callback_allocation_base);
+        LOG_ERROR("sceGxmShaderPatcherCreate: invalid output {}", log_hex(shaderPatcher.address()));
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
-    shaderPatcher->get(emuenv.mem)->params = *params;
     return 0;
 }
-
 // Whether the blend changes the color the surface gets. A full color mask with each function NONE,
 // or ADD or SUBTRACT of ONE and ZERO, writes the fragment color unchanged.
 static bool is_blending(const SceGxmBlendInfo &blend) {
@@ -4975,141 +7765,289 @@ static std::array<uint8_t, 10> vertex_output_mapping(const SceGxmProgram *vertex
     return mapping;
 }
 
-EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shaderPatcher, const SceGxmRegisteredProgram *programId, SceGxmOutputRegisterFormat outputFormat, SceGxmMultisampleMode multisampleMode, const SceGxmBlendInfo *blendInfo, Ptr<const SceGxmProgram> vertexProgram, Ptr<SceGxmFragmentProgram> *fragmentProgram) {
+EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<const SceGxmRegisteredProgram> programId, SceGxmOutputRegisterFormat outputFormat, SceGxmMultisampleMode multisampleMode, Ptr<const SceGxmBlendInfo> blendInfo, Ptr<const SceGxmProgram> vertexProgram, Ptr<Ptr<SceGxmFragmentProgram>> fragmentProgram) {
     TRACY_FUNC(sceGxmShaderPatcherCreateFragmentProgram, shaderPatcher, programId, outputFormat, multisampleMode, blendInfo, vertexProgram, fragmentProgram);
-    MemState &mem = emuenv.mem;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
 
-    if (!shaderPatcher || !programId || !fragmentProgram)
+    if (!shaderPatcher || !programId || !fragmentProgram || !shaderPatcher.get(mem))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    // Programs with the native color don't blend, and the ones without a color output keep the color of the surface
-    static constexpr SceGxmBlendInfo KEEP_COLOR{ .colorMask = SCE_GXM_COLOR_MASK_NONE };
-    const SceGxmProgram &program = *programId->program.get(mem);
-    if (program.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
-        blendInfo = &KEEP_COLOR;
-    else if (blendInfo && (program.is_native_color() || !is_blending(*blendInfo)))
-        blendInfo = nullptr;
-    if (blendInfo && !is_valid_blend(*blendInfo))
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    SceGxmRegisteredProgram registered_program{};
+    if (!read_guest_memory(mem, programId.address(), &registered_program, sizeof(registered_program)) || !registered_program.program || !registered_program.program.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const SceGxmProgram *program_data = registered_program.program.get(mem);
+    if (!program_data)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    FragmentProgramCacheKey key = { programId->program, vertex_output_mapping(vertexProgram.get(mem)), outputFormat };
-    if (blendInfo)
-        key.blend = FragmentBlendKey{ std::bit_cast<uint32_t>(*blendInfo), multisampleMode };
-    FragmentProgramCache::const_iterator cached = shaderPatcher->fragment_program_cache.find(key);
-    if (cached != shaderPatcher->fragment_program_cache.end()) {
+    SceGxmBlendInfo copied_blend_info{};
+    const SceGxmBlendInfo *blend_info = nullptr;
+    if (blendInfo) {
+        if (!read_guest_memory(mem, blendInfo.address(), &copied_blend_info, sizeof(copied_blend_info)))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        blend_info = &copied_blend_info;
+    }
+    static constexpr SceGxmBlendInfo KEEP_COLOR{ .colorMask = SCE_GXM_COLOR_MASK_NONE };
+    if (program_data->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
+        blend_info = &KEEP_COLOR;
+    else if (blend_info && (program_data->is_native_color() || !is_blending(*blend_info)))
+        blend_info = nullptr;
+    if (blend_info && !is_valid_blend(*blend_info))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+    FragmentProgramCacheKey key{ registered_program.program, vertex_output_mapping(vertexProgram.get(mem)), outputFormat };
+    if (blend_info)
+        key.blend = FragmentBlendKey{ std::bit_cast<uint32_t>(*blend_info), multisampleMode };
+    FragmentProgramCache::const_iterator cached = shaderPatcher.get(mem)->fragment_program_cache.find(key);
+    if (cached != shaderPatcher.get(mem)->fragment_program_cache.end()) {
         ++cached->second.get(mem)->reference_count;
-        *fragmentProgram = cached->second;
+        if (!write_guest_ptr(mem, fragmentProgram, cached->second))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
         return 0;
     }
 
-    *fragmentProgram = alloc_callbacked<SceGxmFragmentProgram>(emuenv, thread_id, shaderPatcher);
-    if (!*fragmentProgram) {
+    const Ptr<SceGxmFragmentProgram> created_program = alloc_callbacked<SceGxmFragmentProgram>(emuenv, thread_id, shaderPatcher);
+    if (!created_program) {
         return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
     }
+    if (!write_guest_ptr(mem, fragmentProgram, created_program)) {
+        created_program.get(mem)->~SceGxmFragmentProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
-    SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
+    SceGxmFragmentProgram *const fp = created_program.get(mem);
     fp->is_maskupdate = false;
-    fp->program = programId->program;
-    if (program.is_depth_replace_used())
+    fp->program = registered_program.program;
+    if (program_data->is_depth_replace_used())
         fp->pass_type = SCE_GXM_PASS_TYPE_DEPTH_REPLACE;
-    else if (program.is_discard_used())
+    else if (program_data->is_discard_used())
         fp->pass_type = SCE_GXM_PASS_TYPE_DISCARD;
-    else if (program.is_frag_color_used() || (blendInfo && reads_surface_color(*blendInfo)))
+    else if (program_data->is_frag_color_used() || (blend_info && reads_surface_color(*blend_info)))
         fp->pass_type = SCE_GXM_PASS_TYPE_TRANSLUCENT;
     else
         fp->pass_type = SCE_GXM_PASS_TYPE_OPAQUE;
-    fp->is_enabled = !blendInfo || !keeps_surface_color(*blendInfo) || program.is_depth_replace_used() || program.is_discard_used()
-        || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE);
+    fp->is_enabled = !blend_info || !keeps_surface_color(*blend_info) || program_data->is_depth_replace_used() || program_data->is_discard_used()
+        || (program_data->program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE);
 
-    if (!renderer::create(fp->renderer_data, *emuenv.renderer, program, blendInfo, emuenv.renderer->gxp_ptr_map)) {
+    if (!renderer::create(fp->renderer_data, *emuenv.renderer, *program_data, blend_info, emuenv.renderer->gxp_ptr_map, outputFormat)) {
+        created_program.get(mem)->~SceGxmFragmentProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 
-    shaderPatcher->fragment_program_cache.emplace(key, *fragmentProgram);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        bool registered = false;
+        {
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process != emuenv.gxm.process_states.end()) {
+                const std::lock_guard info_lock(process->second->program_info_mutex);
+                process->second->fragment_program_info[created_program.address()] = { created_program.get(mem)->renderer_data->texture_count, created_program.get(mem)->renderer_data->buffer_count };
+                registered = true;
+            }
+        }
+        if (!registered) {
+            LOG_ERROR("Cannot register secondary fragment program without GXM process state");
+            created_program.get(mem)->~SceGxmFragmentProgram();
+            free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+            write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        }
+    }
+    shaderPatcher.get(mem)->fragment_program_cache.emplace(key, created_program);
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherCreateMaskUpdateFragmentProgram, SceGxmShaderPatcher *shaderPatcher, Ptr<SceGxmFragmentProgram> *fragmentProgram) {
+EXPORT(int, sceGxmShaderPatcherCreateMaskUpdateFragmentProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<Ptr<SceGxmFragmentProgram>> fragmentProgram) {
     TRACY_FUNC(sceGxmShaderPatcherCreateMaskUpdateFragmentProgram, shaderPatcher, fragmentProgram);
-    MemState &mem = emuenv.mem;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
 
-    if (!shaderPatcher || !fragmentProgram)
+    if (!shaderPatcher || !fragmentProgram || !shaderPatcher.get(mem))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    *fragmentProgram = alloc_callbacked<SceGxmFragmentProgram>(emuenv, thread_id, shaderPatcher);
-    if (!*fragmentProgram) {
+    const Ptr<SceGxmFragmentProgram> created_program = alloc_callbacked<SceGxmFragmentProgram>(emuenv, thread_id, shaderPatcher);
+    if (!created_program) {
         return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
     }
+    if (!write_guest_ptr(mem, fragmentProgram, created_program)) {
+        created_program.get(mem)->~SceGxmFragmentProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
-    SceGxmFragmentProgram *const fp = fragmentProgram->get(mem);
+    SceGxmFragmentProgram *const fp = created_program.get(mem);
     fp->is_maskupdate = true;
     fp->pass_type = SCE_GXM_PASS_TYPE_MASK_UPDATE;
     fp->is_enabled = false;
-    fp->program = Ptr<const SceGxmProgram>(alloc_callbacked(emuenv, thread_id, shaderPatcher->params, size_mask_gxp));
-    if (!fp->program) {
-        free_callbacked(emuenv, thread_id, shaderPatcher, *fragmentProgram);
-        *fragmentProgram = Ptr<SceGxmFragmentProgram>();
+    const Ptr<SceGxmProgram> mask_program(alloc_callbacked(emuenv, thread_id, shaderPatcher.get(mem)->params, size_mask_gxp));
+    fp->program = mask_program;
+    if (!mask_program) {
+        fp->~SceGxmFragmentProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
         return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
     }
-    memcpy(const_cast<SceGxmProgram *>(fp->program.get(mem)), mask_gxp, size_mask_gxp);
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        memcpy(mask_program.get(mem), mask_gxp, size_mask_gxp);
+    } else {
+        const GuestMemoryRange range{ mask_program.address(), size_mask_gxp };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&range, 1));
+        bool writable = pin != 0;
+        if (pin) {
+            const std::lock_guard lock(mem.protect_mutex);
+            const uint64_t end = uint64_t(range.address) + range.size;
+            for (const auto &[start, segment] : mem.protect_tree) {
+                if ((segment.perm == MemPerm::None || segment.perm == MemPerm::ReadOnly) && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                    writable = false;
+            }
+            uint8_t *base = Ptr<uint8_t>(range.address).get(mem);
+            if (writable && Ptr<uint8_t>(range.address + range.size - 1).get(mem) != base + range.size - 1)
+                writable = false;
+            if (writable)
+                std::memcpy(base, mask_gxp, size_mask_gxp);
+        }
+        if (pin)
+            unpin_guest_memory(mem, pin);
+        if (!writable) {
+            LOG_ERROR("Shader patcher callback returned invalid mask program allocation {}", log_hex(mask_program.address()));
+            free_callbacked(emuenv, thread_id, shaderPatcher, mask_program);
+            created_program.get(mem)->~SceGxmFragmentProgram();
+            free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+            write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+    }
 
-    if (!renderer::create(fp->renderer_data, *emuenv.renderer, *fp->program.get(mem), nullptr, emuenv.renderer->gxp_ptr_map)) {
+    if (!renderer::create(created_program.get(mem)->renderer_data, *emuenv.renderer, *mask_program.get(mem), nullptr, emuenv.renderer->gxp_ptr_map)) {
+        free_callbacked(emuenv, thread_id, shaderPatcher, mask_program);
+        created_program.get(mem)->~SceGxmFragmentProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        bool registered = false;
+        {
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process != emuenv.gxm.process_states.end()) {
+                const std::lock_guard info_lock(process->second->program_info_mutex);
+                process->second->fragment_program_info[created_program.address()] = { created_program.get(mem)->renderer_data->texture_count, created_program.get(mem)->renderer_data->buffer_count };
+                registered = true;
+            }
+        }
+        if (!registered) {
+            LOG_ERROR("Cannot register secondary mask program without GXM process state");
+            free_callbacked(emuenv, thread_id, shaderPatcher, mask_program);
+            created_program.get(mem)->~SceGxmFragmentProgram();
+            free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+            write_guest_ptr(mem, fragmentProgram, Ptr<SceGxmFragmentProgram>{});
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        }
+    }
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherCreateVertexProgram, SceGxmShaderPatcher *shaderPatcher, const SceGxmRegisteredProgram *programId, const SceGxmVertexAttribute *attributes, uint32_t attributeCount, const SceGxmVertexStream *streams, uint32_t streamCount, Ptr<SceGxmVertexProgram> *vertexProgram) {
+EXPORT(int, sceGxmShaderPatcherCreateVertexProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<const SceGxmRegisteredProgram> programId, Ptr<const SceGxmVertexAttribute> attributes, uint32_t attributeCount, Ptr<const SceGxmVertexStream> streams, uint32_t streamCount, Ptr<Ptr<SceGxmVertexProgram>> vertexProgram) {
     TRACY_FUNC(sceGxmShaderPatcherCreateVertexProgram, shaderPatcher, programId, attributes, attributeCount, streams, streamCount, vertexProgram);
-    MemState &mem = emuenv.mem;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
 
-    if (!shaderPatcher || !programId || !vertexProgram)
+    if (!shaderPatcher || !programId || !vertexProgram || !shaderPatcher.get(mem))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    VertexProgramCacheKey key = {
-        *programId,
-        0
-    };
+    SceGxmRegisteredProgram registered_program{};
+    if (!read_guest_memory(mem, programId.address(), &registered_program, sizeof(registered_program)) || !registered_program.program || !registered_program.program.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (attributes) {
-        key.hash = hash_data(attributes, sizeof(SceGxmVertexAttribute) * attributeCount);
+    const uint64_t attributes_size = uint64_t(sizeof(SceGxmVertexAttribute)) * attributeCount;
+    const uint64_t streams_size = uint64_t(sizeof(SceGxmVertexStream)) * streamCount;
+    if (attributes_size > UINT32_MAX || streams_size > UINT32_MAX || (attributeCount && !attributes) || (streamCount && !streams))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    std::vector<SceGxmVertexAttribute> copied_attributes(attributeCount);
+    std::vector<SceGxmVertexStream> copied_streams(streamCount);
+    if ((attributeCount && !read_guest_memory(mem, attributes.address(), copied_attributes.data(), static_cast<uint32_t>(attributes_size)))
+        || (streamCount && !read_guest_memory(mem, streams.address(), copied_streams.data(), static_cast<uint32_t>(streams_size))))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    VertexProgramCacheKey key = { registered_program, 0 };
+    if (attributeCount) {
+        key.hash = hash_data(copied_attributes.data(), static_cast<size_t>(attributes_size));
     }
 
-    if (streams) {
-        key.hash ^= hash_data(streams, sizeof(SceGxmVertexStream) * streamCount);
+    if (streamCount) {
+        key.hash ^= hash_data(copied_streams.data(), static_cast<size_t>(streams_size));
     }
 
-    VertexProgramCache::const_iterator cached = shaderPatcher->vertex_program_cache.find(key);
-    if (cached != shaderPatcher->vertex_program_cache.end()) {
+    VertexProgramCache::const_iterator cached = shaderPatcher.get(mem)->vertex_program_cache.find(key);
+    if (cached != shaderPatcher.get(mem)->vertex_program_cache.end()) {
         ++cached->second.get(mem)->reference_count;
-        *vertexProgram = cached->second;
+        if (!write_guest_ptr(mem, vertexProgram, cached->second))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
         return 0;
     }
 
-    *vertexProgram = alloc_callbacked<SceGxmVertexProgram>(emuenv, thread_id, shaderPatcher);
-    if (!*vertexProgram) {
+    const Ptr<SceGxmVertexProgram> created_program = alloc_callbacked<SceGxmVertexProgram>(emuenv, thread_id, shaderPatcher);
+    if (!created_program) {
         return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
     }
-
-    SceGxmVertexProgram *const vp = vertexProgram->get(mem);
-    vp->program = programId->program;
-    vp->key_hash = key.hash;
-
-    if (streams && streamCount > 0) {
-        vp->streams.insert(vp->streams.end(), &streams[0], &streams[streamCount]);
+    if (!write_guest_ptr(mem, vertexProgram, created_program)) {
+        created_program.get(mem)->~SceGxmVertexProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    if (attributes && attributeCount > 0) {
-        vp->attributes.insert(vp->attributes.end(), &attributes[0], &attributes[attributeCount]);
+    created_program.get(mem)->program = registered_program.program;
+    created_program.get(mem)->key_hash = key.hash;
+
+    if (streamCount > 0) {
+        created_program.get(mem)->streams.insert(created_program.get(mem)->streams.end(), copied_streams.begin(), copied_streams.end());
     }
 
-    if (!renderer::create(vp->renderer_data, *emuenv.renderer, *programId->program.get(mem), emuenv.renderer->gxp_ptr_map, vp->attributes)) {
+    if (attributeCount > 0) {
+        created_program.get(mem)->attributes.insert(created_program.get(mem)->attributes.end(), copied_attributes.begin(), copied_attributes.end());
+    }
+
+    if (!renderer::create(created_program.get(mem)->renderer_data, *emuenv.renderer, *registered_program.program.get(mem), emuenv.renderer->gxp_ptr_map, created_program.get(mem)->attributes)) {
+        created_program.get(mem)->~SceGxmVertexProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+        write_guest_ptr(mem, vertexProgram, Ptr<SceGxmVertexProgram>{});
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
 
-    shaderPatcher->vertex_program_cache.emplace(key, *vertexProgram);
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        bool registered = false;
+        {
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process != emuenv.gxm.process_states.end()) {
+                const std::lock_guard info_lock(process->second->program_info_mutex);
+                uint16_t max_stream_index = 0;
+                for (const SceGxmVertexAttribute &attribute : created_program.get(mem)->attributes)
+                    max_stream_index = std::max(attribute.streamIndex, max_stream_index);
+                process->second->vertex_program_info[created_program.address()] = { created_program.get(mem)->renderer_data->texture_count, created_program.get(mem)->renderer_data->buffer_count, static_cast<uint16_t>(max_stream_index + 1) };
+                registered = true;
+            }
+        }
+        if (!registered) {
+            LOG_ERROR("Cannot register secondary vertex program without GXM process state");
+            created_program.get(mem)->~SceGxmVertexProgram();
+            free_callbacked(emuenv, thread_id, shaderPatcher, created_program);
+            write_guest_ptr(mem, vertexProgram, Ptr<SceGxmVertexProgram>{});
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        }
+    }
+    shaderPatcher.get(mem)->vertex_program_cache.emplace(key, created_program);
 
     return 0;
 }
@@ -5119,75 +8057,156 @@ EXPORT(int, sceGxmShaderPatcherDestroy, Ptr<SceGxmShaderPatcher> shaderPatcher) 
     if (!shaderPatcher)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    free_callbacked(emuenv, thread_id, shaderPatcher.get(emuenv.mem), shaderPatcher);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const SceGxmShaderPatcherParams params = shaderPatcher.get(mem)->params;
+    const Address callback_allocation_base = take_callback_allocation_base(emuenv, mem, shaderPatcher.address());
+    shaderPatcher.get(mem)->~SceGxmShaderPatcher();
+    invoke_host_free_callback(emuenv, thread_id, params, callback_allocation_base);
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherForceUnregisterProgram, SceGxmShaderPatcher *shaderPatcher, SceGxmShaderPatcherId programId) {
+EXPORT(int, sceGxmShaderPatcherForceUnregisterProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, SceGxmShaderPatcherId programId) {
     TRACY_FUNC(sceGxmShaderPatcherForceUnregisterProgram, shaderPatcher, programId);
     if (!shaderPatcher || !programId) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    SceGxmRegisteredProgram *rp = programId.get(emuenv.mem);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !programId.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const Ptr<const SceGxmProgram> registered_program = programId.get(mem)->program;
+    if (!registered_program || !registered_program.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     // look for existing programs and free them
-    if (rp->program.get(emuenv.mem)->is_vertex()) {
-        for (auto it = shaderPatcher->vertex_program_cache.begin(); it != shaderPatcher->vertex_program_cache.end();) {
-            if (it->first.vertex_program.program == rp->program) {
-                SceGxmVertexProgram *vertex_program = it->second.get(emuenv.mem);
-                while (vertex_program->compile_threads_on.load(std::memory_order_acquire) > 0)
-                    std::this_thread::yield();
+    if (registered_program.get(mem)->is_vertex()) {
+        for (auto it = shaderPatcher.get(mem)->vertex_program_cache.begin(); it != shaderPatcher.get(mem)->vertex_program_cache.end();) {
+            if (it->first.vertex_program.program == registered_program) {
+                const Ptr<SceGxmVertexProgram> vertex_program = it->second;
+                {
+                    ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+                    while (vertex_program.get(mem)->compile_threads_on.load(std::memory_order_acquire) > 0)
+                        std::this_thread::yield();
+                }
 
+                if (!emuenv.kernel.is_primary_address_space(mem)) {
+                    const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+                    const auto process = emuenv.gxm.process_states.find(&mem);
+                    if (process != emuenv.gxm.process_states.end()) {
+                        const std::lock_guard info_lock(process->second->program_info_mutex);
+                        process->second->vertex_program_info.erase(it->second.address());
+                    }
+                }
+                vertex_program.get(mem)->~SceGxmVertexProgram();
                 free_callbacked(emuenv, thread_id, shaderPatcher, it->second.address());
-                it = shaderPatcher->vertex_program_cache.erase(it);
+                it = shaderPatcher.get(mem)->vertex_program_cache.erase(it);
             } else {
                 ++it;
             }
         }
     } else {
-        for (auto it = shaderPatcher->fragment_program_cache.begin(); it != shaderPatcher->fragment_program_cache.end();) {
-            if (it->first.program == rp->program) {
-                SceGxmFragmentProgram *frag_program = it->second.get(emuenv.mem);
-                while (frag_program->compile_threads_on.load(std::memory_order_acquire) > 0)
-                    std::this_thread::yield();
+        for (auto it = shaderPatcher.get(mem)->fragment_program_cache.begin(); it != shaderPatcher.get(mem)->fragment_program_cache.end();) {
+            if (it->first.program == registered_program) {
+                const Ptr<SceGxmFragmentProgram> frag_program = it->second;
+                {
+                    ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+                    while (frag_program.get(mem)->compile_threads_on.load(std::memory_order_acquire) > 0)
+                        std::this_thread::yield();
+                }
 
+                if (!emuenv.kernel.is_primary_address_space(mem)) {
+                    const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+                    const auto process = emuenv.gxm.process_states.find(&mem);
+                    if (process != emuenv.gxm.process_states.end()) {
+                        const std::lock_guard info_lock(process->second->program_info_mutex);
+                        process->second->fragment_program_info.erase(it->second.address());
+                    }
+                }
+                frag_program.get(mem)->~SceGxmFragmentProgram();
                 free_callbacked(emuenv, thread_id, shaderPatcher, it->second.address());
-                it = shaderPatcher->fragment_program_cache.erase(it);
+                it = shaderPatcher.get(mem)->fragment_program_cache.erase(it);
             } else {
                 ++it;
             }
         }
     }
 
-    rp->program.reset();
+    programId.get(mem)->program.reset();
     free_callbacked(emuenv, thread_id, shaderPatcher, programId);
 
     return 0;
 }
 
-EXPORT(uint32_t, sceGxmShaderPatcherGetBufferMemAllocated, const SceGxmShaderPatcher *shaderPatcher) {
+EXPORT(uint32_t, sceGxmShaderPatcherGetBufferMemAllocated, Ptr<const SceGxmShaderPatcher> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherGetBufferMemAllocated, shaderPatcher);
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmShaderPatcherGetFragmentProgramRefCount, const SceGxmShaderPatcher *shaderPatcher, const SceGxmFragmentProgram *fragmentProgram, uint32_t *refCount) {
+EXPORT(int, sceGxmShaderPatcherGetFragmentProgramRefCount, Ptr<const SceGxmShaderPatcher> shaderPatcher, Ptr<const SceGxmFragmentProgram> fragmentProgram, Ptr<uint32_t> refCount) {
     TRACY_FUNC(sceGxmShaderPatcherGetFragmentProgramRefCount, shaderPatcher, fragmentProgram, refCount);
     if (!shaderPatcher || !fragmentProgram || !refCount) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    *refCount = fragmentProgram->reference_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    uint32_t count;
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        if (!shaderPatcher.get(mem) || !fragmentProgram.get(mem))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        count = fragmentProgram.get(mem)->reference_count.load(std::memory_order_acquire);
+    } else {
+        const GxmProcessStateRef process_gxm = get_callback_allocation_state(emuenv, mem);
+        if (!process_gxm.state)
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        {
+            const std::lock_guard lock(process_gxm.state->callback_allocations_mutex);
+            if (!process_gxm.state->callback_allocation_bases.contains(shaderPatcher.address()))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+        const std::lock_guard lock(process_gxm.state->program_info_mutex);
+        if (!process_gxm.state->fragment_program_info.contains(fragmentProgram.address()))
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const GuestMemoryRange range{ fragmentProgram.address(), sizeof(SceGxmFragmentProgram) };
+        bool readable = false;
+        if (!module::read_pinned_guest_memory(mem, range, [&] {
+                const SceGxmFragmentProgram *program = fragmentProgram.get(mem);
+                readable = is_valid_addr_len(mem, range.address, range.size)
+                    && host_run_len(mem, range.address, range.size) == range.size
+                    && program && reinterpret_cast<uintptr_t>(program) % alignof(SceGxmFragmentProgram) == 0;
+                const uint64_t end = uint64_t(range.address) + range.size;
+                for (const auto &[start, segment] : mem.protect_tree) {
+                    if (segment.perm == MemPerm::WriteOnly && uint64_t(start) < end && uint64_t(start) + segment.size > range.address)
+                        readable = false;
+                }
+                if (readable)
+                    count = program->reference_count.load(std::memory_order_acquire);
+            })
+            || !readable)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
+    if (!write_guest_memory(mem, refCount.address(), &count, sizeof(count)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     return 0;
 }
 
-EXPORT(uint32_t, sceGxmShaderPatcherGetFragmentUsseMemAllocated, const SceGxmShaderPatcher *shaderPatcher) {
+EXPORT(uint32_t, sceGxmShaderPatcherGetFragmentUsseMemAllocated, Ptr<const SceGxmShaderPatcher> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherGetFragmentUsseMemAllocated, shaderPatcher);
     return UNIMPLEMENTED();
 }
 
-EXPORT(uint32_t, sceGxmShaderPatcherGetHostMemAllocated, const SceGxmShaderPatcher *shaderPatcher) {
+EXPORT(uint32_t, sceGxmShaderPatcherGetHostMemAllocated, Ptr<const SceGxmShaderPatcher> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherGetHostMemAllocated, shaderPatcher);
     return UNIMPLEMENTED();
 }
@@ -5198,88 +8217,158 @@ EXPORT(Ptr<const SceGxmProgram>, sceGxmShaderPatcherGetProgramFromId, SceGxmShad
         return Ptr<const SceGxmProgram>();
     }
 
-    return programId.get(emuenv.mem)->program;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmShaderPatcherGetProgramFromId: unknown thread {}", thread_id);
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return programId.get(mem)->program;
+    Ptr<const SceGxmProgram> program;
+    if (!read_guest_memory(mem, programId.address(), &program, sizeof(program))) {
+        LOG_ERROR("sceGxmShaderPatcherGetProgramFromId: invalid program ID {}", log_hex(programId.address()));
+        return {};
+    }
+    return program;
 }
 
-EXPORT(Ptr<void>, sceGxmShaderPatcherGetUserData, const SceGxmShaderPatcher *shaderPatcher) {
+EXPORT(Ptr<void>, sceGxmShaderPatcherGetUserData, Ptr<const SceGxmShaderPatcher> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherGetUserData, shaderPatcher);
     if (!shaderPatcher) {
         return Ptr<void>(0);
     }
-    return shaderPatcher->params.userData;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return {};
+    const MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem))
+        return {};
+    return shaderPatcher.get(mem)->params.userData;
 }
 
-EXPORT(int, sceGxmShaderPatcherGetVertexProgramRefCount, const SceGxmShaderPatcher *shaderPatcher, const SceGxmVertexProgram *vertexProgram, uint32_t *refCount) {
+EXPORT(int, sceGxmShaderPatcherGetVertexProgramRefCount, Ptr<const SceGxmShaderPatcher> shaderPatcher, Ptr<const SceGxmVertexProgram> vertexProgram, Ptr<uint32_t> refCount) {
     TRACY_FUNC(sceGxmShaderPatcherGetVertexProgramRefCount, shaderPatcher, vertexProgram, refCount);
     if (!shaderPatcher || !vertexProgram || !refCount) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    *refCount = vertexProgram->reference_count;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !vertexProgram.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const uint32_t count = vertexProgram.get(mem)->reference_count.load(std::memory_order_acquire);
+    if (!write_guest_memory(mem, refCount.address(), &count, sizeof(count)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     return 0;
 }
 
-EXPORT(uint32_t, sceGxmShaderPatcherGetVertexUsseMemAllocated, const SceGxmShaderPatcher *shaderPatcher) {
+EXPORT(uint32_t, sceGxmShaderPatcherGetVertexUsseMemAllocated, Ptr<const SceGxmShaderPatcher> shaderPatcher) {
     TRACY_FUNC(sceGxmShaderPatcherGetVertexUsseMemAllocated, shaderPatcher);
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmShaderPatcherRegisterProgram, SceGxmShaderPatcher *shaderPatcher, Ptr<const SceGxmProgram> programHeader, SceGxmShaderPatcherId *programId) {
+EXPORT(int, sceGxmShaderPatcherRegisterProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<const SceGxmProgram> programHeader, Ptr<SceGxmShaderPatcherId> programId) {
     TRACY_FUNC(sceGxmShaderPatcherRegisterProgram, shaderPatcher, programHeader, programId);
     if (!shaderPatcher || !programHeader || !programId)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    *programId = alloc_callbacked<SceGxmRegisteredProgram>(emuenv, thread_id, shaderPatcher);
-    if (!*programId) {
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !programHeader.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const Ptr<SceGxmRegisteredProgram> registered_program_id = alloc_callbacked<SceGxmRegisteredProgram>(emuenv, thread_id, shaderPatcher);
+    if (!registered_program_id) {
         return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
     }
-
-    SceGxmRegisteredProgram *const rp = programId->get(emuenv.mem);
-    rp->program = programHeader;
+    registered_program_id.get(mem)->program = programHeader;
+    if (!write_guest_ptr(mem, programId, registered_program_id)) {
+        registered_program_id.get(mem)->~SceGxmRegisteredProgram();
+        free_callbacked(emuenv, thread_id, shaderPatcher, registered_program_id);
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    }
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherReleaseFragmentProgram, SceGxmShaderPatcher *shaderPatcher, Ptr<SceGxmFragmentProgram> fragmentProgram) {
+EXPORT(int, sceGxmShaderPatcherReleaseFragmentProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<SceGxmFragmentProgram> fragmentProgram) {
     TRACY_FUNC(sceGxmShaderPatcherReleaseFragmentProgram, shaderPatcher, fragmentProgram);
     if (!shaderPatcher || !fragmentProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    SceGxmFragmentProgram *const fp = fragmentProgram.get(emuenv.mem);
-    --fp->reference_count;
-    if (fp->reference_count == 0) {
-        while (fp->compile_threads_on.load(std::memory_order_acquire) > 0)
-            std::this_thread::yield();
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !fragmentProgram.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const uint32_t reference_count = --fragmentProgram.get(mem)->reference_count;
+    if (reference_count == 0) {
+        {
+            ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+            while (fragmentProgram.get(mem)->compile_threads_on.load(std::memory_order_acquire) > 0)
+                std::this_thread::yield();
+        }
 
-        for (FragmentProgramCache::const_iterator it = shaderPatcher->fragment_program_cache.begin(); it != shaderPatcher->fragment_program_cache.end(); ++it) {
+        for (FragmentProgramCache::const_iterator it = shaderPatcher.get(mem)->fragment_program_cache.begin(); it != shaderPatcher.get(mem)->fragment_program_cache.end(); ++it) {
             if (it->second == fragmentProgram) {
-                shaderPatcher->fragment_program_cache.erase(it);
+                shaderPatcher.get(mem)->fragment_program_cache.erase(it);
                 break;
             }
         }
+        if (!emuenv.kernel.is_primary_address_space(mem)) {
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process != emuenv.gxm.process_states.end()) {
+                const std::lock_guard info_lock(process->second->program_info_mutex);
+                process->second->fragment_program_info.erase(fragmentProgram.address());
+            }
+        }
+        fragmentProgram.get(mem)->~SceGxmFragmentProgram();
         free_callbacked(emuenv, thread_id, shaderPatcher, fragmentProgram);
     }
 
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherReleaseVertexProgram, SceGxmShaderPatcher *shaderPatcher, Ptr<SceGxmVertexProgram> vertexProgram) {
+EXPORT(int, sceGxmShaderPatcherReleaseVertexProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmShaderPatcherReleaseVertexProgram, shaderPatcher, vertexProgram);
     if (!shaderPatcher || !vertexProgram)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    SceGxmVertexProgram *const vp = vertexProgram.get(emuenv.mem);
-    --vp->reference_count;
-    if (vp->reference_count == 0) {
-        while (vp->compile_threads_on.load(std::memory_order_acquire) > 0)
-            std::this_thread::yield();
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !vertexProgram.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const uint32_t reference_count = --vertexProgram.get(mem)->reference_count;
+    if (reference_count == 0) {
+        {
+            ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
+            while (vertexProgram.get(mem)->compile_threads_on.load(std::memory_order_acquire) > 0)
+                std::this_thread::yield();
+        }
 
-        for (VertexProgramCache::const_iterator it = shaderPatcher->vertex_program_cache.begin(); it != shaderPatcher->vertex_program_cache.end(); ++it) {
+        for (VertexProgramCache::const_iterator it = shaderPatcher.get(mem)->vertex_program_cache.begin(); it != shaderPatcher.get(mem)->vertex_program_cache.end(); ++it) {
             if (it->second == vertexProgram) {
-                shaderPatcher->vertex_program_cache.erase(it);
+                shaderPatcher.get(mem)->vertex_program_cache.erase(it);
                 break;
             }
         }
+        if (!emuenv.kernel.is_primary_address_space(mem)) {
+            const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+            const auto process = emuenv.gxm.process_states.find(&mem);
+            if (process != emuenv.gxm.process_states.end()) {
+                const std::lock_guard info_lock(process->second->program_info_mutex);
+                process->second->vertex_program_info.erase(vertexProgram.address());
+            }
+        }
+        vertexProgram.get(mem)->~SceGxmVertexProgram();
         free_callbacked(emuenv, thread_id, shaderPatcher, vertexProgram);
     }
 
@@ -5291,22 +8380,32 @@ EXPORT(int, sceGxmShaderPatcherSetAuxiliarySurface) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceGxmShaderPatcherSetUserData, SceGxmShaderPatcher *shaderPatcher, Ptr<void> userData) {
+EXPORT(int, sceGxmShaderPatcherSetUserData, Ptr<SceGxmShaderPatcher> shaderPatcher, Ptr<void> userData) {
     TRACY_FUNC(sceGxmShaderPatcherSetUserData, shaderPatcher, userData);
     if (!shaderPatcher) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
-    shaderPatcher->params.userData = userData;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!shaderPatcher.get(caller->cpu->mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    shaderPatcher.get(caller->cpu->mem)->params.userData = userData;
     return 0;
 }
 
-EXPORT(int, sceGxmShaderPatcherUnregisterProgram, SceGxmShaderPatcher *shaderPatcher, SceGxmShaderPatcherId programId) {
+EXPORT(int, sceGxmShaderPatcherUnregisterProgram, Ptr<SceGxmShaderPatcher> shaderPatcher, SceGxmShaderPatcherId programId) {
     TRACY_FUNC(sceGxmShaderPatcherUnregisterProgram, shaderPatcher, programId);
     if (!shaderPatcher || !programId)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    SceGxmRegisteredProgram *const rp = programId.get(emuenv.mem);
-    rp->program.reset();
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!shaderPatcher.get(mem) || !programId.get(mem))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    programId.get(mem)->program.reset();
 
     free_callbacked(emuenv, thread_id, shaderPatcher, programId);
 
@@ -5325,6 +8424,54 @@ EXPORT(int, sceGxmSyncObjectCreate, Ptr<SceGxmSyncObject> *syncObject) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     if (emuenv.gxm.sync_objects.size() >= MAX_SYNC_OBJECTS)
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard process_lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        const GuestMemoryRange output{ caller->cpu->get_reg(0), sizeof(Address) };
+        const uint64_t pin = pin_guest_memory(mem, std::span(&output, 1));
+        if (!pin)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        const Ptr<SceGxmSyncObject> sync = alloc<SceGxmSyncObject>(mem, __FUNCTION__);
+        if (!sync) {
+            unpin_guest_memory(mem, pin);
+            return RET_ERROR(SCE_GXM_ERROR_OUT_OF_MEMORY);
+        }
+        renderer::create(sync.get(mem), *emuenv.renderer);
+        bool valid = true;
+        {
+            const std::lock_guard protect_lock(mem.protect_mutex);
+            const uint64_t end = uint64_t(output.address) + output.size;
+            for (const auto &[start, segment] : mem.protect_tree) {
+                if ((segment.perm == MemPerm::None || segment.perm == MemPerm::ReadOnly) && uint64_t(start) < end && uint64_t(start) + segment.size > output.address)
+                    valid = false;
+            }
+            if (valid) {
+                const Address address = sync.address();
+                for (size_t i = 0; i < sizeof(address); ++i)
+                    *Ptr<uint8_t>(output.address + static_cast<Address>(i)).get(mem) = static_cast<uint8_t>(address >> (i * 8));
+            }
+        }
+        unpin_guest_memory(mem, pin);
+        if (!valid) {
+            deallocate(mem, sync);
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        }
+        {
+            const std::lock_guard sync_lock(process->second->sync_objects_mutex);
+            process->second->sync_objects.emplace(sync.get(mem));
+        }
+        return 0;
+    }
 
     *syncObject = alloc<SceGxmSyncObject>(emuenv.mem, __FUNCTION__);
     if (!*syncObject) {
@@ -5348,6 +8495,14 @@ static void free_sync_object(EmuEnvState &emuenv, SceGxmSyncObject *sync_object)
     });
 }
 
+bool gxm::sce_gxm_sync_object_is_within_scene(GxmState &gxm, Ptr<SceGxmSyncObject> syncObject) {
+    for (const auto &[context, _] : gxm.immediate_contexts) {
+        if (context->state.active && context->state.fragment_sync_object.address() == syncObject.address())
+            return true;
+    }
+    return false;
+}
+
 EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
     TRACY_FUNC(sceGxmSyncObjectDestroy, syncObject);
     if (!emuenv.gxm.initialized)
@@ -5355,200 +8510,359 @@ EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
     if (!syncObject)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-    // It may have been destroyed before
-    if (emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem)) == 0)
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard process_lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        SceGxmSyncObject *sync = syncObject.get(mem);
+        if (!sync)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        {
+            const std::lock_guard sync_lock(process->second->sync_objects_mutex);
+            if (!process->second->sync_objects.contains(sync))
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+            if (process->second->display_sync_refs.contains(sync))
+                return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            if (gxm::sce_gxm_sync_object_is_within_scene(*process->second, syncObject))
+                return RET_ERROR(SCE_GXM_ERROR_WITHIN_SCENE);
+            if (sync->state().timestamp_current.load() != sync->state().timestamp_ahead.load())
+                return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            process->second->sync_objects.erase(sync);
+            process->second->destroyed_sync_objects.insert(sync);
+        }
+        renderer::destroy_sync_object(*emuenv.renderer, [state = process->second, &mem, sync, syncObject]() {
+            const std::lock_guard lock(state->sync_objects_mutex);
+            state->destroyed_sync_objects.erase(sync);
+            deallocate(mem, syncObject);
+        });
+        return 0;
+    }
+
+    SceGxmSyncObject *sync = syncObject.get(mem);
+    if (!sync)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    const std::lock_guard lock(emuenv.gxm.sync_objects_mutex);
+    if (emuenv.gxm.sync_objects.erase(sync) == 0)
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    free_sync_object(emuenv, syncObject.get(emuenv.mem));
+    free_sync_object(emuenv, sync);
+    return 0;
+}
+
+SceInt32 gxm::terminate_secondary_process_gxm(EmuEnvState &emuenv, MemState &mem, SceUID caller_id) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(caller_id);
+    if (!caller || emuenv.kernel.is_primary_address_space(mem))
+        return SCE_GXM_ERROR_INVALID_THREAD;
+    std::shared_ptr<GxmState> state;
+    {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (emuenv.gxm.process_states_shutdown)
+            return SCE_GXM_ERROR_DRIVER;
+        if (process == emuenv.gxm.process_states.end())
+            return SCE_GXM_ERROR_UNINITIALIZED;
+        state = process->second;
+    }
+    {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard add_lock(state->display_queue_add_mutex);
+        state->display_queue_closed = true;
+    }
+    if (state->display_queue.thread) {
+        if (const int error = display_queue_destroy(emuenv, *state, mem, caller_id))
+            return error;
+    }
+    const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+    if (emuenv.gxm.process_states_shutdown)
+        return SCE_GXM_ERROR_DRIVER;
+    const auto it = emuenv.gxm.process_states.find(&mem);
+    if (it == emuenv.gxm.process_states.end() || it->second != state)
+        return SCE_GXM_ERROR_UNINITIALIZED;
+    GxmState &process_gxm = *it->second;
+    renderer::finish(*emuenv.renderer, nullptr);
+    gxm::invalidate_sync_objects(process_gxm);
+    if (!gxm::destroy_contexts(emuenv, process_gxm, false, true))
+        return SCE_GXM_ERROR_DRIVER;
+    while (!process_gxm.render_targets.empty()) {
+        const auto [target, address] = *process_gxm.render_targets.begin();
+        const int result = destroy_gxm_render_target(emuenv, process_gxm, mem, target, address, false);
+        if (result < 0)
+            return result;
+    }
+    {
+        const std::lock_guard sync_lock(process_gxm.sync_objects_mutex);
+        for (SceGxmSyncObject *sync : process_gxm.sync_objects) {
+            deallocate(mem, Ptr<SceGxmSyncObject>(sync, mem));
+        }
+        process_gxm.sync_objects.clear();
+    }
+    if (!unmap_process_mappings(emuenv, mem, process_gxm, false))
+        return SCE_GXM_ERROR_DRIVER;
+    if (!renderer::clear_process_surfaces(*emuenv.renderer, mem))
+        return SCE_GXM_ERROR_DRIVER;
+    free(mem, process_gxm.notification_region.address());
+    emuenv.gxm.process_states.erase(it);
     return 0;
 }
 
 EXPORT(int, sceGxmTerminate) {
     TRACY_FUNC(sceGxmTerminate);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    // A terminate stopped while the queue thread ends leaves libgxm initialized, so the queue isn't
-    // reset while its thread still runs
-    if (emuenv.gxm.display_queue.thread) {
-        if (const int err = display_queue_destroy(emuenv, thread_id))
-            return err;
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    if (!emuenv.kernel.is_primary_address_space(caller->cpu->mem)) {
+        const int result = gxm::terminate_secondary_process_gxm(emuenv, caller->cpu->mem, thread_id);
+        return result < 0 ? RET_ERROR(result) : 0;
+    } else {
+        if (!emuenv.gxm.initialized)
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        {
+            ThreadHostWait host_wait(caller);
+            const std::lock_guard<std::mutex> add_guard(emuenv.gxm.display_queue_add_mutex);
+            emuenv.gxm.display_queue_closed = true;
+        }
+        if (emuenv.gxm.display_queue.thread) {
+            if (const int error = display_queue_destroy(emuenv, emuenv.gxm, emuenv.mem, thread_id))
+                return error;
+        }
+        gxm::destroy_all_contexts(emuenv, false);
+        gxm::destroy_all_render_targets(emuenv, false);
+        {
+            const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
+            while (!emuenv.gxm.memory_mapped_regions.empty()) {
+                if (!remove_mapping(emuenv, std::prev(emuenv.gxm.memory_mapped_regions.end())))
+                    return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            }
+        }
+        if (emuenv.renderer->render_abort.load(std::memory_order_relaxed))
+            return 0;
+        give_back_memory(emuenv, thread_id);
+        emuenv.gxm.initialized = false;
+        {
+            const std::lock_guard lock(emuenv.gxm.callback_allocations_mutex);
+            emuenv.gxm.callback_allocation_bases.clear();
+        }
     }
-    {
-        // The renderer runs behind the app: every notification write it still has queued lands
-        // before the region goes with the driver block
-        const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
-        renderer::finish(*emuenv.renderer, nullptr);
-    }
-    gxm::destroy_all_contexts(emuenv, false);
-    gxm::destroy_all_render_targets(emuenv, false);
-    // The mappings the app left go with libgxm
-    {
-        const std::lock_guard<std::mutex> guard(emuenv.gxm.gpu_mem_blocks_mutex);
-        while (!emuenv.gxm.memory_mapped_regions.empty())
-            remove_mapping(emuenv, std::prev(emuenv.gxm.memory_mapped_regions.end()));
-    }
-    // On shutdown the renderer stops without finishing the writes and unmaps it was sent, and the
-    // memory stays until it goes with the emulator
-    if (emuenv.renderer->render_abort.load(std::memory_order_relaxed))
-        return 0;
-    give_back_memory(emuenv, thread_id);
-    // Held until the end, so no other thread creates a sync object that stays behind
-    const std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
-    for (SceGxmSyncObject *const sync_object : std::exchange(emuenv.gxm.sync_objects, {}))
-        free_sync_object(emuenv, sync_object);
-    emuenv.gxm.initialized = false;
     return 0;
 }
 
-EXPORT(Ptr<void>, sceGxmTextureGetData, const SceGxmTexture *texture) {
+EXPORT(Ptr<void>, sceGxmTextureGetData, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetData, texture);
-    assert(texture);
-    return Ptr<void>(texture->data_addr << 2);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller || !texture) {
+        LOG_ERROR("sceGxmTextureGetData: invalid thread or texture");
+        return {};
+    }
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return Ptr<void>(texture.get(mem)->data_addr << 2);
+    SceGxmTexture copy{};
+    const GuestMemoryRange range{ texture.address(), sizeof(copy) };
+    if (!module::read_pinned_guest_memory(mem, range, [&] {
+            auto *bytes = reinterpret_cast<uint8_t *>(&copy);
+            for (size_t i = 0; i < sizeof(copy); ++i)
+                bytes[i] = *Ptr<const uint8_t>(texture.address() + static_cast<Address>(i)).get(mem);
+        })) {
+        LOG_ERROR("sceGxmTextureGetData: invalid secondary texture {}", log_hex(texture.address()));
+        return {};
+    }
+    return Ptr<void>(copy.data_addr << 2);
 }
 
-EXPORT(SceGxmTextureFormat, sceGxmTextureGetFormat, const SceGxmTexture *texture) {
+static bool read_texture_for_thread(EmuEnvState &emuenv, SceUID thread_id, Ptr<const SceGxmTexture> texture, SceGxmTexture &copy) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    return caller && texture && read_guest_memory(caller->cpu->mem, texture.address(), &copy, sizeof(copy));
+}
+
+EXPORT(SceGxmTextureFormat, sceGxmTextureGetFormat, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetFormat, texture);
-    assert(texture);
-    return gxm::get_format(*texture);
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return static_cast<SceGxmTextureFormat>(RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER));
+    return gxm::get_format(copy);
 }
 
-EXPORT(int, sceGxmTextureGetGammaMode, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetGammaMode, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetGammaMode, texture);
-    assert(texture);
-    return (texture->gamma_mode << 27);
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return (copy.gamma_mode << 27);
 }
 
-EXPORT(uint32_t, sceGxmTextureGetHeight, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetHeight, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetHeight, texture);
-    assert(texture);
-    return gxm::get_height(*texture);
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return gxm::get_height(copy);
 }
 
-EXPORT(uint32_t, sceGxmTextureGetLodBias, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetLodBias, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetLodBias, texture);
-    if (!texture)
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return 0;
     }
 
-    return texture->lod_bias;
+    return copy.lod_bias;
 }
 
-EXPORT(uint32_t, sceGxmTextureGetLodMin, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetLodMin, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetLodMin, texture);
-    if (!texture)
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return 0;
     }
 
-    return texture->true_lod_min();
+    return copy.true_lod_min();
 }
 
-EXPORT(int, sceGxmTextureGetMagFilter, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetMagFilter, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetMagFilter, texture);
-    assert(texture);
-    return texture->mag_filter;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return copy.mag_filter;
 }
 
-EXPORT(int, sceGxmTextureGetMinFilter, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetMinFilter, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetMinFilter, texture);
-    assert(texture);
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-        return texture->mag_filter;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+        return copy.mag_filter;
     }
-    return texture->min_filter;
+    return copy.min_filter;
 }
 
-EXPORT(SceGxmTextureMipFilter, sceGxmTextureGetMipFilter, const SceGxmTexture *texture) {
+EXPORT(SceGxmTextureMipFilter, sceGxmTextureGetMipFilter, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetMipFilter, texture);
-    assert(texture);
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return static_cast<SceGxmTextureMipFilter>(RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER));
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return SCE_GXM_TEXTURE_MIP_FILTER_DISABLED;
     }
-    return texture->mip_filter ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED;
+    return copy.mip_filter ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED;
 }
 
-EXPORT(uint32_t, sceGxmTextureGetMipmapCount, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetMipmapCount, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetMipmapCount, texture);
-    assert(texture);
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return 0;
     }
-    return (texture->mip_count + 1) & 0xf;
+    return (copy.mip_count + 1) & 0xf;
 }
 
-EXPORT(uint32_t, sceGxmTextureGetMipmapCountUnsafe, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetMipmapCountUnsafe, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetMipmapCountUnsafe, texture);
-    assert(texture);
-    return (texture->mip_count + 1) & 0xf;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return (copy.mip_count + 1) & 0xf;
 }
 
-EXPORT(int, sceGxmTextureGetNormalizeMode, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetNormalizeMode, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetNormalizeMode, texture);
-    assert(texture);
-    return texture->normalize_mode << 31;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return copy.normalize_mode << 31;
 }
 
-EXPORT(Ptr<void>, sceGxmTextureGetPalette, const SceGxmTexture *texture) {
+EXPORT(Ptr<void>, sceGxmTextureGetPalette, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetPalette, texture);
-    const auto base_format = gxm::get_base_format(gxm::get_format(*texture));
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy)) {
+        LOG_ERROR("sceGxmTextureGetPalette: invalid texture");
+        return {};
+    }
+    const auto base_format = gxm::get_base_format(gxm::get_format(copy));
 
-    return gxm::is_paletted_format(base_format) ? Ptr<void>(texture->palette_addr << 6) : Ptr<void>();
+    return gxm::is_paletted_format(base_format) ? Ptr<void>(copy.palette_addr << 6) : Ptr<void>();
 }
 
-EXPORT(uint32_t, sceGxmTextureGetStride, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetStride, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetStride, texture);
-    assert(texture);
-    if (texture->texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED)
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if (copy.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED)
         return 0;
 
-    return gxm::get_stride_in_bytes(*texture);
+    return gxm::get_stride_in_bytes(copy);
 }
 
-EXPORT(int, sceGxmTextureGetType, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetType, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetType, texture);
-    assert(texture);
-    return (texture->type << 29);
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return (copy.type << 29);
 }
 
-EXPORT(int, sceGxmTextureGetUAddrMode, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetUAddrMode, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetUAddrMode, texture);
-    assert(texture);
-    return texture->uaddr_mode;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return copy.uaddr_mode;
 }
 
-EXPORT(int, sceGxmTextureGetUAddrModeSafe, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetUAddrModeSafe, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetUAddrModeSafe, texture);
-    assert(texture);
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return SCE_GXM_TEXTURE_ADDR_CLAMP;
     }
-    return texture->uaddr_mode;
+    return copy.uaddr_mode;
 }
 
-EXPORT(int, sceGxmTextureGetVAddrMode, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetVAddrMode, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetVAddrMode, texture);
-    assert(texture);
-    return texture->vaddr_mode;
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return copy.vaddr_mode;
 }
 
-EXPORT(int, sceGxmTextureGetVAddrModeSafe, const SceGxmTexture *texture) {
+EXPORT(int, sceGxmTextureGetVAddrModeSafe, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetVAddrModeSafe, texture);
-    assert(texture);
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    if ((copy.type << 29) == SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         return SCE_GXM_TEXTURE_ADDR_CLAMP;
     }
-    return texture->vaddr_mode;
+    return copy.vaddr_mode;
 }
 
-EXPORT(uint32_t, sceGxmTextureGetWidth, const SceGxmTexture *texture) {
+EXPORT(uint32_t, sceGxmTextureGetWidth, Ptr<const SceGxmTexture> texture) {
     TRACY_FUNC(sceGxmTextureGetWidth, texture);
-    assert(texture);
-    return gxm::get_width(*texture);
+    SceGxmTexture copy{};
+    if (!read_texture_for_thread(emuenv, thread_id, texture, copy))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return gxm::get_width(copy);
 }
 
 EXPORT(int, sceGxmTextureInitCube, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount) {
@@ -5561,9 +8875,19 @@ EXPORT(int, sceGxmTextureInitCube, SceGxmTexture *texture, Ptr<const void> data,
     if (width == 0 || height == 0 || (width & (width - 1)) || (height & (height - 1)))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    const int result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE);
-
-    return result;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE);
+    SceGxmTexture result{};
+    const int error = init_texture_base(emuenv, thread_id, export_name, &result, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE);
+    if (error)
+        return error;
+    if (!write_guest_memory(mem, caller->cpu->get_reg(0), &result, sizeof(result)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmTextureInitCubeArbitrary, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount) {
@@ -5572,9 +8896,19 @@ EXPORT(int, sceGxmTextureInitCubeArbitrary, SceGxmTexture *texture, Ptr<const vo
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const int result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE_ARBITRARY);
-
-    return result;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE_ARBITRARY);
+    SceGxmTexture result{};
+    const int error = init_texture_base(emuenv, thread_id, export_name, &result, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_CUBE_ARBITRARY);
+    if (error)
+        return error;
+    if (!write_guest_memory(mem, caller->cpu->get_reg(0), &result, sizeof(result)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmTextureInitLinear, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount) {
@@ -5583,7 +8917,7 @@ EXPORT(int, sceGxmTextureInitLinear, SceGxmTexture *texture, Ptr<const void> dat
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const int result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_LINEAR);
+    const int result = init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_LINEAR);
 
     return result;
 }
@@ -5645,7 +8979,7 @@ EXPORT(int, sceGxmTextureInitSwizzled, SceGxmTexture *texture, Ptr<const void> d
     if (width == 0 || height == 0 || (width & (width - 1)) || (height & (height - 1)))
         return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
 
-    const int result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_SWIZZLED);
+    const int result = init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_SWIZZLED);
 
     return result;
 }
@@ -5656,9 +8990,19 @@ EXPORT(int, sceGxmTextureInitSwizzledArbitrary, SceGxmTexture *texture, Ptr<cons
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const auto result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY);
-
-    return result;
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (emuenv.kernel.is_primary_address_space(mem))
+        return init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY);
+    SceGxmTexture result{};
+    const int error = init_texture_base(emuenv, thread_id, export_name, &result, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY);
+    if (error)
+        return error;
+    if (!write_guest_memory(mem, caller->cpu->get_reg(0), &result, sizeof(result)))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    return 0;
 }
 
 EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data, SceGxmTextureFormat texFormat, uint32_t width, uint32_t height, uint32_t mipCount) {
@@ -5667,7 +9011,7 @@ EXPORT(int, sceGxmTextureInitTiled, SceGxmTexture *texture, Ptr<const void> data
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    const int result = init_texture_base(export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_TILED);
+    const int result = init_texture_base(emuenv, thread_id, export_name, texture, data, texFormat, width, height, mipCount, SCE_GXM_TEXTURE_TILED);
 
     return result;
 }
@@ -6055,6 +9399,34 @@ EXPORT(int, sceGxmTextureValidate, const SceGxmTexture *texture) {
     return 0;
 }
 
+static SceInt32 resolve_transfer_sync_object(EmuEnvState &emuenv, MemState &mem, Ptr<SceGxmSyncObject> sync_object, SceGxmSyncObject *&sync) {
+    sync = nullptr;
+    if (!sync_object)
+        return 0;
+
+    sync = sync_object.get(mem);
+    if (!sync)
+        return SCE_GXM_ERROR_INVALID_POINTER;
+
+    if (emuenv.kernel.is_primary_address_space(mem)) {
+        const std::lock_guard lock(emuenv.gxm.sync_objects_mutex);
+        return emuenv.gxm.sync_objects.contains(sync) ? 0 : SCE_GXM_ERROR_INVALID_POINTER;
+    }
+
+    std::shared_ptr<GxmState> process_gxm;
+    {
+        const std::lock_guard lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return SCE_GXM_ERROR_DRIVER;
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return SCE_GXM_ERROR_UNINITIALIZED;
+        process_gxm = process->second;
+    }
+    const std::lock_guard lock(process_gxm->sync_objects_mutex);
+    return process_gxm->sync_objects.contains(sync) ? 0 : SCE_GXM_ERROR_INVALID_POINTER;
+}
+
 EXPORT(int, sceGxmTransferCopy, uint32_t width, uint32_t height, uint32_t colorKeyValue, uint32_t colorKeyMask, SceGxmTransferColorKeyMode colorKeyMode,
     SceGxmTransferFormat srcFormat, SceGxmTransferType srcType, Ptr<void> srcAddress, uint32_t srcX, uint32_t srcY, int32_t srcStride,
     SceGxmTransferFormat destFormat, SceGxmTransferType destType, Ptr<void> destAddress, uint32_t destX, uint32_t destY, int32_t destStride,
@@ -6088,13 +9460,20 @@ EXPORT(int, sceGxmTransferCopy, uint32_t width, uint32_t height, uint32_t colorK
     if (is_invalid_value)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    uint32_t cmd_timestamp;
-    if (syncObject) {
-        SceGxmSyncObject *sync = syncObject.get(emuenv.mem);
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
-            syncObject, sync->last_display.load());
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmSyncObject *sync = nullptr;
+    if (const SceInt32 error = resolve_transfer_sync_object(emuenv, mem, syncObject, sync))
+        return RET_ERROR(error);
 
-        cmd_timestamp = ++sync->timestamp_ahead;
+    uint32_t cmd_timestamp;
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
+            syncObject, sync->state().last_display.load());
+
+        cmd_timestamp = ++sync->state().timestamp_ahead;
     }
 
     // needed, otherwise the command is not big enough
@@ -6118,13 +9497,13 @@ EXPORT(int, sceGxmTransferCopy, uint32_t width, uint32_t height, uint32_t colorK
     dest->height = height;
     dest->stride = destStride;
 
-    renderer::transfer_copy(*emuenv.renderer, colorKeyValue, colorKeyMask, colorKeyMode, images, srcType, destType);
+    renderer::transfer_copy(*emuenv.renderer, mem, colorKeyValue, colorKeyMask, colorKeyMode, images, srcType, destType);
 
     if (notification)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
 
-    if (syncObject) {
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
             syncObject, cmd_timestamp);
     }
 
@@ -6149,13 +9528,20 @@ EXPORT(int, sceGxmTransferDownscale, SceGxmTransferFormat srcFormat, Ptr<void> s
     if (!srcAddress || !destAddress)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    uint32_t cmd_timestamp;
-    if (syncObject) {
-        SceGxmSyncObject *sync = syncObject.get(emuenv.mem);
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
-            syncObject, sync->last_display.load());
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmSyncObject *sync = nullptr;
+    if (const SceInt32 error = resolve_transfer_sync_object(emuenv, mem, syncObject, sync))
+        return RET_ERROR(error);
 
-        cmd_timestamp = ++sync->timestamp_ahead;
+    uint32_t cmd_timestamp;
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
+            syncObject, sync->state().last_display.load());
+
+        cmd_timestamp = ++sync->state().timestamp_ahead;
     }
 
     SceGxmTransferImage *src = new SceGxmTransferImage;
@@ -6176,13 +9562,13 @@ EXPORT(int, sceGxmTransferDownscale, SceGxmTransferFormat srcFormat, Ptr<void> s
     dest->height = srcHeight / 2;
     dest->stride = destStride;
 
-    renderer::transfer_downscale(*emuenv.renderer, src, dest);
+    renderer::transfer_downscale(*emuenv.renderer, mem, src, dest);
 
     if (notification)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
 
-    if (syncObject) {
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
             syncObject, cmd_timestamp);
     }
 
@@ -6203,13 +9589,20 @@ EXPORT(int, sceGxmTransferFill, uint32_t fillColor, SceGxmTransferFormat destFor
     if (!destAddress)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    uint32_t cmd_timestamp;
-    if (syncObject) {
-        SceGxmSyncObject *sync = syncObject.get(emuenv.mem);
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
-            syncObject, sync->last_display.load());
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    SceGxmSyncObject *sync = nullptr;
+    if (const SceInt32 error = resolve_transfer_sync_object(emuenv, mem, syncObject, sync))
+        return RET_ERROR(error);
 
-        cmd_timestamp = ++sync->timestamp_ahead;
+    uint32_t cmd_timestamp;
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::WaitSyncObject, false,
+            syncObject, sync->state().last_display.load());
+
+        cmd_timestamp = ++sync->state().timestamp_ahead;
     }
 
     SceGxmTransferImage *dest = new SceGxmTransferImage;
@@ -6220,13 +9613,13 @@ EXPORT(int, sceGxmTransferFill, uint32_t fillColor, SceGxmTransferFormat destFor
     dest->width = destWidth;
     dest->height = destHeight;
     dest->stride = destStride;
-    renderer::transfer_fill(*emuenv.renderer, fillColor, dest);
+    renderer::transfer_fill(*emuenv.renderer, mem, fillColor, dest);
 
     if (notification)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalNotification, false, *notification);
 
-    if (syncObject) {
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
+    if (sync) {
+        renderer::send_single_command(*emuenv.renderer, mem, nullptr, renderer::CommandOpcode::SignalSyncObject, false,
             syncObject, cmd_timestamp);
     }
 
@@ -6236,30 +9629,86 @@ EXPORT(int, sceGxmTransferFill, uint32_t fillColor, SceGxmTransferFormat destFor
 EXPORT(int, sceGxmTransferFinish) {
     TRACY_FUNC(sceGxmTransferFinish);
     // same as sceGxmFinish
+    ThreadHostWait host_wait(emuenv.kernel.get_thread(thread_id));
     renderer::finish(*emuenv.renderer, nullptr);
 
     return 0;
 }
 
-EXPORT(int, sceGxmUnmapFragmentUsseMemory, Ptr<void> base) {
-    TRACY_FUNC(sceGxmUnmapFragmentUsseMemory, base);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+static int unmap_gxm_usse_memory(EmuEnvState &emuenv, SceUID thread_id, const char *export_name, Ptr<void> base, GpuHeap heap) {
     if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (!unmap_gpu_range(emuenv, GpuHeap::FragmentUsse, base.address()))
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        if (!emuenv.gxm.process_states.contains(&mem))
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        STUBBED("USSE unmapping is not emulated for secondary processes");
+        return 0;
+    }
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+    if (!unmap_gpu_range(emuenv, heap, base.address()))
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
 }
 
+EXPORT(int, sceGxmUnmapFragmentUsseMemory, Ptr<void> base) {
+    TRACY_FUNC(sceGxmUnmapFragmentUsseMemory, base);
+    return unmap_gxm_usse_memory(emuenv, thread_id, export_name, base, GpuHeap::FragmentUsse);
+}
+
 EXPORT(int, sceGxmUnmapMemory, Ptr<void> base) {
     TRACY_FUNC(sceGxmUnmapMemory, base);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!base)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_THREAD);
+    MemState &mem = caller->cpu->mem;
+    if (!emuenv.kernel.is_primary_address_space(mem)) {
+        const ThreadHostWait host_wait(caller);
+        const std::lock_guard<std::mutex> lock(emuenv.gxm.process_states_mutex);
+        if (emuenv.gxm.process_states_shutdown)
+            return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+        const auto process = emuenv.gxm.process_states.find(&mem);
+        if (process == emuenv.gxm.process_states.end())
+            return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
+        if (base.address() % KiB(4) != 0)
+            LOG_WARN_ONCE("Unmapping unaligned GPU memory");
+        const Address aligned_base = align_down(base.address(), KiB(4));
+        auto &regions = process->second->memory_mapped_regions;
+        const auto it = std::ranges::find_if(regions, [&](const MemoryMapInfo &mapped) {
+            return mapped.heap == GpuHeap::Memory && mapped.base == aligned_base;
+        });
+        if (it == regions.end())
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+        for (const auto &[address, length] : process->second->context_host_regions) {
+            if (it->size && uint64_t(address) < uint64_t(aligned_base) + it->size
+                && uint64_t(address) + length > aligned_base) {
+                LOG_ERROR("Cannot unmap process GXM memory containing a live context at {}", log_hex(address));
+                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+            }
+        }
+        if (emuenv.renderer->features.enable_memory_mapping && it->size > 0) {
+            const int result = renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, &mem, aligned_base);
+            if (result != renderer::CommandErrorCodeNone) {
+                LOG_ERROR("Failed to unmap process GXM memory at {}: {}", log_hex(aligned_base), result);
+                return RET_ERROR(SCE_GXM_ERROR_DRIVER);
+            }
+        }
+        regions.erase(it);
+        return 0;
+    }
+
+    if (!emuenv.gxm.initialized)
+        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
     if (!unmap_gpu_range(emuenv, GpuHeap::Memory, base.address()))
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     return 0;
@@ -6267,24 +9716,31 @@ EXPORT(int, sceGxmUnmapMemory, Ptr<void> base) {
 
 EXPORT(int, sceGxmUnmapVertexUsseMemory, Ptr<void> base) {
     TRACY_FUNC(sceGxmUnmapVertexUsseMemory, base);
-    if (!emuenv.gxm.initialized)
-        return RET_ERROR(SCE_GXM_ERROR_UNINITIALIZED);
-    if (!base)
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-
-    if (!unmap_gpu_range(emuenv, GpuHeap::VertexUsse, base.address()))
-        return RET_ERROR(SCE_GXM_ERROR_DRIVER);
-    return 0;
+    return unmap_gxm_usse_memory(emuenv, thread_id, export_name, base, GpuHeap::VertexUsse);
 }
 
-EXPORT(int, sceGxmVertexFence, SceGxmContext *immediateContext) {
+EXPORT(int, sceGxmVertexFence, Ptr<SceGxmContext> immediateContext) {
     TRACY_FUNC(sceGxmVertexFence, immediateContext);
     return CALL_EXPORT(sceGxmMidSceneFlush, immediateContext, 0, nullptr, nullptr);
 }
 
-EXPORT(Ptr<const SceGxmProgram>, sceGxmVertexProgramGetProgram, const SceGxmVertexProgram *vertexProgram) {
+EXPORT(Ptr<const SceGxmProgram>, sceGxmVertexProgramGetProgram, Ptr<const SceGxmVertexProgram> vertexProgram) {
     TRACY_FUNC(sceGxmVertexProgramGetProgram, vertexProgram);
-    return vertexProgram->program;
+    if (!vertexProgram) {
+        LOG_ERROR("sceGxmVertexProgramGetProgram: null vertex program");
+        return {};
+    }
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller) {
+        LOG_ERROR("sceGxmVertexProgramGetProgram: unknown thread {}", thread_id);
+        return {};
+    }
+    const MemState &mem = caller->cpu->mem;
+    if (!vertexProgram.get(mem)) {
+        LOG_ERROR("sceGxmVertexProgramGetProgram: invalid vertex program {}", log_hex(vertexProgram.address()));
+        return {};
+    }
+    return vertexProgram.get(mem)->program;
 }
 
 EXPORT(int, sceGxmWaitEvent) {

@@ -268,8 +268,9 @@ public:
 
     // Asks the render thread to store the surface at address if its last scene was not. The result is ready once the
     // stores of the surface are done.
-    std::future<void> request_store(Address address);
+    std::future<void> request_store(MemState &mem, Address address);
     struct StoreRequest {
+        MemState *mem;
         Address address;
         // Shared with the queued work, whatever happens to the thread that waits
         std::shared_ptr<std::promise<void>> done;

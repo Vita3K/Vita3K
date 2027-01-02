@@ -25,6 +25,10 @@ struct DisplayState;
 struct EmuEnvState;
 struct DisplayFrameInfo;
 
+constexpr bool valid_vblank_wait_count(int count) {
+    return count > 0 && count <= 0xffff;
+}
+
 void start_sync_thread(EmuEnvState &emuenv);
 // Waits for count vblanks counted from where the thread's last display wait at this callback depth
 // ended, and always for at least one

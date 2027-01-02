@@ -43,6 +43,7 @@ add_library(
 	src/color_store.cpp
 	src/completion.cpp
 	src/creation.cpp
+	src/precomputed.cpp
 	src/renderer.cpp
 	src/scene.cpp
 	src/shaders.cpp

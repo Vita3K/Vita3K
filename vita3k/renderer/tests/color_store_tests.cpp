@@ -59,6 +59,63 @@ constexpr std::array<uint16_t, 4> RGBA16F{ 0x1C04, 0x3404, 0x380C, 0x3BF8 };
 
 } // namespace
 
+TEST(color_store, reads_surface_across_noncontiguous_guest_pages) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const uint32_t page_size = mem.host_page_size;
+    const uint32_t size = 2 * page_size;
+    const Address address = alloc(mem, size, "surface", page_size);
+    ASSERT_NE(address, 0u);
+    std::vector<uint8_t> external_storage(size);
+    uint8_t *external = external_storage.data() + (page_size - reinterpret_cast<uintptr_t>(external_storage.data()) % page_size) % page_size;
+    ASSERT_TRUE(add_external_mapping(mem, address + page_size, page_size, external));
+
+    std::vector<uint8_t> expected(size);
+    for (uint32_t i = 0; i < size; i++)
+        expected[i] = static_cast<uint8_t>((i / page_size) * 97 + i % 251);
+    ASSERT_TRUE(write_guest_memory(mem, address, expected.data(), size));
+    const SurfaceDesc surface{ address, 16, size / 64, 16, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR };
+    const auto pixels = read_surface_memory(mem, surface);
+    ASSERT_TRUE(pixels);
+    EXPECT_EQ(*pixels, expected);
+
+    EXPECT_TRUE(remove_external_mapping(mem, external, page_size));
+    deallocate(mem, address);
+    deinit_mem(mem);
+}
+
+TEST(color_store, rejects_invalid_surface_memory) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const SurfaceDesc surface{ 0, 16, 16, 16, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR };
+    EXPECT_FALSE(read_surface_memory(mem, surface));
+    deinit_mem(mem);
+}
+
+TEST(color_store, reads_surface_after_resolving_guest_memory_protection) {
+    MemState mem;
+    ASSERT_TRUE(init(mem, true));
+    const Address address = alloc(mem, mem.host_page_size, "surface", mem.host_page_size);
+    ASSERT_NE(address, 0u);
+
+    std::vector<uint8_t> expected(16 * 16 * 4);
+    for (size_t i = 0; i < expected.size(); ++i)
+        expected[i] = static_cast<uint8_t>(i);
+    ASSERT_TRUE(write_guest_memory(mem, address, expected.data(), static_cast<uint32_t>(expected.size())));
+
+    bool resolved = false;
+    ASSERT_TRUE(add_protect(mem, address, mem.host_page_size, MemPerm::None, [](Address, bool) { return true; }, [&resolved](Address, bool) { resolved = true; }));
+
+    const SurfaceDesc surface{ address, 16, 16, 16, layout::Type::Linear, SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR };
+    const auto pixels = read_surface_memory(mem, surface);
+    ASSERT_TRUE(pixels);
+    EXPECT_EQ(*pixels, expected);
+    EXPECT_TRUE(resolved);
+
+    deallocate(mem, address);
+    deinit_mem(mem);
+}
+
 // The expected words are the output of the render_store_encodings and render_surface_formats hardware tests
 TEST(color_store, component_formats) {
     EXPECT_EQ(store_pixel(SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR, HostPixels::Guest, RGBA8), 0xFE814001);

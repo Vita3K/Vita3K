@@ -69,19 +69,23 @@ static uint8_t get_surface_key(const SceGxmProgram &program, SceGxmColorFormat f
 
 static Sha256Hash get_shader_hash(const SceGxmProgram &program, const shader::Hints &hints, const TextureInfo &textures_used) {
     Sha256Hash hash = get_shader_hash(sha256(&program, program.size), program.is_vertex() ? hints.vertex_textures : hints.fragment_textures, textures_used);
-    if (program.is_fragment())
+    if (program.is_fragment()) {
         hash[SCE_GXM_MAX_TEXTURE_UNITS + 1] ^= get_surface_key(program, hints.color_format);
+        hash[SCE_GXM_MAX_TEXTURE_UNITS + 2] ^= static_cast<uint8_t>(hints.output_register_format);
+    }
     return hash;
 }
 
 void update_shader_hashes(Context &context, const MemState &mem) {
     const ShaderProgram &vertex = *context.record.vertex_program.get(mem)->renderer_data;
     const SceGxmFragmentProgram &fragment_program = *context.record.fragment_program.get(mem);
-    const ShaderProgram &fragment = *fragment_program.renderer_data;
+    const FragmentProgram &fragment = *fragment_program.renderer_data;
     context.shader_hints.color_format = static_cast<SceGxmColorFormat>(get_image_format(context.record.color_surface.colorFormat));
+    context.shader_hints.output_register_format = fragment.output_register_format;
     context.record.vertex_program_hash = get_shader_hash(vertex.hash, context.shader_hints.vertex_textures, vertex.textures_used);
     context.record.fragment_program_hash = get_shader_hash(fragment.hash, context.shader_hints.fragment_textures, fragment.textures_used);
     context.record.fragment_program_hash[SCE_GXM_MAX_TEXTURE_UNITS + 1] ^= get_surface_key(*fragment_program.program.get(mem), context.shader_hints.color_format);
+    context.record.fragment_program_hash[SCE_GXM_MAX_TEXTURE_UNITS + 2] ^= static_cast<uint8_t>(context.shader_hints.output_register_format);
 }
 
 Sha256Hash get_depth_variant_hash(const Sha256Hash &hash, bool replacement) {
@@ -100,7 +104,7 @@ static constexpr const char *MANIFEST_NAME = "hashs.dat";
 static constexpr uint32_t MANIFEST_MAGIC = 0x4D435356; // VSCM
 static constexpr uint32_t MANIFEST_VERSION = 3;
 static constexpr uint32_t RECORD_MAGIC = 0x52435356; // VSCR
-static constexpr uint32_t RECORD_VERSION = 1;
+static constexpr uint32_t RECORD_VERSION = 2;
 // no generated shader of this backend is in the cache
 static constexpr uint32_t NO_FEATURES = ~0u;
 
@@ -288,6 +292,7 @@ static void save_shader_record(const fs::path &shader_cache_path, const Sha256Ha
     append_u32(RECORD_VERSION);
     append_u32(maskupdate ? 1 : 0);
     append_u32(static_cast<uint32_t>(hints.color_format));
+    append_u32(static_cast<uint32_t>(hints.output_register_format));
     // The textures the program does not use are not part of the hash, which is checked when the record is loaded
     const TextureInfo textures_used = gxp::get_textures_used(program);
     for (const auto &textures : { hints.vertex_textures, hints.fragment_textures }) {
@@ -322,12 +327,17 @@ std::unique_ptr<ShaderRecord> load_shader_record(const fs::path &shader_cache_pa
         return value;
     };
 
-    if (read_u32() != RECORD_MAGIC || read_u32() != RECORD_VERSION)
+    if (read_u32() != RECORD_MAGIC)
+        return nullptr;
+    const uint32_t version = read_u32();
+    if (version != 1 && version != RECORD_VERSION)
         return nullptr;
 
     auto record = std::make_unique<ShaderRecord>();
     record->maskupdate = read_u32() != 0;
     record->hints.color_format = static_cast<SceGxmColorFormat>(read_u32());
+    if (version >= 2)
+        record->hints.output_register_format = static_cast<SceGxmOutputRegisterFormat>(read_u32());
     for (SceGxmTextureFormat &format : record->hints.vertex_textures)
         format = static_cast<SceGxmTextureFormat>(read_u32());
     for (SceGxmTextureFormat &format : record->hints.fragment_textures)

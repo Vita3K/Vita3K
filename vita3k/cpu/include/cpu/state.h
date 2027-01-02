@@ -23,6 +23,7 @@
 #include <mem/state.h>
 #include <util/types.h>
 
+#include <array>
 #include <atomic>
 #include <initializer_list>
 #include <optional>
@@ -95,6 +96,9 @@ struct CPUState {
     virtual uint32_t get_tpidrurw() = 0;
     virtual void set_tpidrurw(uint32_t val) = 0;
 
+    virtual uint32_t get_tpidrprw() = 0;
+    virtual void set_tpidrprw(uint32_t val) = 0;
+
     virtual float get_float_reg(uint8_t idx) = 0;
     virtual void set_float_reg(uint8_t idx, float val) = 0;
 
@@ -115,6 +119,7 @@ struct CPUState {
 
     // Debugging helpers
     virtual void set_log_code(bool log) = 0;
+    virtual bool get_log_code() = 0;
     virtual void set_log_mem(bool log) = 0;
     virtual bool get_log_mem() = 0;
     std::string disassemble(uint64_t at, bool thumb, uint16_t *insn_size = nullptr);
@@ -144,7 +149,7 @@ private:
     const Address addr;
 };
 
-CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem);
+CPUStatePtr init_cpu(bool cpu_opt, bool cpu_fastmem, SceUID thread_id, std::size_t processor_id, MemState &mem);
 
 // The CPU state running on this host thread, for signal handlers
 void set_current_cpu_state(CPUState *state);

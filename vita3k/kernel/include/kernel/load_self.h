@@ -21,6 +21,8 @@
 #include <util/fs.h>
 #include <util/types.h>
 
+#include <memory>
+#include <optional>
 #include <string>
 
 struct KernelState;
@@ -35,8 +37,13 @@ struct ExportFunctions {
     size_t count;
 };
 
+SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std::string &self_path, const fs::path &dump_path, bool capture_shared_initial_segments = false, bool allow_process_tls = true, uint32_t module_load_flags = 0, uint16_t flags = 0);
 SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std::string &self_path, const fs::path &dump_path, uint16_t flags);
+// Returns no value when no original exists, otherwise the loaded UID or an error.
+std::optional<SceUID> load_shared_self(KernelState &kernel, MemState &mem, const std::string &path, bool allow_process_tls, uint32_t module_load_flags = 0);
 int unload_self(KernelState &kernel, MemState &mem, KernelModule &module);
+// Unload all modules after the process has stopped, without running guest module_stop entries.
+int unload_process_modules(KernelState &kernel, MemState &mem);
 // Links the module's imports and registers its export libraries in their order, up to the first
 // that fails, which unlinks the imports again
 int link_module(KernelState &kernel, MemState &mem, KernelModule &module);

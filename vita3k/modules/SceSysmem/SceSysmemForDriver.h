@@ -21,6 +21,11 @@
 #include <kernel/types.h>
 #include <module/module.h>
 
-DECL_EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt);
-DECL_EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<void> *basep);
+DECL_EXPORT(SceUID, ksceKernelAllocMemBlock, Ptr<const char> name, SceKernelMemBlockType type, SceSize size, Ptr<SceKernelAllocMemBlockOptKernel> opt);
+DECL_EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<Ptr<void>> basep);
 DECL_EXPORT(int, ksceKernelFreeMemBlock, SceUID uid);
+DECL_EXPORT(SceUID, kscePUIDOpenByGUID, SceUID pid, SceUID guid);
+DECL_EXPORT(SceUID, ksceKernelCreateHeap, Ptr<const char> name, SceSize size, Ptr<const SceKernelHeapCreateOpt> opt);
+DECL_EXPORT(int, ksceKernelDeleteHeap, SceUID heap_id);
+DECL_EXPORT(SceInt32, sceKernelShrinkHeap, SceUID heap_id);
+DECL_EXPORT(int, ksceKernelVAtoPA, Ptr<const void> va, Ptr<Address> pa);

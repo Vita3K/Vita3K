@@ -17,11 +17,22 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <mem/functions.h>
 
 #include <cassert>
 #include <utility>
 
 namespace gxm {
+bool copy_guest_texture(MemState &mem, uint32_t textures, uint32_t index, uint32_t source) {
+    if (!textures || !source || index >= SCE_GXM_MAX_TEXTURE_UNITS)
+        return false;
+    SceGxmTexture texture{};
+    const uint64_t address = uint64_t(textures) + uint64_t(index) * sizeof(texture);
+    return address + sizeof(texture) <= (uint64_t{ 1 } << 32)
+        && read_guest_memory(mem, source, &texture, sizeof(texture))
+        && write_guest_memory(mem, static_cast<Address>(address), &texture, sizeof(texture));
+}
+
 uint32_t get_width(const SceGxmTexture &texture) {
     if (texture.texture_type() != SCE_GXM_TEXTURE_SWIZZLED && texture.texture_type() != SCE_GXM_TEXTURE_CUBE) {
         return texture.width + 1;
@@ -332,5 +343,14 @@ std::optional<SceGxmColorBaseFormat> get_color_format(SceGxmTextureBaseFormat fo
             return color;
     }
     return std::nullopt;
+}
+
+bool convert_color_format_to_texture_format(SceGxmColorFormat format, SceGxmTextureFormat &dest_format) {
+    const SceGxmTextureFormat texture_format = get_texture_format(format);
+    const auto color_format = get_color_format(get_base_format(texture_format));
+    if (!color_format || *color_format != get_base_format(format))
+        return false;
+    dest_format = texture_format;
+    return true;
 }
 } // namespace gxm

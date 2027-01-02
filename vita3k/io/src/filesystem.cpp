@@ -23,6 +23,8 @@
 
 #ifdef _WIN32
 #include <Windows.h>
+#include <fcntl.h>
+#include <io.h>
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -40,6 +42,7 @@ const wchar_t *translate_open_mode(const int flags) {
         return L"rb+";
     return L"rb";
 }
+
 #else
 const char *translate_open_mode(const int flags) {
     // An APPEND write goes to the end of the file in write_file, so no host mode appends
@@ -48,6 +51,43 @@ const char *translate_open_mode(const int flags) {
     return "rb";
 }
 #endif
+
+FilePtr create_file_with_delete_sharing(const fs::path &path, const int open_mode) {
+#ifdef _WIN32
+    const DWORD access = (open_mode & SCE_O_WRONLY) ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
+    const HANDLE handle = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        switch (GetLastError()) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+            errno = ENOENT;
+            break;
+        case ERROR_ACCESS_DENIED:
+        case ERROR_SHARING_VIOLATION:
+        case ERROR_LOCK_VIOLATION:
+            errno = EACCES;
+            break;
+        default:
+            errno = EIO;
+            break;
+        }
+        return FilePtr(nullptr, std::fclose);
+    }
+    const int descriptor_flags = _O_BINARY | ((open_mode & SCE_O_WRONLY) ? _O_RDWR : _O_RDONLY);
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), descriptor_flags);
+    if (fd < 0) {
+        CloseHandle(handle);
+        return FilePtr(nullptr, std::fclose);
+    }
+    auto *file = _fdopen(fd, (open_mode & SCE_O_WRONLY) ? "rb+" : "rb");
+    if (!file)
+        _close(fd);
+    return FilePtr(file, std::fclose);
+#else
+    return create_file(path, open_mode);
+#endif
+}
 
 int create_new_file(const fs::path &path) {
 #ifdef _WIN32
@@ -63,9 +103,16 @@ int create_new_file(const fs::path &path) {
 
 std::error_code rename_no_replace(const fs::path &from, const fs::path &to) {
 #ifdef _WIN32
-    if (MoveFileExW(from.generic_wstring().c_str(), to.generic_wstring().c_str(), 0))
-        return {};
-    return std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    DWORD error;
+    for (unsigned attempt = 0;; ++attempt) {
+        if (MoveFileExW(from.generic_wstring().c_str(), to.generic_wstring().c_str(), 0))
+            return {};
+        error = GetLastError();
+        if (error != ERROR_ACCESS_DENIED || attempt == 5)
+            break;
+        Sleep(25U << attempt);
+    }
+    return std::error_code(static_cast<int>(error), std::system_category());
 #elif defined(__APPLE__)
     if (renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0)
         return {};

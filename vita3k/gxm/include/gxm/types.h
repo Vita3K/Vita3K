@@ -1366,6 +1366,7 @@ enum SceGxmFragmentProgramInputs : int {
 enum SceGxmProgramFlags : uint32_t {
     SCE_GXM_PROGRAM_FLAG_FRAGMENT = 1 << 0,
     SCE_GXM_PROGRAM_FLAG_PER_INSTANCE_MODE = 1 << 1,
+    SCE_GXM_PROGRAM_FLAG_OUTPUT_IN_DECLARED_FORMAT = 1 << 2,
     SCE_GXM_PROGRAM_FLAG_DISCARD_USED = 1 << 3,
     SCE_GXM_PROGRAM_FLAG_DEPTH_USED = 1 << 4,
     SCE_GXM_PROGRAM_FLAG_SPRITECOORD_USED = 1 << 5,
@@ -1475,6 +1476,9 @@ struct SceGxmProgram {
     }
     bool is_depth_replace_used() const {
         return (program_flags & SCE_GXM_PROGRAM_FLAG_DEPTH_USED);
+    }
+    bool has_no_effect() const {
+        return (program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) && !is_discard_used() && !is_depth_replace_used();
     }
     bool is_sprite_coord_used() const {
         return (program_flags & SCE_GXM_PROGRAM_FLAG_SPRITECOORD_USED);

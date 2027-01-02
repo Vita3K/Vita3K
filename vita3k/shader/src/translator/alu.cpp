@@ -1091,7 +1091,6 @@ bool shader::usse::USSETranslatorVisitor::sop2m(Imm2 pred,
         return b.createOp(spv::OpVectorShuffle, type, { { true, src2 }, { true, src2 }, { false, 3 }, { false, 3 }, { false, 3 }, { false, 3 } });
     };
 
-    // This opcode always operates on C10.
     static Opcode operations[] = {
         Opcode::FADD,
         Opcode::FSUB,
@@ -1115,14 +1114,23 @@ bool shader::usse::USSETranslatorVisitor::sop2m(Imm2 pred,
     Instruction inst;
     inst.opcode = Opcode::SOP2WM;
 
+    const auto operand_type = [](Imm7 &num) {
+        const DataType type = (num & 0x40) ? DataType::C10 : DataType::UINT8;
+        num &= 0x3F;
+        return type;
+    };
+    const DataType src1_type = operand_type(src1num);
+    const DataType src2_type = operand_type(src2num);
+    const DataType dest_type = operand_type(destnum);
+
     // Never double register num
     inst.opr.src1 = decode_src12(inst.opr.src1, src1num, src1bank, src1bankext, false, 7, m_second_program);
     inst.opr.src2 = decode_src12(inst.opr.src2, src2num, src2bank, src2bankext, false, 7, m_second_program);
     inst.opr.dest = decode_dest(inst.opr.dest, destnum, destbank, destbankext, false, 7, m_second_program);
 
-    inst.opr.src1.type = DataType::UINT8;
-    inst.opr.src2.type = DataType::UINT8;
-    inst.opr.dest.type = DataType::UINT8;
+    inst.opr.src1.type = src1_type;
+    inst.opr.src2.type = src2_type;
+    inst.opr.dest.type = dest_type;
 
     if (cop >= sizeof(operations) / sizeof(Opcode)) {
         LOG_ERROR("Invalid color opcode: {}", static_cast<int>(cop));
@@ -1189,8 +1197,10 @@ bool shader::usse::USSETranslatorVisitor::sop2m(Imm2 pred,
     spv::Id src1 = load(inst.opr.src1, 0b1111, 0);
     spv::Id src2 = load(inst.opr.src2, 0b1111, 0);
 
-    src1 = utils::convert_to_float(m_b, m_util_funcs, src1, DataType::UINT8, true);
-    src2 = utils::convert_to_float(m_b, m_util_funcs, src2, DataType::UINT8, true);
+    if (src1_type == DataType::UINT8)
+        src1 = utils::convert_to_float(m_b, m_util_funcs, src1, DataType::UINT8, true);
+    if (src2_type == DataType::UINT8)
+        src2 = utils::convert_to_float(m_b, m_util_funcs, src2, DataType::UINT8, true);
 
     spv::Id src_type = m_b.getTypeId(src1);
 
@@ -1221,7 +1231,11 @@ bool shader::usse::USSETranslatorVisitor::sop2m(Imm2 pred,
         result = m_b.createTriOp(spv::OpVectorInsertDynamic, src_type, result, apply_opcode(alpha_op, alpha_type, a1, a2), alpha_index);
     }
 
-    result = utils::convert_to_int(m_b, m_util_funcs, result, DataType::UINT8, true);
+    if (dest_type == DataType::C10)
+        result = m_b.createBuiltinCall(src_type, std_builtins, GLSLstd450FClamp,
+            { result, utils::make_uniform_vector_from_type(m_b, src_type, 0), utils::make_uniform_vector_from_type(m_b, src_type, 1) });
+    else
+        result = utils::convert_to_int(m_b, m_util_funcs, result, DataType::UINT8, true);
 
     // Final result. Do binary operation and then store
     store(inst.opr.dest, result, wmask, 0);

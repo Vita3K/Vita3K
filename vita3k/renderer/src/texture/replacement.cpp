@@ -29,6 +29,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include <system_error>
 
 #ifdef __ANDROID__
 // for message popup
@@ -76,6 +77,8 @@ void TextureCache::set_replacement_state(bool import_textures, bool export_textu
     for (auto &queue_item : texture_queue.items) {
         queue_item.content.hash = 0;
         queue_item.content.memory_hash = 0;
+        queue_item.content.data_hash = 0;
+        queue_item.content.dirty = true;
     }
     // and rehash them on their next bind, even within the current generation
     invalidate_hashes();
@@ -388,7 +391,10 @@ void TextureCache::export_texture_impl(SceGxmTextureBaseFormat base_format, uint
         uint64_t hash = current_info->hash;
         const std::string file_name = fmt::format("{:016X}.png", hash);
         fs::path export_name = export_folder / file_name;
-        stbi_write_png(fs_utils::path_to_utf8(export_name).c_str(), width, height, nb_comp, data, pixels_per_stride * nb_comp);
+        if (!stbi_write_png(fs_utils::path_to_utf8(export_name).c_str(), width, height, nb_comp, data, pixels_per_stride * nb_comp)) {
+            LOG_ERROR("Failed to export texture {}", fs_utils::path_to_utf8(export_name));
+            return;
+        }
 
         if (log_texture_export)
             LOG_DEBUG("Texture {} ({}x{}) exported", file_name, width, height);
@@ -622,7 +628,12 @@ void TextureCache::refresh_available_textures() {
         return;
 
     auto look_through_folder = [&]<typename F>(const fs::path &folder, F on_texture_found) {
-        fs::create_directories(folder);
+        std::error_code error;
+        fs::create_directories(folder, error);
+        if (error) {
+            LOG_ERROR("Failed to create texture directory {}: {}", fs_utils::path_to_utf8(folder), error.message());
+            return;
+        }
 
         // iterate through all the files, and list the png/dds inside
         for (const auto &file_entry : fs::recursive_directory_iterator(folder)) {

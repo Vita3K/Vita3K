@@ -232,7 +232,7 @@ static void run_transfer(State &renderer, MemState &mem, const SceGxmTransferIma
     const auto [dst_stored_begin, dst_stored_end] = store_skipped_surfaces(renderer, mem, dst_begin, dst_end);
     // Without surface sync, a surface that can't be protected keeps what the GPU drew, its memory may never have had it
     if (renderer.can_protect_memory || !renderer.disable_surface_sync)
-        renderer.surface_writes.mark_written(dst_begin, dst_end, filled);
+        renderer.surface_state(mem)->surface_writes.mark_written(dst_begin, dst_end, filled);
     if (renderer.completions.has_transfer() || renderer.completions.overlaps(src_stored_begin, src_stored_end)
         || renderer.completions.overlaps(dst_stored_begin, dst_stored_end))
         renderer.completions.push(HostWork{ std::move(transfer), dst_begin, dst_end, true });
@@ -389,9 +389,9 @@ COMMAND(handle_transfer_fill) {
         const auto [begin, end] = image_range(*dest, SCE_GXM_TRANSFER_LINEAR);
         store_skipped_surfaces(renderer, mem, begin, end);
         auto &gl_state = dynamic_cast<gl::GLState &>(renderer);
-        filled = gl_state.surface_cache.transfer_fill(gl_state, *dest, fill_color);
+        filled = gl_state.surface_cache.transfer_fill(gl_state, mem, *dest, fill_color);
         if (filled)
-            tracking = renderer.surface_writes.get_tracking(filled);
+            tracking = renderer.surface_state(mem)->surface_writes.get_tracking(filled);
     }
 
     std::function<void()> fill_operation = [&mem, dest, fill_color, tracking]() {

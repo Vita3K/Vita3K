@@ -20,6 +20,12 @@
 #include <mem/ptr.h>
 #include <util/types.h>
 
+struct SceKernelOpenPsId {
+    SceUInt8 id[16];
+};
+
+static_assert(sizeof(SceKernelOpenPsId) == 16);
+
 #define SCE_KERNEL_DEFAULT_PRIORITY static_cast<SceInt32>(0x10000100)
 #define SCE_KERNEL_DEFAULT_PRIORITY_USER SCE_KERNEL_DEFAULT_PRIORITY
 #define SCE_KERNEL_DEFAULT_PRIORITY_USER_INTERNAL SCE_KERNEL_DEFAULT_PRIORITY
@@ -37,14 +43,19 @@
 #define SCE_KERNEL_THREAD_EVENT_TYPE_END 0x08
 // The target of a thread event handler that runs for every thread of the process
 #define SCE_KERNEL_THREAD_ID_PROCESS_ALL_ID 0x10027
+constexpr SceUID SCE_KERNEL_THREAD_EVENT_TARGET_ALL = 0x00010025;
+constexpr SceUID SCE_KERNEL_THREAD_EVENT_TARGET_PROCESS = 0x00010027;
 
 #define SCE_KERNEL_GAME_DEFAULT_PRIORITY_ACTUAL 160
+#define SCE_KERNEL_NON_GAME_DEFAULT_PRIORITY_ACTUAL 96
 
 #define SCE_KERNEL_HIGHEST_PRIORITY_USER 64
 #define SCE_KERNEL_LOWEST_PRIORITY_USER 191
+#define SCE_KERNEL_LOWEST_PRIORITY_USER_NON_GAME 251
 #define SCE_KERNEL_LOWEST_PRIORITY_KERNEL 0xFE
 
 #define SCE_KERNEL_CPU_MASK_USER_ALL 0x70000
+#define SCE_KERNEL_CPU_MASK_SYSTEM 0x80000
 #define SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT 0
 
 #define SCE_KERNEL_STACK_SIZE_USER_MAIN KiB(256)
@@ -521,6 +532,10 @@ enum SceEventFlagWaitTypes {
 };
 
 enum SceKernelMemBlockType : SceUInt32 {
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RX = 0x0320D050,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_MAIN_RW = 0x0320D060,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RX = 0x0390D050,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_SHARED_SHARED_RW = 0x0390D060,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_L1WBWA_RW = 0x09404060,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_R = 0x09408040,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW = 0x09408060,
@@ -837,6 +852,49 @@ struct SceKernelMemBlockInfo {
     SceUInt32 access;
     SceKernelMemBlockType type;
 };
+
+enum class ProcessBudgetType : SceUInt8 {
+    mini,
+    game,
+    system,
+    kernel,
+};
+
+// processmgr resolves aliases to these fixed default budget UIDs.
+constexpr SceUID SCE_KERNEL_GAME_BUDGET_ALIAS = 2;
+constexpr SceUID SCE_KERNEL_SHELL_BUDGET_ALIAS = 3;
+constexpr SceUID SCE_KERNEL_GAME_BUDGET_UID = 0x1005d;
+constexpr SceUID SCE_KERNEL_SHELL_BUDGET_UID = 0x1005b;
+
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_MAIN = 0;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_CDIALOG = 1;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_PHYCONT = 2;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_CDRAM = 5;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_KERNEL_EXTRA = 7;
+constexpr SceUInt32 SCE_KERNEL_BUDGET_PART_MAX = 8;
+
+struct SceKernelPhyMemPartInfoCore {
+    Address pbase;
+    SceSize psize;
+    SceSize freeSize;
+    SceUInt32 freeUnitCount;
+};
+
+struct SceKernelBudgetInfo {
+    SceSize size;
+    SceUInt32 count;
+    SceKernelPhyMemPartInfoCore part[SCE_KERNEL_BUDGET_PART_MAX];
+};
+
+struct SceKernelSubbudgetInfo {
+    SceSize size;
+    SceSize psize;
+    SceSize freeSize;
+};
+
+static_assert(sizeof(SceKernelPhyMemPartInfoCore) == 0x10);
+static_assert(sizeof(SceKernelBudgetInfo) == 0x88);
+static_assert(sizeof(SceKernelSubbudgetInfo) == 0xC);
 
 struct SceKernelSimpleEventOptParam {
     SceSize size;

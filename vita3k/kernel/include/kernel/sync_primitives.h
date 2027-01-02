@@ -31,13 +31,17 @@
 #include <span>
 #include <thread>
 
-// The ID of the one process Vita3K runs
+// Compatibility default for constructors that don't receive a process ID.
 constexpr SceUID PROCESS_ID = 1;
 
 // Returns the user data of a system event a thread caused, like a delete: its UID in the high word
 // and the process ID in the low word.
 constexpr SceUInt64 system_event_user_data(SceUID thread_id) {
     return (static_cast<SceUInt64>(thread_id) << 32) | static_cast<SceUInt32>(PROCESS_ID);
+}
+
+constexpr SceUInt64 system_event_user_data(SceUID thread_id, SceUID process_id) {
+    return (static_cast<SceUInt64>(thread_id) << 32) | static_cast<SceUInt32>(process_id);
 }
 
 // A callback registered to an event, with the notify ID its function gets
@@ -115,14 +119,15 @@ public:
     // UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 set_system_event(SceUInt32 event, SceUInt64 user_data);
     // Set the delete event and the close event, or refuse the call on a timer that was deleted
-    bool on_delete_call(SceUID deleter) override;
-    bool on_close_call(SceUID closer) override;
+    bool on_delete_call(SceUID deleter, SceUID process_id) override;
+    bool on_close_call(SceUID closer, SceUID process_id) override;
     // Ends the waits and leaves the bits, and a timer's event stays armed.
     SceInt32 cancel(SceUInt32 *num_wait_threads);
     // Cancels the waits like cancel(), then replaces the whole pattern and the user data.
     SceInt32 cancel(SceUInt32 set_pattern, SceUInt64 user_data, SceUInt32 *num_wait_threads);
     // Sets result to the event's bit pattern, or returns UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 get_pattern(SceUInt32 &result);
+    SceUID get_creator_process_id() const { return creator_process_id; }
     // Fills info with what the event's info reports, or returns UNKNOWN_EVENT_ID if it was deleted.
     SceInt32 info(SceKernelEventInfo &info);
 
@@ -138,7 +143,7 @@ public:
     void requeue_multiple(ThreadState &thread, const MultipleEventWait *wait, SceUInt32 entry);
 
 protected:
-    Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data);
+    Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data, SceUID creator_process_id = PROCESS_ID);
 
     void end_waits(SceUID deleter, std::unique_lock<std::mutex> &guard) override;
     // Takes the event if wait_pattern matches, or returns SCE_KERNEL_ERROR_EVENT_COND. The lock must be held.
@@ -168,6 +173,7 @@ protected:
     // Guarded by the lock
     SceUInt32 pattern;
     SceUInt64 last_user_data;
+    const SceUID creator_process_id;
 };
 
 class SimpleEvent final : public WithClass<SimpleEvent, Event> {
@@ -177,7 +183,7 @@ public:
 private:
     friend class Ref<SimpleEvent>;
 
-    SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator);
+    SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator, SceUID process_id = PROCESS_ID);
 
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
@@ -206,10 +212,11 @@ private:
     friend class Ref<Timer>;
     friend class TimerService;
 
-    Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator);
+    Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator, SceUID process_id = PROCESS_ID);
 
     // The timer's place in the service's list while it is armed
     IntrusiveLink<Timer> service_link;
+    const SceUID creator_process_id;
 
 public:
     // Returns the error for arguments a create can't use, or 0. opt_size is the option's size word, 0
@@ -237,7 +244,7 @@ public:
     SceInt32 timer_info(SceKernelTimerInfo &info);
     // Stops the timer, ends its use through all of its UIDs, which stay, and sets the delete event.
     // Its waits end only with its last UID. Refuses a timer that was deleted already.
-    bool on_delete_call(SceUID deleter) override;
+    bool on_delete_call(SceUID deleter, SceUID process_id) override;
 
 private:
     // Fires an event still due by cutoff, then rearms a repeating event.
@@ -314,12 +321,15 @@ public:
 private:
     friend class Ref<Semaphore>;
 
-    Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val);
+    Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
     const SceInt32 init_val;
     const SceInt32 max;
 
 public:
+    MemState *const address_space;
+    const SceUID creator_thread;
+
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt);
     static SceInt32 check_create_16xx(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, SceSize opt_size);
@@ -382,7 +392,7 @@ private:
     void remove_condition(Condvar &condition);
 };
 
-class Mutex final : public WithClass<Mutex, CondMutex> {
+class Mutex : public WithClass<Mutex, CondMutex> {
 public:
     static constexpr UidClass uid_class = UidClass::mutex;
 
@@ -392,14 +402,18 @@ public:
 private:
     friend class Ref<Mutex>;
 
-    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling);
+protected:
+    Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling, MemState *address_space = nullptr);
 
+private:
     const SceInt32 init_count;
 
 public:
     // The ceiling priority the mutex was created with, SCE_KERNEL_LOWEST_PRIORITY_KERNEL for none.
     // Its owner runs at least at it.
     const int ceiling;
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Returns the error for arguments the caller can't use, or 0. Kernel callers may use more attributes.
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel);
@@ -452,12 +466,14 @@ public:
 private:
     friend class Ref<LwMutex>;
 
-    LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea);
+    LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
     const SceInt32 init_count;
 
 public:
     const Ptr<SceKernelLwMutexWork> workarea;
+    MemState *const address_space;
+    const SceUID creator_thread;
 
     // Returns the error for arguments a create can't use, or 0.
     static SceInt32 check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt);
@@ -473,6 +489,16 @@ private:
     SceInt32 lock_for_cond(ThreadState &thread, bool callbacks) override;
     // Adds count to the owner's lock count in copy, read from the work area, or returns why it can't.
     SceInt32 lock_again(MemState &mem, const SceKernelLwMutexWork &copy, SceInt32 count);
+};
+
+class HeavyMutex final : public WithClass<HeavyMutex, Mutex> {
+public:
+    static constexpr UidClass uid_class = UidClass::mutex;
+
+private:
+    friend class Ref<HeavyMutex>;
+
+    HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling, MemState *address_space = nullptr);
 };
 
 class RWLock final : public WithClass<RWLock, Waitable> {
@@ -598,6 +624,8 @@ protected:
     const Ref<CondMutex> associated_mutex;
 
 public:
+    MemState *const address_space;
+    const SceUID creator_thread;
     // The condition variable's place in its mutex's list, which it leaves when either is deleted
     IntrusiveLink<Condvar> mutex_link;
 
@@ -621,7 +649,7 @@ protected:
     // The mutex's UID, which the mutex's delete sets to -1 under the lock
     SceUID mutex_id;
 
-    Condvar(SceUInt32 attr, std::string_view name, Ref<CondMutex> associated_mutex);
+    Condvar(SceUInt32 attr, std::string_view name, Ref<CondMutex> associated_mutex, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
 private:
     friend class CondMutex;
@@ -639,14 +667,12 @@ public:
 private:
     friend class Ref<LwCond>;
 
-    LwCond(SceUInt32 attr, std::string_view name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea);
+    LwCond(SceUInt32 attr, std::string_view name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
 public:
     // Fills info with what the lightweight condition variable's info reports, or returns
     // UNKNOWN_LW_COND_ID if it was deleted.
     SceInt32 info(SceKernelLwCondInfo &info) const;
-
-private:
     const Ptr<SceKernelLwCondWork> workarea;
 };
 
@@ -657,7 +683,7 @@ public:
 private:
     friend class Ref<HeavyCond>;
 
-    using WithClass::WithClass;
+    HeavyCond(SceUInt32 attr, std::string_view name, MutexRef associated_mutex, MemState *address_space = nullptr, SceUID creator_thread = 0);
 
 public:
     // Fills info with what the condition variable's info reports, or returns UNKNOWN_COND_ID if it was
@@ -722,7 +748,7 @@ public:
 private:
     friend class Ref<MsgPipe>;
 
-    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator);
+    MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator_thread_id, SceUID creator_process_id = PROCESS_ID);
 
 public:
     // Returns the error a create with these arguments gets, or SCE_KERNEL_OK. opt_size is the size

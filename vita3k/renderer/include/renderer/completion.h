@@ -71,6 +71,7 @@ struct GpuWait {
 // Write the pixels the GPU copied to a surface in guest memory
 struct SurfaceStore {
     SurfaceDesc surface;
+    MemState *mem = nullptr;
     // How the pixels of a color surface are in the buffer, see host_samples_size() for the samples of a depth stencil surface
     HostPixels pixels = HostPixels::Guest;
     uint32_t row_bytes = 0;
@@ -86,6 +87,7 @@ struct SurfaceStore {
 struct NotificationSignal {
     SceGxmNotification vertex;
     SceGxmNotification fragment;
+    MemState *mem;
 };
 
 // Signal a sync object

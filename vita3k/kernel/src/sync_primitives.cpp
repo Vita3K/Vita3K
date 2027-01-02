@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <cpu/state.h>
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <string_view>
 
 // Whether a waiter with request queues by priority on an object with attr. A message pipe orders
 // each side by its own bit.
@@ -176,11 +178,12 @@ SceInt32 Waitable::finish_wait(std::unique_lock<std::mutex> &lock, ThreadState &
 // * Simple events *
 // *****************
 
-Event::Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data)
+Event::Event(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUInt64 init_user_data, SceUID creator_process_id)
     : WithClass(attr, name)
     , auto_reset(attr & SCE_KERNEL_EVENT_ATTR_AUTO_RESET)
     , pattern(init_pattern | SCE_KERNEL_EVENT_CREATE)
-    , last_user_data(init_user_data) {}
+    , last_user_data(init_user_data)
+    , creator_process_id(creator_process_id) {}
 
 RegisterCallback::~RegisterCallback() {
     // A notify walk holds the object until its wakes are done
@@ -190,8 +193,8 @@ RegisterCallback::~RegisterCallback() {
 }
 
 // The create event comes with the creating thread's user data, like the other system events
-SimpleEvent::SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator)
-    : WithClass(attr, name, init_pattern, system_event_user_data(creator)) {}
+SimpleEvent::SimpleEvent(SceUInt32 attr, std::string_view name, SceUInt32 init_pattern, SceUID creator, SceUID process_id)
+    : WithClass(attr, name, init_pattern, system_event_user_data(creator, process_id), process_id) {}
 
 SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const SceKernelSimpleEventOptParam *opt) {
     // The notify attribute is accepted and reported, nothing reads it
@@ -204,15 +207,15 @@ SceInt32 SimpleEvent::check_create(SceUInt32 attr, SceUInt32 init_pattern, const
     return SCE_KERNEL_OK;
 }
 
-bool Event::on_delete_call(SceUID deleter) {
+bool Event::on_delete_call(SceUID deleter, SceUID process_id) {
     // The waits for the delete event get it with the deleting thread's user data, also while opened
     // UIDs keep the event
-    return set_system_event(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter)) == SCE_KERNEL_OK;
+    return set_system_event(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter, process_id ? process_id : creator_process_id)) == SCE_KERNEL_OK;
 }
 
-bool Event::on_close_call(SceUID closer) {
+bool Event::on_close_call(SceUID closer, SceUID process_id) {
     // Also a close of the last UID, before its waits end
-    return set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer)) == SCE_KERNEL_OK;
+    return set_system_event(SCE_KERNEL_EVENT_CLOSE, system_event_user_data(closer, process_id ? process_id : creator_process_id)) == SCE_KERNEL_OK;
 }
 
 void Event::end_waits(SceUID, std::unique_lock<std::mutex> &) {
@@ -271,6 +274,7 @@ void RegisterCallback::notify_event_callbacks(std::unique_lock<std::mutex> &guar
             continue;
         }
         callback.note(arg, registration.notify_id);
+        const std::string_view event_name(name);
         owner->callback_pending = true;
         // An owner that doesn't wait with callbacks only keeps the notification
         if (!(owner->status == ThreadStatus::waiting && (owner->wait_state.target.type & SCE_KERNEL_WAITTYPE_CB_BIT)))
@@ -656,8 +660,9 @@ SceInt32 Event::info(SceKernelEventInfo &info) {
 // * Timer *
 // *********
 
-Timer::Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator)
-    : WithClass(attr, name, 0, system_event_user_data(creator))
+Timer::Timer(TimerService &timers, SceUInt32 attr, std::string_view name, SceUID creator, SceUID process_id)
+    : WithClass(attr, name, 0, system_event_user_data(creator, process_id), process_id)
+    , creator_process_id(process_id)
     , timers(timers) {}
 
 SceInt32 Timer::check_create(SceUInt32 attr, SceSize opt_size) {
@@ -840,7 +845,7 @@ void Timer::expire(uint64_t cutoff) {
     notify_event_callbacks(guard, notify_arg);
 }
 
-bool Timer::on_delete_call(SceUID deleter) {
+bool Timer::on_delete_call(SceUID deleter, SceUID process_id) {
     std::unique_lock<std::mutex> guard(mutex);
     if (deleted)
         return false;
@@ -848,7 +853,7 @@ bool Timer::on_delete_call(SceUID deleter) {
     deleted = true;
     timers.disarm(*this);
     const SceInt32 notify_arg = SCE_KERNEL_EVENT_DELETE;
-    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter), true, &notify_arg);
+    fire(SCE_KERNEL_EVENT_DELETE, system_event_user_data(deleter, process_id ? process_id : creator_process_id), true, &notify_arg);
     notify_event_callbacks(guard, notify_arg);
     return true;
 }
@@ -1036,14 +1041,19 @@ SceInt32 CondMutex::check_count(SceInt32 count) const {
     return SCE_KERNEL_OK;
 }
 
-Mutex::Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling)
+Mutex::Mutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling, MemState *address_space)
     : WithClass(attr, name)
     , init_count(init_count)
     , ceiling(ceiling)
+    , address_space(address_space)
+    , creator_thread(thread ? thread->id : 0)
     , lock_count(init_count) {
     if (init_count > 0 && thread)
         set_owner(*thread);
 }
+
+HeavyMutex::HeavyMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, ThreadStateRef thread, int ceiling, MemState *address_space)
+    : WithClass(attr, name, init_count, thread, ceiling, address_space) {}
 
 SceInt32 Mutex::check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelMutexOptParam *opt, bool kernel) {
     if (!kernel && attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE | SCE_KERNEL_MUTEX_ATTR_CEILING | SCE_KERNEL_ATTR_TH_PRIO | SCE_KERNEL_ATTR_OPENABLE))
@@ -1330,10 +1340,12 @@ static SceInt32 hand_over_words(MemState &mem, Ptr<SceKernelLwMutexWork> work, S
     return SCE_KERNEL_OK;
 }
 
-LwMutex::LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea)
+LwMutex::LwMutex(SceUInt32 attr, std::string_view name, SceInt32 init_count, Ptr<SceKernelLwMutexWork> workarea, MemState *address_space, SceUID creator_thread)
     : WithClass(attr, name)
     , init_count(init_count)
-    , workarea(workarea) {}
+    , workarea(workarea)
+    , address_space(address_space)
+    , creator_thread(creator_thread) {}
 
 SceInt32 LwMutex::check_create(SceUInt32 attr, SceInt32 init_count, const SceKernelLwMutexOptParam *opt) {
     if (attr & ~(SCE_KERNEL_MUTEX_ATTR_RECURSIVE | SCE_KERNEL_ATTR_TH_PRIO))
@@ -1695,10 +1707,12 @@ SceInt32 RWLock::cancel(ThreadState &thread, SceUInt32 *num_read_wait_threads, S
 // * Semaphore *
 // **************
 
-Semaphore::Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val)
+Semaphore::Semaphore(SceUInt32 attr, std::string_view name, SceInt32 init_val, SceInt32 max_val, MemState *address_space, SceUID creator_thread)
     : WithClass(attr, name)
     , init_val(init_val)
     , max(max_val)
+    , address_space(address_space)
+    , creator_thread(creator_thread)
     , val(init_val) {}
 
 SceInt32 Semaphore::check_create(SceUInt32 attr, SceInt32 init_val, SceInt32 max_val, const SceKernelSemaOptParam *opt) {
@@ -1827,9 +1841,11 @@ SceInt32 Semaphore::info(SceKernelSemaInfo &info) const {
 // * Condition Variable *
 // **********************
 
-Condvar::Condvar(SceUInt32 attr, std::string_view name, Ref<CondMutex> associated_mutex)
+Condvar::Condvar(SceUInt32 attr, std::string_view name, Ref<CondMutex> associated_mutex, MemState *address_space, SceUID creator_thread)
     : Waitable(attr, name)
     , associated_mutex(std::move(associated_mutex))
+    , address_space(address_space)
+    , creator_thread(creator_thread)
     , mutex_id(this->associated_mutex->uid) {}
 
 Condvar::~Condvar() {
@@ -1960,9 +1976,12 @@ SceInt32 HeavyCond::info(SceKernelCondInfo &info) const {
     return SCE_KERNEL_OK;
 }
 
-LwCond::LwCond(SceUInt32 attr, std::string_view name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea)
-    : WithClass(attr, name, std::move(associated_mutex))
+LwCond::LwCond(SceUInt32 attr, std::string_view name, Ref<LwMutex> associated_mutex, Ptr<SceKernelLwCondWork> workarea, MemState *address_space, SceUID creator_thread)
+    : WithClass(attr, name, std::move(associated_mutex), address_space, creator_thread)
     , workarea(workarea) {}
+
+HeavyCond::HeavyCond(SceUInt32 attr, std::string_view name, MutexRef associated_mutex, MemState *address_space, SceUID creator_thread)
+    : WithClass(attr, name, std::move(associated_mutex), address_space, creator_thread) {}
 
 SceInt32 LwCond::info(SceKernelLwCondInfo &info) const {
     const std::lock_guard<std::mutex> guard(mutex);
@@ -2214,8 +2233,8 @@ SceInt32 EventFlag::info(SceKernelEventFlagInfo &info) const {
 // * Msg Pipe  *
 // *************
 
-MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator)
-    : WithClass(attr, name, 0, system_event_user_data(creator))
+MsgPipe::MsgPipe(SceUInt32 attr, std::string_view name, SceSize buf_size, SceUID creator_thread_id, SceUID creator_process_id)
+    : WithClass(attr, name, 0, system_event_user_data(creator_thread_id, creator_process_id), creator_process_id)
     // A pipe's buffer is a whole number of pages
     , capacity(align(buf_size, GUEST_PAGE_SIZE))
     , buffer(std::make_unique<std::byte[]>(capacity)) {}

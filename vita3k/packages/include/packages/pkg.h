@@ -22,7 +22,10 @@
 
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <emuenv/state.h>
+#include <span>
 #include <string>
 
 // Credits to mmozeiko https://github.com/mmozeiko/pkg2zip
@@ -81,6 +84,15 @@ struct PkgEntry {
     uint32_t padding;
 };
 
-bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF, const std::function<void(float)> &progress_callback = nullptr);
+struct PkgCryptoContext {
+    std::array<uint8_t, 16> key{};
+    std::array<uint8_t, 16> initial_vector{};
+};
+
+bool init_pkg_crypto_context(PkgCryptoContext &context, const uint8_t *initial_vector, uint32_t key_type);
+bool decrypt_pkg_data(const PkgCryptoContext &context, uint64_t block_offset, std::span<uint8_t> data);
+
+bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_zRIF,
+    const std::function<void(float)> &progress_callback = nullptr, bool create_appmeta = true);
 std::string find_pkg_zrif(const fs::path &pkg_path, const fs::path &vita_fs_path);
-bool decrypt_install_nonpdrm(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path, const std::function<void(float)> &progress_callback = nullptr);
+bool install_nonpdrm_license(EmuEnvState &emuenv, const fs::path &drmlicpath, const fs::path &title_path);

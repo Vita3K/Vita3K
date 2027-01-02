@@ -30,6 +30,10 @@ struct FirstFitTest : testing::Test {
     void SetUp() override {
         ASSERT_TRUE(init(mem, false));
     }
+
+    void TearDown() override {
+        deinit_mem(mem);
+    }
 };
 
 TEST_F(FirstFitTest, takes_the_lowest_aligned_hole) {

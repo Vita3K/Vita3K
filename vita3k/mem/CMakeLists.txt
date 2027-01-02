@@ -6,15 +6,19 @@ add_library(
 	include/mem/functions.h
 	include/mem/mempool.h
 	include/mem/ptr.h
+	include/mem/shared_memory.h
 	include/mem/state.h
 	include/mem/util.h
 	src/allocator.cpp
 	src/mem.cpp
+	src/mspace.cpp
+	src/shared_memory.cpp
 )
 
 target_include_directories(mem PUBLIC include)
 
 target_link_libraries(mem PUBLIC util)
+target_link_libraries(mem PRIVATE dlmalloc)
 
 if(TRACY_ENABLE_ON_CORE_COMPONENTS)
 	target_link_libraries(mem PRIVATE tracy)

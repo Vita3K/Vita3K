@@ -20,16 +20,33 @@
 #include <ctrl/state.h>
 
 #include <config/state.h>
+#include <cpu/state.h>
 #include <display/functions.h>
 #include <display/state.h>
+#include <kernel/callback.h>
+#include <kernel/power.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <touch/functions.h>
 #include <util/log.h>
 
 #include <algorithm>
+#include <iterator>
+
+void update_keyboard_ps_alt_state(EmuEnvState &emuenv, bool pressed) {
+    auto &ctrl = emuenv.ctrl;
+    const bool was_pressed = ctrl.ps_alt_key_pressed.exchange(pressed, std::memory_order_relaxed);
+    if (pressed && !was_pressed && ctrl.shell_session_active.load(std::memory_order_acquire))
+        ctrl.ps_alt_key_press_pending.store(true, std::memory_order_release);
+}
 
 void update_keyboard_state(EmuEnvState &emuenv, const std::function<bool(input::PhysicalKeyCode)> &key_held) {
     const auto &cfg = emuenv.cfg;
+    const bool ps_alt_pressed = cfg.keyboard_button_psbutton_alt != input::PhysicalKeyCode::Unbound
+        && cfg.keyboard_button_psbutton_alt != cfg.keyboard_button_psbutton
+        && key_held(cfg.keyboard_button_psbutton_alt);
+    update_keyboard_ps_alt_state(emuenv, ps_alt_pressed);
+
     const auto is_pressed = [&](input::PhysicalKeyCode primary, input::PhysicalKeyCode alternate) {
         return (primary != input::PhysicalKeyCode::Unbound && key_held(primary))
             || (alternate != input::PhysicalKeyCode::Unbound && key_held(alternate));
@@ -95,7 +112,27 @@ void update_keyboard_state(EmuEnvState &emuenv, const std::function<bool(input::
     pinch_automove(emuenv.touch, pinch_auto);
 
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
-    auto &kb = emuenv.ctrl.keyboard_state;
+    auto &ctrl = emuenv.ctrl;
+    auto &kb = ctrl.keyboard_state;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= ctrl.keyboard_press_latch_until)
+        ctrl.keyboard_press_latch = {};
+
+    auto &latch = ctrl.keyboard_press_latch;
+    const uint32_t newly_pressed_buttons = buttons & ~kb.buttons;
+    const uint32_t newly_pressed_buttons_ext = buttons_ext & ~kb.buttons_ext;
+    bool has_new_press = newly_pressed_buttons != 0 || newly_pressed_buttons_ext != 0;
+    latch.buttons |= newly_pressed_buttons;
+    latch.buttons_ext |= newly_pressed_buttons_ext;
+    for (size_t i = 0; i < 4; ++i) {
+        if (axes[i] != 0.f && axes[i] != kb.axes[i]) {
+            latch.axes[i] = axes[i];
+            has_new_press = true;
+        }
+    }
+    if (has_new_press)
+        ctrl.keyboard_press_latch_until = now + std::chrono::milliseconds(50);
+
     kb.buttons = buttons;
     kb.buttons_ext = buttons_ext;
     kb.axes[0] = axes[0];
@@ -215,6 +252,15 @@ static void apply_keyboard(uint32_t *buttons, float axes[4], bool ext, EmuEnvSta
     axes[1] += kb.axes[1];
     axes[2] += kb.axes[2];
     axes[3] += kb.axes[3];
+
+    if (std::chrono::steady_clock::now() < emuenv.ctrl.keyboard_press_latch_until) {
+        const auto &latch = emuenv.ctrl.keyboard_press_latch;
+        *buttons |= ext ? latch.buttons_ext : latch.buttons;
+        axes[0] += latch.axes[0];
+        axes[1] += latch.axes[1];
+        axes[2] += latch.axes[2];
+        axes[3] += latch.axes[3];
+    }
 }
 
 static std::array<ControllerBinding, 13> get_controller_bindings(EmuEnvState &emuenv) {
@@ -286,7 +332,7 @@ static uint8_t float_to_byte(float f) {
     const auto clamped_f = std::clamp(f, -1.0f, 1.0f);
     const auto mapped = (clamped_f * 0.5f) + 0.5f;
 
-    return static_cast<uint8_t>(mapped * 255);
+    return static_cast<uint8_t>(mapped * 255.0f + 0.5f);
 }
 
 static void apply_controller(EmuEnvState &emuenv, uint32_t *buttons, float axes[4], SDL_Gamepad *controller, bool ext) {
@@ -349,7 +395,7 @@ static void retrieve_ctrl_data(EmuEnvState &emuenv, int port, bool is_v2, bool n
             buttons ^= ~0;
     };
 
-    if (state.overlay_input_intercepted.load(std::memory_order_relaxed) || emuenv.drop_inputs) {
+    if (emuenv.overlay_input_intercepted.load(std::memory_order_relaxed) || emuenv.drop_inputs) {
         reset_axes();
         return;
     }
@@ -382,44 +428,282 @@ SceUInt32 ctrl_peek_buttons(EmuEnvState &emuenv, int port) {
     return buttons;
 }
 
-int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, SceUInt32 count, bool negative, bool is_peek, bool is_v2, bool from_ext) {
-    if (port > 1 && !emuenv.cfg.current_config.pstv_mode) {
-        const char *export_name = "sceCtrl*Buffer*";
-        return RET_ERROR(SCE_CTRL_ERROR_NO_DEVICE);
+bool ctrl_all_buttons_released(EmuEnvState &emuenv) {
+    for (int port = 0; port < 5; ++port) {
+        SceUInt32 buttons = 0;
+        SceUInt8 lx, ly, rx, ry;
+        retrieve_ctrl_data(emuenv, port, true, false, true, buttons, lx, ly, rx, ry);
+        if (buttons != 0)
+            return false;
+    }
+    return true;
+}
+
+void ctrl_request_active_process_id(EmuEnvState &emuenv, SceUID process_id) {
+    if (process_id <= 0)
+        process_id = -1;
+    auto &state = emuenv.ctrl;
+    std::lock_guard lock(state.mutex);
+    state.active_process_initialized = true;
+    if (process_id == state.active_process_id) {
+        state.active_process_change_pending = false;
+        state.pending_active_process_id = -1;
+    } else {
+        state.active_process_change_pending = true;
+        state.pending_active_process_id = process_id;
+    }
+}
+
+SceUID ctrl_active_process_id(EmuEnvState &emuenv) {
+    auto &state = emuenv.ctrl;
+    bool needs_initial_process = false;
+    {
+        const std::lock_guard lock(state.mutex);
+        needs_initial_process = !state.active_process_initialized;
+    }
+    if (needs_initial_process) {
+        const auto primary_identity = emuenv.kernel.get_process_identity(emuenv.mem);
+        if (primary_identity) {
+            const std::lock_guard lock(state.mutex);
+            if (!state.active_process_initialized) {
+                state.active_process_initialized = true;
+                if (primary_identity->pid == state.active_process_id) {
+                    state.active_process_change_pending = false;
+                    state.pending_active_process_id = -1;
+                } else {
+                    state.active_process_change_pending = true;
+                    state.pending_active_process_id = primary_identity->pid;
+                }
+            }
+        }
+    }
+
+    const bool buttons_released = ctrl_all_buttons_released(emuenv);
+    std::lock_guard lock(state.mutex);
+    if (buttons_released) {
+        const auto active_process = state.process_read_states.find(state.active_process_id);
+        if (active_process != state.process_read_states.end() && active_process->second.button_intercept_pending) {
+            active_process->second.button_intercept = active_process->second.pending_button_intercept;
+            active_process->second.button_intercept_pending = false;
+        }
+        if (state.active_process_change_pending) {
+            state.active_process_id = state.pending_active_process_id;
+            state.pending_active_process_id = -1;
+            state.active_process_change_pending = false;
+        }
+    }
+
+    return state.active_process_id;
+}
+
+void update_power_ps_button(EmuEnvState &emuenv, SceUInt32 buttons) {
+    constexpr auto simple_press_threshold = std::chrono::milliseconds(500);
+    const bool shell_running = emuenv.ctrl.shell_session_active.load(std::memory_order_acquire);
+    auto &state = emuenv.ctrl;
+    const auto long_press_threshold = std::chrono::microseconds(
+        state.ps_button_push_time_us.load(std::memory_order_acquire));
+    const auto hold_threshold = shell_running ? long_press_threshold : simple_press_threshold;
+    const std::lock_guard lock(state.power_callback_mutex);
+    const bool ps_alt_press_pending = state.ps_alt_key_press_pending.exchange(false, std::memory_order_acq_rel);
+    const bool pressed = (buttons & SCE_CTRL_PSBUTTON) != 0;
+    const bool ps_alt_pressed = shell_running && state.ps_alt_key_pressed.load(std::memory_order_acquire);
+    const bool ps_alt_screenshot_eligible = ps_alt_pressed && !state.ps_alt_press_consumed;
+    const bool screenshot_combo_pressed = ((pressed || ps_alt_screenshot_eligible) && (buttons & SCE_CTRL_START));
+    const bool screenshot_requested = screenshot_combo_pressed && !state.screenshot_combo_pressed;
+    state.screenshot_combo_pressed = screenshot_combo_pressed;
+    const auto now = std::chrono::steady_clock::now();
+    if (emuenv.display.power_display_off.load(std::memory_order_acquire)) {
+        state.ps_alt_callback_pending = false;
+        state.ps_alt_press_consumed = false;
+        if (pressed || ps_alt_press_pending) {
+            emuenv.display.power_display_off.store(false, std::memory_order_release);
+            state.ps_pressed = pressed;
+            state.ps_hold_sent = true;
+            state.ps_press_started = now;
+        } else {
+            state.ps_pressed = false;
+            state.ps_hold_sent = false;
+        }
+        return;
+    }
+    if (emuenv.overlay_input_intercepted.load(std::memory_order_relaxed) || emuenv.drop_inputs) {
+        state.ps_alt_callback_pending = false;
+        state.ps_alt_press_consumed = false;
+        if (!state.ps_hold_sent) {
+            state.ps_pressed = false;
+            state.ps_hold_sent = false;
+        }
+        return;
+    }
+    if (!shell_running) {
+        state.ps_alt_callback_pending = false;
+        state.ps_alt_press_consumed = false;
+    } else if (ps_alt_press_pending && !screenshot_requested && !state.ps_alt_press_consumed) {
+        state.ps_alt_callback_pending = true;
+        state.ps_alt_press_started = now;
+    }
+    SceInt32 event = 0;
+    if (!ps_alt_pressed) {
+        if (pressed && !state.ps_pressed) {
+            state.ps_press_started = now;
+            state.ps_hold_sent = false;
+        } else if (pressed && !state.ps_hold_sent && now - state.ps_press_started >= hold_threshold) {
+            event = SCE_POWER_CB_BUTTON_PS_HOLD;
+            state.ps_hold_sent = true;
+        } else if (!pressed && state.ps_pressed && !state.ps_hold_sent) {
+            const auto press_duration = now - state.ps_press_started;
+            if (press_duration >= hold_threshold) {
+                event = SCE_POWER_CB_BUTTON_PS_HOLD;
+                state.ps_hold_sent = true;
+            } else if (!shell_running || (press_duration >= simple_press_threshold && press_duration < long_press_threshold)) {
+                event = SCE_POWER_CB_BUTTON_PS_PRESS;
+            }
+        }
+        state.ps_pressed = pressed;
+    }
+    if (state.ps_alt_callback_pending && ps_alt_pressed && !state.ps_alt_press_consumed
+        && now - state.ps_alt_press_started >= long_press_threshold) {
+        event = SCE_POWER_CB_BUTTON_PS_HOLD;
+        state.ps_alt_press_consumed = true;
+    }
+    if (screenshot_requested) {
+        event = SCE_POWER_CB_BUTTON_PS_START_PRESS;
+        state.ps_hold_sent = true;
+        if (ps_alt_pressed)
+            state.ps_alt_press_consumed = true;
+    } else if (!ps_alt_pressed && state.ps_alt_callback_pending) {
+        if (!state.ps_alt_press_consumed) {
+            event = now - state.ps_alt_press_started >= long_press_threshold
+                ? SCE_POWER_CB_BUTTON_PS_HOLD
+                : SCE_POWER_CB_BUTTON_PS_PRESS;
+        }
+        state.ps_alt_callback_pending = false;
+        state.ps_alt_press_consumed = false;
+    } else if (!ps_alt_pressed) {
+        state.ps_alt_press_consumed = false;
+    }
+    if (!event)
+        return;
+    for (auto it = state.power_callbacks.begin(); it != state.power_callbacks.end();) {
+        const auto callback = emuenv.kernel.objects.find<Callback>(it->first);
+        const auto owner = callback ? emuenv.kernel.get_thread(callback->thread_id) : nullptr;
+        if (!owner) {
+            LOG_WARN("Removing Power callback {} because its owner no longer exists", it->first);
+            it = state.power_callbacks.erase(it);
+            continue;
+        }
+        if (it->second)
+            owner->notify_callback(*callback, event, SCE_UID_INVALID_UID);
+        ++it;
+    }
+}
+
+static bool button_intercept_enabled(EmuEnvState &emuenv, SceUID active_process_id) {
+    auto &state = emuenv.ctrl;
+    std::lock_guard lock(state.mutex);
+    const auto active_process = state.process_read_states.find(active_process_id);
+    return active_process != state.process_read_states.end() && active_process->second.button_intercept;
+}
+
+int ctrl_get(const SceUID thread_id, EmuEnvState &emuenv, int port, SceCtrlData2 *pData, int count, bool negative, bool is_peek, bool is_v2, bool from_ext, const char *export_name) {
+    CtrlState &state = emuenv.ctrl;
+    if (port < 0 || port >= 5 || !pData || count <= 0 || count > 64)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
+    if (!emuenv.cfg.current_config.pstv_mode && port != 0)
+        return RET_ERROR(SCE_CTRL_ERROR_INVALID_ARG);
+    const auto process_id = emuenv.kernel.get_thread_process_id(thread_id);
+    if (!process_id)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    bool is_shell_process = false;
+    if (const auto caller = emuenv.kernel.get_thread(thread_id); caller && caller->cpu) {
+        const auto caller_identity = emuenv.kernel.get_process_identity(caller->cpu->mem);
+        is_shell_process = caller_identity && caller_identity->is_shell();
     }
 
     memset(pData, 0, sizeof(SceCtrlData2) * count);
-
-    CtrlState &state = emuenv.ctrl;
-
-    int nb_returned_data = 1;
-    if (is_peek) {
-        nb_returned_data = count;
-    } else {
-        const uint64_t current_vcount = emuenv.display.vblank_count.load();
-        if (current_vcount <= state.last_vcount[port]) {
-            // sceCtrlRead is blocking, wait for the next vsync for the buffer to be updated
-            auto thread = emuenv.kernel.get_thread(thread_id);
-
-            wait_until_vblank(emuenv, *thread, state.last_vcount[port] + 1, false);
-        }
-        uint64_t vblank_count = emuenv.display.vblank_count.load();
-        nb_returned_data = static_cast<int>(std::min<uint64_t>(count, vblank_count - state.last_vcount[port]));
-        state.last_vcount[port] = vblank_count;
-    }
-
-    std::chrono::time_point<std::chrono::steady_clock> ts = std::chrono::steady_clock::now();
-    uint64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(ts.time_since_epoch()).count();
-    pData->timeStamp = timestamp;
-    retrieve_ctrl_data(emuenv, port, is_v2, negative, from_ext, pData->buttons, pData->lx, pData->ly, pData->rx, pData->ry);
-
-    // the pad is read when the app asks for it and keeps no history, so a higher vblank rate only adds copies of the same state
-    // update the timestamp, 1 vsync earlier for each copy (16 667 us at the native vblank rate)
     const uint64_t vblank_rate = std::max(1, emuenv.display.active_vblank_rate.load());
     const uint64_t vblank_period_us = (1000000ULL + vblank_rate / 2) / vblank_rate;
-    for (int i = 1; i < nb_returned_data; i++) {
-        memcpy(&pData[i], &pData[0], sizeof(SceCtrlData2));
-        pData[i].timeStamp -= i * vblank_period_us;
+
+    int nb_returned_data = 0;
+    uint64_t sample_start = 0;
+    SceUID active_process_id = 0;
+    bool active_intercept = false;
+    while (nb_returned_data == 0) {
+        SceCtrlData2 live_sample{};
+        const auto now = std::chrono::steady_clock::now();
+        live_sample.timeStamp = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+        retrieve_ctrl_data(emuenv, port, is_v2, false, from_ext, live_sample.buttons, live_sample.lx, live_sample.ly, live_sample.rx, live_sample.ry);
+
+        active_process_id = ctrl_active_process_id(emuenv);
+        active_intercept = active_process_id > 0 && button_intercept_enabled(emuenv, active_process_id);
+        const bool process_intercept = !is_shell_process && *process_id == active_process_id && active_intercept;
+        uint64_t next_vcount = 0;
+        {
+            const std::lock_guard lock(state.mutex);
+            auto &process_state = state.process_read_states[*process_id];
+            auto &ring = process_state.ports[port];
+            const uint64_t current_vcount = emuenv.display.vblank_count.load();
+            if (!ring.has_sample || current_vcount > ring.sampled_vcount) {
+                if (process_intercept)
+                    live_sample.buttons |= 0x80000000U;
+                else if (!is_shell_process && active_process_id > 0 && *process_id != active_process_id)
+                    live_sample.buttons |= SCE_CTRL_INTERCEPTED;
+
+                const uint64_t samples_to_add = ring.has_sample
+                    ? std::min<uint64_t>(current_vcount - ring.sampled_vcount, ring.samples.size())
+                    : 1;
+                for (uint64_t i = 0; i < samples_to_add; ++i) {
+                    SceCtrlData2 sample = live_sample;
+                    sample.timeStamp -= (samples_to_add - i - 1) * vblank_period_us;
+                    ring.samples[ring.write_index % ring.samples.size()] = sample;
+                    ++ring.write_index;
+                }
+                ring.sampled_vcount = current_vcount;
+                ring.has_sample = true;
+                if (ring.write_index - ring.read_index > ring.samples.size())
+                    ring.read_index = ring.write_index - ring.samples.size();
+                if (ring.write_index - ring.read_index_ext > ring.samples.size())
+                    ring.read_index_ext = ring.write_index - ring.samples.size();
+            }
+
+            if (is_peek) {
+                nb_returned_data = count;
+                sample_start = (ring.write_index + ring.samples.size() - count) % ring.samples.size();
+            } else {
+                auto &read_index = from_ext ? ring.read_index_ext : ring.read_index;
+                const uint64_t available = ring.write_index - read_index;
+                if (available > 0) {
+                    nb_returned_data = static_cast<int>(std::min<uint64_t>(count, available));
+                    sample_start = (ring.write_index + ring.samples.size() - nb_returned_data) % ring.samples.size();
+                    read_index = ring.write_index;
+                } else {
+                    next_vcount = ring.sampled_vcount + 1;
+                }
+            }
+
+            if (nb_returned_data > 0) {
+                for (int i = 0; i < nb_returned_data; ++i) {
+                    pData[i] = ring.samples[(sample_start + i) % ring.samples.size()];
+                    SceUInt32 buttons = pData[i].buttons;
+                    if (buttons & SCE_CTRL_INTERCEPTED) {
+                        buttons &= 0x30000U;
+                    } else if (buttons & 0x80000000U) {
+                        if (from_ext)
+                            buttons &= 0x7FFFFFFFU;
+                        else
+                            buttons = (buttons & 0x30000U) | SCE_CTRL_INTERCEPTED;
+                    }
+                    pData[i].buttons = negative ? ~buttons : buttons;
+                }
+            }
+        }
+
+        if (nb_returned_data == 0) {
+            auto thread = emuenv.kernel.get_thread(thread_id);
+            if (!thread)
+                return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+            wait_until_vblank(emuenv, *thread, next_vcount, false);
+        }
     }
 
     return nb_returned_data;

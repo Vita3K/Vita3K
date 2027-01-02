@@ -18,6 +18,7 @@
 #include <app/functions.h>
 #include <app/session_controller.h>
 
+#include <appmgr/functions.h>
 #include <audio/state.h>
 #include <ctrl/state.h>
 #include <display/state.h>
@@ -27,13 +28,18 @@
 #include <io/state.h>
 #include <kernel/state.h>
 #include <motion/state.h>
+#include <overlay/display_manager.h>
 #include <renderer/functions.h>
 #include <util/log.h>
+#include <v3kn/friend.h>
+#include <v3kn/state.h>
+#include <v3kn/storage.h>
 
 namespace app {
 
-AppSessionController::AppSessionController(EmuEnvState &emuenv)
-    : emuenv(emuenv) {
+AppSessionController::AppSessionController(EmuEnvState &emuenv, const bool preserve_renderer)
+    : emuenv(emuenv)
+    , preserve_renderer(preserve_renderer) {
 }
 
 bool AppSessionController::has_active_session() const {
@@ -44,8 +50,18 @@ bool AppSessionController::is_running() const {
     return current_phase.load(std::memory_order_acquire) == AppSessionPhase::Running;
 }
 
+bool AppSessionController::is_shell_running() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return current_phase.load(std::memory_order_relaxed) == AppSessionPhase::Running
+        && emuenv.ctrl.shell_session_active.load(std::memory_order_acquire);
+}
+
 bool AppSessionController::is_paused() const {
     return active_pause_reasons.load(std::memory_order_acquire) != 0;
+}
+
+bool AppSessionController::should_show_pause_overlay() const {
+    return is_running() && show_pause_overlay(active_pause_reasons.load(std::memory_order_acquire));
 }
 
 bool AppSessionController::begin_launch(const AppLaunchRequest &launch_request, const bool update_last_time_used) {
@@ -60,7 +76,29 @@ bool AppSessionController::begin_launch(const AppLaunchRequest &launch_request, 
     if (!setup_game_launch(emuenv, launch_request.app_path, update_last_time_used))
         return false;
 
+    // A preserved renderer survives app shutdown, including its pause flag.
+    // Start every app from a clean runtime state rather than carrying the
+    // previous session's Menu/User pause into the new renderer and input path.
+    LOG_DEBUG("Resetting pause state before launch '{}': reasons=0x{:x}, kernel_paused={}, renderer_paused={}, drop_inputs={}",
+        launch_request.app_path,
+        active_pause_reasons.load(std::memory_order_relaxed),
+        emuenv.kernel.is_threads_paused(),
+        emuenv.renderer && emuenv.renderer->paused.load(std::memory_order_relaxed),
+        emuenv.drop_inputs);
+    if (emuenv.kernel.is_threads_paused())
+        emuenv.kernel.set_threads_paused(false);
+    emuenv.drop_inputs = false;
+    emuenv.overlay_input_intercepted.store(false, std::memory_order_relaxed);
+    if (emuenv.renderer)
+        emuenv.renderer->paused.store(false, std::memory_order_relaxed);
+
     active_launch_request = launch_request;
+    active_launch_request.app_path = emuenv.io.app_path;
+    if (active_launch_request.app_path == "vs0:vsh/shell") {
+        if (active_launch_request.self_path.empty())
+            active_launch_request.self_path = "shell.self";
+        active_launch_request.budget_type = AppLaunchBudgetType::system;
+    }
     renderer_initialized = false;
     runtime_initialized = false;
     active_pause_reasons.store(0, std::memory_order_release);
@@ -79,12 +117,15 @@ bool AppSessionController::initialize_renderer(renderer::FrameHost &frame) {
 
     frame_host = frame;
 
-    if (!renderer::init(frame, emuenv.renderer,
-            emuenv.backend_renderer, emuenv.cfg, emuenv.get_root_paths())) {
-        return false;
+    if (!preserve_renderer || !emuenv.renderer) {
+        if (!renderer::init(frame, emuenv.renderer,
+                emuenv.backend_renderer, emuenv.cfg, emuenv.get_root_paths())) {
+            return false;
+        }
     }
 
     emuenv.renderer->app_session_controller = *this;
+    emuenv.renderer->screenshot_callback = [this] { take_screenshot(emuenv); };
 
     apply_renderer_config(emuenv);
     renderer_initialized = true;
@@ -133,6 +174,13 @@ bool AppSessionController::load_and_run() {
     frame_host->get().finalize_render_thread_start();
 
     set_phase(AppSessionPhase::Running);
+    if (emuenv.io.title_id == "NPXS19999" || is_game_app_path(emuenv.io.app_path))
+        v3kn::set_friend_presence_status(emuenv.v3kn.friends_state, PresenceStatus::Online);
+    if (is_game_app_path(emuenv.io.app_path)) {
+        v3kn::set_friend_now_playing(emuenv.v3kn.friends_state, emuenv.io.title_id, emuenv.current_app_title);
+    } else {
+        v3kn::set_friend_now_playing(emuenv.v3kn.friends_state, {}, {});
+    }
     return true;
 }
 
@@ -215,15 +263,36 @@ void AppSessionController::stop(const AppSessionStopReason reason) {
 
     const bool needs_renderer_cleanup = renderer_was_initialized || active_frame_host.has_value();
 
-    if (runtime_was_initialized) {
-        if (app_started && reason != AppSessionStopReason::LaunchFailure)
-            update_app_time_used(emuenv, emuenv.io.app_path);
+    if (app_started) {
+        v3kn::set_friend_now_playing(emuenv.v3kn.friends_state, {}, {});
+    }
 
-        shutdown_app_runtime(emuenv);
-        reset_app_state(emuenv);
+    if (runtime_was_initialized) {
+        if (app_started && reason != AppSessionStopReason::LaunchFailure) {
+            update_app_time_used(emuenv, emuenv.io.app_path);
+        }
+
+        if (reason == AppSessionStopReason::FrontendShutdown) {
+            if (const auto active_app = find_active_secondary_app(emuenv)) {
+                const int result = appmgr_destroy_app_by_app_id_for_system(emuenv, emuenv.main_thread_id,
+                    active_app->status.app_id, true, "frontend shutdown");
+                if (result < 0)
+                    LOG_ERROR("Could not destroy active AppMgr app {} during frontend shutdown: {}",
+                        log_hex(active_app->status.app_id), log_hex(result));
+            }
+        }
+
+        shutdown_app_runtime(emuenv, preserve_renderer);
+        if (app_started && reason != AppSessionStopReason::FrontendShutdown && reason != AppSessionStopReason::LaunchFailure)
+            v3kn::start_trophy_auto_sync(emuenv);
+        reset_app_state(emuenv, reason != AppSessionStopReason::FrontendShutdown);
         destroy(emuenv);
     } else if (renderer_was_initialized) {
-        if (emuenv.renderer) {
+        if (preserve_renderer && emuenv.renderer) {
+            emuenv.renderer->cleanup(true);
+            emuenv.renderer->overlay_manager = nullptr;
+            emuenv.overlay_manager.reset();
+        } else if (emuenv.renderer) {
             emuenv.renderer->cleanup();
             emuenv.renderer.reset();
         }
@@ -232,8 +301,9 @@ void AppSessionController::stop(const AppSessionStopReason reason) {
         abort_game_launch(emuenv);
     }
 
-    if (needs_renderer_cleanup && active_frame_host)
+    if (needs_renderer_cleanup && active_frame_host && !preserve_renderer) {
         active_frame_host->get().destroy_render_context();
+    }
 
     emuenv.motion.clear_device_motion_support();
 
@@ -263,7 +333,7 @@ void AppSessionController::apply_runtime_state_locked() {
     emuenv.drop_inputs = paused;
 
     const bool overlay_intercepted = paused || input_intercepted;
-    emuenv.ctrl.overlay_input_intercepted.store(overlay_intercepted, std::memory_order_relaxed);
+    emuenv.overlay_input_intercepted.store(overlay_intercepted, std::memory_order_relaxed);
 
     emuenv.renderer->paused.store(paused, std::memory_order_relaxed);
 }
@@ -274,6 +344,10 @@ void AppSessionController::set_phase(const AppSessionPhase next_phase) {
         return;
 
     LOG_DEBUG("App session phase: {} -> {}", to_string(current), to_string(next_phase));
+    emuenv.ctrl.shell_session_active.store(
+        next_phase == AppSessionPhase::Running
+            && (emuenv.io.title_id == "NPXS19999" || active_launch_request.app_path == "vs0:vsh/shell"),
+        std::memory_order_release);
     current_phase.store(next_phase, std::memory_order_release);
 }
 

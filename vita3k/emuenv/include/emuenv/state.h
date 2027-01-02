@@ -20,6 +20,9 @@
 #include <emuenv/window.h>
 #include <util/fs.h>
 
+#include <array>
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -63,10 +66,14 @@ struct DialogState;
 struct Ime;
 struct License;
 struct RegMgrState;
+struct V3KNState;
 struct SfoFile;
 struct GDBState;
 struct HTTPState;
 struct CameraState;
+struct SceGxmContext;
+template <class T>
+class Ptr;
 
 namespace overlay {
 class display_manager;
@@ -110,6 +117,7 @@ private:
     std::unique_ptr<Ime> _ime;
     std::unique_ptr<License> _license;
     std::unique_ptr<RegMgrState> _regmgr;
+    std::unique_ptr<V3KNState> _v3kn;
     std::unique_ptr<SfoFile> _sfo_handle;
     std::unique_ptr<GDBState> _gdb;
     std::unique_ptr<HTTPState> _http;
@@ -129,6 +137,15 @@ public:
     std::string license_content_id{};
     std::string license_title_id{};
     std::string current_app_title{};
+    std::array<uint8_t, 0x14> appmgr_date_time_conf{};
+    std::atomic<int32_t> appmgr_infobar_visibility{ -1 };
+    std::atomic<int32_t> appmgr_infobar_color{ 0 };
+    std::atomic<int32_t> appmgr_infobar_transparency{ 0 };
+    std::mutex appmgr_date_time_conf_mutex;
+    std::mutex rtc_config_mutex;
+    int32_t rtc_timezone_minutes = 0;
+    uint32_t rtc_daylight_saving_minutes = 0;
+    bool rtc_config_initialized = false;
     fs::path default_path{};
     fs::path config_path{}; // Path for config files
     fs::path log_path{}; // Path for log file
@@ -142,7 +159,7 @@ public:
     std::string self_path{};
     Config &cfg;
     SceUID main_thread_id{};
-    size_t frame_count = 0;
+    std::atomic<size_t> frame_count{ 0 };
     uint32_t fps = 0;
     uint32_t avg_fps = 0;
     uint32_t min_fps = 0;
@@ -151,9 +168,13 @@ public:
     uint32_t current_fps_offset = 0;
     uint32_t ms_per_frame = 0;
     renderer::Backend backend_renderer{};
+    WindowPtr window{ nullptr, nullptr };
     RendererPtr renderer{};
     std::unique_ptr<renderer::VulkanDeviceInfo> vulkan_device_info;
+    std::atomic<uint32_t> power_button_request{ 0 };
+    std::atomic<uint32_t> power_pending_request{ 0 };
     bool drop_inputs{};
+    std::atomic<bool> overlay_input_intercepted{ false };
     MemState &mem;
     CtrlState &ctrl;
     TouchState &touch;
@@ -172,19 +193,14 @@ public:
     Ime &ime;
     License &license;
     RegMgrState &regmgr;
+    V3KNState &v3kn;
     SfoFile &sfo_handle;
     NIDSet missing_nids;
-    float system_dpi_scale = 1.f;
-    float manual_dpi_scale = 1.f;
-    FVector2 gui_scale = { 1.f, 1.f };
     GDBState &gdb;
     HTTPState &http;
     CameraState &camera;
     CompatState &compat;
     CheatState &cheat;
-    int max_font_level = 0;
-    int current_font_level = 0;
-
     std::unique_ptr<overlay::display_manager> overlay_manager;
 
     void post_app_launch_request(AppLaunchRequest request) {
@@ -223,6 +239,8 @@ public:
         _launch_uri.reset();
     }
 
+    void set_np_activity_post_status_callback(MemState &target_mem, const IOState &target_io);
+
     Root get_root_paths() const {
         Root r;
         r.set_vita_fs_path(vita_fs_path);
@@ -243,4 +261,18 @@ public:
     // disable copy
     EmuEnvState(const EmuEnvState &) = delete;
     EmuEnvState &operator=(EmuEnvState const &) = delete;
+};
+
+class GxmContextAccess {
+    std::unique_lock<std::mutex> process_lock;
+    GxmState *state = nullptr;
+    SceGxmContext *context_data = nullptr;
+    bool valid = false;
+
+public:
+    GxmContextAccess(EmuEnvState &emuenv, SceUID thread_id, Ptr<SceGxmContext> context, const char *export_name);
+    explicit operator bool() const { return valid; }
+    GxmState *gxm_state() const { return state; }
+    SceGxmContext &get_context() const { return *context_data; }
+    std::unique_lock<std::mutex> &get_process_lock() { return process_lock; }
 };

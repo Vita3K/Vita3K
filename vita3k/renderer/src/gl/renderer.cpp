@@ -408,6 +408,7 @@ void GLState::update_shader_version() {
 }
 
 void GLState::late_init(const Config &cfg, const std::string_view game_id, MemState &mem) {
+    display_mem = &mem;
     texture_cache.init(cfg.hashless_texture_cache, texture_folder(), game_id);
 }
 
@@ -558,7 +559,7 @@ void set_context(GLState &state, GLContext &context, MemState &mem, const GLRend
     context.current_color_attachment = current_color_attachment_handle;
     context.current_ds_attachment = current_ds_attachment_handle;
     const bool macroblock_sync = context.render_target && context.render_target->has_macroblock_sync;
-    state.surface_cache.begin_scene(context.record.color_surface.data, macroblock_sync);
+    state.surface_cache.begin_scene(mem, context.record.color_surface.data, macroblock_sync);
     context.self_sampling_indices.clear();
     context.self_sampling_mipmap_units = 0;
 
@@ -697,7 +698,7 @@ std::unique_ptr<ReadbackBuffer> GLState::bind_readback_buffer(size_t size) {
     return buffer;
 }
 
-std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const SurfaceDesc &surface) {
+std::optional<SurfaceStore> GLState::start_color_store(MemState &mem, GLuint texture, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
     if (!can_store_surfaces)
@@ -751,6 +752,7 @@ std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const Sur
         glBindFramebuffer(GL_READ_FRAMEBUFFER, scaled);
     }
 
+    auto &surface_writes = surface_state(mem)->surface_writes;
     surface_writes.mark_stored(surface);
     SurfaceStore store{ .surface = surface, .pixels = readback_format->pixels, .tracking = surface_writes.get_tracking(surface.address) };
     // the rows are packed with the default alignment of 4 bytes
@@ -767,10 +769,10 @@ std::optional<SurfaceStore> GLState::start_color_store(GLuint texture, const Sur
     return store;
 }
 
-std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surface) {
+std::optional<SurfaceStore> GLState::start_samples_store(MemState &mem, const SurfaceDesc &surface) {
     R_PROFILE(__func__);
 
-    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(surface);
+    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(mem, surface);
     if (!info)
         return std::nullopt;
 
@@ -800,7 +802,7 @@ std::optional<SurfaceStore> GLState::start_samples_store(const SurfaceDesc &surf
         glBindFramebuffer(GL_READ_FRAMEBUFFER, scaled);
     }
 
-    SurfaceStore store{ .surface = surface, .tracking = surface_writes.get_samples_tracking(surface) };
+    SurfaceStore store{ .surface = surface, .mem = &mem, .tracking = surface_state(mem)->surface_writes.get_samples_tracking(surface) };
     store.buffer = bind_readback_buffer(host_samples_size(surface));
     // The rows are packed with the default alignment of 4 bytes
     glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.width));
@@ -821,9 +823,18 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
     // Both have the same size and are in the same texture
     const SurfaceDesc &first = loaded[0] ? *loaded[0] : *loaded[1];
     const std::optional<SurfaceDesc> depth = describe_depth(surface, first.width, first.height);
-    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(depth ? *depth : *describe_stencil(surface, first.width, first.height));
+    const GLDepthStencilSurfaceCacheInfo *info = surface_cache.find_samples(mem, depth ? *depth : *describe_stencil(surface, first.width, first.height));
     if (!info)
         return;
+
+    std::array<std::optional<std::vector<uint8_t>>, 2> guest_samples;
+    for (size_t sample_index = 0; sample_index < loaded.size(); ++sample_index) {
+        if (!loaded[sample_index])
+            continue;
+        guest_samples[sample_index] = read_surface_memory(mem, *loaded[sample_index]);
+        if (!guest_samples[sample_index])
+            return;
+    }
 
     // OpenGL only takes a depth as a float together with a stencil, in a word each
     const uint32_t count = first.width * first.height;
@@ -832,11 +843,12 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
         loaded_depth_stencil[i * 2] = std::bit_cast<uint32_t>(surface.background_depth);
         loaded_depth_stencil[i * 2 + 1] = surface.stencil;
     }
-    for (const std::optional<SurfaceDesc> &samples : loaded) {
+    for (size_t sample_index = 0; sample_index < loaded.size(); ++sample_index) {
+        const std::optional<SurfaceDesc> &samples = loaded[sample_index];
         if (!samples)
             continue;
         loaded_samples.resize(host_samples_size(*samples));
-        load_depth_stencil(*samples, Ptr<const uint8_t>(samples->address).get(mem), loaded_samples.data());
+        load_depth_stencil(*samples, guest_samples[sample_index]->data(), loaded_samples.data());
         if (samples->has_depth()) {
             for (uint32_t i = 0; i < count; i++)
                 memcpy(&loaded_depth_stencil[i * 2], loaded_samples.data() + i * sizeof(float), sizeof(float));
@@ -856,7 +868,7 @@ void GLState::load_samples(MemState &mem, const DepthStencilDesc &loaded, const 
     const GLsizei height = static_cast<GLsizei>(first.height);
     const bool scaled = res_multiplier != 1.0f;
     // Depth of other scenes that only the texture has stays in it when the scene has none, and OpenGL can only leave it out of a blit
-    const bool keeps_depth = !depth && !surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth);
+    const bool keeps_depth = !depth && !surface_state(mem)->surface_writes.has_samples_in_memory(info->surface.depth_data.address(), SamplesKind::Depth);
     const bool blits = scaled || keeps_depth;
     const DownscaleTarget *guest_sized = blits ? &get_downscale_target(first.width, first.height, info->internal_format) : nullptr;
 
@@ -898,6 +910,10 @@ bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDes
     if (!can_store_surfaces || !readback_format)
         return false;
 
+    const auto guest_pixels = read_surface_memory(mem, surface);
+    if (!guest_pixels)
+        return false;
+
     const GLsizei width = static_cast<GLsizei>(surface.width);
     const GLsizei height = static_cast<GLsizei>(surface.height);
     // the rows are packed with the default alignment of 4 bytes
@@ -914,7 +930,7 @@ bool GLState::load_color_surface(MemState &mem, GLuint texture, const SurfaceDes
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         return false;
     }
-    renderer::load_color_surface(surface, Ptr<const uint8_t>(surface.address).get(mem), readback_format->pixels, pixels, row_bytes, { 0, 0, surface.width, surface.height });
+    renderer::load_color_surface(surface, guest_pixels->data(), readback_format->pixels, pixels, row_bytes, { 0, 0, surface.width, surface.height });
     if (!glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) {
         LOG_ERROR_ONCE("The buffer to load a surface lost its pixels");
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -976,30 +992,32 @@ void GLState::end_scene(renderer::Context &scene_context, MemState &mem, const S
     GLContext &context = static_cast<GLContext &>(scene_context);
 
     // the render target is no longer read as it was at the scene start
-    surface_cache.end_scene();
+    surface_cache.end_scene(mem);
 
     std::optional<SurfaceStore> color_store;
     if (store)
-        color_store = start_color_store(context.current_color_attachment, surface);
+        color_store = start_color_store(mem, context.current_color_attachment, surface);
     if (!color_store && context.visibility_queries.empty())
         return;
 
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });
 
     if (color_store) {
+        color_store->mem = &mem;
         color_store->watch_reads = watch_reads;
         completions.push(std::move(*color_store));
     }
 }
 
-void GLState::store_surface(const SurfaceDesc &surface) {
+void GLState::store_surface(MemState &mem, const SurfaceDesc &surface) {
     std::optional<SurfaceStore> store;
     if (surface.samples)
-        store = start_samples_store(surface);
-    else if (const GLuint texture = surface_cache.find_color_surface(surface))
-        store = start_color_store(texture, surface);
+        store = start_samples_store(mem, surface);
+    else if (const GLuint texture = surface_cache.find_color_surface(mem, surface))
+        store = start_color_store(mem, texture, surface);
     if (!store)
         return;
+    store->mem = &mem;
     store->watch_reads = disable_surface_sync;
     completions.push(GpuWait{ reinterpret_cast<uintptr_t>(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) });
     completions.push(std::move(*store));
@@ -1059,14 +1077,44 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         }
     } srgb_write_guard;
 
+    if (display.power_display_off.load(std::memory_order_acquire)) {
+        auto *frame_host = this->frame;
+        const int width = frame_host->drawable_width();
+        const int height = frame_host->drawable_height();
+        if (width > 0 && height > 0) {
+            const GLuint default_fbo = frame_host->default_fbo();
+            GLboolean previous_scissor = glIsEnabled(GL_SCISSOR_TEST);
+            GLboolean previous_color_mask[4]{};
+            GLfloat previous_clear_color[4]{};
+            glGetBooleanv(GL_COLOR_WRITEMASK, previous_color_mask);
+            glGetFloatv(GL_COLOR_CLEAR_VALUE, previous_clear_color);
+            glBindFramebuffer(GL_FRAMEBUFFER, default_fbo);
+            glViewport(0, 0, width, height);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearColor(previous_clear_color[0], previous_clear_color[1], previous_clear_color[2], previous_clear_color[3]);
+            glColorMask(previous_color_mask[0], previous_color_mask[1], previous_color_mask[2], previous_color_mask[3]);
+            if (previous_scissor)
+                glEnable(GL_SCISSOR_TEST);
+            should_display = true;
+        }
+        return;
+    }
+
     DisplayFrameInfo display_frame;
+    DisplayFrameInfo background_frame;
+    DisplayMergeConfig merge_config;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
         display_frame = display.next_rendered_frame;
+        background_frame = display.background_frame;
+        merge_config = display.merge_configs[0];
     }
 
     const bool has_overlays = overlay_manager && overlay_manager->has_visible();
-    if (!display_frame.base && !has_overlays)
+    if (!display_frame.base && !background_frame.software_pixels && !has_overlays)
         return;
 
     auto *frame_host = this->frame;
@@ -1089,31 +1137,31 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         display.viewport_frame_size = display_frame.image_size;
     }
 
-    if (display_frame.base) {
+    if (display_frame.base || background_frame.software_pixels) {
         // Check if the surface exists
         float uvs[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         bool need_uv = true;
 
-        const std::size_t texture_data_size = static_cast<size_t>(display_frame.pitch) * static_cast<size_t>(display_frame.image_size.y) * sizeof(uint32_t);
-
         SceFVector2 texture_size;
         SceGxmColorFormat surface_format;
 
-        uint64_t surface_handle = surface_cache.sourcing_color_surface_for_presentation(
-            display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size, surface_format);
+        uint64_t surface_handle = 0;
+        if (display_frame.base && !display_frame.software_pixels)
+            surface_handle = surface_cache.sourcing_color_surface_for_presentation(
+                mem, display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size, surface_format);
 
         GLint last_texture = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
 
-        if (!surface_handle) {
+        if (display_frame.base && !surface_handle) {
             // Fallback to a manual upload (likely a black !!!)
             need_uv = false;
             glBindTexture(GL_TEXTURE_2D, screen_renderer.get_resident_texture());
 
             // Maybe a victim of surface locking (early from client GXM) when no frame yet renders!
-            const auto pixels = display_frame.base.cast<void>().get(mem);
+            const void *pixels = display_frame.software_pixels ? display_frame.software_pixels->data() : display_frame.base.cast<void>().get(mem);
 
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.pitch);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, display_frame.software_pixels ? display_frame.image_size.x : display_frame.pitch);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, display_frame.image_size.x, display_frame.image_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1123,7 +1171,7 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             texture_size.y = static_cast<float>(display_frame.image_size.y);
 
             surface_handle = screen_renderer.get_resident_texture();
-        } else {
+        } else if (surface_handle) {
             // read the surface back in the A8B8G8R8 order of the display, as when it is sampled as a texture
             const GLint *surface_swizzle = color::translate_swizzle(surface_format);
             GLint display_swizzle[4];
@@ -1145,9 +1193,23 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 #endif
         }
 
-        glBindTexture(GL_TEXTURE_2D, last_texture);
-
-        screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        if (background_frame.software_pixels) {
+            const GLuint background_texture = screen_renderer.get_background_texture();
+            glBindTexture(GL_TEXTURE_2D, background_texture);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, background_frame.image_size.x);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, background_frame.image_size.x, background_frame.image_size.y,
+                0, GL_RGBA, GL_UNSIGNED_BYTE, background_frame.software_pixels->data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            const SceFVector2 background_size = { static_cast<float>(background_frame.image_size.x), static_cast<float>(background_frame.image_size.y) };
+            glBindTexture(GL_TEXTURE_2D, last_texture);
+            screen_renderer.render(vp_pos, vp_size, nullptr, background_texture, background_size, default_fbo,
+                static_cast<GLuint>(surface_handle), need_uv ? uvs : nullptr, merge_config.alpha / 256.0f);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, last_texture);
+            screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
+        }
     }
 
     update_overlays();
@@ -1198,7 +1260,7 @@ void GLState::done_current() {
     context_is_current = false;
 }
 
-std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {
+std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height, bool include_background) {
     const std::thread::id render_id = render_thread_id.load();
     if (render_id != std::this_thread::get_id()) {
         // no render loop is running, so nothing would serve the request
@@ -1215,9 +1277,9 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
         auto future = promise->get_future();
         {
             std::lock_guard<std::mutex> guard(render_tasks_mutex);
-            render_tasks.push_back([this, &display, promise] {
+            render_tasks.push_back([this, &display, promise, include_background] {
                 Result result;
-                result.frame = dump_frame(display, result.width, result.height);
+                result.frame = dump_frame(display, result.width, result.height, include_background);
                 promise->set_value(std::move(result));
             });
             render_tasks_pending = true;
@@ -1233,12 +1295,21 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
     DisplayFrameInfo frame;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
-        frame = display.next_rendered_frame;
+        frame = include_background && display.background_frame.software_pixels ? display.background_frame : display.next_rendered_frame;
     }
 
+    if (frame.software_pixels) {
+        width = static_cast<uint32_t>(frame.image_size.x);
+        height = static_cast<uint32_t>(frame.image_size.y);
+        std::vector<uint32_t> pixels(frame.software_pixels->size() / sizeof(uint32_t));
+        std::memcpy(pixels.data(), frame.software_pixels->data(), frame.software_pixels->size());
+        return pixels;
+    }
     width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
     height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
-    return surface_cache.dump_frame(frame.base, width, height, frame.pitch, res_multiplier);
+    if (!display_mem)
+        return {};
+    return surface_cache.dump_frame(*display_mem, frame.base, width, height, frame.pitch, res_multiplier);
 }
 
 int GLState::get_supported_filters() {
@@ -1421,7 +1492,7 @@ void GLState::preclose_action() {
     stop_shader_translate_threads();
 }
 
-void GLState::cleanup() {
+void GLState::cleanup(const bool preserve_frontend) {
     stop_shader_translate_threads();
 
     if (shaders_cache_hashs_dirty) {
@@ -1455,8 +1526,7 @@ void GLState::cleanup() {
 
     completions.stop(*this);
     readback_buffers.clear();
-    cpu_read_watch.clear();
-    surface_writes.clear();
+    clear_surface_states();
     if (!free_visibility_queries.empty())
         glDeleteQueries(static_cast<GLsizei>(free_visibility_queries.size()), free_visibility_queries.data());
     free_visibility_queries.clear();
@@ -1478,9 +1548,10 @@ void GLState::cleanup() {
         upload_buffer = 0;
     }
 
-    screen_renderer.destroy();
-
-    overlay_renderer.destroy();
+    if (!preserve_frontend) {
+        screen_renderer.destroy();
+        overlay_renderer.destroy();
+    }
 
     gxp_ptr_map.clear();
     shaders_cache_hashs.clear();
@@ -1492,8 +1563,17 @@ void GLState::cleanup() {
     render_abort = false;
     use_async_compilation = false;
     defer_gl_status_checks = false;
+    precompile_queue.clear();
+    precompile_requested = false;
+    precompile_complete.store(false, std::memory_order_relaxed);
+    precompile_progress = 0;
+    precompile_total = 0;
 
-    frame = nullptr;
+    if (context_is_current)
+        done_current();
+
+    if (!preserve_frontend)
+        frame = nullptr;
 }
 
 } // namespace renderer::gl

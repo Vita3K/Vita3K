@@ -17,10 +17,16 @@
 
 #include <module/module.h>
 
+#include <cpu/state.h>
 #include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
 #include <kernel/types.h>
+#include <util/tracy.h>
 
+#include <atomic>
 #include <cstring>
+
+TRACY_MODULE_NAME(SceCpuForDriver);
 
 EXPORT(int, ksceKernelCpuAtomicAddAndGet16) {
     return UNIMPLEMENTED();
@@ -106,8 +112,21 @@ EXPORT(int, ksceKernelCpuAtomicCompareAndSet16) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelCpuAtomicCompareAndSet32) {
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, ksceKernelCpuAtomicCompareAndSet32, Ptr<SceInt32> store, SceInt32 value, SceInt32 new_value) {
+    TRACY_FUNC(ksceKernelCpuAtomicCompareAndSet32, store, value, new_value);
+    const auto caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    if (!store || !is_valid_addr_len(mem, store.address(), sizeof(SceInt32)))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    if (store.address() % std::atomic_ref<SceInt32>::required_alignment != 0)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    auto *const target = store.get(mem);
+    if (!target)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    std::atomic_ref(*target).compare_exchange_strong(value, new_value);
+    return value;
 }
 
 EXPORT(int, ksceKernelCpuAtomicCompareAndSet64) {
@@ -334,8 +353,11 @@ EXPORT(int, ksceKernelCpuDcacheAndL2WritebackInvalidateRange) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelCpuDcacheAndL2WritebackRange) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceKernelCpuDcacheAndL2WritebackRange, Ptr<const void> address, SceSize size) {
+    static_cast<void>(address);
+    static_cast<void>(size);
+    // The emulator has no guest CPU cache to write back.
+    return 0;
 }
 
 EXPORT(int, ksceKernelCpuDcacheInvalidateRange) {
@@ -353,28 +375,46 @@ EXPORT(int, ksceKernelCpuDcacheWritebackInvalidateRange) {
 }
 
 EXPORT(int, ksceKernelCpuIcacheInvalidateRange, Address addr, uint32_t size) {
-    emuenv.kernel.invalidate_jit_cache(addr, size);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    emuenv.kernel.invalidate_jit_cache(caller->cpu->mem, addr, size);
     return 0;
 }
 
 EXPORT(int, ksceKernelCpuIcacheAndL2WritebackInvalidateRange, Address addr, uint32_t size) {
-    emuenv.kernel.invalidate_jit_cache(addr, size);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    emuenv.kernel.invalidate_jit_cache(caller->cpu->mem, addr, size);
     return 0;
 }
 
 EXPORT(int, ksceKernelCpuUnrestrictedMemcpy, Ptr<void> dst, Ptr<const void> src, uint32_t len) {
     if (!dst || !src)
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
-    std::memcpy(dst.get(emuenv.mem), src.get(emuenv.mem), len);
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+    MemState &mem = caller->cpu->mem;
+    if (!is_valid_addr_len(mem, dst.address(), len) || !is_valid_addr_len(mem, src.address(), len))
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    void *const destination = dst.get(mem);
+    const void *const source = src.get(mem);
+    if (!destination || !source)
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_ADDR);
+    std::memcpy(destination, source, len);
     return 0;
 }
 
-EXPORT(int, ksceKernelCpuDisableInterrupts) {
-    return UNIMPLEMENTED();
+// Interrupt masking is a hardware operation; the emulator does not model guest CPU interrupt state.
+EXPORT(SceInt32, ksceKernelCpuDisableInterrupts) {
+    return 0;
 }
 
-EXPORT(int, ksceKernelCpuEnableInterrupts) {
-    return UNIMPLEMENTED();
+EXPORT(SceInt32, ksceKernelCpuEnableInterrupts, SceUInt32 state) {
+    (void)state;
+    return 0;
 }
 
 EXPORT(int, ksceKernelCpuGetCpuId) {
@@ -397,8 +437,14 @@ EXPORT(int, ksceKernelCpuLockSuspendIntrStoreFlag) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, ksceKernelCpuResumeIntr) {
-    return UNIMPLEMENTED();
+EXPORT(int, ksceKernelCpuResumeIntr, SceUInt32 flags) {
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+
+    const uint32_t cpsr = caller->cpu->get_cpsr();
+    caller->cpu->set_cpsr((cpsr & ~arm::CPSR_I) | (flags & arm::CPSR_I));
+    return SCE_KERNEL_OK;
 }
 
 EXPORT(int, ksceKernelCpuSpinLockIrqRestore) {
@@ -418,7 +464,13 @@ EXPORT(int, ksceKernelCpuSpinUnlockStoreLR) {
 }
 
 EXPORT(int, ksceKernelCpuSuspendIntr) {
-    return UNIMPLEMENTED();
+    const ThreadStatePtr caller = emuenv.kernel.get_thread(thread_id);
+    if (!caller)
+        return SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID;
+
+    const uint32_t cpsr = caller->cpu->get_cpsr();
+    caller->cpu->set_cpsr(cpsr | arm::CPSR_I);
+    return static_cast<int>(cpsr);
 }
 
 EXPORT(int, ksceKernelCpuTryLockStoreFlag) {

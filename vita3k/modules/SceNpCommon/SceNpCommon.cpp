@@ -115,7 +115,8 @@ EXPORT(int, sceNpCmpNpId, np::SceNpId *npid1, np::SceNpId *npid2) {
     if (std::strncmp(npid1->handle.data, npid2->handle.data, SCE_NP_ONLINEID_MAX_LENGTH) != 0)
         return SCE_NP_UTIL_ERROR_NOT_MATCH;
 
-    if (std::memcmp(npid1->opt.unknown, npid2->opt.unknown, 4) != 0)
+    if (std::memcmp(npid1->opt.domain, npid2->opt.domain, sizeof(npid1->opt.domain)) != 0
+        || std::memcmp(npid1->opt.country, npid2->opt.country, sizeof(npid1->opt.country)) != 0)
         return SCE_NP_UTIL_ERROR_NOT_MATCH;
 
     if (npid1->opt.platformType[0] == 0 && npid2->opt.platformType[0] == 0)

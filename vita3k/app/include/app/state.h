@@ -18,18 +18,40 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
 struct EmuEnvState;
+struct SfoFile;
 
 namespace app {
+
+enum UserSortState {
+    NOT_SORTED,
+    ASCENDANT,
+    DESCENDANT
+};
+
+enum UserSortType {
+    APP_VER,
+    CATEGORY,
+    COMPAT,
+    LAST_TIME,
+    TITLE,
+    TITLE_ID
+};
 
 struct User {
     std::string id;
     std::string name = "Vita3K";
+    std::string avatar = "default";
+    bool system_music = true;
+    UserSortType sort_apps_type = TITLE;
+    UserSortState sort_apps_state = ASCENDANT;
     std::string theme_id = "default";
     bool use_theme_bg = true;
     std::string start_type = "default";
@@ -76,4 +98,8 @@ struct AppsListState {
 struct AppState {
     app::AppsListState apps_list;
     app::UserListState user_list;
+    std::mutex appmgr_now_playing_mutex;
+    std::int32_t appmgr_now_playing_pid = 0;
+    std::function<void(std::int32_t, const std::string &, const std::string &, const std::string &, const SfoFile *)> secondary_process_started_callback;
+    std::function<void(std::int32_t)> secondary_process_destroyed_callback;
 };
