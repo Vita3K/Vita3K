@@ -802,6 +802,57 @@ TEST_F(CheatTest, adding_a_cheat_creates_the_file_of_a_game_without_one) {
     EXPECT_EQ(file.header, title_id);
 }
 
+TEST_F(CheatTest, an_added_cheat_is_for_the_running_version) {
+    const std::string other = "# Version: 1.33\n# NID: 0x11111111\n_V0 Other\n$0200 81000000 00000001\n";
+    const auto path = write_file(title_id, other);
+    cheat::set_executable(state, "01.00", 0x22222222);
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+
+    cheat::Cheat added;
+    added.name = "Found";
+    added.enabled = true;
+    added.lines.push_back(cheat::make_write_code(at(0), cheat::SearchType::u32, 2));
+    ASSERT_TRUE(cheat::add_cheat(state, directory, title_id, added, mem, {}));
+    added.name = "Found too";
+    ASSERT_TRUE(cheat::add_cheat(state, directory, title_id, added, mem, {}));
+
+    const auto file = cheat::snapshot(state);
+    ASSERT_EQ(file.cheats.size(), 3u);
+    EXPECT_EQ(file.cheats[0].info.version, "1.33");
+    for (const size_t i : { 1, 2 }) {
+        EXPECT_TRUE(file.cheats[i].enabled);
+        EXPECT_EQ(file.cheats[i].info.version, "1.00");
+        EXPECT_EQ(file.cheats[i].info.nid, 0x22222222u);
+    }
+
+    // The second one is below the comments of the first already.
+    std::ifstream stream(path.c_str(), std::ios::binary);
+    const std::string saved{ std::istreambuf_iterator<char>(stream), {} };
+    const std::string code = cheat::format_code_line(added.lines[0]);
+    EXPECT_EQ(saved, other + "\n# Version: 1.00\n# NID: 0x22222222\n_V0 Found\n" + code + "\n_V0 Found too\n" + code + "\n");
+}
+
+TEST_F(CheatTest, editing_another_game_of_a_database_reloads_the_loaded_one) {
+    const std::string loaded = "_S PCSA00001\n_V0 Mine\n$0200 81000000 00000001\n";
+    const auto path = write_named("cheat.db", "_S PCSA00002\n_V0 B1\n$0200 81000000 00000001\n_V0 B2\n$0200 81000000 00000001\n" + loaded);
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+    cheat::set_cheat_enabled(state, 0, true, mem, {});
+
+    // B2 is now where the cheat of the loaded game was.
+    const std::string edited = "_S PCSA00002\n_V0 B1\n# 1\n# 2\n# 3\n$0200 81000000 00000001\n_V0 B2\n$0200 81000000 00000001\n";
+    write_named("cheat.db", edited + loaded);
+    EXPECT_FALSE(cheat::save(state));
+
+    EXPECT_FALSE(cheat::reload_edited_file(state, directory, directory / "PCSA00002.psv", mem, {}));
+    EXPECT_TRUE(cheat::reload_edited_file(state, directory, path, mem, {}));
+    EXPECT_EQ(cheat::loaded_title_id(state), title_id);
+    EXPECT_TRUE(cheat::save(state));
+
+    std::ifstream stream(path.c_str(), std::ios::binary);
+    const std::string saved{ std::istreambuf_iterator<char>(stream), {} };
+    EXPECT_EQ(saved, edited + "_S PCSA00001\n_V1 Mine\n$0200 81000000 00000001\n");
+}
+
 TEST_F(CheatTest, a_value_comment_makes_the_next_code_adjustable) {
     const auto path = write_file(title_id,
         "_V0 Experience x10\n"

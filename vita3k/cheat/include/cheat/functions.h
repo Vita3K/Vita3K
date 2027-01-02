@@ -43,6 +43,9 @@ bool reload(CheatState &state, const fs::path &cheats_dir, const std::string &ti
 // Same, but what was toggled and picked since the file was read stays as it is.
 bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit);
 
+// Same, for the loaded game when its cheats come from `path`. Editing any game of a database moves the lines of the others.
+bool reload_edited_file(CheatState &state, const fs::path &cheats_dir, const fs::path &path, MemState &mem, const JitInvalidate &invalidate_jit);
+
 // Writes `cheat` to the cheat file of the game, and turns it on right away when that game is running.
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit);
 

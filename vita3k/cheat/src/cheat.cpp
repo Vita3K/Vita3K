@@ -23,6 +23,7 @@
 #include <util/string_utils.h>
 
 #include <algorithm>
+#include <tuple>
 
 namespace cheat {
 
@@ -603,14 +604,27 @@ bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const
     return load(state, cheats_dir, title_id, before.cheats);
 }
 
+bool reload_edited_file(CheatState &state, const fs::path &cheats_dir, const fs::path &path, MemState &mem, const JitInvalidate &invalidate_jit) {
+    const CheatFile loaded = snapshot(state);
+    if (loaded.path.empty() || (loaded.path != path))
+        return false;
+
+    return reload_keeping_changes(state, cheats_dir, loaded_title_id(state), mem, invalidate_jit);
+}
+
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit) {
     auto path = find_cheat_file(cheats_dir, title_id);
     if (path.empty())
         path = cheats_dir / (string_utils::toupper(title_id) + ".psv");
-    if (!append_cheat(path, title_id, cheat))
+
+    const bool is_loaded = loaded_title_id(state) == title_id;
+    Cheat added = cheat;
+    if (is_loaded)
+        std::tie(added.info.version, added.info.nid) = loaded_executable(state);
+    if (!append_cheat(path, title_id, added))
         return false;
 
-    if (loaded_title_id(state) != title_id)
+    if (!is_loaded)
         return true;
 
     const size_t previous_count = snapshot(state).cheats.size();

@@ -179,6 +179,7 @@ std::optional<std::string> read_cheat_text(const CheatFile &file, const Cheat &c
 bool replace_cheat_text(const CheatFile &file, const Cheat &cheat, const std::string &previous, const std::string &text);
 
 // Add `cheat` after the other cheats of `title_id` in `path`, creating the file when it is missing.
+// Its version and NID are written along when those of the cheats above it are others.
 bool append_cheat(const fs::path &path, const std::string &title_id, const Cheat &cheat);
 
 std::string format_code_line(const CodeLine &code);

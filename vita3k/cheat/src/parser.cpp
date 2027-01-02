@@ -691,6 +691,17 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
     return file;
 }
 
+// Whether `line` declares `cheat`, whatever its `_V0`/`_V1` marker is.
+static bool is_declaration_of(const std::string &line, const Cheat &cheat) {
+    const std::string declaration = clean_line(line);
+    if (!is_cheat_declaration(declaration))
+        return false;
+
+    // A cheat without a name got one while it was parsed.
+    const std::string name = string_utils::trim_copy(std::string_view(declaration).substr(3));
+    return name.empty() || (name == cheat.name);
+}
+
 bool save_cheat_file(const CheatFile &file) {
     if (file.path.empty())
         return false;
@@ -714,7 +725,7 @@ bool save_cheat_file(const CheatFile &file) {
         std::string &line = lines[cheat.line_number - 1];
         // Only a BOM or blanks precede the marker, which may be spelled `_v` too.
         const auto marker = line.find('_');
-        if ((marker == std::string::npos) || !is_cheat_declaration(std::string_view(line).substr(marker))) {
+        if ((marker == std::string::npos) || !is_declaration_of(line, cheat)) {
             LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
             return false;
         }
@@ -848,12 +859,7 @@ static std::optional<std::pair<size_t, size_t>> find_cheat_lines(const std::vect
     if ((cheat.line_number == 0) || (end < cheat.line_number) || (end > lines.size()))
         return std::nullopt;
 
-    const std::string declaration = clean_line(lines[cheat.line_number - 1]);
-    if (!is_cheat_declaration(declaration))
-        return std::nullopt;
-    // A cheat without a name got one while it was parsed.
-    const std::string name = string_utils::trim_copy(std::string_view(declaration).substr(3));
-    if (!name.empty() && (name != cheat.name))
+    if (!is_declaration_of(lines[cheat.line_number - 1], cheat))
         return std::nullopt;
 
     size_t index = 0;
@@ -920,6 +926,36 @@ std::string format_code_line(const CodeLine &code) {
     return fmt::format("${:04X} {:08X} {:08X}", code.control, code.first, code.second);
 }
 
+// What the comments of `lines` say about a cheat that follows them.
+static CheatInfo info_after(const std::vector<std::string> &lines) {
+    InfoReader info;
+    bool in_description = false;
+    for (const auto &raw : lines) {
+        const std::string line = clean_line(raw);
+        if (line.empty())
+            continue;
+
+        if (is_section_declaration(line)) {
+            info.clear();
+            in_description = false;
+        } else if (is_cheat_declaration(line)) {
+            info.mark_used();
+            in_description = true;
+        } else if (line[0] == '$') {
+            in_description = false;
+        } else if (is_comment(line) && !in_description) {
+            info.read_comment(comment_text(line));
+        }
+    }
+    return info.info();
+}
+
+// `1.00` for the `01.00` of an app, the way cheat files spell it.
+static std::string short_version(const std::string &version) {
+    const auto versions = parse_versions(version);
+    return (versions.size() == 1) ? fmt::format("{}.{:02}", versions[0] / 100, versions[0] % 100) : version;
+}
+
 bool append_cheat(const fs::path &path, const std::string &title_id, const Cheat &cheat) {
     std::error_code error;
     const bool exists = fs::exists(path, error);
@@ -958,6 +994,18 @@ bool append_cheat(const fs::path &path, const std::string &title_id, const Cheat
     // Right after the last code of the game, not after the blank lines that part it from the next one.
     while ((position > 0) && clean_line(lines[position - 1]).empty())
         --position;
+
+    // Otherwise it would pass for a cheat of the version the last ones were written for.
+    const CheatInfo inherited = info_after({ lines.begin(), lines.begin() + position });
+    const auto compatibility = check_compatibility(inherited, cheat.info.version, cheat.info.nid);
+    if ((compatibility == Compatibility::version_mismatch) || (compatibility == Compatibility::nid_mismatch)) {
+        std::vector<std::string> comments{ eol };
+        if (!cheat.info.version.empty())
+            comments.push_back(fmt::format("# Version: {}", short_version(cheat.info.version)) + eol);
+        if (cheat.info.nid)
+            comments.push_back(fmt::format("# NID: 0x{:08X}", *cheat.info.nid) + eol);
+        added.insert(added.begin(), comments.begin(), comments.end());
+    }
     lines.insert(lines.begin() + position, added.begin(), added.end());
 
     if (!exists)

@@ -1022,10 +1022,8 @@ void CheatsDialog::on_edit_cheat() {
                 set_cheat_value(static_cast<size_t>(edited - m_games.data()), *index, i, edited->file.cheats[*index].values[i].saved_bits);
         }
 
-        if (title_id == running_title_id()) {
-            cheat::reload_keeping_changes(emuenv.cheat, emuenv.cheat_path, title_id, emuenv.mem,
-                [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); });
-        }
+        cheat::reload_edited_file(emuenv.cheat, emuenv.cheat_path, file.path, emuenv.mem,
+            [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); });
         reload();
         return;
     }
