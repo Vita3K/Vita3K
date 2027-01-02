@@ -251,12 +251,18 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
 
     const spv::Id pred_type = utils::make_vector_or_scalar_type(m_b, m_b.makeBoolType(), has_4_comp ? 4 : 1);
 
-    if (zero_test == 0) {
+    // "zero or negative" is <=, "zero or not negative" is >=, "not zero and negative" is < and "not zero and not negative" is >.
+    // The hardware also combines the two tests the other way around (e.g. "zero and negative"), those have no comparison.
+    const bool is_comparison = (zero_test != 0) && (test_crcomb_and == (zero_test == 2 || sign_test == 0));
+
+    if (!is_comparison) {
         // ZERO_TRUE combined with the sign test is a sign-bit test, not a
         // numeric comparison. In particular, zero has its sign bit clear,
         // and a uint with bit 31 set must not pass SIGN_POSITIVE.
         m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
-        if (!test_crcomb_and || sign_test == 0) {
+        // A test that is off always passes, so it decides alone if one is enough
+        const bool always = test_crcomb_and ? (zero_test == 0 && sign_test == 0) : (zero_test == 0 || sign_test == 0);
+        if (always) {
             const spv::Id value = m_b.makeBoolConstant(true);
             return has_4_comp ? m_b.makeCompositeConstant(pred_type, { value, value, value, value }) : value;
         }
@@ -286,7 +292,24 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
         const spv::Id sign_bit = m_b.createBinOp(spv::OpBitwiseAnd, uint_type, bits, sign_mask);
         const spv::Id zero = utils::make_uniform_vector_from_type(m_b, uint_type, std::uint32_t{ 0 });
         LOG_DISASM("{:016x}: {}{}.sign_bit_{}", m_instr, disasm::e_predicate_str(pred), disasm::opcode_str(inst.opcode), sign_test == 2 ? "clear" : "set");
-        return m_b.createBinOp(sign_test == 2 ? spv::OpIEqual : spv::OpINotEqual, pred_type, sign_bit, zero);
+        spv::Id sign_passes = m_b.createBinOp(sign_test == 2 ? spv::OpIEqual : spv::OpINotEqual, pred_type, sign_bit, zero);
+        if (is_float_data_type(load_data_type)) {
+            // A NaN is neither negative nor not negative
+            const spv::Id is_number = m_b.createUnaryOp(spv::OpLogicalNot, pred_type, m_b.createUnaryOp(spv::OpIsNan, pred_type, result));
+            sign_passes = m_b.createBinOp(spv::OpLogicalAnd, pred_type, sign_passes, is_number);
+        }
+        if (zero_test == 0)
+            return sign_passes;
+
+        spv::Id zero_passes;
+        if (is_float_data_type(load_data_type)) {
+            const spv::Id float_zero = utils::make_uniform_vector_from_type(m_b, m_b.getTypeId(result), 0.0f);
+            // A NaN is not zero
+            zero_passes = m_b.createBinOp(zero_test == 1 ? spv::OpFOrdEqual : spv::OpFUnordNotEqual, pred_type, result, float_zero);
+        } else {
+            zero_passes = m_b.createBinOp(zero_test == 1 ? spv::OpIEqual : spv::OpINotEqual, pred_type, bits, zero);
+        }
+        return m_b.createBinOp(test_crcomb_and ? spv::OpLogicalAnd : spv::OpLogicalOr, pred_type, zero_passes, sign_passes);
     }
 
     // Zero test number:
@@ -442,6 +465,29 @@ bool USSETranslatorVisitor::vtst(
     inst.opr.dest = pred_op;
 
     const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, test_crcomb_and, load_mask, false);
+
+    // The result of the operation can go to registers as well. Compilers use this for max(x, 0).
+    // The hardware writes the results of all components of the pair, not only the tested one
+    if (test_wben && (alu_sel == 0)) {
+        const Imm4 value_mask = (load_data_type == DataType::F16) ? 0b1111 : 0b0011;
+        spv::Id value = spv::NoResult;
+        if (is_sub_opcode(test_op)) {
+            const spv::Id source1 = load(inst.opr.src1, value_mask);
+            const spv::Id source2 = load(inst.opr.src2, value_mask);
+            if (source1 != spv::NoResult && source2 != spv::NoResult)
+                value = m_b.createBinOp(spv::OpFSub, m_b.getTypeId(source1), source1, source2);
+        } else {
+            const bool is_dot = (test_op == Opcode::VDP) || (test_op == Opcode::VF16DP);
+            value = do_alu_op(inst, is_dot ? Imm4(0b1111) : value_mask, value_mask);
+        }
+
+        if (value != spv::NoResult) {
+            Operand value_op{};
+            value_op = decode_dest(value_op, dest_n, dest_bank, dest_ext, use_double_reg, bits_max, m_second_program);
+            value_op.type = load_data_type;
+            store(value_op, value, value_mask);
+        }
+    }
 
     store(inst.opr.dest, pred_result);
     return true;

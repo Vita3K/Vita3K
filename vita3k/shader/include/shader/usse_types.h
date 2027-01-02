@@ -118,7 +118,9 @@ inline ExtPredicate ext_vec_predicate_to_ext(ExtVecPredicate pred) {
         // TODO
         assert(false);
         LOG_CRITICAL("ExtVecPredicate::NEGP2 case hit, report this to devs.");
-        [[fallthrough]];
+        return ExtPredicate::NONE;
+    case ExtVecPredicate::PN:
+        return ExtPredicate::PN;
     default:
         return ExtPredicate::NONE;
     }
@@ -335,7 +337,8 @@ struct Operand {
     int index{ 0 };
 
     bool is_same(const Operand &op, const Imm4 mask) {
-        return (op.bank == bank) && (is_identical(swizzle, op.swizzle, mask)) && (num == op.num);
+        constexpr RegisterFlags modifiers = RegisterFlags::Absolute | RegisterFlags::Negative;
+        return (op.bank == bank) && (is_identical(swizzle, op.swizzle, mask)) && (num == op.num) && ((flags & modifiers) == (op.flags & modifiers));
     }
 };
 

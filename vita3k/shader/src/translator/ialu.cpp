@@ -570,23 +570,24 @@ bool USSETranslatorVisitor::i32mad2(
     GET_REPEAT(inst, RepeatMode::SLMSI);
 
     spv::Id vsrc0 = load(inst.opr.src0, 0b1, src0_repeat_offset);
-    spv::Id vsrc1 = load(inst.opr.src1, 0b1, src1_repeat_offset);
+    // The product is negated and not the factor, as only a part of the factor is used
+    Operand factor = inst.opr.src1;
+    factor.flags = static_cast<RegisterFlags>(0);
+    spv::Id vsrc1 = load(factor, 0b1, src1_repeat_offset);
     spv::Id vsrc2 = load(inst.opr.src2, 0b1, src2_repeat_offset);
 
-    auto mul_result = m_b.createBinOp(spv::OpIMul, m_b.getTypeId(vsrc0), vsrc0, vsrc1);
-    auto add_result = m_b.createBinOp(spv::OpIAdd, m_b.getTypeId(mul_result), mul_result, vsrc2);
+    // One step multiplies with 16 bits of src1: the low half with sn = 0, the high half with sn = 1.
+    // A full product takes both, and the second step adds the result of the first (usually in an internal register).
+    // Seen on the hardware before: a second step alone that writes a primary attribute crashes.
+    const spv::Id type = m_b.getTypeId(vsrc0);
+    const uint32_t part_mask = (sn == 0) ? 0xFFFF : 0xFFFF0000;
+    const spv::Id part = m_b.createBinOp(spv::OpBitwiseAnd, type, vsrc1, is_signed ? m_b.makeIntConstant(static_cast<int>(part_mask)) : m_b.makeUintConstant(part_mask));
+    spv::Id mul_result = m_b.createBinOp(spv::OpIMul, type, vsrc0, part);
+    if (negative_src1)
+        mul_result = m_b.createUnaryOp(spv::OpSNegate, type, mul_result);
+    const spv::Id add_result = m_b.createBinOp(spv::OpIAdd, type, mul_result, vsrc2);
 
-    // sn is mysterious argument.
-    // These are confirmed by hw testing:
-    // - pa = x * y + z (sn = 0) => pa = x * y + z
-    // - i = x * y + z (sn = 0) and then pa = x * y + i (sn = 1) => pa = x * y + z
-    // - pa = x * y + z (sn = 1) => crash
-    // TODO: properly implement this when we get more powerful fuzzer that can handle fpinternal.
-    if (sn == 0) {
-        store(inst.opr.dest, add_result, 0b1, dest_repeat_offset);
-    } else {
-        store(inst.opr.dest, vsrc2, 0b1, dest_repeat_offset);
-    }
+    store(inst.opr.dest, add_result, 0b1, dest_repeat_offset);
 
     // load() does not step an immediate, so print it unstepped
     LOG_DISASM("{:016x}: {}{} {} {} {} {} [sn={}]", m_instr, disasm::e_predicate_str(pred), "IMAD", disasm::operand_to_str(inst.opr.dest, 0b1, dest_repeat_offset),
