@@ -337,7 +337,8 @@ struct Operand {
     int index{ 0 };
 
     bool is_same(const Operand &op, const Imm4 mask) {
-        return (op.bank == bank) && (is_identical(swizzle, op.swizzle, mask)) && (num == op.num);
+        constexpr RegisterFlags modifiers = RegisterFlags::Absolute | RegisterFlags::Negative;
+        return (op.bank == bank) && (is_identical(swizzle, op.swizzle, mask)) && (num == op.num) && ((flags & modifiers) == (op.flags & modifiers));
     }
 };
 
