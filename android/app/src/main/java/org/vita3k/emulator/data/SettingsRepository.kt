@@ -61,8 +61,8 @@ internal object SettingsRepository {
         buildSnapshot(loadedConfig, hasCustomConfig)
     }
 
-    suspend fun save(routeTitleId: String?, effectiveTitleId: String?, config: EmulatorConfig): SettingsSaveResult {
-        val restartRequiredSettings = RestartRequiredSetting.fromNative(NativeLib.saveSettings(effectiveTitleId, config))
+    suspend fun save(routeTitleId: String?, effectiveTitleId: String?, config: EmulatorConfig, fsrSharpnessChanged: Boolean): SettingsSaveResult {
+        val restartRequiredSettings = RestartRequiredSetting.fromNative(NativeLib.saveSettings(effectiveTitleId, config, fsrSharpnessChanged))
         return SettingsSaveResult(
             hasCustomConfig = routeTitleId != null && NativeLib.hasCustomConfig(routeTitleId),
             restartRequiredSettings = restartRequiredSettings

@@ -811,7 +811,7 @@ private fun EmbeddedSettingsTab(
         settingsCategories(isPerApp = true).filter { it != SettingsCategory.Controls }
     }
     val globalCategories = remember {
-        settingsCategories(isPerApp = false).filter { it != SettingsCategory.Controls }
+        settingsCategories(isPerApp = false).filter { it != SettingsCategory.Controls && it != SettingsCategory.HardwareProfile }
     }
     var activeScope by remember { mutableStateOf(PauseSettingsScope.Global) }
     var selectedCustomCategory by remember { mutableStateOf(SettingsCategory.Gpu) }
@@ -948,6 +948,8 @@ private fun EmbeddedSettingsTab(
         SettingsCategoryBody(
             category = selectedCategory,
             cfg = activeViewModel.config,
+            hardwareProfile = org.vita3k.emulator.ui.screens.settings.HardwareProfile.Moderate,
+            onHardwareProfileChange = {},
             overlayConfig = sessionViewModel.currentOverlayConfig(),
             modulesList = activeViewModel.modulesList,
             modulesSearch = activeViewModel.modulesSearch,

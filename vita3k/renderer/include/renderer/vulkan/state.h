@@ -129,6 +129,8 @@ struct VKState : public renderer::State {
     vkutil::Buffer default_buffer;
 
     bool support_fsr = false;
+    // RCAS sharpness in stops (0 = maximum sharpening), configured before renderer setup.
+    float fsr_sharpness = 0.2f;
     bool support_unclamped_depth = false;
     // support for the VK_KHR_uniform_buffer_standard_layout extension, needed for memory mapping and texture viewport
     bool support_standard_layout = false;

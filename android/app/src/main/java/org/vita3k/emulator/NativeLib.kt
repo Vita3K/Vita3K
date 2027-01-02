@@ -84,7 +84,7 @@ object NativeLib {
      * Saves either the global config (when [titleId] is null) or a per-app custom config.
      * Returns the ids of the changed settings that still need a game restart when this save affected the active session.
      */
-    external fun saveSettings(titleId: String?, config: EmulatorConfig): IntArray
+    external fun saveSettings(titleId: String?, config: EmulatorConfig, fsrSharpnessChanged: Boolean): IntArray
     /**
      * Deletes the per-app custom config file for [titleId].
      * Returns the ids of the changed settings that still need a game restart when this reset affected the active session.

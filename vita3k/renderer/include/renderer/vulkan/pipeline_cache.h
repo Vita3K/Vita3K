@@ -22,6 +22,7 @@
 #include <vkutil/vkutil.h>
 
 #include <array>
+#include <atomic>
 #include <limits>
 #include <map>
 #include <set>
@@ -77,6 +78,8 @@ private:
     static constexpr int pipeline_cache_save_delay = 15;
 
     vk::PipelineCache pipeline_cache;
+    // Vulkan requires external synchronization for host access to a pipeline cache.
+    std::mutex pipeline_cache_mutex;
 
     // first index: 0 if color is backed by memory, 1 otherwise
     // second index: 1 if depth-stencil is force loaded, 0 otherwise
@@ -111,7 +114,7 @@ private:
 
 public:
     // if not 0, next time the pipeline cache should be saved (in seconds since epoch)
-    uint64_t next_pipeline_cache_save = std::numeric_limits<uint64_t>::max();
+    std::atomic<uint64_t> next_pipeline_cache_save{ std::numeric_limits<uint64_t>::max() };
 
     // modified by the surface cache, estimates if it is safe to use async pipeline compilation
     // (i.e that it does not causes permanent graphical issues)

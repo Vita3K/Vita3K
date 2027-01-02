@@ -8,7 +8,7 @@ val DEFAULT_OVERLAY_MASK: Int =
 data class OverlayConfig(
     val overlayMask: Int = DEFAULT_OVERLAY_MASK,
     val overlayScale: Int = 100,
-    val overlayOpacity: Int = 100,
+    val overlayOpacity: Int = 30,
     val hideOverlayWhenControllerConnected: Boolean = true
 ) {
     val controlsVisible: Boolean

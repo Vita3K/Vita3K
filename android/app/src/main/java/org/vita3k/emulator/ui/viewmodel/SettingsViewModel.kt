@@ -151,6 +151,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun save(forceCustomConfig: Boolean = false, onSaved: ((List<RestartRequiredSetting>) -> Unit)? = null) {
         if (saving) return
         val configSnapshot = config.copy()
+        val fsrSharpnessChanged = configSnapshot.fsrSharpness != originalConfig.fsrSharpness
         val routeTitleId = titleId
         val saveTitleId = routeTitleId?.takeIf { forceCustomConfig || hasCustomConfig }
         saving = true
@@ -159,7 +160,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             var restartRequiredSettings: List<RestartRequiredSetting> = emptyList()
             try {
                 val saveResult = withContext(Dispatchers.IO) {
-                    SettingsRepository.save(routeTitleId, saveTitleId, configSnapshot)
+                    SettingsRepository.save(routeTitleId, saveTitleId, configSnapshot, fsrSharpnessChanged)
                 }
                 hasCustomConfig = saveResult.hasCustomConfig
                 restartRequiredSettings = saveResult.restartRequiredSettings

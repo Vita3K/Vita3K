@@ -49,6 +49,7 @@ struct EmulatorConfigFields {
     jfieldID resolutionMultiplier = nullptr;
     jfieldID disableSurfaceSync = nullptr;
     jfieldID screenFilter = nullptr;
+    jfieldID fsrSharpness = nullptr;
     jfieldID memoryMapping = nullptr;
     jfieldID vSync = nullptr;
     jfieldID anisotropicFiltering = nullptr;
@@ -134,6 +135,7 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.resolutionMultiplier = env->GetFieldID(fields.cls, "resolutionMultiplier", "F");
     fields.disableSurfaceSync = env->GetFieldID(fields.cls, "disableSurfaceSync", "Z");
     fields.screenFilter = env->GetFieldID(fields.cls, "screenFilter", "Ljava/lang/String;");
+    fields.fsrSharpness = env->GetFieldID(fields.cls, "fsrSharpness", "F");
     fields.memoryMapping = env->GetFieldID(fields.cls, "memoryMapping", "Ljava/lang/String;");
     fields.vSync = env->GetFieldID(fields.cls, "vSync", "Z");
     fields.anisotropicFiltering = env->GetFieldID(fields.cls, "anisotropicFiltering", "I");
@@ -305,6 +307,7 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     env->SetBooleanField(obj, fields.highAccuracy, current_config.high_accuracy);
     env->SetFloatField(obj, fields.resolutionMultiplier, current_config.resolution_multiplier);
     env->SetBooleanField(obj, fields.disableSurfaceSync, current_config.disable_surface_sync);
+    env->SetFloatField(obj, fields.fsrSharpness, current_config.fsr_sharpness);
     {
         jstring value = env->NewStringUTF(current_config.screen_filter.c_str());
         env->SetObjectField(obj, fields.screenFilter, value);
@@ -443,6 +446,7 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     current_config.high_accuracy = env->GetBooleanField(obj, fields.highAccuracy) != JNI_FALSE;
     current_config.resolution_multiplier = env->GetFloatField(obj, fields.resolutionMultiplier);
     current_config.disable_surface_sync = env->GetBooleanField(obj, fields.disableSurfaceSync) != JNI_FALSE;
+    current_config.fsr_sharpness = std::clamp(env->GetFloatField(obj, fields.fsrSharpness), 0.0f, 2.0f);
     {
         auto *value = reinterpret_cast<jstring>(env->GetObjectField(obj, fields.screenFilter));
         if (value) {
@@ -658,7 +662,7 @@ Java_org_vita3k_emulator_NativeLib_setCurrentEmulatorPath(JNIEnv *env, jclass, j
 }
 
 JNIEXPORT jintArray JNICALL
-Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring title_id_str, jobject config_obj) {
+Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring title_id_str, jobject config_obj, jboolean fsr_sharpness_changed) {
     auto *emuenv = get_emuenv();
     if (!emuenv || !config_obj)
         return make_restart_required_array(env, {});
@@ -673,7 +677,7 @@ Java_org_vita3k_emulator_NativeLib_saveSettings(JNIEnv *env, jclass, jstring tit
     read_config_object(env, config_obj, fields, desired_cfg.current_config, desired_cfg);
 
     const int previous_log_level = emuenv->cfg.log_level;
-    const auto result = app::commit_settings(*emuenv, desired_cfg, title_id);
+    const auto result = app::commit_settings(*emuenv, desired_cfg, title_id, fsr_sharpness_changed != JNI_FALSE);
 
     if (title_id.empty()) {
         if (emuenv->cfg.log_level != previous_log_level)

@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.vita3k.emulator.R
@@ -191,6 +192,8 @@ private fun SettingsScrollableChoiceField(
 internal fun SettingsCategoryBody(
     category: SettingsCategory,
     cfg: EmulatorConfig,
+    hardwareProfile: HardwareProfile,
+    onHardwareProfileChange: (HardwareProfile) -> Unit,
     overlayConfig: OverlayConfig,
     modulesList: List<Pair<String, Boolean>>,
     modulesSearch: String,
@@ -228,6 +231,12 @@ internal fun SettingsCategoryBody(
     onShowHelp: (SettingsHelpEntry) -> Unit
 ) {
     when (category) {
+        SettingsCategory.HardwareProfile -> HardwareProfileSettingsSection(
+            profile = hardwareProfile,
+            onProfileSelected = onHardwareProfileChange,
+            onShowHelp = onShowHelp
+        )
+
         SettingsCategory.Core -> CoreSettingsSection(
             cfg = cfg,
             modulesList = modulesList,
@@ -486,6 +495,22 @@ private fun GpuSettingsSection(
                 help = screenFilterHelp,
                 onShowHelp = onShowHelp
             )
+            if (isVulkan && cfg.screenFilter == "FSR") {
+                val sharpnessTitle = stringResource(R.string.settings_gpu_fsr_sharpness)
+                SettingsSliderRow(
+                    title = sharpnessTitle,
+                    valueLabel = "${"%.2f".format(cfg.fsrSharpness)} stops",
+                    value = cfg.fsrSharpness.coerceIn(0f, 2f),
+                    onValueChange = { value -> onUpdate { fsrSharpness = value.coerceIn(0f, 2f) } },
+                    valueRange = 0f..2f,
+                    steps = 39,
+                    help = SettingsHelpEntry(
+                        title = sharpnessTitle,
+                        body = stringResource(R.string.settings_gpu_fsr_sharpness_desc)
+                    ),
+                    onShowHelp = onShowHelp
+                )
+            }
             if (isVulkan) {
                 val accuracyTitle = stringResource(R.string.settings_gpu_accuracy)
                 val accuracyHelp = helpEntry(accuracyTitle, stringResource(R.string.settings_gpu_accuracy_desc))
@@ -1460,6 +1485,7 @@ private fun InterfaceSettingsSection(
         onShowHelp = onShowHelp
     ) {
         SettingsSubsectionTitle(title = stringResource(R.string.settings_interface_ui_options))
+        val context = LocalContext.current
         val uiLanguageTitle = stringResource(R.string.settings_emulator_ui_language)
         val uiLanguageOptions = UiLanguages.options
         val uiLanguageIndex = uiLanguageOptions.indexOfFirst { it.tag == cfg.userLang }.let { index ->
@@ -1467,9 +1493,13 @@ private fun InterfaceSettingsSection(
         }
         SettingsScrollableChoiceField(
             title = uiLanguageTitle,
-            options = uiLanguageOptions.map { it.label },
+            options = uiLanguageOptions.map { stringResource(it.labelRes) },
             selectedIndex = uiLanguageIndex,
-            onSelect = { index -> onUpdate { userLang = uiLanguageOptions[index].tag } },
+            onSelect = { index ->
+                val selectedTag = uiLanguageOptions[index].tag
+                onUpdate { userLang = selectedTag }
+                UiLanguages.applyAndPersist(context, selectedTag)
+            },
             help = SettingsHelpEntry(
                 title = uiLanguageTitle,
                 body = stringResource(R.string.settings_emulator_ui_language_desc),

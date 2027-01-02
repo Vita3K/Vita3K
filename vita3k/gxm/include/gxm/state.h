@@ -149,7 +149,6 @@ struct GxmState {
     uint64_t used_context_slots = 0;
     // Whether a context has a scene open, only one at a time can
     std::atomic<bool> scene_open = false;
-
     // The render targets that exist, under this mutex
     std::mutex render_targets_mutex;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
@@ -174,7 +173,9 @@ struct GxmState {
             contexts.clear();
             used_context_slots = 0;
         }
-        const std::lock_guard<std::mutex> lock(render_targets_mutex);
-        render_targets.clear();
+        {
+            const std::lock_guard<std::mutex> lock(render_targets_mutex);
+            render_targets.clear();
+        }
     }
 };

@@ -237,6 +237,16 @@ void PipelineCache::init(bool support_rasterized_order_access) {
     support_coherent_framebuffer_fetch = support_rasterized_order_access;
 
     const int nb_logical_threads = SDL_GetNumLogicalCPUCores();
+#ifdef __ANDROID__
+    // Keep shader compilation from competing too aggressively with the game
+    // and Android's foreground services on thermally/power constrained devices.
+    if (nb_logical_threads > 8)
+        nb_worker_threads = 3;
+    else if (nb_logical_threads >= 6)
+        nb_worker_threads = 2;
+    else
+        nb_worker_threads = 1;
+#else
     // took this from RPCS3 (slightly modified)
     if (nb_logical_threads > 12)
         nb_worker_threads = 6;
@@ -248,6 +258,7 @@ void PipelineCache::init(bool support_rasterized_order_access) {
         nb_worker_threads = 2;
     else
         nb_worker_threads = 1;
+#endif
 
     if (use_async_compilation) {
         // we could not initialize the worker threads previously
@@ -366,7 +377,11 @@ void PipelineCache::save_pipeline_cache() {
     }
     renderer::save_shaders_cache_hashs(state, shader_cache_copy);
 
-    const std::vector<uint8_t> pipeline_data = state.device.getPipelineCacheData(pipeline_cache);
+    std::vector<uint8_t> pipeline_data;
+    {
+        std::lock_guard<std::mutex> guard(pipeline_cache_mutex);
+        pipeline_data = state.device.getPipelineCacheData(pipeline_cache);
+    }
     if (pipeline_data.empty())
         // No pipeline was created
         return;
@@ -1075,7 +1090,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .subpass = 0
     };
 
-    const auto result = state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
+    const auto result = [&] {
+        // Multiple shader workers share this VkPipelineCache; Vulkan requires host synchronization.
+        std::lock_guard<std::mutex> guard(pipeline_cache_mutex);
+        return state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
+    }();
     if (result.result != vk::Result::eSuccess) {
         LOG_CRITICAL("Failed to create pipeline.");
         return nullptr;

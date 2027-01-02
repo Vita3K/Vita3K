@@ -339,7 +339,17 @@
     <string name="settings_cd_show_info">Show setting details</string>
 
     <!-- Settings tabs -->
-    <string name="settings_tab_core">Core</string>
+    <string name="settings_tab_hardware_profile">Hardware Profile</string>
+    <string name="settings_hardware_profile_title">Choose a performance profile</string>
+    <string name="settings_hardware_profile_summary">Adjust internal resolution and texture filtering for your device.</string>
+    <string name="settings_hardware_profile_light">Light</string>
+    <string name="settings_hardware_profile_moderate">Moderate</string>
+    <string name="settings_hardware_profile_heavy">Heavy</string>
+    <string name="settings_hardware_profile_light_desc">Prioritizes FPS on weaker devices: 0.75x resolution, bilinear filtering and 1x anisotropic filtering.</string>
+    <string name="settings_hardware_profile_moderate_desc">Balanced default: 1x resolution, bilinear filtering and 1x anisotropic filtering. Keeps the current standard quality.</string>
+    <string name="settings_hardware_profile_heavy_desc">Prioritizes image quality: 2x resolution and 8x anisotropic filtering, with FSR on Vulkan or Bicubic on OpenGL. Can reduce FPS significantly.</string>
+    <string name="settings_hardware_profile_restart_note">Some profile changes, especially internal resolution, require restarting the game.</string>
+        <string name="settings_tab_core">Core</string>
     <string name="settings_tab_cpu">CPU</string>
     <string name="settings_tab_gpu">Graphics</string>
     <string name="settings_tab_audio">Audio</string>
@@ -393,6 +403,8 @@
     <string name="settings_gpu_async_pipeline_desc">Allow pipelines to be compiled concurrently on multiple concurrent threads.\nThis decreases pipeline compilation stutter at the cost of temporary graphical glitches.</string>
     <string name="settings_gpu_screen_filter">Screen Filter</string>
     <string name="settings_gpu_screen_filter_desc">Select the final image filter to apply.</string>
+    <string name="settings_gpu_fsr_sharpness">FSR sharpness</string>
+    <string name="settings_gpu_fsr_sharpness_desc">Adjust RCAS sharpening. 0 stops gives maximum sharpening; higher values reduce sharpening. The change requires restarting the game.</string>
     <string name="settings_gpu_resolution">Internal Resolution Upscaling</string>
     <string name="settings_gpu_resolution_desc">Scale the games resolution by a multiplier.\nExperimental: apps are not guaranteed to render properly at more than 1x.</string>
     <string name="settings_gpu_resolution_val">%1$d\u00D7%2$d (%3$s\u00D7)</string>
@@ -610,6 +622,8 @@
     <string name="settings_emulator_storage_capture">Storage and Capture</string>
     <string name="settings_emulator_texture_cache">Enable Texture Cache</string>
     <string name="settings_emulator_texture_cache_desc">Enable the texture cache. Improves performance in games at the cost of additional VRAM usage.</string>
+    <string name="settings_ui_language_system_default">System default</string>
+    <string name="settings_ui_language_english">English</string>
     <string name="settings_emulator_ui_language">Interface Language</string>
     <string name="settings_emulator_ui_language_desc">Select the interface language used by the Android frontend.\nUse System Default to follow the operating system language.</string>
     <string name="settings_emulator_storage_folder">Emulated System Storage Folder</string>

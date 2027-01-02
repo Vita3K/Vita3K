@@ -17,15 +17,16 @@ class EmulatorConfig {
     @JvmField var backendRenderer: String = "Vulkan"
     @JvmField var highAccuracy: Boolean = false
     @JvmField var resolutionMultiplier: Float = 1.0f
-    @JvmField var disableSurfaceSync: Boolean = true
+    @JvmField var disableSurfaceSync: Boolean = false
     @JvmField var screenFilter: String = "Bilinear"
+    @JvmField var fsrSharpness: Float = 0.2f
     @JvmField var memoryMapping: String = "double-buffer"
     @JvmField var vSync: Boolean = true
     @JvmField var anisotropicFiltering: Int = 1
     @JvmField var asyncPipelineCompilation: Boolean = true
     @JvmField var exportTextures: Boolean = false
     @JvmField var importTextures: Boolean = false
-    @JvmField var exportAsPng: Boolean = true
+    @JvmField var exportAsPng: Boolean = false
     @JvmField var vblankRate: Int = 60
     @JvmField var turboMode: Boolean = false
     @JvmField var shaderCache: Boolean = true
@@ -92,7 +93,7 @@ class EmulatorConfig {
     @JvmField var archiveLog: Boolean = false
     @JvmField var logCompatWarn: Boolean = false
     @JvmField var logLevel: Int = 0
-    @JvmField var performanceOverlay: Boolean = false
+    @JvmField var performanceOverlay: Boolean = true
     @JvmField var performanceOverlayDetail: Int = 0
     @JvmField var performanceOverlayPosition: Int = 0
     @JvmField var screenshotFormat: Int = 1
@@ -106,6 +107,7 @@ class EmulatorConfig {
         config.resolutionMultiplier = resolutionMultiplier
         config.disableSurfaceSync = disableSurfaceSync
         config.screenFilter = screenFilter
+        config.fsrSharpness = fsrSharpness
         config.memoryMapping = memoryMapping
         config.vSync = vSync
         config.anisotropicFiltering = anisotropicFiltering
@@ -185,6 +187,7 @@ class EmulatorConfig {
             resolutionMultiplier == other.resolutionMultiplier &&
             disableSurfaceSync == other.disableSurfaceSync &&
             screenFilter == other.screenFilter &&
+            fsrSharpness == other.fsrSharpness &&
             memoryMapping == other.memoryMapping &&
             vSync == other.vSync &&
             anisotropicFiltering == other.anisotropicFiltering &&
@@ -261,6 +264,7 @@ class EmulatorConfig {
         result = 31 * result + resolutionMultiplier.hashCode()
         result = 31 * result + disableSurfaceSync.hashCode()
         result = 31 * result + screenFilter.hashCode()
+        result = 31 * result + fsrSharpness.hashCode()
         result = 31 * result + memoryMapping.hashCode()
         result = 31 * result + vSync.hashCode()
         result = 31 * result + anisotropicFiltering

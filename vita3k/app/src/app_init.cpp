@@ -220,6 +220,9 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
         case config::RestartRequiredSetting::ResolutionMultiplier:
             runtime_current.resolution_multiplier = previous_current.resolution_multiplier;
             break;
+        case config::RestartRequiredSetting::FsrSharpness:
+            runtime_current.fsr_sharpness = previous_current.fsr_sharpness;
+            break;
         case config::RestartRequiredSetting::MemoryMapping:
             runtime_current.memory_mapping = previous_current.memory_mapping;
             break;
@@ -735,7 +738,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     app::sync_perf_overlay_config(emuenv);
 }
 
-SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_cfg, const std::string &scope_app_path) {
+SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_cfg, const std::string &scope_app_path, bool fsr_sharpness_changed) {
     SettingsCommitResult result;
     const bool scope_is_custom = !scope_app_path.empty();
     const bool active_profile = applies_to_active_profile(emuenv, scope_app_path);
@@ -748,12 +751,22 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
 
     const auto previous_current = emuenv.cfg.current_config;
 
+    // Status-bar edits may start from the running game's runtime config. Keep
+    // the persisted sharpness for the selected scope unless this save explicitly
+    // changes sharpness, so unrelated edits cannot overwrite a saved value.
+    Config saved_scope_cfg;
+    saved_scope_cfg = emuenv.cfg;
+    config::set_current_config(saved_scope_cfg, emuenv.config_path, scope_app_path);
+    auto desired_current = desired_cfg.current_config;
+    if (!fsr_sharpness_changed && desired_current.fsr_sharpness == previous_current.fsr_sharpness)
+        desired_current.fsr_sharpness = saved_scope_cfg.current_config.fsr_sharpness;
+
     if (scope_is_custom) {
         const bool had_custom_config = config::has_custom_config(emuenv.config_path, scope_app_path);
 
         Config persisted_cfg;
         persisted_cfg = emuenv.cfg;
-        persisted_cfg.current_config = desired_cfg.current_config;
+        persisted_cfg.current_config = desired_current;
         config::save_current_config(persisted_cfg, emuenv.config_path, scope_app_path, true);
 
         result.custom_config_created = !had_custom_config;
@@ -776,7 +789,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
     Config persisted_cfg;
     persisted_cfg = emuenv.cfg;
     persisted_cfg = desired_cfg;
-    persisted_cfg.current_config = desired_cfg.current_config;
+    persisted_cfg.current_config = desired_current;
     config::save_current_config(persisted_cfg, emuenv.config_path, {}, false);
     emuenv.cfg = persisted_cfg;
 

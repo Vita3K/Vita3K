@@ -41,6 +41,17 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
     private var compatSyncStarted = false
     private var compatSyncInProgress = false
     private var startupUpdateCheckStarted = false
+    private var pendingReloadAppsList = false
+    private var pendingSyncCompatibility = false
+
+    private fun runPendingReloadIfNeeded() {
+        if (pendingReloadAppsList && initialized && !loading) {
+            val syncCompatibility = pendingSyncCompatibility
+            pendingReloadAppsList = false
+            pendingSyncCompatibility = false
+            refreshAppsList(syncCompatibility)
+        }
+    }
 
     var initialized by mutableStateOf(false)
         private set
@@ -59,7 +70,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
         private set
     var sortOption by mutableStateOf(SortOption.TITLE)
         private set
-    var viewMode by mutableStateOf(ViewMode.LIST)
+    var viewMode by mutableStateOf(ViewMode.GRID)
         private set
     var appVersion by mutableStateOf("")
         private set
@@ -79,40 +90,73 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
 
         loading = true
         viewModelScope.launch {
-            appVersion = AppRepository.getAppVersion()
-            val success = AppRepository.initialize(storagePath)
-            initialized = success
-            if (success) {
-                firmwareInstallState = AppRepository.getFirmwareInstallState()
-                loadApps()
-                startCompatibilitySync()
-                startUpdateCheckIfEnabled()
+            try {
+                appVersion = AppRepository.getAppVersion()
+                val success = AppRepository.initialize(storagePath)
+                initialized = success
+                if (success) {
+                    firmwareInstallState = AppRepository.getFirmwareInstallState()
+                    loadApps()
+                    startCompatibilitySync()
+                    startUpdateCheckIfEnabled()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
+            } finally {
+                loading = false
+                runPendingReloadIfNeeded()
             }
-            loading = false
         }
     }
 
     fun refreshAppsList(syncCompatibility: Boolean = false) {
         if (!initialized) return
+        if (loading) {
+            pendingReloadAppsList = true
+            pendingSyncCompatibility = pendingSyncCompatibility || syncCompatibility
+            return
+        }
         viewModelScope.launch {
             loading = true
-            AppRepository.refreshAppsList()
-            if (syncCompatibility) {
-                syncCompatibilityDatabase()
+            try {
+                AppRepository.refreshAppsList()
+                if (syncCompatibility) {
+                    syncCompatibilityDatabase()
+                }
+                firmwareInstallState = AppRepository.getFirmwareInstallState()
+                loadApps()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
+            } finally {
+                loading = false
+                runPendingReloadIfNeeded()
             }
-            firmwareInstallState = AppRepository.getFirmwareInstallState()
-            loadApps()
-            loading = false
         }
     }
 
     fun reloadAppsList() {
         if (!initialized) return
+        if (loading) {
+            pendingReloadAppsList = true
+            return
+        }
         viewModelScope.launch {
             loading = true
-            firmwareInstallState = AppRepository.getFirmwareInstallState()
-            loadApps()
-            loading = false
+            try {
+                firmwareInstallState = AppRepository.getFirmwareInstallState()
+                loadApps()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionResultMessage = str(R.string.install_error_generic, error.message ?: "")
+            } finally {
+                loading = false
+                runPendingReloadIfNeeded()
+            }
         }
     }
 
@@ -332,7 +376,7 @@ class AppsListViewModel(application: Application) : AndroidViewModel(application
         }
 
         val sorted = when (sortOption) {
-            SortOption.TITLE -> filtered.sortedBy { it.title.lowercase() }
+            SortOption.TITLE -> filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             SortOption.LAST_PLAYED -> filtered.sortedByDescending { it.lastPlayed }
             SortOption.COMPATIBILITY -> filtered.sortedByDescending { it.compatibility.value }
         }

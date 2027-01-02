@@ -70,9 +70,9 @@ import org.vita3k.emulator.ui.components.HtmlText
 private const val INITIAL_SETUP_INFO_HTML =
     """<div align="center">To get started, please install all PS Vita firmware files.<br><br>A comprehensive guide is available on the <a href="https://vita3k.org/quickstart">Quickstart</a> page.<br>Check the <a href="https://vita3k.org/compatibility">commercial</a> and <a href="https://github.com/Vita3K/homebrew-compatibility">homebrew</a> compatibility lists to see what currently runs.<br><br>Contributions are welcome on <a href="https://github.com/Vita3K/Vita3K">GitHub</a>, and additional help is available on <a href="https://discord.gg/6aGwQzh">Discord</a>.</div>"""
 
-private val setupPanelColor = Color(0xFF1F1D1C)
-private val setupCardColor = Color(0xFF2B2B2B)
-private val setupTextColor = Color(0xFFF7F3EC)
+private val setupPanelColor = Color(0xFF222222)
+private val setupCardColor = Color(0xFF2A2A2A)
+private val setupTextColor = Color(0xFFE8E8E8)
 
 @Composable
 fun InitialSetupScreen(
@@ -121,8 +121,8 @@ fun InitialSetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = 20.dp,
-                    end = 20.dp,
+                    start = 16.dp,
+                    end = 16.dp,
                     top = systemBars.calculateTopPadding() + 8.dp,
                     bottom = systemBars.calculateBottomPadding() + 20.dp
                 )
@@ -152,7 +152,7 @@ fun InitialSetupScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                shape = RoundedCornerShape(32.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = setupPanelColor,
                 contentColor = setupTextColor,
                 tonalElevation = 6.dp,
@@ -301,7 +301,7 @@ private fun FirmwareSetupPage(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = stringResource(R.string.initial_setup_firmware_title),
@@ -427,7 +427,7 @@ private fun FirmwareCard(
     val resolvedMissingStatusText = missingStatusText ?: stringResource(R.string.initial_setup_status_missing)
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(20.dp),
         color = setupCardColor,
         contentColor = setupTextColor,
         border = BorderStroke(
@@ -436,8 +436,8 @@ private fun FirmwareCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

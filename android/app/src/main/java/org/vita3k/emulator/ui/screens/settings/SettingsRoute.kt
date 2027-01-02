@@ -102,9 +102,11 @@ fun SettingsRoute(
     val connectedGamepads = rememberConnectedGamepads(context)
     val controllerConnected = connectedGamepads.isNotEmpty()
     val overlayDirty = overlayState != originalOverlayState
-    val hasPendingChanges = viewModel.isDirty || overlayDirty
-
-    var selectedCategory by rememberSaveable(titleId) { mutableStateOf(SettingsCategory.Core) }
+    var selectedCategory by rememberSaveable(titleId) { mutableStateOf(if (titleId == null) SettingsCategory.HardwareProfile else SettingsCategory.Core) }
+    var selectedHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfileStore.load(context)) }
+    var originalHardwareProfile by rememberSaveable(titleId) { mutableStateOf(HardwareProfileStore.load(context)) }
+    val hardwareProfileDirty = !isPerApp && selectedHardwareProfile != originalHardwareProfile
+    val hasPendingChanges = viewModel.isDirty || overlayDirty || hardwareProfileDirty
     var searchQuery by rememberSaveable(titleId) { mutableStateOf("") }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showResetDefaultsDialog by remember { mutableStateOf(false) }
@@ -154,6 +156,12 @@ fun SettingsRoute(
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
+    LaunchedEffect(settingsLoaded, titleId) {
+        if (settingsLoaded && !isPerApp && selectedHardwareProfile != originalHardwareProfile) {
+            viewModel.update { selectedHardwareProfile.applyTo(this, backendRenderer) }
+        }
+    }
+
     LaunchedEffect(settingsLoaded, titleId, viewModel.hasCustomConfig) {
         if (settingsLoaded) {
             val loaded = OverlayStore.resolveState(
@@ -194,9 +202,20 @@ fun SettingsRoute(
         if (overlayDirty) {
             persistOverlayStateChanges()
         }
+        val profileBeingSaved = selectedHardwareProfile
         if (viewModel.isDirty) {
-            viewModel.save(forceCustomConfig = isPerApp, onSaved = onSaved)
+            viewModel.save(forceCustomConfig = isPerApp, onSaved = { restartRequired ->
+                if (!isPerApp) {
+                    HardwareProfileStore.save(context, profileBeingSaved)
+                    originalHardwareProfile = profileBeingSaved
+                }
+                onSaved(restartRequired)
+            })
         } else {
+            if (!isPerApp) {
+                HardwareProfileStore.save(context, profileBeingSaved)
+                originalHardwareProfile = profileBeingSaved
+            }
             onSaved(emptyList())
         }
     }
@@ -328,6 +347,11 @@ fun SettingsRoute(
                     isPerApp = isPerApp,
                     viewModel = viewModel,
                     overlayConfig = overlayState.config,
+                    hardwareProfile = selectedHardwareProfile,
+                    onHardwareProfileChange = { profile ->
+                        selectedHardwareProfile = profile
+                        viewModel.update { profile.applyTo(this, backendRenderer) }
+                    },
                     supportedMemoryMappingMask = viewModel.supportedMemoryMappingMask,
                     customDriverLoadStatus = viewModel.customDriverLoadStatus,
                     availableCameras = viewModel.availableCameras,
@@ -395,6 +419,7 @@ fun SettingsRoute(
                 showDiscardDialog = false
                 viewModel.discardChanges()
                 overlayState = originalOverlayState
+                selectedHardwareProfile = originalHardwareProfile
                 onBack()
             }
         )
@@ -413,6 +438,7 @@ fun SettingsRoute(
                     showResetDefaultsDialog = false
                     viewModel.resetToDefaults()
                     overlayState = OverlayStore.defaultState(context)
+                    selectedHardwareProfile = HardwareProfile.Moderate
                 }) {
                     Text(stringResource(R.string.settings_reset_defaults))
                 }
@@ -585,6 +611,8 @@ private fun SettingsContentPane(
     isPerApp: Boolean,
     viewModel: SettingsViewModel,
     overlayConfig: OverlayConfig,
+    hardwareProfile: HardwareProfile,
+    onHardwareProfileChange: (HardwareProfile) -> Unit,
     supportedMemoryMappingMask: Int,
     customDriverLoadStatus: CustomDriverLoadStatus,
     availableCameras: List<String>,
@@ -613,10 +641,8 @@ private fun SettingsContentPane(
     onShowHelp: (SettingsHelpEntry) -> Unit,
 ) {
     Column(
-        modifier = modifier
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
     ) {
         if (isPerApp && viewModel.hasCustomConfig) {
             Surface(
@@ -639,56 +665,66 @@ private fun SettingsContentPane(
             onCategorySelected = onSelectedCategoryChange
         )
 
-        if (searchQuery.isBlank()) {
-            SettingsCategoryBody(
-                category = selectedCategory,
-                cfg = viewModel.config,
-                overlayConfig = overlayConfig,
-                modulesList = viewModel.modulesList,
-                modulesSearch = viewModel.modulesSearch,
-                onModulesSearchChange = viewModel::onModulesSearchChange,
-                onToggleModule = viewModel::toggleModule,
-                supportedMemoryMappingMask = supportedMemoryMappingMask,
-                customDriverLoadStatus = customDriverLoadStatus,
-                availableCameras = availableCameras,
-                availableAdhocAddresses = availableAdhocAddresses,
-                currentStoragePath = currentStoragePath,
-                defaultStoragePath = viewModel.defaultStoragePath,
-                onChangeStorageFolder = onChangeStorageFolder,
-                onResetStorageFolder = onResetStorageFolder,
-                installedCustomDrivers = viewModel.installedCustomDrivers,
-                customDriverBusy = viewModel.customDriverBusy,
-                onInstallCustomDriver = onInstallCustomDriver,
-                onDownloadCustomDriver = onDownloadCustomDriver,
-                onPickCameraImage = onPickCameraImage,
-                onRequestRemoveCustomDriver = onRequestRemoveCustomDriver,
-                isPerApp = isPerApp,
-                showCustomDriverManagement = viewModel.showCustomDriverOptions,
-                showTurboModeOption = viewModel.showTurboModeOption,
-                onClearAllCustomConfigs = onClearAllCustomConfigs,
-                onSelectCustomDriver = viewModel::selectCustomDriver,
-                onUpdate = viewModel::update,
-                onOverlayConfigChange = onOverlayConfigChange,
-                onStartControlsEditor = onStartControlsEditor,
-                onResetControlsLayout = onResetControlsLayout,
-                controllerConnected = controllerConnected,
-                connectedGamepads = connectedGamepads,
-                onShowHelp = onShowHelp
-            )
-        } else {
-            SettingsSearchResults(
-                query = searchQuery,
-                entries = searchEntries,
-                onOpen = {
-                    onSelectedCategoryChange(it)
-                    onCloseSearch()
-                },
-                onShowHelp = onShowHelp
-            )
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(scrollState),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+        ) {
+            if (searchQuery.isBlank()) {
+                SettingsCategoryBody(
+                    category = selectedCategory,
+                    cfg = viewModel.config,
+                    overlayConfig = overlayConfig,
+                    hardwareProfile = hardwareProfile,
+                    onHardwareProfileChange = onHardwareProfileChange,
+                    modulesList = viewModel.modulesList,
+                    modulesSearch = viewModel.modulesSearch,
+                    onModulesSearchChange = viewModel::onModulesSearchChange,
+                    onToggleModule = viewModel::toggleModule,
+                    supportedMemoryMappingMask = supportedMemoryMappingMask,
+                    customDriverLoadStatus = customDriverLoadStatus,
+                    availableCameras = availableCameras,
+                    availableAdhocAddresses = availableAdhocAddresses,
+                    currentStoragePath = currentStoragePath,
+                    defaultStoragePath = viewModel.defaultStoragePath,
+                    onChangeStorageFolder = onChangeStorageFolder,
+                    onResetStorageFolder = onResetStorageFolder,
+                    installedCustomDrivers = viewModel.installedCustomDrivers,
+                    customDriverBusy = viewModel.customDriverBusy,
+                    onInstallCustomDriver = onInstallCustomDriver,
+                    onDownloadCustomDriver = onDownloadCustomDriver,
+                    onPickCameraImage = onPickCameraImage,
+                    onRequestRemoveCustomDriver = onRequestRemoveCustomDriver,
+                    isPerApp = isPerApp,
+                    showCustomDriverManagement = viewModel.showCustomDriverOptions,
+                    showTurboModeOption = viewModel.showTurboModeOption,
+                    onClearAllCustomConfigs = onClearAllCustomConfigs,
+                    onSelectCustomDriver = viewModel::selectCustomDriver,
+                    onUpdate = viewModel::update,
+                    onOverlayConfigChange = onOverlayConfigChange,
+                    onStartControlsEditor = onStartControlsEditor,
+                    onResetControlsLayout = onResetControlsLayout,
+                    controllerConnected = controllerConnected,
+                    connectedGamepads = connectedGamepads,
+                    onShowHelp = onShowHelp
+                )
+            } else {
+                SettingsSearchResults(
+                    query = searchQuery,
+                    entries = searchEntries,
+                    onOpen = {
+                        onSelectedCategoryChange(it)
+                        onCloseSearch()
+                    },
+                    onShowHelp = onShowHelp
+                )
+            }
 
-        if (titleId == null && (viewModel.isDirty || hasOverlayChanges)) {
-            Spacer(modifier = Modifier.width(1.dp))
+            if (titleId == null && (viewModel.isDirty || hasOverlayChanges)) {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
         }
     }
 }

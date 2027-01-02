@@ -441,7 +441,7 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
 
     render_target->attachments.init(glGenTextures, glDeleteTextures);
 
-    // a scene can be open, it still needs what is bound
+    // Render-target creation can happen while a scene is open; preserve its texture binding.
     GLint previous_texture = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
 

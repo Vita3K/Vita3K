@@ -91,6 +91,8 @@ public:
     // called after the logical device has been created
     bool setup();
     void cleanup();
+    // Destroys the surface through whichever provider created it.
+    void destroy_surface();
 
     bool acquire_swapchain_image();
     void begin_default_render_pass();
@@ -107,8 +109,6 @@ private:
     void copy_to_vao(const void *data);
     void create_surface_image();
     void destroy_swapchain();
-    // Destroys the surface through whatever made it
-    void destroy_surface();
     bool ensure_swapchain();
     bool rebuild_swapchain_if_visible();
     bool surface_matches_window_size();

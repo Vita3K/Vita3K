@@ -2,11 +2,12 @@ package org.vita3k.emulator.data
 
 import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
+import org.vita3k.emulator.R
 import androidx.core.os.LocaleListCompat
 
 data class UiLanguageOption(
     val tag: String,
-    val label: String
+    val labelRes: Int
 )
 
 object UiLanguages {
@@ -14,8 +15,9 @@ object UiLanguages {
     private const val PREF_UI_LANGUAGE = "ui_language"
 
     val options: List<UiLanguageOption> = listOf(
-        UiLanguageOption("", "System Default"),
-        UiLanguageOption("en", "English")
+        UiLanguageOption("", R.string.settings_ui_language_system_default),
+        UiLanguageOption("en", R.string.settings_ui_language_english),
+        UiLanguageOption("pt-BR", R.string.settings_lang_portuguese_br)
     )
 
     fun currentTag(context: Context): String =

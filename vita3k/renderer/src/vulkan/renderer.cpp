@@ -204,7 +204,12 @@ static bool detect_patch_bcn(bool *support_dxt) {
     VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(instance.get(), "vkDestroyInstance"));
 
     // assume there is only one gpu
-    vk::PhysicalDevice gpu = instance->enumeratePhysicalDevices().front();
+    const std::vector<vk::PhysicalDevice> physical_devices = instance->enumeratePhysicalDevices();
+    if (physical_devices.empty()) {
+        LOG_ERROR("BCn capability detection found no Vulkan physical device");
+        return false;
+    }
+    vk::PhysicalDevice gpu = physical_devices.front();
     vk::PhysicalDeviceProperties properties = gpu.getProperties();
 
     const auto type = adrenotools_get_bcn_type(VK_VERSION_MAJOR(properties.driverVersion), VK_VERSION_MINOR(properties.driverVersion), properties.vendorID);
@@ -380,6 +385,7 @@ bool VKState::init() {
 }
 
 bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &config) {
+    fsr_sharpness = std::clamp(config.current_config.fsr_sharpness, 0.0f, 2.0f);
 #ifdef __ANDROID__
     const bool custom_driver_requested = !config.current_config.custom_driver_name.empty();
 #endif
@@ -1131,7 +1137,8 @@ void VKState::cleanup() {
         descriptor.descriptors_idx = 0;
     };
 
-    device.waitIdle();
+    if (device)
+        device.waitIdle();
 
     completions.stop(*this);
     readback_buffers.clear();
@@ -1139,6 +1146,28 @@ void VKState::cleanup() {
     surface_writes.clear();
 
     context = nullptr;
+
+    // Initialization can fail after creating the instance and surface but before
+    // creating a logical device. Release instance-owned resources without making
+    // device-dependent cleanup calls.
+    if (!device) {
+        if (screen_renderer.surface && instance)
+            screen_renderer.destroy_surface();
+
+        if (instance) {
+            if (debug_messenger) {
+                instance.destroyDebugUtilsMessengerEXT(debug_messenger);
+                debug_messenger = nullptr;
+            }
+            if (debug_report) {
+                instance.destroyDebugReportCallbackEXT(debug_report);
+                debug_report = nullptr;
+            }
+            instance.destroy();
+            instance = nullptr;
+        }
+        return;
+    }
 
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         frames[i].rendered_fences.clear();

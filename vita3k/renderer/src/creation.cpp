@@ -92,8 +92,9 @@ COMMAND(handle_destroy_context) {
     TRACY_FUNC_COMMANDS(handle_destroy_context);
     std::unique_ptr<Context> *ctx = helper.pop<std::unique_ptr<Context> *>();
 
-    // Queued notifications can still write to the slot of the context, which another one can get after this
+    // Drain queued notifications before the GXM context slot can be reused.
     renderer.completions.finish();
+
     if (renderer.context == ctx->get())
         renderer.context = nullptr;
     if (renderer.current_backend == Backend::OpenGL) {
