@@ -21,11 +21,15 @@
 #include <util/string_utils.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
+#include <cmath>
 #include <fstream>
+#include <locale>
 #include <map>
 #include <optional>
 #include <sstream>
+#include <utility>
 
 namespace cheat {
 
@@ -121,6 +125,280 @@ std::string name_after_title_id(std::string_view text, const std::string &title_
     if (string_utils::toupper(rest.substr(0, title_id.size())) == title_id)
         rest = string_utils::trim_copy(std::string_view(rest).substr(title_id.size()));
     return rest;
+}
+
+std::string comment_text(std::string_view line) {
+    return string_utils::trim_copy(line.substr(line.starts_with("//") ? 2 : 1));
+}
+
+// Splits `Key: value`, the key in upper case.
+std::optional<std::pair<std::string, std::string>> parse_key_value(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == std::string_view::npos)
+        return std::nullopt;
+    return std::pair{ string_utils::toupper(string_utils::trim_copy(text.substr(0, colon))), string_utils::trim_copy(text.substr(colon + 1)) };
+}
+
+// The game name of a comment, either `# Title: <name>` or `# <title id> <name>`.
+std::string name_in_comment(std::string_view line, const std::string &title_id) {
+    const std::string comment = comment_text(line);
+    const auto entry = parse_key_value(comment);
+    return (entry && (entry->first == "TITLE")) ? entry->second : name_after_title_id(comment, title_id);
+}
+
+// The metadata of a file, which a comment further down may replace for the cheats below it.
+class InfoReader {
+public:
+    const CheatInfo &info() const {
+        return m_info;
+    }
+
+    void clear() {
+        m_info = {};
+        m_used = false;
+    }
+
+    // Called for every cheat, what comes after it describes the next ones.
+    void mark_used() {
+        m_used = true;
+    }
+
+    void read_comment(const std::string &comment) {
+        // `--- Version: 1.00 / Code Author: name ---` heads the cheats of another author in the same file.
+        if (comment.starts_with("---")) {
+            const auto begin = comment.find_first_not_of("- ");
+            if (begin == std::string::npos)
+                return;
+            std::string_view text(comment);
+            text = text.substr(begin, text.find_last_not_of("- ") - begin + 1);
+            while (!text.empty()) {
+                const auto separator = text.find(" / ");
+                read_entry(text.substr(0, separator));
+                text = (separator == std::string_view::npos) ? std::string_view{} : text.substr(separator + 3);
+            }
+            return;
+        }
+
+        read_entry(comment);
+    }
+
+private:
+    void read_entry(std::string_view text) {
+        const auto entry = parse_key_value(text);
+        if (!entry || entry->second.empty())
+            return;
+
+        const auto &[key, value] = *entry;
+        if ((key == "VERSION") || (key == "NID")) {
+            // A version and a NID go together, the ones of the cheats above do not describe those below.
+            if (m_used) {
+                m_info.version.clear();
+                m_info.nid.reset();
+                m_used = false;
+            }
+            uint32_t nid = 0;
+            if (key == "VERSION")
+                m_info.version = value;
+            else if (parse_hex(value, nid))
+                m_info.nid = nid;
+        } else if (key == "TITLE") {
+            m_info.title = value;
+        } else if (key == "REGION") {
+            m_info.region = value;
+        } else if ((key == "CODE AUTHOR") || (key == "AUTHOR")) {
+            m_info.author = value;
+        } else if ((key == "NOTE") || (key == "NOTES") || (key == "WARNING")) {
+            if (!m_info.notes.empty())
+                m_info.notes += '\n';
+            m_info.notes += value;
+        }
+    }
+
+    CheatInfo m_info;
+    bool m_used = false;
+};
+
+std::optional<double> parse_number(const std::string &text) {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    double number = 0;
+    if (!(stream >> number) || !std::isfinite(number) || !(stream >> std::ws).eof())
+        return std::nullopt;
+    return number;
+}
+
+double integer_limit(CodeWidth width) {
+    switch (width) {
+    case CodeWidth::bits8: return 0x100;
+    case CodeWidth::bits16: return 0x10000;
+    default: return 0x100000000;
+    }
+}
+
+// What stands before the `=`, all of it when there is none.
+std::string value_name(const std::string &text) {
+    return string_utils::trim_copy(std::string_view(text).substr(0, text.rfind('=', text.rfind('('))));
+}
+
+// `<name> = <default> (<minimum>..<maximum>)`, with `, float` after the maximum for a float.
+std::optional<CheatValue> parse_value(const std::string &text, CodeWidth width) {
+    const auto open = text.rfind('(');
+    const auto close = text.rfind(')');
+    const auto equals = text.rfind('=', open);
+    if ((open == std::string::npos) || (close == std::string::npos) || (close < open) || (equals == std::string::npos))
+        return std::nullopt;
+
+    CheatValue value;
+    value.width = width;
+    value.name = value_name(text);
+
+    std::string range = text.substr(open + 1, close - open - 1);
+    bool is_float = false;
+    if (const auto comma = range.find(','); comma != std::string::npos) {
+        if (string_utils::toupper(string_utils::trim_copy(std::string_view(range).substr(comma + 1))) != "FLOAT")
+            return std::nullopt;
+        is_float = true;
+        range.resize(comma);
+    }
+
+    const auto dots = range.find("..");
+    if (value.name.empty() || (dots == std::string::npos) || (is_float && (width != CodeWidth::bits32)))
+        return std::nullopt;
+
+    const auto minimum = parse_number(range.substr(0, dots));
+    const auto maximum = parse_number(range.substr(dots + 2));
+    const auto standard = parse_number(text.substr(equals + 1, open - equals - 1));
+    if (!minimum || !maximum || !standard || (*minimum > *maximum))
+        return std::nullopt;
+
+    value.minimum = *minimum;
+    value.maximum = *maximum;
+    if (is_float) {
+        value.type = ValueType::float32;
+    } else {
+        value.type = (*minimum < 0) ? ValueType::signed_int : ValueType::unsigned_int;
+        const double limit = integer_limit(width);
+        value.minimum = std::max(std::ceil(value.minimum), (value.type == ValueType::signed_int) ? -limit / 2 : 0);
+        value.maximum = std::min(std::floor(value.maximum), ((value.type == ValueType::signed_int) ? limit / 2 : limit) - 1);
+        if (value.minimum > value.maximum)
+            return std::nullopt;
+    }
+    value.default_bits = encode_value(value, *standard);
+
+    return value;
+}
+
+// Width of what each line of a cheat writes or compares, none for a line that holds addresses or gaps.
+std::vector<std::optional<CodeWidth>> value_widths(const std::vector<CodeLine> &lines) {
+    std::vector<std::optional<CodeWidth>> widths(lines.size());
+    for (size_t index = 0; index < lines.size(); index += std::max<size_t>(code_line_count(lines, index), 1)) {
+        const CodeLine &line = lines[index];
+        size_t target = index;
+        uint8_t digit = line.op();
+        switch (line.type()) {
+        case CodeType::write:
+        case CodeType::compression:
+            break;
+        case CodeType::pointer_write:
+        case CodeType::pointer_compression:
+            target += pointer_block_lines(line);
+            break;
+        case CodeType::arm_write:
+            digit = (digit == 1) ? 1 : 2;
+            break;
+        case CodeType::condition:
+            digit %= 3;
+            break;
+        default:
+            continue;
+        }
+        if ((target < lines.size()) && (digit <= static_cast<uint8_t>(CodeWidth::bits32)))
+            widths[target] = static_cast<CodeWidth>(digit);
+    }
+    return widths;
+}
+
+// A `# Value:` comment, and the code line it stands above.
+struct PendingValue {
+    std::string text;
+    size_t line = 0;
+    size_t line_number = 0;
+};
+
+void add_values(Cheat &cheat, const std::vector<PendingValue> &pending, const fs::path &path) {
+    const auto widths = value_widths(cheat.lines);
+    for (const auto &[text, line, line_number] : pending) {
+        if ((line >= widths.size()) || !widths[line]) {
+            LOG_WARN("Ignoring the value at line {} of cheat file {}, no code line that holds one follows it", line_number, path);
+            continue;
+        }
+
+        const uint32_t bits = cheat.lines[line].second;
+        const auto same_name = [name = value_name(text)](const CheatValue &value) { return value.name == name; };
+        if (const auto it = std::ranges::find_if(cheat.values, same_name); it != cheat.values.end()) {
+            if (it->width == *widths[line])
+                it->lines.push_back(line);
+            else
+                LOG_WARN("Ignoring the value at line {} of cheat file {}, its width is not the one of the other lines", line_number, path);
+            continue;
+        }
+
+        auto value = parse_value(text, *widths[line]);
+        if (!value) {
+            LOG_WARN("Ignoring the malformed value at line {} of cheat file {}: {}", line_number, path, text);
+            continue;
+        }
+        value->bits = bits;
+        value->saved_bits = bits;
+        value->lines.push_back(line);
+        cheat.values.push_back(std::move(*value));
+    }
+}
+
+// Every `<major>.<minor>` of a version field, which may list several.
+std::vector<uint32_t> parse_versions(const std::string &text) {
+    std::vector<uint32_t> versions;
+    const auto is_digit = [&text](size_t i) { return (i < text.size()) && std::isdigit(static_cast<unsigned char>(text[i])); };
+    for (size_t i = 0; i < text.size();) {
+        if (!is_digit(i)) {
+            ++i;
+            continue;
+        }
+
+        uint32_t major = 0;
+        for (; is_digit(i); ++i)
+            major = std::min<uint32_t>(major * 10 + (text[i] - '0'), 999);
+        if ((i >= text.size()) || (text[i] != '.') || !is_digit(i + 1))
+            continue;
+
+        // `1.0` and `1.2` are short for `1.00` and `1.20`.
+        uint32_t minor = (text[i + 1] - '0') * 10;
+        i += 2;
+        if (is_digit(i))
+            minor += text[i++] - '0';
+        while (is_digit(i))
+            ++i;
+        versions.push_back(major * 100 + minor);
+    }
+    return versions;
+}
+
+// Replaces the last word of a raw code line, what surrounds it stays as it is.
+bool replace_code_value(std::string &raw, const CodeLine &expected) {
+    CodeLine code;
+    if (!parse_code_line(clean_line(raw), code) || (code.control != expected.control) || (code.first != expected.first))
+        return false;
+
+    constexpr const char *blanks = " \t\r";
+    size_t begin = raw.find('$');
+    for (int word = 0; (word < 2) && (begin != std::string::npos); ++word)
+        begin = raw.find_first_not_of(blanks, raw.find_first_of(blanks, begin));
+    if (begin == std::string::npos)
+        return false;
+
+    const size_t end = std::min(raw.find_first_of(blanks, begin), raw.size());
+    raw.replace(begin, end - begin, fmt::format("{:08X}", expected.second));
+    return true;
 }
 
 bool is_database_name(const std::string &filename) {
@@ -252,7 +530,7 @@ std::vector<CheatGame> list_cheat_games(const fs::path &cheats_dir) {
         for (const auto &raw : read_lines(path)) {
             const std::string line = clean_line(raw);
             if (is_comment(line)) {
-                game.name = name_after_title_id(std::string_view(line).substr(line.starts_with("//") ? 2 : 1), stem);
+                game.name = name_in_comment(line, stem);
                 break;
             }
             if (!line.empty())
@@ -265,14 +543,24 @@ std::vector<CheatGame> list_cheat_games(const fs::path &cheats_dir) {
         if (!is_database_name(string_utils::toupper(fs_utils::path_to_utf8(path.filename()))))
             continue;
 
+        // The game of the section being read, unless another file wins for it.
+        CheatGame *section = nullptr;
         for (const auto &raw : read_lines(path)) {
             const std::string line = clean_line(raw);
-            if (!is_section_declaration(line))
+            if (!is_section_declaration(line)) {
+                // Without a name on the `_S` line, the `# Title:` of the section gives it.
+                if (section && section->name.empty() && is_comment(line)) {
+                    const auto entry = parse_key_value(comment_text(line));
+                    if (entry && (entry->first == "TITLE"))
+                        section->name = entry->second;
+                }
                 continue;
+            }
 
+            section = nullptr;
             const auto title_id = section_title_id(line);
             if (!title_id.empty() && !games.contains(title_id))
-                games.emplace(title_id, CheatGame{ .title_id = title_id, .name = name_after_title_id(std::string_view(line).substr(2), title_id), .path = path });
+                section = &games.emplace(title_id, CheatGame{ .title_id = title_id, .name = name_after_title_id(std::string_view(line).substr(2), title_id), .path = path }).first->second;
         }
     }
 
@@ -298,6 +586,14 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
     std::string raw;
     size_t line_number = 0;
     size_t code_count = 0;
+    InfoReader info;
+    std::vector<PendingValue> pending_values;
+    const auto finish_cheat = [&] {
+        if (current)
+            add_values(file.cheats[*current], pending_values, path);
+        current.reset();
+        pending_values.clear();
+    };
     const std::string wanted = string_utils::toupper(title_id);
     // A file without any `_S` line holds the cheats of a single game, so all of them count.
     bool in_section = true;
@@ -310,9 +606,10 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
 
         if (is_section_declaration(line)) {
             in_section = section_title_id(line) == wanted;
-            current.reset();
+            finish_cheat();
             // Whatever came before the section belongs to the database, not to this game.
             file.header.clear();
+            info.clear();
             continue;
         }
 
@@ -320,13 +617,30 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
             continue;
 
         if (is_comment(line)) {
+            const std::string comment = comment_text(line);
             if (file.header.empty())
-                file.header = string_utils::trim_copy(std::string_view(line).substr(line.starts_with("//") ? 2 : 1));
+                file.header = comment;
+
+            const auto entry = parse_key_value(comment);
+            if (current && entry && (entry->first == "VALUE")) {
+                pending_values.push_back({ entry->second, file.cheats[*current].lines.size(), line_number });
+            } else if (current && file.cheats[*current].lines.empty()) {
+                auto &description = file.cheats[*current].description;
+                if (!description.empty())
+                    description += '\n';
+                description += (entry && ((entry->first == "DETAILS") || (entry->first == "DESCRIPTION"))) ? entry->second : comment;
+            } else {
+                info.read_comment(comment);
+            }
             continue;
         }
 
         if (is_cheat_declaration(line)) {
+            finish_cheat();
+            info.mark_used();
+
             Cheat cheat;
+            cheat.info = info.info();
             cheat.enabled_on_boot = line[2] == '1';
             cheat.name = string_utils::trim_copy(std::string_view(line).substr(3));
             cheat.line_number = line_number;
@@ -356,8 +670,10 @@ CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id) {
         }
 
         file.cheats[*current].lines.push_back(code);
+        file.cheats[*current].code_line_numbers.push_back(line_number);
         ++code_count;
     }
+    finish_cheat();
 
     // A declaration without any code line would silently do nothing, drop it.
     std::erase_if(file.cheats, [&](const Cheat &cheat) {
@@ -382,7 +698,7 @@ bool save_cheat_file(const CheatFile &file) {
         return false;
     }
 
-    // Read the file as it is, only the digit of the `_V` markers is rewritten.
+    // Read the file as it is, only the digit of the `_V` markers and the changed values are rewritten.
     std::vector<std::string> lines = read_lines(file.path);
 
     // Declaration line numbers stay valid even though empty cheats were dropped while parsing.
@@ -401,6 +717,19 @@ bool save_cheat_file(const CheatFile &file) {
         }
 
         line[marker + 2] = cheat.enabled ? '1' : '0';
+
+        for (const auto &value : cheat.values) {
+            if (value.bits == value.saved_bits)
+                continue;
+
+            for (const size_t index : value.lines) {
+                const size_t number = cheat.code_line_numbers[index];
+                if ((number > lines.size()) || !replace_code_value(lines[number - 1], cheat.lines[index])) {
+                    LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
+                    return false;
+                }
+            }
+        }
     }
 
     if (!write_lines(file.path, lines))
@@ -409,6 +738,125 @@ bool save_cheat_file(const CheatFile &file) {
     LOG_INFO("Saved the state of {} cheats to {}", file.cheats.size(), file.path);
 
     return true;
+}
+
+uint32_t encode_value(const CheatValue &value, double number) {
+    number = std::clamp(number, value.minimum, value.maximum);
+    if (value.type == ValueType::float32)
+        return std::bit_cast<uint32_t>(static_cast<float>(number));
+
+    const auto bits = static_cast<uint32_t>(static_cast<int64_t>(std::llround(number)));
+    return bits & static_cast<uint32_t>(integer_limit(value.width) - 1);
+}
+
+double decode_value(const CheatValue &value, uint32_t bits) {
+    if (value.type == ValueType::float32)
+        return std::bit_cast<float>(bits);
+
+    bits &= static_cast<uint32_t>(integer_limit(value.width) - 1);
+    const double limit = integer_limit(value.width);
+    return ((value.type == ValueType::signed_int) && (bits >= limit / 2)) ? (bits - limit) : bits;
+}
+
+void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits) {
+    if (value_index >= cheat.values.size())
+        return;
+
+    auto &value = cheat.values[value_index];
+    value.bits = bits;
+    for (const size_t index : value.lines)
+        cheat.lines[index].second = bits;
+}
+
+void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after) {
+    std::vector<bool> used(before.size());
+    for (auto &cheat : after) {
+        // Two cheats may share a name, each of them takes the next one that is left.
+        size_t index = 0;
+        while ((index < before.size()) && (used[index] || (before[index].name != cheat.name)))
+            ++index;
+        if (index == before.size())
+            continue;
+
+        used[index] = true;
+        cheat.enabled = before[index].enabled;
+        for (size_t i = 0; i < cheat.values.size(); ++i) {
+            for (const auto &previous : before[index].values) {
+                if ((previous.name == cheat.values[i].name) && (previous.type == cheat.values[i].type) && (previous.bits != previous.saved_bits))
+                    set_value_bits(cheat, i, encode_value(cheat.values[i], decode_value(previous, previous.bits)));
+            }
+        }
+    }
+}
+
+Compatibility check_compatibility(const CheatInfo &info, const std::string &app_version, std::optional<uint32_t> nid) {
+    if (info.nid && nid)
+        return (*info.nid == *nid) ? Compatibility::match : Compatibility::nid_mismatch;
+
+    const auto expected = parse_versions(info.version);
+    const auto actual = parse_versions(app_version);
+    // Databases also write `Unknown` or `latest`, or a range, none of which says anything for sure.
+    if (expected.empty() || actual.empty() || (info.version.find_first_of("+-~") != std::string::npos))
+        return Compatibility::unknown;
+
+    return (std::ranges::find(expected, actual.front()) != expected.end()) ? Compatibility::match : Compatibility::version_mismatch;
+}
+
+// Lines `cheat` spans in `lines`, as a half-open range. Nothing when they are not where they were parsed.
+static std::optional<std::pair<size_t, size_t>> find_cheat_lines(const std::vector<std::string> &lines, const Cheat &cheat) {
+    const size_t end = cheat.code_line_numbers.empty() ? cheat.line_number : cheat.code_line_numbers.back();
+    if ((cheat.line_number == 0) || (end < cheat.line_number) || (end > lines.size()))
+        return std::nullopt;
+
+    const std::string declaration = clean_line(lines[cheat.line_number - 1]);
+    if (!is_cheat_declaration(declaration))
+        return std::nullopt;
+    for (size_t i = cheat.line_number; i < end; ++i) {
+        const std::string line = clean_line(lines[i]);
+        if (is_cheat_declaration(line) || is_section_declaration(line))
+            return std::nullopt;
+    }
+
+    return std::pair{ cheat.line_number - 1, end };
+}
+
+static std::string join_lines(const std::vector<std::string> &lines, std::pair<size_t, size_t> range) {
+    std::string text;
+    for (size_t i = range.first; i < range.second; ++i) {
+        std::string_view line = lines[i];
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+        text.append(line);
+        text += '\n';
+    }
+    return text;
+}
+
+std::optional<std::string> read_cheat_text(const CheatFile &file, const Cheat &cheat) {
+    const auto lines = read_lines(file.path);
+    const auto range = find_cheat_lines(lines, cheat);
+    if (!range)
+        return std::nullopt;
+    return join_lines(lines, *range);
+}
+
+bool replace_cheat_text(const CheatFile &file, const Cheat &cheat, const std::string &previous, const std::string &text) {
+    auto lines = read_lines(file.path);
+    const auto range = find_cheat_lines(lines, cheat);
+    if (!range || (join_lines(lines, *range) != previous)) {
+        LOG_WARN("Cheat file {} changed on disk since it was loaded, not saving", file.path);
+        return false;
+    }
+
+    const std::string eol = lines[range->first].ends_with('\r') ? "\r" : "";
+    std::vector<std::string> replacement;
+    std::istringstream stream(text);
+    for (std::string line; std::getline(stream, line);)
+        replacement.push_back(line + eol);
+
+    lines.erase(lines.begin() + range->first, lines.begin() + range->second);
+    lines.insert(lines.begin() + range->first, replacement.begin(), replacement.end());
+    return write_lines(file.path, lines);
 }
 
 std::string format_code_line(const CodeLine &code) {

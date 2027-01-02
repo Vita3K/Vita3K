@@ -21,6 +21,7 @@
 #include <gui-qt/apps_list.h>
 #include <gui-qt/apps_list_context_menu.h>
 #include <gui-qt/archive_install_dialog.h>
+#include <gui-qt/cheat_search_dialog.h>
 #include <gui-qt/cheats_dialog.h>
 #include <gui-qt/controls_dialog.h>
 #include <gui-qt/ctrl_keyboard_filter.h>
@@ -1497,16 +1498,32 @@ void MainWindow::open_cheats_for(const std::string &title_id, const QString &app
     if (!m_cheats_dialog) {
         m_cheats_dialog = new CheatsDialog(emuenv, m_gui_settings, this);
         register_auxiliary_window(m_cheats_dialog);
+        connect(m_cheats_dialog, &CheatsDialog::search_requested, this, &MainWindow::open_cheat_search);
     }
 
     m_cheats_dialog->set_app(title_id, app_title);
     present_tool_window(m_cheats_dialog);
 }
 
+void MainWindow::open_cheat_search() {
+    if (!m_cheat_search_dialog) {
+        m_cheat_search_dialog = new CheatSearchDialog(emuenv, this);
+        register_auxiliary_window(m_cheat_search_dialog);
+        connect(m_cheat_search_dialog, &CheatSearchDialog::cheat_added, this, [this](const std::string &title_id) {
+            if (m_cheats_dialog)
+                m_cheats_dialog->show_added_cheat(title_id);
+        });
+    }
+
+    present_tool_window(m_cheat_search_dialog);
+}
+
 // Rows address cheats by index, so the dialog must never outlive the table the session loaded.
 void MainWindow::refresh_cheats_dialog() {
     if (m_cheats_dialog)
         m_cheats_dialog->reload();
+    if (m_cheat_search_dialog)
+        m_cheat_search_dialog->update_state();
 }
 
 void MainWindow::open_save_data_manager() {

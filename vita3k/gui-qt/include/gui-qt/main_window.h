@@ -50,6 +50,7 @@ class QSlider;
 class QToolBar;
 class QVariantAnimation;
 class TrophyCollectionDialog;
+class CheatSearchDialog;
 class CheatsDialog;
 class SaveDataManagerDialog;
 class CtrlKeyboardFilter;
@@ -130,6 +131,7 @@ private:
     void init_current_user();
     void boot_game(const std::string &title_id);
     void open_cheats_for(const std::string &title_id, const QString &app_title);
+    void open_cheat_search();
     void refresh_cheats_dialog();
     void boot_game(const AppLaunchRequest &launch_request, bool prompt_before_closing_existing = true);
     std::optional<AppLaunchRequest> boot_game_once(const AppLaunchRequest &launch_request, bool prompt_before_closing_existing);
@@ -202,6 +204,7 @@ private:
     QPointer<SettingsDialog> m_settings_dialog;
     QPointer<VitaThemesDialog> m_vita_themes_dialog;
     QPointer<CheatsDialog> m_cheats_dialog;
+    QPointer<CheatSearchDialog> m_cheat_search_dialog;
     std::string m_live_area_title_id;
 
     QLineEdit *m_search_bar = nullptr;

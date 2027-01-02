@@ -95,7 +95,7 @@ const GuiSave vt_geometry = GuiSave(vita_themes, QStringLiteral("geometry"), QBy
 const GuiSave vt_appliedSelection = GuiSave(vita_themes, QStringLiteral("appliedSelection"), QString());
 const GuiSave vt_bgmEnabled = GuiSave(vita_themes, QStringLiteral("bgmEnabled"), false);
 
-const GuiSave ch_installedOnly = GuiSave(cheats, QStringLiteral("installedOnly"), false);
+const GuiSave ch_installedOnly = GuiSave(cheats, QStringLiteral("installedOnly"), true);
 const GuiSave vt_bgmVolume = GuiSave(vita_themes, QStringLiteral("bgmVolume"), 50);
 
 } // namespace gui

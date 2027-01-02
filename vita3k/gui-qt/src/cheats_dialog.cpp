@@ -31,28 +31,28 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
-#include <QComboBox>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFontDatabase>
-#include <QGroupBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSplitter>
-#include <QTableWidget>
-#include <QTimer>
+#include <QStyle>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <climits>
 #include <map>
 #include <set>
 
@@ -60,25 +60,39 @@ namespace {
 
 enum TreeColumn {
     COLUMN_NAME,
+    COLUMN_VALUE,
     COLUMN_CODES,
     COLUMN_ON_BOOT,
     COLUMN_COUNT,
 };
 
-enum ResultColumn {
-    RESULT_ADDRESS,
-    RESULT_VALUE,
-    RESULT_COUNT,
-};
-
 constexpr int game_role = Qt::UserRole;
 constexpr int cheat_role = Qt::UserRole + 1;
 
-// Filling the table with millions of rows would freeze the dialog, the rest stays searchable.
-constexpr int max_shown_results = 1000;
+QString format_nid(uint32_t nid) {
+    return QStringLiteral("0x") + QStringLiteral("%1").arg(nid, 8, 16, QLatin1Char('0')).toUpper();
+}
 
-QString format_address(uint32_t address) {
-    return QStringLiteral("0x") + QStringLiteral("%1").arg(address, 8, 16, QLatin1Char('0')).toUpper();
+// Without the separator between thousands: several values are listed with commas between them.
+QString format_number(double number, int precision) {
+    QLocale locale;
+    locale.setNumberOptions(QLocale::OmitGroupSeparator);
+    return locale.toString(number, 'g', precision);
+}
+
+QString format_value(const cheat::CheatValue &value, uint32_t bits) {
+    return format_number(cheat::decode_value(value, bits), (value.type == cheat::ValueType::float32) ? 6 : 10);
+}
+
+QString values_text(const cheat::Cheat &cheat) {
+    QStringList texts;
+    for (const auto &value : cheat.values)
+        texts.append(format_value(value, value.bits));
+    return texts.join(QStringLiteral(", "));
+}
+
+bool is_mismatch(cheat::Compatibility compatibility) {
+    return (compatibility == cheat::Compatibility::version_mismatch) || (compatibility == cheat::Compatibility::nid_mismatch);
 }
 
 } // namespace
@@ -88,8 +102,8 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
     , emuenv(emuenv)
     , m_gui_settings(std::move(gui_settings)) {
     setWindowTitle(tr("Cheat Manager"));
-    setMinimumSize(640, 620);
-    resize(860, 900);
+    setMinimumSize(640, 480);
+    resize(900, 760);
 
     auto *layout = new QVBoxLayout(this);
 
@@ -109,6 +123,7 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
     layout->addLayout(top_layout);
 
     m_enable_all_button = new QPushButton(tr("Enable All"), this);
+    m_enable_all_button->setToolTip(tr("Turn on the cheats of the selected game, except for those written for another version."));
     m_enable_all_button->setToolTip(tr("Turn on every cheat of the selected game."));
     m_disable_all_button = new QPushButton(tr("Disable All"), this);
     m_disable_all_button->setToolTip(tr("Turn off every cheat of the selected game."));
@@ -125,124 +140,68 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
 
     m_tree = new QTreeWidget(this);
     m_tree->setColumnCount(COLUMN_COUNT);
-    m_tree->setHeaderLabels({ tr("Game / Cheat"), tr("Codes"), tr("On boot") });
+    m_tree->setHeaderLabels({ tr("Game / Cheat"), tr("Value"), tr("Codes"), tr("On boot") });
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
     m_tree->setUniformRowHeights(true);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     m_tree->header()->setStretchLastSection(false);
     m_tree->header()->setSectionResizeMode(COLUMN_NAME, QHeaderView::Stretch);
+    m_tree->header()->setSectionResizeMode(COLUMN_VALUE, QHeaderView::ResizeToContents);
     m_tree->header()->setSectionResizeMode(COLUMN_CODES, QHeaderView::ResizeToContents);
     m_tree->header()->setSectionResizeMode(COLUMN_ON_BOOT, QHeaderView::ResizeToContents);
 
-    m_details = new QPlainTextEdit(this);
-    m_details->setReadOnly(true);
-    m_details->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_details->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_details->setPlaceholderText(tr("Select a cheat to see its codes"));
+    m_info_area = new QScrollArea(this);
+    m_info_area->setWidgetResizable(true);
 
-    auto *cheats_splitter = new QSplitter(Qt::Vertical, this);
-    cheats_splitter->addWidget(m_tree);
-    cheats_splitter->addWidget(m_details);
-    cheats_splitter->setStretchFactor(0, 4);
-    cheats_splitter->setStretchFactor(1, 1);
-    cheats_splitter->setSizes({ 320, 90 });
+    m_codes = new QPlainTextEdit(this);
+    m_codes->setReadOnly(true);
+    m_codes->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_codes->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_codes->setPlaceholderText(tr("Select a cheat to see its codes"));
 
-    auto *cheats_widget = new QWidget(this);
-    auto *cheats_layout = new QVBoxLayout(cheats_widget);
-    cheats_layout->setContentsMargins(0, 0, 0, 0);
-    cheats_layout->addWidget(cheats_splitter, 1);
+    auto *details_splitter = new QSplitter(Qt::Horizontal, this);
+    details_splitter->addWidget(m_info_area);
+    details_splitter->addWidget(m_codes);
+    details_splitter->setStretchFactor(0, 3);
+    details_splitter->setStretchFactor(1, 2);
+    details_splitter->setSizes({ 540, 340 });
 
-    m_status = new QLabel(cheats_widget);
+    auto *splitter = new QSplitter(Qt::Vertical, this);
+    splitter->addWidget(m_tree);
+    splitter->addWidget(details_splitter);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({ 360, 240 });
+    layout->addWidget(splitter, 1);
+
+    m_status = new QLabel(this);
     m_status->setWordWrap(true);
-    cheats_layout->addWidget(m_status);
+    layout->addWidget(m_status);
 
     auto *button_layout = new QHBoxLayout;
-    auto *reload_button = new QPushButton(tr("Reload"), cheats_widget);
+    auto *reload_button = new QPushButton(tr("Reload"), this);
     reload_button->setToolTip(tr("Read the cheats folder again, for instance after editing a cheat file."));
-    m_save_button = new QPushButton(tr("Save"), cheats_widget);
-    m_save_button->setToolTip(tr("Write the cheats of the selected game that are on back to its cheat file, so that they are on again next time it boots."));
-    m_open_file_button = new QPushButton(tr("Open Cheat File"), cheats_widget);
+    m_save_button = new QPushButton(tr("Save"), this);
+    m_save_button->setToolTip(tr("Write the cheats of the selected game that are on and their values back to its cheat file, so that they are the same next time it boots."));
+    m_open_file_button = new QPushButton(tr("Open Cheat File"), this);
     m_open_file_button->setToolTip(tr("Open the cheat file of the selected game in the default editor."));
-    auto *open_folder_button = new QPushButton(tr("Open Cheats Folder"), cheats_widget);
+    auto *open_folder_button = new QPushButton(tr("Open Cheats Folder"), this);
     button_layout->addWidget(reload_button);
     button_layout->addWidget(m_save_button);
     button_layout->addWidget(m_open_file_button);
     button_layout->addWidget(open_folder_button);
     button_layout->addStretch();
-    cheats_layout->addLayout(button_layout);
-
-    m_search_group = new QGroupBox(tr("Cheat Search"), this);
-    auto *search_layout = new QVBoxLayout(m_search_group);
-
-    m_search_hint = new QLabel(m_search_group);
-    m_search_hint->setWordWrap(true);
-    search_layout->addWidget(m_search_hint);
-
-    m_new_search_button = new QPushButton(tr("New Search"), m_search_group);
-    m_new_search_button->setToolTip(tr("Look for the value in the whole memory of the running game."));
-    m_filter_results_button = new QPushButton(tr("Filter Results"), m_search_group);
-    m_filter_results_button->setToolTip(tr("Keep only the addresses that hold the value now. Change the value in game, then filter again."));
-    m_search_value = new QLineEdit(m_search_group);
-    m_search_value->setPlaceholderText(tr("Value, decimal or 0x hexadecimal"));
-    m_search_type = new QComboBox(m_search_group);
-    m_search_type->addItem(tr("Unsigned 8 bits"), static_cast<int>(cheat::SearchType::u8));
-    m_search_type->addItem(tr("Signed 8 bits"), static_cast<int>(cheat::SearchType::s8));
-    m_search_type->addItem(tr("Unsigned 16 bits"), static_cast<int>(cheat::SearchType::u16));
-    m_search_type->addItem(tr("Signed 16 bits"), static_cast<int>(cheat::SearchType::s16));
-    m_search_type->addItem(tr("Unsigned 32 bits"), static_cast<int>(cheat::SearchType::u32));
-    m_search_type->addItem(tr("Signed 32 bits"), static_cast<int>(cheat::SearchType::s32));
-    m_search_type->addItem(tr("Float 32 bits"), static_cast<int>(cheat::SearchType::f32));
-    m_search_type->setCurrentIndex(m_search_type->findData(static_cast<int>(cheat::SearchType::s32)));
-
-    auto *search_row = new QHBoxLayout;
-    search_row->addWidget(m_new_search_button);
-    search_row->addWidget(m_filter_results_button);
-    search_row->addWidget(m_search_value, 1);
-    search_row->addWidget(m_search_type);
-    search_layout->addLayout(search_row);
-
-    m_results = new QTableWidget(m_search_group);
-    m_results->setColumnCount(RESULT_COUNT);
-    m_results->setHorizontalHeaderLabels({ tr("Address"), tr("Current value") });
-    m_results->verticalHeader()->setVisible(false);
-    m_results->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_results->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_results->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_results->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_results->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_results->horizontalHeader()->setSectionResizeMode(RESULT_ADDRESS, QHeaderView::ResizeToContents);
-    m_results->horizontalHeader()->setSectionResizeMode(RESULT_VALUE, QHeaderView::Stretch);
-    m_results->setMinimumHeight(140);
-    search_layout->addWidget(m_results, 1);
-
-    m_results_label = new QLabel(m_search_group);
-    m_results_label->setWordWrap(true);
-    search_layout->addWidget(m_results_label);
-
-    auto *value_row = new QHBoxLayout;
-    value_row->addWidget(new QLabel(tr("Current value:"), m_search_group));
-    m_current_value = new QLineEdit(m_search_group);
-    m_current_value->setPlaceholderText(tr("Select a result"));
-    value_row->addWidget(m_current_value, 1);
-    m_apply_button = new QPushButton(tr("Apply"), m_search_group);
-    m_apply_button->setToolTip(tr("Write this value to the selected address once."));
-    value_row->addWidget(m_apply_button);
-    m_add_cheat_button = new QPushButton(tr("Add as Cheat..."), m_search_group);
-    m_add_cheat_button->setToolTip(tr("Add a cheat to the cheat file of the game that keeps the selected address at this value."));
-    value_row->addWidget(m_add_cheat_button);
-    search_layout->addLayout(value_row);
-
-    auto *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->addWidget(cheats_widget);
-    splitter->addWidget(m_search_group);
-    splitter->setStretchFactor(0, 1);
-    splitter->setStretchFactor(1, 1);
-    layout->addWidget(splitter, 1);
+    auto *search_button = new QPushButton(tr("Cheat Search..."), this);
+    search_button->setToolTip(tr("Look for a value in the memory of the running game and make a cheat of it."));
+    button_layout->addWidget(search_button);
+    layout->addLayout(button_layout);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     layout->addWidget(buttons);
 
-    m_refresh_timer = new QTimer(this);
-    m_refresh_timer->setInterval(500);
+    // Otherwise Enter in a field also presses whichever button comes first.
+    for (auto *button : findChildren<QPushButton *>())
+        button->setAutoDefault(false);
 
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
     connect(m_master, &QCheckBox::toggled, this, &CheatsDialog::on_master_toggled);
@@ -262,26 +221,8 @@ CheatsDialog::CheatsDialog(EmuEnvState &emuenv, std::shared_ptr<GuiSettings> gui
     connect(m_save_button, &QPushButton::clicked, this, &CheatsDialog::on_save);
     connect(m_open_file_button, &QPushButton::clicked, this, &CheatsDialog::on_open_file);
     connect(open_folder_button, &QPushButton::clicked, this, [this] { gui::utils::open_dir(this->emuenv.cheat_path); });
-    connect(m_new_search_button, &QPushButton::clicked, this, &CheatsDialog::on_new_search);
-    connect(m_filter_results_button, &QPushButton::clicked, this, &CheatsDialog::on_filter_results);
-    connect(m_search_value, &QLineEdit::returnPressed, this, [this] {
-        if (m_search.has_searched())
-            on_filter_results();
-        else
-            on_new_search();
-    });
-    // Results of one width mean nothing for another, so a new type starts over.
-    connect(m_search_type, &QComboBox::currentIndexChanged, this, [this] {
-        m_search.clear();
-        show_results();
-    });
-    connect(m_results, &QTableWidget::itemSelectionChanged, this, &CheatsDialog::on_result_selected);
-    connect(m_results, &QTableWidget::customContextMenuRequested, this, &CheatsDialog::on_results_context_menu);
-    connect(m_results, &QTableWidget::cellDoubleClicked, this, [this] { on_add_cheat(); });
-    connect(m_apply_button, &QPushButton::clicked, this, &CheatsDialog::on_apply_value);
-    connect(m_current_value, &QLineEdit::returnPressed, this, &CheatsDialog::on_apply_value);
-    connect(m_add_cheat_button, &QPushButton::clicked, this, &CheatsDialog::on_add_cheat);
-    connect(m_refresh_timer, &QTimer::timeout, this, &CheatsDialog::refresh_result_values);
+    connect(search_button, &QPushButton::clicked, this, &CheatsDialog::search_requested);
+    connect(m_tree, &QTreeWidget::customContextMenuRequested, this, &CheatsDialog::on_tree_context_menu);
 
     reload();
 }
@@ -311,7 +252,7 @@ CheatsDialog::Game *CheatsDialog::selected_game() {
 
 std::optional<size_t> CheatsDialog::selected_cheat() const {
     const auto *item = m_tree->currentItem();
-    if (!item || !item->parent())
+    if (!item || !item->data(COLUMN_NAME, cheat_role).isValid())
         return std::nullopt;
     return static_cast<size_t>(item->data(COLUMN_NAME, cheat_role).toULongLong());
 }
@@ -339,7 +280,7 @@ void CheatsDialog::on_reload() {
     reload(false);
 }
 
-void CheatsDialog::reload(bool keep_toggles) {
+void CheatsDialog::reload(bool keep_changes) {
     std::string selected_title_id;
     std::optional<size_t> selected_index;
     if (const Game *game = selected_game()) {
@@ -347,25 +288,29 @@ void CheatsDialog::reload(bool keep_toggles) {
         selected_index = selected_cheat();
     }
 
+    remember_groups();
     std::set<std::string> expanded;
     for (const auto &game : m_games) {
         if (game.item && game.item->isExpanded())
             expanded.insert(game.info.title_id);
     }
 
-    // Toggles of a game that is not running only exist here until saved, a game starting or another one being saved must not drop them.
+    // Changes to a game that is not running only exist here until saved, a game starting or another one being saved must not drop them.
     std::map<std::string, std::vector<cheat::Cheat>> unsaved;
-    if (keep_toggles) {
+    if (keep_changes) {
         for (auto &game : m_games) {
-            const auto toggled = [](const cheat::Cheat &cheat) { return cheat.enabled != cheat.enabled_on_boot; };
-            if (game.loaded && !is_live(game) && std::ranges::any_of(game.file.cheats, toggled))
+            const auto changed = [](const cheat::Cheat &cheat) {
+                return (cheat.enabled != cheat.enabled_on_boot)
+                    || std::ranges::any_of(cheat.values, [](const cheat::CheatValue &value) { return value.bits != value.saved_bits; });
+            };
+            if (game.loaded && !is_live(game) && std::ranges::any_of(game.file.cheats, changed))
                 unsaved.emplace(game.info.title_id, std::move(game.file.cheats));
         }
     }
 
-    std::map<std::string, QString> app_titles;
+    std::map<std::string, std::pair<QString, std::string>> apps;
     for (const auto &app : app::get_apps(emuenv))
-        app_titles.emplace(app.title_id, QString::fromStdString(app.title));
+        apps.emplace(app.title_id, std::pair{ QString::fromStdString(app.title), app.app_ver });
 
     const std::string running = running_title_id();
 
@@ -381,13 +326,15 @@ void CheatsDialog::reload(bool keep_toggles) {
 
     for (auto &game : m_games) {
         const auto &title_id = game.info.title_id;
-        game.installed = app_titles.contains(title_id);
-        if (const auto it = app_titles.find(title_id); it != app_titles.end())
-            game.title = it->second;
-        else if (title_id == running)
+        if (const auto it = apps.find(title_id); it != apps.end()) {
+            game.installed = true;
+            game.title = it->second.first;
+            game.app_version = it->second.second;
+        } else if (title_id == running) {
             game.title = QString::fromStdString(emuenv.current_app_title);
-        else if (title_id == m_focus_title_id)
+        } else if (title_id == m_focus_title_id) {
             game.title = m_focus_title;
+        }
         if (game.title.isEmpty())
             game.title = QString::fromStdString(game.info.name);
     }
@@ -427,11 +374,7 @@ void CheatsDialog::reload(bool keep_toggles) {
 
         if (const auto it = unsaved.find(game.info.title_id); (it != unsaved.end()) && !is_live(game)) {
             load_game(game);
-            const auto &previous = it->second;
-            for (size_t c = 0; c < std::min(game.file.cheats.size(), previous.size()); ++c) {
-                if (game.file.cheats[c].name == previous[c].name)
-                    game.file.cheats[c].enabled = previous[c].enabled;
-            }
+            cheat::keep_unsaved_changes(it->second, game.file.cheats);
             populate_cheats(game);
         }
     }
@@ -448,7 +391,6 @@ void CheatsDialog::reload(bool keep_toggles) {
         select_game(running);
 
     apply_filter();
-    update_search_state();
     on_selection_changed();
 }
 
@@ -468,29 +410,99 @@ void CheatsDialog::load_game(Game &game) {
     populate_cheats(game);
 }
 
+void CheatsDialog::remember_groups() {
+    for (const auto &game : m_games) {
+        for (int i = 0; game.item && (i < game.item->childCount()); ++i) {
+            const auto *group = game.item->child(i);
+            if (!group->data(COLUMN_NAME, cheat_role).isValid())
+                m_open_groups[{ game.info.title_id, group->text(COLUMN_NAME) }] = group->isExpanded();
+        }
+    }
+}
+
 void CheatsDialog::populate_cheats(Game &game) {
     const bool was_populating = m_populating;
     m_populating = true;
 
     auto *item = game.item;
     qDeleteAll(item->takeChildren());
+    game.cheat_items.clear();
 
     const auto game_index = item->data(COLUMN_NAME, game_role);
+
+    // A file may hold the cheats of several versions, those for this game come first and the ones for another last.
+    struct Group {
+        cheat::Compatibility compatibility;
+        QString name;
+        QString warning;
+        QTreeWidgetItem *item = nullptr;
+        int count = 0;
+    };
+    std::vector<Group> groups;
+    std::vector<size_t> group_of_cheat;
+    for (const auto &cheat : game.file.cheats) {
+        Group group{ .compatibility = compatibility(game, cheat), .warning = mismatch_text(game, cheat) };
+        group.name = cheat.info.version.empty() ? tr("Unknown version") : tr("Version %1").arg(QString::fromStdString(cheat.info.version));
+        if (group.compatibility == cheat::Compatibility::nid_mismatch)
+            group.name = tr("%1, NID %2").arg(group.name, format_nid(*cheat.info.nid));
+        // Cheats of the same version by several authors, of which only some gave a NID, stay together.
+        const auto it = std::ranges::find_if(groups, [&](const Group &other) {
+            return (other.name == group.name) && (is_mismatch(other.compatibility) == is_mismatch(group.compatibility));
+        });
+        group_of_cheat.push_back(static_cast<size_t>(it - groups.begin()));
+        if (it == groups.end())
+            groups.push_back(std::move(group));
+        ++groups[group_of_cheat.back()].count;
+    }
+
+    if (groups.size() > 1) {
+        std::vector<Group *> order;
+        for (auto &group : groups)
+            order.push_back(&group);
+        std::ranges::stable_sort(order, {}, [](const Group *group) {
+            return is_mismatch(group->compatibility) ? 2 : ((group->compatibility == cheat::Compatibility::match) ? 0 : 1);
+        });
+        for (auto *group : order) {
+            const bool mismatch = is_mismatch(group->compatibility);
+            group->item = new QTreeWidgetItem(item);
+            group->item->setText(COLUMN_NAME, group->name);
+            group->item->setText(COLUMN_CODES, tr("%n cheat(s)", "", group->count));
+            group->item->setData(COLUMN_NAME, game_role, game_index);
+            if (mismatch) {
+                group->item->setIcon(COLUMN_NAME, style()->standardIcon(QStyle::SP_MessageBoxWarning));
+                group->item->setToolTip(COLUMN_NAME, group->warning);
+            }
+        }
+    }
+
     for (size_t i = 0; i < game.file.cheats.size(); ++i) {
         const auto &cheat = game.file.cheats[i];
 
-        auto *child = new QTreeWidgetItem(item);
+        auto *group_item = groups[group_of_cheat[i]].item;
+        auto *child = new QTreeWidgetItem(group_item ? group_item : item);
+        game.cheat_items.push_back(child);
         child->setText(COLUMN_NAME, QString::fromStdString(cheat.name));
         child->setData(COLUMN_NAME, game_role, game_index);
         child->setData(COLUMN_NAME, cheat_role, static_cast<qulonglong>(i));
         child->setFlags(child->flags() | Qt::ItemIsUserCheckable);
         child->setCheckState(COLUMN_NAME, cheat.enabled ? Qt::Checked : Qt::Unchecked);
+        child->setText(COLUMN_VALUE, values_text(cheat));
         child->setText(COLUMN_CODES, QString::number(cheat.lines.size()));
         child->setText(COLUMN_ON_BOOT, cheat.enabled_on_boot ? tr("Yes") : tr("No"));
         if (cheat.broken) {
             child->setForeground(COLUMN_NAME, palette().brush(QPalette::Disabled, QPalette::Text));
             child->setToolTip(COLUMN_NAME, tr("Vita3K could not interpret these codes, so the cheat is not applied."));
+        } else if (const QString warning = mismatch_text(game, cheat); !warning.isEmpty()) {
+            child->setIcon(COLUMN_NAME, style()->standardIcon(QStyle::SP_MessageBoxWarning));
+            child->setToolTip(COLUMN_NAME, warning);
         }
+    }
+
+    for (const auto &group : groups) {
+        if (!group.item)
+            continue;
+        const auto open = m_open_groups.find({ game.info.title_id, group.name });
+        group.item->setExpanded((open != m_open_groups.end()) ? open->second : !is_mismatch(group.compatibility));
     }
 
     item->setText(COLUMN_CODES, game.file.cheats.empty() ? QString() : tr("%n cheat(s)", "", static_cast<int>(game.file.cheats.size())));
@@ -506,9 +518,10 @@ void CheatsDialog::select_game(const std::string &title_id, std::optional<size_t
         return;
 
     QTreeWidgetItem *target = game->item;
-    if (cheat && game->loaded && (*cheat < static_cast<size_t>(game->item->childCount()))) {
-        game->item->setExpanded(true);
-        target = game->item->child(static_cast<int>(*cheat));
+    if (cheat && (*cheat < game->cheat_items.size())) {
+        target = game->cheat_items[*cheat];
+        for (auto *parent = target->parent(); parent; parent = parent->parent())
+            parent->setExpanded(true);
     }
 
     m_tree->setCurrentItem(target);
@@ -549,11 +562,24 @@ void CheatsDialog::apply_filter() {
         const bool game_matches = needle.isEmpty() || game_item->text(COLUMN_NAME).contains(needle, Qt::CaseInsensitive);
 
         bool any_cheat_matches = false;
+        std::set<QTreeWidgetItem *> matching_groups;
+        if (index < m_games.size()) {
+            for (auto *cheat_item : m_games[index].cheat_items) {
+                const bool matches = cheat_item->text(COLUMN_NAME).contains(needle, Qt::CaseInsensitive);
+                cheat_item->setHidden(!game_matches && !matches);
+                if (!needle.isEmpty() && matches) {
+                    any_cheat_matches = true;
+                    matching_groups.insert(cheat_item->parent());
+                }
+            }
+        }
         for (int c = 0; c < game_item->childCount(); ++c) {
-            auto *cheat_item = game_item->child(c);
-            const bool matches = cheat_item->text(COLUMN_NAME).contains(needle, Qt::CaseInsensitive);
-            cheat_item->setHidden(!game_matches && !matches);
-            any_cheat_matches |= !needle.isEmpty() && matches;
+            auto *group = game_item->child(c);
+            if (group->data(COLUMN_NAME, cheat_role).isValid())
+                continue;
+            group->setHidden(!game_matches && !matching_groups.contains(group));
+            if (!game_matches && matching_groups.contains(group))
+                group->setExpanded(true);
         }
 
         game_item->setHidden(!game_matches && !any_cheat_matches);
@@ -562,7 +588,10 @@ void CheatsDialog::apply_filter() {
     }
 
     // Enable All, Disable All and Save act on the current game, which must not be one the filter hides.
-    if (auto *current = m_tree->currentItem(); current && (current->isHidden() || (current->parent() && current->parent()->isHidden()))) {
+    bool current_hidden = false;
+    for (const auto *item = m_tree->currentItem(); item; item = item->parent())
+        current_hidden |= item->isHidden();
+    if (current_hidden) {
         m_tree->clearSelection();
         m_tree->setCurrentItem(nullptr);
         on_selection_changed();
@@ -602,43 +631,180 @@ void CheatsDialog::update_status() {
     if (!game->file.cheats.empty() && !is_live(*game))
         status += QStringLiteral(" — ") + tr("this game is not running, press Save to have these cheats on when it boots");
 
+    const auto mismatched = std::ranges::count_if(game->file.cheats, [&](const cheat::Cheat &cheat) { return cheat.enabled && is_mismatch(compatibility(*game, cheat)); });
+    if (mismatched > 0)
+        status += QStringLiteral("\n") + tr("%n of them written for another version of the game, they may do nothing or crash it", "", static_cast<int>(mismatched));
+
     m_status->setText(status);
 }
 
+cheat::Compatibility CheatsDialog::compatibility(const Game &game, const cheat::Cheat &cheat) const {
+    // Only the running game has its executable loaded, the version of the others comes from the app list.
+    if (is_live(game)) {
+        const auto [version, nid] = cheat::loaded_executable(emuenv.cheat);
+        return cheat::check_compatibility(cheat.info, version, nid);
+    }
+    return cheat::check_compatibility(cheat.info, game.app_version, std::nullopt);
+}
+
+QString CheatsDialog::mismatch_text(const Game &game, const cheat::Cheat &cheat) const {
+    switch (compatibility(game, cheat)) {
+    case cheat::Compatibility::nid_mismatch:
+        return tr("Written for the executable with the NID %1, this game has %2. The cheat may do nothing or crash the game.")
+            .arg(format_nid(*cheat.info.nid), format_nid(*cheat::loaded_executable(emuenv.cheat).second));
+    case cheat::Compatibility::version_mismatch:
+        return tr("Written for version %1, this game is version %2. The cheat may do nothing or crash the game.")
+            .arg(QString::fromStdString(cheat.info.version), QString::fromStdString(is_live(game) ? cheat::loaded_executable(emuenv.cheat).first : game.app_version));
+    default:
+        return {};
+    }
+}
+
+void CheatsDialog::add_info_row(const QString &label, const QString &text) {
+    if (text.isEmpty())
+        return;
+
+    auto *value = new QLabel(text);
+    // Everything here comes from a file somebody else wrote.
+    value->setTextFormat(Qt::PlainText);
+    value->setWordWrap(true);
+    value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    if (label.isEmpty())
+        m_info->addRow(value);
+    else
+        m_info->addRow(label, value);
+}
+
+void CheatsDialog::add_value_rows(const Game &game, size_t index) {
+    const auto &cheat = game.file.cheats[index];
+    const auto game_index = static_cast<size_t>(&game - m_games.data());
+    for (size_t i = 0; i < cheat.values.size(); ++i) {
+        const auto &value = cheat.values[i];
+        const double current = cheat::decode_value(value, value.bits);
+        const bool is_float = value.type == cheat::ValueType::float32;
+
+        // 32-bit integers do not fit a QSpinBox, all of them do fit a double.
+        auto *spin_box = new QDoubleSpinBox;
+        spin_box->setDecimals(is_float ? 3 : 0);
+        spin_box->setSingleStep(is_float ? 0.1 : 1);
+        // A file edited by hand may hold a value outside of the range, showing another one would be a lie.
+        spin_box->setRange(std::min(value.minimum, current), std::max(value.maximum, current));
+        spin_box->setValue(current);
+        spin_box->setMinimumWidth(120);
+
+        auto *reset_button = new QPushButton(tr("Default"));
+        reset_button->setAutoDefault(false);
+        reset_button->setToolTip(tr("Go back to %1.").arg(format_value(value, value.default_bits)));
+        reset_button->setEnabled(value.bits != value.default_bits);
+
+        auto *range = new QLabel(tr("%1 to %2").arg(format_number(value.minimum, 10), format_number(value.maximum, 10)));
+        range->setEnabled(false);
+
+        auto *row = new QHBoxLayout;
+        row->addWidget(spin_box);
+        row->addWidget(reset_button);
+        row->addWidget(range);
+        row->addStretch();
+        auto *label = new QLabel(tr("%1:").arg(QString::fromStdString(value.name)));
+        label->setTextFormat(Qt::PlainText);
+        m_info->addRow(label, row);
+
+        connect(spin_box, &QDoubleSpinBox::valueChanged, this, [this, game_index, index, i, reset_button, value](double number) {
+            const uint32_t bits = cheat::encode_value(value, number);
+            set_cheat_value(game_index, index, i, bits);
+            reset_button->setEnabled(bits != value.default_bits);
+        });
+        connect(reset_button, &QPushButton::clicked, spin_box, [spin_box, value] {
+            spin_box->setValue(cheat::decode_value(value, value.default_bits));
+        });
+    }
+}
+
 void CheatsDialog::update_details() {
-    Game *game = selected_game();
-    if (!game) {
-        m_details->clear();
-        return;
-    }
+    // Replaces the widget of the previous selection along with every row in it.
+    auto *content = new QWidget;
+    m_info = new QFormLayout(content);
+    m_info->setRowWrapPolicy(QFormLayout::WrapLongRows);
 
+    const Game *game = selected_game();
     const auto index = selected_cheat();
-    if (!index || !game->loaded || (*index >= game->file.cheats.size())) {
-        QString text = QString::fromStdString(game->info.title_id);
-        if (!game->title.isEmpty())
-            text += QStringLiteral(" ") + game->title;
-        text += QStringLiteral("\n");
-        if (game->info.path.empty()) {
-            text += tr("No cheat file yet. Search for a value below and add it as a cheat, or put %1.psv in %2.")
-                        .arg(QString::fromStdString(game->info.title_id), gui::utils::to_qt_path(emuenv.cheat_path));
-        } else {
-            text += gui::utils::to_qt_path(game->info.path);
-            if (game->loaded && !game->file.header.empty())
-                text += QStringLiteral("\n") + QString::fromStdString(game->file.header);
+    if (!game) {
+        add_info_row({}, tr("Select a game or a cheat."));
+    } else if (!index || !game->loaded || (*index >= game->file.cheats.size())) {
+        const QString title_id = QString::fromStdString(game->info.title_id);
+        add_info_row(tr("Game:"), game->title);
+        add_info_row(tr("Title ID:"), title_id);
+        add_info_row(tr("Version:"), QString::fromStdString(game->app_version));
+        if (is_live(*game)) {
+            if (const auto nid = cheat::loaded_executable(emuenv.cheat).second)
+                add_info_row(tr("NID:"), format_nid(*nid));
         }
-        m_details->setPlainText(text);
+        if (game->info.path.empty()) {
+            add_info_row({}, tr("No cheat file yet. Add a cheat with Cheat Search while the game runs, or put %1.psv in %2.").arg(title_id, gui::utils::to_qt_path(emuenv.cheat_path)));
+        } else {
+            add_info_row(tr("File:"), gui::utils::to_qt_path(game->info.path.filename()));
+        }
+    } else {
+        const auto &cheat = game->file.cheats[*index];
+
+        auto *name = new QLabel(QString::fromStdString(cheat.name));
+        name->setTextFormat(Qt::PlainText);
+        name->setWordWrap(true);
+        auto font = name->font();
+        font.setBold(true);
+        name->setFont(font);
+        m_info->addRow(name);
+
+        if (cheat.broken)
+            add_info_row({}, tr("Vita3K could not interpret these codes, so the cheat is not applied. See the log for details."));
+        if (const QString warning = mismatch_text(*game, cheat); !warning.isEmpty())
+            add_info_row({}, QStringLiteral("\u26A0 ") + warning);
+
+        add_value_rows(*game, *index);
+
+        add_info_row({}, QString::fromStdString(cheat.description));
+        const bool matches = compatibility(*game, cheat) == cheat::Compatibility::match;
+        add_info_row(tr("Version:"), (matches && !cheat.info.version.empty()) ? tr("%1 (matches this game)").arg(QString::fromStdString(cheat.info.version)) : QString::fromStdString(cheat.info.version));
+        add_info_row(tr("NID:"), cheat.info.nid ? format_nid(*cheat.info.nid) : QString());
+        add_info_row(tr("Region:"), QString::fromStdString(cheat.info.region));
+        add_info_row(tr("Author:"), QString::fromStdString(cheat.info.author));
+        add_info_row(tr("Notes:"), QString::fromStdString(cheat.info.notes));
+        add_info_row(tr("File:"), tr("%1, line %2").arg(gui::utils::to_qt_path(game->file.path.filename())).arg(cheat.line_number));
+    }
+
+    m_info_area->setWidget(content);
+    update_codes();
+}
+
+void CheatsDialog::update_codes() {
+    const Game *game = selected_game();
+    const auto index = selected_cheat();
+    if (!game || !index || !game->loaded || (*index >= game->file.cheats.size())) {
+        m_codes->clear();
         return;
     }
 
-    const auto &cheat = game->file.cheats[*index];
-    QString text = QStringLiteral("_V%1 %2\n").arg(cheat.enabled_on_boot ? 1 : 0).arg(QString::fromStdString(cheat.name));
-    for (const auto &line : cheat.lines)
+    QString text;
+    for (const auto &line : game->file.cheats[*index].lines)
         text += QString::fromStdString(cheat::format_code_line(line)) + QStringLiteral("\n");
+    m_codes->setPlainText(text);
+}
 
-    if (cheat.broken)
-        text += QStringLiteral("\n") + tr("Vita3K could not interpret these codes, so the cheat is not applied. See the log for details.");
+void CheatsDialog::set_cheat_value(size_t game_index, size_t index, size_t value_index, uint32_t bits) {
+    if ((game_index >= m_games.size()) || (index >= m_games[game_index].file.cheats.size()))
+        return;
 
-    m_details->setPlainText(text);
+    Game &game = m_games[game_index];
+    auto &cheat = game.file.cheats[index];
+    cheat::set_value_bits(cheat, value_index, bits);
+    if (is_live(game))
+        cheat::set_cheat_value(emuenv.cheat, index, value_index, bits);
+
+    if (index < game.cheat_items.size()) {
+        const QSignalBlocker blocker(m_tree);
+        game.cheat_items[index]->setText(COLUMN_VALUE, values_text(cheat));
+    }
+    update_codes();
 }
 
 void CheatsDialog::set_cheat_enabled(Game &game, size_t index, bool enabled) {
@@ -659,19 +825,28 @@ void CheatsDialog::set_all_enabled(bool enabled) {
     if (!game || !game->loaded)
         return;
 
+    int skipped = 0;
     m_populating = true;
     for (size_t i = 0; i < game->file.cheats.size(); ++i) {
+        const auto &cheat = game->file.cheats[i];
+        // These would overwrite something else, they are only turned on one by one.
+        if (enabled && is_mismatch(compatibility(*game, cheat))) {
+            skipped += !cheat.enabled;
+            continue;
+        }
         set_cheat_enabled(*game, i, enabled);
-        if (auto *item = game->item->child(static_cast<int>(i)))
-            item->setCheckState(COLUMN_NAME, enabled ? Qt::Checked : Qt::Unchecked);
+        if (i < game->cheat_items.size())
+            game->cheat_items[i]->setCheckState(COLUMN_NAME, enabled ? Qt::Checked : Qt::Unchecked);
     }
     m_populating = false;
 
     update_status();
+    if (skipped > 0)
+        m_status->setText(m_status->text() + QStringLiteral("\n") + tr("%n cheat(s) written for another version of the game left off", "", skipped));
 }
 
 void CheatsDialog::on_item_changed(QTreeWidgetItem *item, int column) {
-    if (m_populating || !item || !item->parent() || (column != COLUMN_NAME))
+    if (m_populating || !item || !item->data(COLUMN_NAME, cheat_role).isValid() || (column != COLUMN_NAME))
         return;
 
     const auto game_index = item->data(COLUMN_NAME, game_role).toULongLong();
@@ -681,7 +856,6 @@ void CheatsDialog::on_item_changed(QTreeWidgetItem *item, int column) {
     set_cheat_enabled(m_games[game_index], static_cast<size_t>(item->data(COLUMN_NAME, cheat_role).toULongLong()),
         item->checkState(COLUMN_NAME) == Qt::Checked);
     update_status();
-    update_details();
 }
 
 void CheatsDialog::on_master_toggled(bool enabled) {
@@ -726,208 +900,95 @@ void CheatsDialog::on_open_file() {
         gui::utils::open_dir(game->info.path.parent_path());
 }
 
-cheat::SearchType CheatsDialog::picked_type() const {
-    return static_cast<cheat::SearchType>(m_search_type->currentData().toInt());
-}
-
-void CheatsDialog::update_search_state() {
-    const std::string running = running_title_id();
-    if (running != m_search_title_id) {
-        m_search.clear();
-        m_search_title_id = running;
-        m_current_value->clear();
-    }
-
-    const bool can_search = !running.empty();
-    if (can_search) {
-        const Game *game = find_game(running);
-        const QString name = (game && !game->title.isEmpty()) ? game->title : QString::fromStdString(running);
-        m_search_hint->setText(tr("Search the memory of %1 for a value, change it in game, then filter the results until only its address is left.").arg(name));
-    } else {
-        m_search_hint->setText(tr("Start a game to search its memory."));
-    }
-
-    m_search_value->setEnabled(can_search);
-    m_search_type->setEnabled(can_search);
-    m_new_search_button->setEnabled(can_search);
-    m_results->setEnabled(can_search);
-
-    if (can_search)
-        m_refresh_timer->start();
-    else
-        m_refresh_timer->stop();
-
-    show_results();
-}
-
-void CheatsDialog::show_results() {
-    const auto &results = m_search.results();
-    const int shown = static_cast<int>(std::min<size_t>(results.size(), max_shown_results));
-
-    m_results->clearContents();
-    m_results->setRowCount(shown);
-    for (int row = 0; row < shown; ++row) {
-        m_results->setItem(row, RESULT_ADDRESS, new QTableWidgetItem(format_address(results[row])));
-        m_results->setItem(row, RESULT_VALUE, new QTableWidgetItem());
-    }
-    refresh_result_values();
-
-    if (!m_search.has_searched()) {
-        m_results_label->clear();
-    } else {
-        QString text = tr("%n result(s)", "", static_cast<int>(std::min<size_t>(results.size(), INT_MAX)));
-        if (static_cast<size_t>(shown) < results.size())
-            text += QStringLiteral(" — ") + tr("showing the first %1, filter to narrow them down").arg(max_shown_results);
-        if (m_search.truncated())
-            text += QStringLiteral("\n") + tr("The search stopped after %1 matches, the addresses past them are missing. Search for a value that is rarer.").arg(cheat::MemorySearch::max_results);
-        m_results_label->setText(text);
-    }
-
-    const bool running = !running_title_id().empty();
-    m_filter_results_button->setEnabled(running && m_search.has_searched());
-    on_result_selected();
-}
-
-void CheatsDialog::refresh_result_values() {
-    if (!isVisible() || running_title_id().empty())
-        return;
-
-    const auto type = m_search.type();
-    const auto &results = m_search.results();
-    for (int row = 0; row < m_results->rowCount(); ++row) {
-        auto *item = m_results->item(row, RESULT_VALUE);
-        if (!item || (static_cast<size_t>(row) >= results.size()))
-            continue;
-
-        const auto value = cheat::read_search_value(emuenv.mem, results[row], type);
-        const QString text = value ? QString::fromStdString(cheat::format_search_value(*value, type)) : tr("unreadable");
-        if (item->text() != text)
-            item->setText(text);
-    }
-}
-
-std::optional<uint32_t> CheatsDialog::selected_address() const {
-    const int row = m_results->currentRow();
-    const auto &results = m_search.results();
-    if ((row < 0) || (static_cast<size_t>(row) >= results.size()) || m_results->selectedItems().isEmpty())
-        return std::nullopt;
-    return results[row];
-}
-
-void CheatsDialog::on_result_selected() {
-    const auto address = selected_address();
-    const bool can_edit = address && !running_title_id().empty();
-    m_current_value->setEnabled(can_edit);
-    m_apply_button->setEnabled(can_edit);
-    m_add_cheat_button->setEnabled(can_edit);
-
-    if (!can_edit) {
-        m_current_value->clear();
-        return;
-    }
-
-    const auto value = cheat::read_search_value(emuenv.mem, *address, m_search.type());
-    m_current_value->setText(value ? QString::fromStdString(cheat::format_search_value(*value, m_search.type())) : QString());
-}
-
-void CheatsDialog::on_new_search() {
-    if (running_title_id().empty())
-        return;
-
-    const auto type = picked_type();
-    const auto value = cheat::parse_search_value(m_search_value->text().toStdString(), type);
-    if (!value) {
-        m_results_label->setText(tr("\"%1\" is not a valid %2 value.").arg(m_search_value->text(), m_search_type->currentText()));
-        return;
-    }
-
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    m_search.new_search(emuenv.mem, type, *value);
-    QApplication::restoreOverrideCursor();
-
-    show_results();
-}
-
-void CheatsDialog::on_filter_results() {
-    if (running_title_id().empty() || !m_search.has_searched())
-        return;
-
-    const auto value = cheat::parse_search_value(m_search_value->text().toStdString(), m_search.type());
-    if (!value) {
-        m_results_label->setText(tr("\"%1\" is not a valid %2 value.").arg(m_search_value->text(), m_search_type->currentText()));
-        return;
-    }
-
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    m_search.filter(emuenv.mem, *value);
-    QApplication::restoreOverrideCursor();
-
-    show_results();
-}
-
-void CheatsDialog::on_apply_value() {
-    const auto address = selected_address();
-    if (!address)
-        return;
-
-    const auto value = cheat::parse_search_value(m_current_value->text().toStdString(), m_search.type());
-    if (!value || !cheat::write_search_value(emuenv.mem, *address, m_search.type(), *value)) {
-        m_results_label->setText(tr("Could not write \"%1\" to %2.").arg(m_current_value->text(), format_address(*address)));
-        return;
-    }
-
-    refresh_result_values();
-}
-
-void CheatsDialog::on_add_cheat() {
-    const auto address = selected_address();
-    const std::string running = running_title_id();
-    if (!address || running.empty())
-        return;
-
-    const auto type = m_search.type();
-    auto value = cheat::parse_search_value(m_current_value->text().toStdString(), type);
-    if (!value)
-        value = cheat::read_search_value(emuenv.mem, *address, type);
-    if (!value)
-        return;
-
-    bool ok = false;
-    const QString suggested = tr("%1 = %2").arg(format_address(*address), QString::fromStdString(cheat::format_search_value(*value, type)));
-    const QString name = QInputDialog::getText(this, tr("Add Cheat"),
-        tr("The cheat keeps %1 at %2. Name it:").arg(format_address(*address), QString::fromStdString(cheat::format_search_value(*value, type))),
-        QLineEdit::Normal, suggested, &ok)
-                             .simplified();
-    if (!ok || name.isEmpty())
-        return;
-
-    cheat::Cheat added;
-    added.name = name.toStdString();
-    added.enabled = true;
-    added.lines.push_back(cheat::make_write_code(*address, type, *value));
-
-    if (!cheat::add_cheat(emuenv.cheat, emuenv.cheat_path, running, added, emuenv.mem,
-            [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); })) {
-        gui::utils::show_message_box(this, QMessageBox::Warning, tr("Cheats"),
-            tr("Failed to add the cheat to the cheat file of %1. Check the log for details.").arg(QString::fromStdString(running)),
-            { { QStringLiteral("ok"), tr("OK"), QMessageBox::AcceptRole, true } });
-        return;
-    }
-
+void CheatsDialog::show_added_cheat(const std::string &title_id) {
     reload();
-    if (const Game *game = find_game(running); game && !game->file.cheats.empty())
-        select_game(running, game->file.cheats.size() - 1);
+    if (const Game *game = find_game(title_id); game && !game->file.cheats.empty())
+        select_game(title_id, game->file.cheats.size() - 1);
 }
 
-void CheatsDialog::on_results_context_menu(const QPoint &pos) {
-    if (!m_results->itemAt(pos) || !selected_address())
+void CheatsDialog::on_tree_context_menu(const QPoint &pos) {
+    const auto *item = m_tree->itemAt(pos);
+    const Game *game = selected_game();
+    if (!item || !game)
         return;
 
     QMenu menu(this);
-    menu.addAction(tr("Add as Cheat..."), this, &CheatsDialog::on_add_cheat);
-    menu.addAction(tr("Copy Address"), this, [this] {
-        if (const auto address = selected_address())
-            QGuiApplication::clipboard()->setText(format_address(*address));
-    });
-    menu.exec(m_results->viewport()->mapToGlobal(pos));
+    if (selected_cheat()) {
+        menu.addAction(tr("Edit Cheat..."), this, &CheatsDialog::on_edit_cheat);
+        menu.addAction(tr("Copy Codes"), this, [this] { QApplication::clipboard()->setText(m_codes->toPlainText()); });
+        menu.addSeparator();
+    }
+    menu.addAction(tr("Open Cheat File"), this, &CheatsDialog::on_open_file)->setEnabled(!game->info.path.empty());
+    menu.exec(m_tree->viewport()->mapToGlobal(pos));
+}
+
+void CheatsDialog::on_edit_cheat() {
+    const Game *game = selected_game();
+    const auto index = selected_cheat();
+    if (!game || !index || (*index >= game->file.cheats.size()))
+        return;
+
+    // Copies, a game that starts or stops while the editor is open replaces the list.
+    const cheat::CheatFile file = game->file;
+    const cheat::Cheat cheat = file.cheats[*index];
+    const std::string title_id = game->info.title_id;
+    const QString path = gui::utils::to_qt_path(file.path);
+
+    const auto show_error = [&](const QString &text) {
+        gui::utils::show_message_box(this, QMessageBox::Warning, tr("Cheats"), text,
+            { { QStringLiteral("ok"), tr("OK"), QMessageBox::AcceptRole, true } });
+    };
+
+    const auto previous = cheat::read_cheat_text(file, cheat);
+    if (!previous) {
+        show_error(tr("%1 changed since it was read. Press Reload, then try again.").arg(path));
+        return;
+    }
+
+    const QString text = QString::fromStdString(*previous);
+    // Saving would replace every byte that is not UTF-8.
+    if (text.toStdString() != *previous) {
+        show_error(tr("%1 is not encoded in UTF-8, edit it in another editor.").arg(path));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Edit Cheat"));
+    dialog.resize(620, 480);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *location = new QLabel(tr("%1, line %2").arg(path).arg(cheat.line_number), &dialog);
+    location->setTextFormat(Qt::PlainText);
+    location->setWordWrap(true);
+    layout->addWidget(location);
+    auto *editor = new QPlainTextEdit(text, &dialog);
+    editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    layout->addWidget(editor, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    // A failed save comes back to the editor, what was typed must not get lost.
+    while (dialog.exec() == QDialog::Accepted) {
+        if (editor->toPlainText() == text)
+            return;
+
+        if (!cheat::replace_cheat_text(file, cheat, *previous, editor->toPlainText().toStdString())) {
+            show_error(tr("Failed to save %1. Check the log for details.").arg(path));
+            continue;
+        }
+
+        // The values just written win over the ones picked before, the other cheats keep theirs.
+        if (Game *edited = find_game(title_id); edited && (*index < edited->file.cheats.size()) && (edited->file.cheats[*index].name == cheat.name)) {
+            for (size_t i = 0; i < edited->file.cheats[*index].values.size(); ++i)
+                set_cheat_value(static_cast<size_t>(edited - m_games.data()), *index, i, edited->file.cheats[*index].values[i].saved_bits);
+        }
+
+        if (title_id == running_title_id()) {
+            cheat::reload_keeping_changes(emuenv.cheat, emuenv.cheat_path, title_id, emuenv.mem,
+                [this](uint32_t address, size_t size) { emuenv.kernel.invalidate_jit_cache(address, size); });
+        }
+        reload();
+        return;
+    }
 }

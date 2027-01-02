@@ -26,14 +26,45 @@
 
 namespace cheat {
 
+// The format allows at most five levels of indirection.
+static constexpr uint8_t max_pointer_level = 5;
+
+size_t pointer_block_lines(const CodeLine &head) {
+    return std::min<size_t>(head.param(), max_pointer_level);
+}
+
+size_t code_line_count(const std::vector<CodeLine> &lines, size_t index) {
+    if (index >= lines.size())
+        return 0;
+
+    const CodeLine &line = lines[index];
+    switch (line.type()) {
+    case CodeType::compression:
+        return 2;
+    case CodeType::pointer_write:
+        return 1 + pointer_block_lines(line);
+    case CodeType::pointer_compression:
+        // The block, then the line holding the count and the gaps.
+        return 1 + pointer_block_lines(line) + 1;
+    case CodeType::pointer_mov: {
+        // A pointer MOV is a destination block followed by a source block.
+        const size_t destination = 1 + pointer_block_lines(line);
+        const size_t source_index = index + destination;
+        if ((source_index >= lines.size()) || (lines[source_index].type() != CodeType::pointer_mov))
+            return destination;
+        return destination + 1 + pointer_block_lines(lines[source_index]);
+    }
+    default:
+        return 1;
+    }
+}
+
 namespace {
 
 // Bounds the lines the vblank thread walks for each cheat every frame.
 constexpr size_t max_lines = 4096;
 // A `$4` or `$7` code repeats its write up to 65535 times, this bounds all of them in one cheat.
 constexpr size_t max_repeated_writes = 0x10000;
-// The format allows at most five levels of indirection.
-constexpr uint8_t max_pointer_level = 5;
 
 uint32_t width_size(CodeWidth width) {
     switch (width) {
@@ -79,36 +110,6 @@ bool write_value(MemState &mem, uint32_t address, CodeWidth width, uint32_t valu
         bytes[i] = static_cast<uint8_t>((value >> (i * 8)) & 0xFF);
 
     return write_bytes(mem, address, bytes, size);
-}
-
-size_t pointer_block_lines(const CodeLine &head) {
-    return std::min<size_t>(head.param(), max_pointer_level);
-}
-
-size_t code_line_count(const std::vector<CodeLine> &lines, size_t index) {
-    if (index >= lines.size())
-        return 0;
-
-    const CodeLine &line = lines[index];
-    switch (line.type()) {
-    case CodeType::compression:
-        return 2;
-    case CodeType::pointer_write:
-        return 1 + pointer_block_lines(line);
-    case CodeType::pointer_compression:
-        // The block, then the line holding the count and the gaps.
-        return 1 + pointer_block_lines(line) + 1;
-    case CodeType::pointer_mov: {
-        // A pointer MOV is a destination block followed by a source block.
-        const size_t destination = 1 + pointer_block_lines(line);
-        const size_t source_index = index + destination;
-        if ((source_index >= lines.size()) || (lines[source_index].type() != CodeType::pointer_mov))
-            return destination;
-        return destination + 1 + pointer_block_lines(lines[source_index]);
-    }
-    default:
-        return 1;
-    }
 }
 
 // Runs once per cheat when it is loaded, the interpreter then trusts every code to be complete.
@@ -543,6 +544,8 @@ void unload(CheatState &state) {
     state.title_id.clear();
     state.file = {};
     state.modules.clear();
+    state.app_version.clear();
+    state.nid.reset();
     state.frames_presented.store(0, std::memory_order_relaxed);
     state.buttons.store(0, std::memory_order_relaxed);
 }
@@ -566,6 +569,14 @@ bool load(CheatState &state, const fs::path &cheats_dir, const std::string &titl
             cheat.broken = !Validator(cheat, state.modules).validate();
     }
 
+    // Only a warning, a cheat of another version may still work and the database may be wrong about it.
+    const auto mismatched = std::count_if(file.cheats.begin(), file.cheats.end(), [&state](const Cheat &cheat) {
+        const auto compatibility = check_compatibility(cheat.info, state.app_version, state.nid);
+        return cheat.enabled && ((compatibility == Compatibility::version_mismatch) || (compatibility == Compatibility::nid_mismatch));
+    });
+    if (mismatched > 0)
+        LOG_WARN("{} of the cheats turned on for {} were written for another version than {}", mismatched, title_id, state.app_version);
+
     state.title_id = title_id;
     state.file = std::move(file);
 
@@ -579,6 +590,16 @@ bool reload(CheatState &state, const fs::path &cheats_dir, const std::string &ti
     return load(state, cheats_dir, title_id);
 }
 
+bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit) {
+    const CheatFile before = snapshot(state);
+    const bool loaded = reload(state, cheats_dir, title_id, mem, invalidate_jit);
+
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    keep_unsaved_changes(before.cheats, state.file.cheats);
+
+    return loaded;
+}
+
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit) {
     auto path = find_cheat_file(cheats_dir, title_id);
     if (path.empty())
@@ -589,17 +610,12 @@ bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string 
     if (loaded_title_id(state) != title_id)
         return true;
 
-    // Reloading puts every cheat back to its boot state, carry over what was toggled since.
-    const CheatFile before = snapshot(state);
-    reload(state, cheats_dir, title_id, mem, invalidate_jit);
+    const size_t previous_count = snapshot(state).cheats.size();
+    reload_keeping_changes(state, cheats_dir, title_id, mem, invalidate_jit);
 
     const std::lock_guard<std::mutex> lock(state.mutex);
     auto &cheats = state.file.cheats;
-    for (size_t i = 0; i < std::min(cheats.size(), before.cheats.size()); ++i) {
-        if (cheats[i].name == before.cheats[i].name)
-            cheats[i].enabled = before.cheats[i].enabled;
-    }
-    if (cheats.size() == before.cheats.size() + 1)
+    if (cheats.size() == previous_count + 1)
         cheats.back().enabled = cheat.enabled;
 
     return true;
@@ -609,6 +625,13 @@ void add_module(CheatState &state, const CheatModule &module) {
     const std::lock_guard<std::mutex> lock(state.mutex);
 
     state.modules.push_back(module);
+}
+
+void set_executable(CheatState &state, const std::string &app_version, std::optional<uint32_t> nid) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+
+    state.app_version = app_version;
+    state.nid = nid;
 }
 
 void set_buttons(CheatState &state, uint32_t buttons) {
@@ -663,6 +686,13 @@ void set_cheat_enabled(CheatState &state, size_t index, bool enabled, MemState &
     }
 }
 
+void set_cheat_value(CheatState &state, size_t index, size_t value_index, uint32_t bits) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+
+    if (index < state.file.cheats.size())
+        set_value_bits(state.file.cheats[index], value_index, bits);
+}
+
 void set_all_cheats_enabled(CheatState &state, bool enabled, MemState &mem, const JitInvalidate &invalidate_jit) {
     const std::lock_guard<std::mutex> lock(state.mutex);
 
@@ -699,6 +729,12 @@ std::string loaded_title_id(const CheatState &state) {
     return state.title_id;
 }
 
+std::pair<std::string, std::optional<uint32_t>> loaded_executable(const CheatState &state) {
+    const std::lock_guard<std::mutex> lock(state.mutex);
+
+    return { state.app_version, state.nid };
+}
+
 CheatFile snapshot(const CheatState &state) {
     const std::lock_guard<std::mutex> lock(state.mutex);
 
@@ -711,8 +747,11 @@ bool save(CheatState &state) {
     if (!save_cheat_file(state.file))
         return false;
 
-    for (auto &cheat : state.file.cheats)
+    for (auto &cheat : state.file.cheats) {
         cheat.enabled_on_boot = cheat.enabled;
+        for (auto &value : cheat.values)
+            value.saved_bits = value.bits;
+    }
 
     return true;
 }

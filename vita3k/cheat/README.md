@@ -11,16 +11,22 @@ Support for the cheat databases of the PS Vita plugins [FinalCheat / VitaCheat][
 2. Open **Manage ▸ Cheats**, or right click a game in the app list and pick **Manage Cheats**.
    The cheat manager lists every game of the cheats folder, the running one first.
 3. Tick the cheats to turn on. While the game is running they take effect immediately, otherwise
-   press **Save** so that they are on the next time it boots. Selecting a cheat shows its codes
-   below the list, so what it writes can be checked before turning it on.
-4. **Save** writes the cheats that are on back to the file (as `_V1` markers), so that they come
-   back on the next time the game boots.
-5. **Open Cheat File** opens the database of the selected game in the default editor, and
-   **Reload** reads it back. Editing a cheat file while its game runs does not need a restart.
+   press **Save** so that they are on the next time it boots. Selecting a cheat shows its details
+   and its codes below the list, so what it writes can be checked before turning it on.
+4. Some cheats have a value to pick, such as the multiplier of the experience. It is changed in the
+   details, and takes effect immediately while the cheat is on.
+5. **Save** writes the cheats that are on back to the file (as `_V1` markers) along with the values,
+   so that they come back the next time the game boots.
+6. Right click a cheat and pick **Edit Cheat...** to edit its part of the file. **Open Cheat File**
+   opens the whole file in the default editor, and **Reload** reads it back. Neither needs a
+   restart of the game.
+
+A cheat written for another version of the game is marked with a warning, see
+[Metadata](#metadata). It can be turned on nevertheless.
 
 ### Cheat search
 
-While a game runs, **Cheat Search** finds the address of a value the way RPCS3 does: enter the
+While a game runs, **Cheat Search...** opens a window that finds the address of a value the way RPCS3 does: enter the
 value (decimal, or hexadecimal with `0x`), pick its type and press **New Search**. Change the value
 in game, enter the new one and press **Filter Results**, until only a few addresses are left.
 
@@ -61,6 +67,51 @@ Codes that span several lines put one word per line, in the second field of the 
 write the control word of those continuation lines either as `$0000` or as the marker of the block
 (`$33`, `$88`, `$89`), so it is not looked at.
 
+Lines starting with `#`, `;` or `//` are comments. Vita3K reads the ones described below, other
+tools and older versions of Vita3K skip them, so a file using them keeps working there.
+
+### Values the user can change
+
+```
+_V0 Experience multiplier
+$A200 81234560 00004770
+# Value: Multiplier = 10 (1..99)
+$A200 81234564 0000000A
+```
+
+`# Value: <name> = <default> (<minimum>..<maximum>)` lets the user change the last field of the code
+line below it. The line itself holds the current value, which is the only thing **Save** rewrites.
+
+- The value is a signed integer when the minimum is negative, and a float with `, float` after the
+  maximum: `# Value: Speed = 2 (0.5..4, float)`.
+- Values with the same name in one cheat are one value, for a cheat that needs it in several lines.
+- It works for the lines that write or compare a value: `$0`, `$4`, `$A`, `$D`, and the line that
+  closes a `$3` or a `$7` block. Anywhere else the comment is ignored and logged.
+
+### Metadata
+
+```
+# Title: Freedom Wars
+# Region: US
+# Version: 1.00
+# NID: 0x1234ABCD
+# Code Author: somebody
+
+_V0 Max Gold
+# This comment describes the cheat, it is shown along with it.
+$0200 81000000 3B9AC9FF
+```
+
+They apply to the cheats below them, a `Version` or a `NID` further down replaces both. `NID` is the
+one of the main executable, the same as in a patch file. When the file and the game both have a NID,
+it decides whether the cheats were written for this executable. Otherwise the versions are compared,
+where the field may list several (`1.00 / 1.03`), and one that is not clear (`Unknown`) counts as
+matching. A mismatch is only a warning.
+
+When a file holds cheats for several versions, the cheat manager lists them in a group for each
+version. The groups for another version than the one of the game come last and start closed, and
+**Enable All** leaves their cheats off. Cheats without a version or a NID are listed like any other.
+
 ## Combined databases
 
 A database that carries every game in one file opens the codes of each with a `_S <title id>`
@@ -81,9 +132,12 @@ _V0 inf.Money
 $0200 82CF52A8 000BDE31
 ```
 
+The metadata and value comments described above work inside a section too, and apply to that section
+only. Without a game name on the `_S` line, `# Title:` names the game in the cheat manager.
+
 Such a file is looked up by its `.db` or `.txt` extension, and a file named after the title id
-takes precedence over it. Turning cheats on and saving rewrites only the `_V` markers of that
-game's section, the other sections are left untouched.
+takes precedence over it. Saving rewrites only the `_V` markers and the changed
+values of that game's section, the other sections are left untouched.
 
 ## Supported code types
 

@@ -22,7 +22,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 
 struct MemState;
 
@@ -38,17 +40,26 @@ bool load(CheatState &state, const fs::path &cheats_dir, const std::string &titl
 
 bool reload(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit);
 
+// Same, but what was toggled and picked since the file was read stays as it is.
+bool reload_keeping_changes(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, MemState &mem, const JitInvalidate &invalidate_jit);
+
 // Writes `cheat` to the cheat file of the game, and turns it on right away when that game is running.
 bool add_cheat(CheatState &state, const fs::path &cheats_dir, const std::string &title_id, const Cheat &cheat, MemState &mem, const JitInvalidate &invalidate_jit);
 
 // Module index 0 of a `$B2` code is whichever module is registered first.
 void add_module(CheatState &state, const CheatModule &module);
 
+// Call it before load(), which warns about the cheats written for another executable.
+void set_executable(CheatState &state, const std::string &app_version, std::optional<uint32_t> nid);
+
 void set_buttons(CheatState &state, uint32_t buttons);
 
 void apply(CheatState &state, MemState &mem, const JitInvalidate &invalidate_jit);
 
 void set_cheat_enabled(CheatState &state, size_t index, bool enabled, MemState &mem, const JitInvalidate &invalidate_jit);
+
+// Takes effect at the next vblank when the cheat is on.
+void set_cheat_value(CheatState &state, size_t index, size_t value_index, uint32_t bits);
 
 void set_all_cheats_enabled(CheatState &state, bool enabled, MemState &mem, const JitInvalidate &invalidate_jit);
 
@@ -59,6 +70,9 @@ size_t enabled_cheat_count(const CheatState &state);
 
 // Title of the running game, empty when none is running.
 std::string loaded_title_id(const CheatState &state);
+
+// Version and NID given to set_executable().
+std::pair<std::string, std::optional<uint32_t>> loaded_executable(const CheatState &state);
 
 CheatFile snapshot(const CheatState &state);
 

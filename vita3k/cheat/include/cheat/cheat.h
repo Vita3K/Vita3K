@@ -20,6 +20,7 @@
 #include <util/fs.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,12 +73,58 @@ struct SavedMemory {
     std::vector<uint8_t> bytes;
 };
 
+enum class ValueType : uint8_t {
+    unsigned_int,
+    signed_int,
+    float32,
+};
+
+// A `# Value:` comment, it lets the user pick the value of the code line right below it.
+struct CheatValue {
+    std::string name;
+    ValueType type = ValueType::unsigned_int;
+    CodeWidth width = CodeWidth::bits32;
+    double minimum = 0;
+    double maximum = 0;
+    uint32_t default_bits = 0;
+    uint32_t bits = 0;
+    // What the file holds, `bits` differs from it until the cheats are saved.
+    uint32_t saved_bits = 0;
+    // Values of the same name within a cheat are one value, written to all of these lines.
+    std::vector<size_t> lines;
+};
+
+// What the `# Key: value` comments above a cheat say about it, every field may be empty.
+struct CheatInfo {
+    std::string title;
+    std::string author;
+    std::string region;
+    std::string version;
+    // Of the main executable, the same as the NID attribute of a patch.
+    std::optional<uint32_t> nid;
+    std::string notes;
+};
+
+// Whether a cheat was written for the executable of the game it is listed for.
+enum class Compatibility : uint8_t {
+    unknown,
+    match,
+    version_mismatch,
+    nid_mismatch,
+};
+
 struct Cheat {
     std::string name;
+    // Comments between the name of the cheat and its first code.
+    std::string description;
+    CheatInfo info;
     // `_V1`: the cheat is turned on automatically when the game boots.
     bool enabled_on_boot = false;
     bool enabled = false;
     std::vector<CodeLine> lines;
+    // Line of the file each entry of `lines` comes from, empty for a cheat that is not in a file yet.
+    std::vector<size_t> code_line_numbers;
+    std::vector<CheatValue> values;
     bool broken = false;
     std::vector<SavedMemory> saved_memory;
     size_t line_number = 0;
@@ -106,12 +153,37 @@ std::vector<CheatGame> list_cheat_games(const fs::path &cheats_dir);
 // Parse a cheat file. A malformed line marks its cheat as broken, it never aborts the parsing.
 CheatFile parse_cheat_file(const fs::path &path, const std::string &title_id);
 
-// Rewrite only the `_V0`/`_V1` markers of `file`, so that cheats on now are on again at next boot.
+// Rewrite only the `_V0`/`_V1` markers and the changed values of `file`, so that they are the same at next boot.
 bool save_cheat_file(const CheatFile &file);
+
+// Bits of `number` stored as the type of `value`, kept between its minimum and maximum.
+uint32_t encode_value(const CheatValue &value, double number);
+double decode_value(const CheatValue &value, uint32_t bits);
+
+// Change a value of `cheat` along with the code lines that hold it.
+void set_value_bits(Cheat &cheat, size_t value_index, uint32_t bits);
+
+// Carry what the user toggled and picked since `before` was read over to `after`, cheats are matched by name.
+void keep_unsaved_changes(const std::vector<Cheat> &before, std::vector<Cheat> &after);
+
+// The NID settles it when both sides have one, the version only counts otherwise.
+Compatibility check_compatibility(const CheatInfo &info, const std::string &app_version, std::optional<uint32_t> nid);
+
+// Text of `cheat` in its file, from the `_V` line to its last code. Empty when the file changed since it was parsed.
+std::optional<std::string> read_cheat_text(const CheatFile &file, const Cheat &cheat);
+
+// Replace what read_cheat_text() returned, the rest of the file is left as it is.
+bool replace_cheat_text(const CheatFile &file, const Cheat &cheat, const std::string &previous, const std::string &text);
 
 // Add `cheat` after the other cheats of `title_id` in `path`, creating the file when it is missing.
 bool append_cheat(const fs::path &path, const std::string &title_id, const Cheat &cheat);
 
 std::string format_code_line(const CodeLine &code);
+
+// Further lines a pointer code follows, each adds one offset.
+size_t pointer_block_lines(const CodeLine &head);
+
+// Lines the code at `index` spans, 0 past the end. A code cut short still returns what it should span.
+size_t code_line_count(const std::vector<CodeLine> &lines, size_t index);
 
 } // namespace cheat

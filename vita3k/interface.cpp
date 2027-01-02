@@ -522,8 +522,9 @@ static void do_patches(MemState &mem, const Patches &patches, const SceKernelMod
 }
 
 // Registers the modules a `$B2` code can pick from along with the cheat file of the title.
-static void load_cheats(EmuEnvState &emuenv, const SceKernelModuleInfo &module_info) {
+static void load_cheats(EmuEnvState &emuenv, const SceKernelModuleInfo &module_info, uint32_t module_nid) {
     cheat::unload(emuenv.cheat);
+    cheat::set_executable(emuenv.cheat, emuenv.app_info.app_version, (module_nid != 0) ? std::optional(module_nid) : std::nullopt);
 
     const cheat::JitInvalidate invalidate_jit = [&emuenv](uint32_t address, size_t size) {
         emuenv.kernel.invalidate_jit_cache(address, size);
@@ -654,7 +655,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
         patches.insert(patches.end(), xml_patches.begin(), xml_patches.end());
         if (!patches.empty())
             do_patches(emuenv.mem, patches, module->info);
-        load_cheats(emuenv, module->info);
+        load_cheats(emuenv, module->info, module_nid);
     } else
         return FileNotFound;
     // Set self name from self path, can contain folder, get file name only
