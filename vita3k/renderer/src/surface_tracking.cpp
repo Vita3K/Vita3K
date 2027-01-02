@@ -85,6 +85,15 @@ bool DrawnParts::has_other_samples(const SurfaceDesc &surface) const {
     return std::ranges::any_of(parts, [&](const Part &part) { return part.desc.samples != surface.samples; });
 }
 
+std::optional<SurfaceDesc> DrawnParts::find_last(const SurfaceDesc &image, const SurfaceDesc &texture, uint32_t scene) const {
+    std::optional<SurfaceDesc> last;
+    for (const Part &part : parts) {
+        if (part.scene >= scene && image.has_places_of(part.desc) && part.desc.covers(texture))
+            last = part.desc;
+    }
+    return last;
+}
+
 bool SurfaceWrites::has_pixels(Address begin, Address end) const {
     for (auto it = surfaces.lower_bound(begin - std::min(begin, largest)); it != surfaces.end() && it->first < end; ++it) {
         if (begin < it->second.end && !it->second.stored && !it->second.is_written())
@@ -96,13 +105,14 @@ bool SurfaceWrites::has_pixels(Address begin, Address end) const {
 void SurfaceWrites::next_scene(const std::optional<SurfaceDesc> &color) {
     finish_image();
     scene_color = color;
+    scene_has_draws = false;
     scene_start = SamplesStart::Background;
     scene++;
 }
 
-void SurfaceWrites::end_samples(bool has_draws) {
+void SurfaceWrites::end_samples() {
     for (const std::optional<SurfaceDesc> &surface : scene_samples) {
-        if (!surface || !has_draws)
+        if (!surface || !scene_has_draws)
             continue;
         Samples &tracked = samples_of(*surface)[surface->address];
         tracked.used.add(*surface, scene);
@@ -121,7 +131,11 @@ void SurfaceWrites::end_samples(bool has_draws) {
 void SurfaceWrites::finish_image() {
     if (scene_image) {
         Surface &surface = surfaces[scene_image];
-        surface.drawn.add(scene_color && scene_color->address == scene_image ? *scene_color : surface.image, scene);
+        const SurfaceDesc &part = scene_color && scene_color->address == scene_image ? *scene_color : surface.image;
+        surface.drawn.add(part, scene);
+        // Without draws the image still has what was there before the scene
+        if (scene_has_draws)
+            surface.image_parts.add(part, scene);
     }
     scene_image = 0;
 }
@@ -216,6 +230,7 @@ SceGxmMultisampleMode SurfaceWrites::get_multisample_mode(Address address, Sampl
 }
 
 void SurfaceWrites::begin_draws(MemState &mem, SceGxmMultisampleMode multisample_mode) {
+    scene_has_draws = true;
     // The memory can have changed since the scene started
     if (scene_start == SamplesStart::Image)
         scene_start = find_samples(mem, scene_loaded, scene_samples, scene_samples_in_memory);
@@ -439,6 +454,24 @@ TextureSource SurfaceWrites::find_source(const State &state, const SceGxmTexture
     return source;
 }
 
+SurfaceDesc SurfaceWrites::find_drawn(const SurfaceDesc &image, const SurfaceDesc &texture) const {
+    std::optional<SurfaceDesc> drawn;
+    if (image.samples) {
+        // What the scenes up to written_scene drew is gone. A scene only loads the samples that it can draw to.
+        const auto &tracked = samples_of(image);
+        if (const auto it = tracked.find(image.address); it != tracked.end())
+            drawn = it->second.used.find_last(image, texture, it->second.written_scene + 1);
+    } else if (const auto it = surfaces.find(image.address); it != surfaces.end()) {
+        drawn = it->second.image_parts.find_last(image, texture, 0);
+    }
+    if (drawn)
+        return *drawn;
+
+    // Nothing drew them before the current scene, which can sample its own surface
+    const std::optional<SurfaceDesc> &own = image.samples ? scene_samples[image.has_depth() ? 0 : 1] : scene_color;
+    return own && image.has_places_of(*own) && own->covers(texture) ? *own : image;
+}
+
 bool SurfaceWrites::begin_scene(State &state, MemState &mem, const SurfaceDesc &image, bool is_new) {
     if (image.address == scene_image && !is_new)
         return false;
@@ -470,8 +503,10 @@ bool SurfaceWrites::begin_scene(State &state, MemState &mem, const SurfaceDesc &
         tracked.loaded_scene = 0;
     tracked.image = image;
     tracked.has_image = true;
-    if (is_new)
+    if (is_new) {
         tracked.image_scene = scene;
+        tracked.image_parts = {};
+    }
     tracked.end = end;
     largest = std::max(largest, size);
     if (state.can_protect_memory) {
@@ -488,8 +523,10 @@ bool SurfaceWrites::begin_scene(State &state, MemState &mem, const SurfaceDesc &
 }
 
 void SurfaceWrites::mark_loaded(Address address) {
+    Surface &surface = surfaces[address];
     // The current scene comes after what is in guest memory
-    surfaces[address].loaded_scene = scene - 1;
+    surface.loaded_scene = scene - 1;
+    surface.image_parts.add(surface.image, surface.loaded_scene);
 }
 
 void SurfaceWrites::mark_written(Address begin, Address end, Address filled) {

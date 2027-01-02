@@ -95,11 +95,15 @@ std::pair<uint32_t, uint32_t> State::scale_pixel(const uint32_t pixel, const uin
 
 std::pair<uint32_t, uint32_t> State::scale_part(const uint32_t first, const uint32_t length, const uint32_t size, const uint32_t samples) const {
     // A sample starts inside of the host pixels of its pixel
-    const auto [pixel_start, pixel_end] = scale_pixel(first / samples, size);
-    const uint32_t start = std::clamp(scale_pixel(first, size * samples).first, pixel_start * samples, pixel_end * samples - 1);
+    const uint32_t surface_pixels = std::max(size / samples, 1u);
+    const auto [pixel_start, pixel_end] = scale_pixel(first / samples, surface_pixels);
+    const uint32_t start = std::clamp(scale_pixel(first, size).first, pixel_start * samples, pixel_end * samples - 1);
     // The end is that of an image with only the pixels up to there. A render target of that size draws no more.
     const uint32_t pixels = (first + length + samples - 1) / samples;
-    const uint32_t end = std::min(scale_size(first + length), scale_size(pixels) * samples);
+    uint32_t end = std::min(scale_size(first + length), scale_size(pixels) * samples);
+    // Below 1x the last of these can already be the host pixel of the next pixel of the surface
+    if (pixels <= surface_pixels)
+        end = std::min(end, scale_pixel(pixels - 1, surface_pixels).second * samples);
     return { start, std::max(end, start + 1) - start };
 }
 

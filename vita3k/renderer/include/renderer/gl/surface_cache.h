@@ -229,7 +229,7 @@ public:
     GLuint retrieve_depth_stencil_texture_handle(State &state, MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t guest_width,
         std::int32_t guest_height);
     // The texture with the depth that source says for a texture unit, 0 if there is none
-    GLuint retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, std::int32_t width, std::int32_t height);
+    GLuint retrieve_depth_as_texture(const State &state, std::size_t unit, const TextureSource &source, const SceGxmTexture &texture);
     GLuint retrieve_framebuffer_handle(State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr);
     GLuint retrieve_float_blend_framebuffer_handle(GLuint color_handle, GLuint ds_handle);

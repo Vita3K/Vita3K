@@ -580,7 +580,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     const auto start = info.surface.find_start(texture);
     if (!start)
         return std::nullopt;
-    const auto [start_x, start_sourced_line, width, height] = state.scale_texture(info.surface, gxm_texture, *start);
+    const SurfaceDesc drawn = state.surface_writes.find_drawn(info.surface, texture);
+    const auto [start_x, start_sourced_line, width, height] = state.scale_texture(drawn, gxm_texture, *start);
     // In pixels of the texture
     const uint32_t image_width = info.texture.width * bytes_per_pixel_in_store / bytes_per_pixel_requested;
     const uint32_t image_height = info.texture.height;
@@ -638,11 +639,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
 
     if (state.features.use_texture_viewport && same_format) {
         // use a texture viewport
+        // The columns and rows that the image has room for at the scale of the last scene
+        const float columns = static_cast<float>(drawn.width * image_width) / state.scale_size(drawn.width);
+        const float rows = static_cast<float>(drawn.height * image_height) / state.scale_size(drawn.height);
         *texture_viewport = {
-            .ratio = {
-                gxm::get_width(gxm_texture) / static_cast<float>(info.surface.width),
-                gxm::get_height(gxm_texture) / static_cast<float>(info.surface.height) },
-            .offset = { start->first / static_cast<float>(info.surface.width), start->second / static_cast<float>(info.surface.height) }
+            .ratio = { gxm::get_width(gxm_texture) / columns, gxm::get_height(gxm_texture) / rows },
+            .offset = { start->first / columns, start->second / rows }
         };
 
         // use the other view with the correct swizzle / gamma correction if anything differs
@@ -914,8 +916,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Mem
             cached_info->guest_width = std::max(cached_info->guest_width, guest_width);
             cached_info->guest_height = std::max(cached_info->guest_height, guest_height);
             if (!is_stencil_only) {
-                // The same depth can come with stencil at another address
+                // The same depth can come with stencil at another address, and with another format
                 set_stencil_address(mem, *cached_info, depth_stencil->stencil_data);
+                cached_info->surface = *depth_stencil;
             } else if (depth_stencil->force_load && !(state.surface_writes.can_load_stencil() && state.surface_writes.has_samples_in_memory(cached_info->surface.depth_data.address(), SamplesKind::Depth))) {
                 store_skipped_samples(state, mem, cached_info->surface.depth_data.address());
             } else { // The scene can replace the depth of the image too
@@ -1020,20 +1023,18 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         && memory_height == surface_height
         && source.column == 0
         && source.row == 0;
+    const std::optional<SurfaceDesc> image = is_stencil ? describe_stencil(cached_info.surface, surface_width, surface_height) : describe_depth(cached_info.surface, surface_width, surface_height);
+    const SurfaceDesc drawn = state.surface_writes.find_drawn(*image, describe_texture(texture));
 
     if (!reading_ds_attachment && (state.features.use_texture_viewport || same_dimension)) {
         // we can just sample from the surface itself
-
-        const float inv_surface_width = 1 / static_cast<float>(surface_width);
-        const float inv_surface_height = 1 / static_cast<float>(surface_height);
         if (state.features.use_texture_viewport) {
-            texture_viewport->offset = {
-                source.column * inv_surface_width,
-                source.row * inv_surface_height
-            };
-            texture_viewport->ratio = {
-                memory_width * inv_surface_width,
-                memory_height * inv_surface_height
+            // The columns and rows of samples that the image has room for at the scale of the last scene
+            const float columns = static_cast<float>(drawn.width * cached_info.texture.width) / state.scale_size(drawn.width / samples_x);
+            const float rows = static_cast<float>(drawn.height * cached_info.texture.height) / state.scale_size(drawn.height / samples_y);
+            *texture_viewport = {
+                .ratio = { memory_width / columns, memory_height / rows },
+                .offset = { source.column / columns, source.row / rows }
             };
         }
 
@@ -1045,8 +1046,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     }
 
     // The copy has every host pixel with one of the samples
-    const auto [first_column, columns] = state.scale_part(source.column, memory_width, cached_info.guest_width, samples_x);
-    const auto [first_row, rows] = state.scale_part(source.row, memory_height, cached_info.guest_height, samples_y);
+    const auto [first_column, columns] = state.scale_part(source.column, memory_width, drawn.width, samples_x);
+    const auto [first_row, rows] = state.scale_part(source.row, memory_height, drawn.height, samples_y);
     const uint32_t column = first_column / samples_x;
     const uint32_t row = first_row / samples_y;
     const uint32_t width = align(first_column + columns, samples_x) / samples_x - column;
@@ -1059,8 +1060,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         auto &read_surface = cached_info.read_surfaces[i];
         if (read_surface.image.width == width
             && read_surface.image.height == height
-            && read_surface.delta_row == source.row
-            && read_surface.delta_col == source.column) {
+            && read_surface.delta_row == row
+            && read_surface.delta_col == column) {
             read_surface_idx = i;
             break;
         }
@@ -1072,8 +1073,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         DepthSurfaceView read_only{
             .image = vkutil::Image(width, height, state.deep_stencil_use),
             .scene_timestamp = 0,
-            .delta_col = source.column,
-            .delta_row = source.row,
+            .delta_col = column,
+            .delta_row = row,
         };
         read_only.image.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
         // we want a texture view with only the depth or stencil aspect bit

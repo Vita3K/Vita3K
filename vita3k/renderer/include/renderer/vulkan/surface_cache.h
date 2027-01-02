@@ -117,6 +117,7 @@ struct DepthSurfaceView {
     std::vector<DepthStencilView> views;
     // used so that we copy the depth stencil at most once per scene
     uint64_t scene_timestamp;
+    // the host pixel it starts at, textures with the same start can need different ones
     uint32_t delta_col;
     uint32_t delta_row;
 };

@@ -301,7 +301,7 @@ COMMAND(handle_sync_surface_data) {
     // Without draws the scene leaves the depth and stencil as they were
     if (!render_context->scene_has_draws)
         render_context->stored_samples = {};
-    renderer.surface_writes.end_samples(render_context->scene_has_draws);
+    renderer.surface_writes.end_samples();
     for (const std::optional<SurfaceDesc> &samples : render_context->stored_samples) {
         if (!samples)
             continue;

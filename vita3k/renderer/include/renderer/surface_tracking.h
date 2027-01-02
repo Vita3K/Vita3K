@@ -74,13 +74,15 @@ public:
     bool covered_since(const SurfaceDesc &surface, uint32_t scene) const;
     // Whether any part has depth or stencil samples of another format than surface
     bool has_other_samples(const SurfaceDesc &surface) const;
+    // The last part of image with every pixel of texture, if it is from this scene or a later one
+    std::optional<SurfaceDesc> find_last(const SurfaceDesc &image, const SurfaceDesc &texture, uint32_t scene) const;
 
 private:
     struct Part {
         SurfaceDesc desc;
         uint32_t scene;
     };
-    // Mostly one, a scene that draws to all of an older part replaces it
+    // In the order of their scenes. Mostly one, a scene that draws to all of an older part replaces it.
     std::vector<Part> parts;
 };
 
@@ -124,7 +126,7 @@ public:
     // The first draw of the scene, from which on it changes the images and the memory of its surfaces
     void begin_draws(MemState &mem, SceGxmMultisampleMode multisample_mode);
     // The scene ends. Without draws it changed nothing.
-    void end_samples(bool has_draws);
+    void end_samples();
     // A scene starts to draw to an image, so the writes before it no longer count. Whether the image must be loaded from
     // guest memory first, which then has all its pixels. The image can be larger than the surface of the scene. is_new is
     // for one that nothing was drawn to. Does nothing for an image the scene already draws to.
@@ -147,6 +149,9 @@ public:
     // Without it guest memory doesn't have the pixels of the scenes, so it is the closest color surface that starts at or
     // below the texture, and the last drawn depth or stencil of those that do.
     TextureSource find_source(const State &state, const SceGxmTexture &gxm_texture) const;
+    // The last drawn or loaded part of image with every pixel of texture, else the part of the current scene, else
+    // image. Its size tells which host pixels have them.
+    SurfaceDesc find_drawn(const SurfaceDesc &image, const SurfaceDesc &texture) const;
     // The last scene, which drew to surface, is stored
     void mark_stored(const SurfaceDesc &surface);
     // What tracks the CPU writes to the surface at address, null if nothing does
@@ -161,6 +166,8 @@ private:
         SurfaceDesc image;
         // With the parts from before the image was made, which only guest memory has
         DrawnParts drawn;
+        // Only the parts that the image has, and the loaded ones. The size of each tells which host pixels have it.
+        DrawnParts image_parts;
         // The first scene that drew to the image
         uint32_t image_scene = 0;
         // The image has the pixels of all the surfaces up to this scene, 0 if it was not loaded
@@ -199,6 +206,7 @@ private:
     Address scene_image = 0;
     // The part of its color surface the current scene can draw to
     std::optional<SurfaceDesc> scene_color;
+    bool scene_has_draws = false;
     uint32_t scene = 0;
 
     struct Samples {

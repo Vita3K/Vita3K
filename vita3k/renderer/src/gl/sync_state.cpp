@@ -513,9 +513,6 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             context.self_sampling_mipmap_units &= ~(1U << index);
 
         if (can_be_surface) {
-            const std::uint16_t width = static_cast<std::uint16_t>(texture_width);
-            const std::uint16_t height = static_cast<std::uint16_t>(texture_height);
-
             if (const auto color_format = gxm::get_color_format(base_format); source.color && color_format) {
                 std::uint32_t swizz_raw = 0;
                 texture_as_surface = state.surface_cache.retrieve_color_surface_as_texture(state, source.color, texture, *color_format, swizz_raw);
@@ -536,7 +533,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             }
 
             if (!texture_as_surface && source.depth) {
-                texture_as_surface = state.surface_cache.retrieve_depth_as_texture(state, index, source, width, height);
+                texture_as_surface = state.surface_cache.retrieve_depth_as_texture(state, index, source, texture);
                 if (texture_as_surface) {
                     only_nearest = true;
                 }
