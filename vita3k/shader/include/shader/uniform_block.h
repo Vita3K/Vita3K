@@ -16,18 +16,20 @@ struct RenderVertUniformBlock {
     // viewport of a negative width, and on OpenGL y also takes the flip. Without a viewport, the flip of OpenGL only.
     std::array<float, 4> viewport_flip;
     float viewport_flag;
+    // The size of the render target in pixels, which are the units of the positions without a viewport
     float screen_width;
     float screen_height;
     float z_offset;
     float z_scale;
     float unclamped_depth = 0.0f;
-    // The x and y of the viewport of the Vita (a negative scale mirrors), in the units of screen_width, where a Vita
-    // snaps vertices
+    // The x and y of the viewport of the Vita (a negative scale mirrors), in pixels of the surface, where a Vita snaps
+    // vertices
     float viewport_x_offset = 0.0f;
     float viewport_y_offset = 0.0f;
     float viewport_x_scale = 1.0f;
     float viewport_y_scale = 1.0f;
-    // How many units of screen_width a pixel takes: 2 with MSAA and no downscale, where the surface is twice as large
+    // How many units of the positions a pixel takes: with a viewport 2 with MSAA and no downscale, where the surface is
+    // twice as large, and 1 without a viewport
     float units_per_pixel = 1.0f;
     // Not 0 when triangles are drawn as the points of their corners (SCE_GXM_POLYGON_MODE_TRIANGLE_POINT): the side of
     // the square a Vita draws for each corner, which is the width of the points and lines, in pixels of the host

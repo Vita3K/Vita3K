@@ -170,78 +170,52 @@ COMMAND_SET_STATE(uniform_buffer) {
 
 COMMAND_SET_STATE(viewport) {
     TRACY_FUNC_COMMANDS_SET_STATE(viewport);
-    const bool flat = helper.pop<bool>();
-    render_context->record.viewport_flat = flat;
+    GxmRecordState &record = render_context->record;
+    const RenderTarget *target = render_context->current_render_target;
+    record.viewport_flat = helper.pop<bool>();
 
-    const float previous_flip_y = render_context->record.viewport_flip[1];
-    if (!flat) {
-        // if we use msaa without downscaling the texture or the opposite, the surface size will differ from the expected
-        // one by a factor of 2, one way or an other
-        float factor = 1.0f;
-        const bool has_msaa = (render_context->current_render_target && render_context->current_render_target->multisample_mode);
-        const bool has_downscale = render_context->record.color_surface.downscale;
-        if (has_msaa && !has_downscale)
-            factor = 2.0f;
-        else if (!has_msaa && has_downscale)
-            factor = 1.0f;
-
-        const float xOffset = helper.pop<float>() * factor;
-        const float yOffset = helper.pop<float>() * factor;
-        const float zOffset = helper.pop<float>();
-        const float xScale = helper.pop<float>() * factor;
-        const float yScale = helper.pop<float>() * factor;
-        const float zScale = helper.pop<float>();
-
-        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
-        render_context->record.viewport_flip[0] = xScale < 0.0f ? -1.0f : 1.0f;
-        render_context->record.viewport_flip[1] = yScale < 0.0f ? -1.0f : 1.0f;
-        render_context->record.viewport_flip[2] = 1.0f;
-        render_context->record.viewport_flip[3] = 1.0f;
-        render_context->record.z_offset = zOffset;
-        render_context->record.z_scale = zScale;
-        render_context->record.viewport_xy = { xOffset, yOffset, xScale, yScale };
-
-        switch (renderer.current_backend) {
-        case Backend::OpenGL:
-            gl::sync_viewport_real(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
-            break;
-
-        case Backend::Vulkan:
-            vulkan::sync_viewport_real(*reinterpret_cast<vulkan::VKContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
-            break;
-
-        default:
-            REPORT_MISSING(renderer.current_backend);
-            break;
-        }
+    // Without downscale the surface of a multisampled scene is twice as large as its render target
+    const float factor = target && target->multisample_mode && !record.color_surface.downscale ? 2.0f : 1.0f;
+    const float previous_flip_y = record.viewport_flip[1];
+    if (record.viewport_flat) {
+        // The positions are in pixels of the render target, as if a viewport covered it. Outside of a scene there is none.
+        const float x = target ? target->guest_width * factor / 2 : 0.0f;
+        const float y = target ? target->guest_height * factor / 2 : 0.0f;
+        record.viewport_xy = { x, y, x, y };
+        record.viewport_flip = { 1.0f, -1.0f, 1.0f, 1.0f };
+        record.z_offset = 0.0f;
+        record.z_scale = 1.0f;
     } else {
-        render_context->record.viewport_flip[0] = 1.0f;
-        render_context->record.viewport_flip[1] = -1.0f;
-        render_context->record.viewport_flip[2] = 1.0f;
-        render_context->record.viewport_flip[3] = 1.0f;
-        render_context->record.z_offset = 0.0f;
-        render_context->record.z_scale = 1.0f;
-
-        switch (renderer.current_backend) {
-        case Backend::OpenGL:
-            gl::sync_viewport_flat(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
-            break;
-
-        case Backend::Vulkan:
-            vulkan::sync_viewport_flat(*reinterpret_cast<vulkan::VKContext *>(render_context));
-            break;
-
-        default:
-            REPORT_MISSING(renderer.current_backend);
-            break;
-        }
+        const float x_offset = helper.pop<float>() * factor;
+        const float y_offset = helper.pop<float>() * factor;
+        record.z_offset = helper.pop<float>();
+        const float x_scale = helper.pop<float>() * factor;
+        const float y_scale = helper.pop<float>() * factor;
+        record.z_scale = helper.pop<float>();
+        record.viewport_xy = { x_offset, y_offset, x_scale, y_scale };
+        // a negative width mirrors, which the viewport of a host cannot: the vertex shader does it
+        record.viewport_flip = { x_scale < 0.0f ? -1.0f : 1.0f, y_scale < 0.0f ? -1.0f : 1.0f, 1.0f, 1.0f };
     }
 
-    if (previous_flip_y != render_context->record.viewport_flip[1]) {
+    switch (renderer.current_backend) {
+    case Backend::OpenGL:
+        gl::sync_viewport(static_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context));
+        break;
+
+    case Backend::Vulkan:
+        vulkan::sync_viewport(*reinterpret_cast<vulkan::VKContext *>(render_context));
+        break;
+
+    default:
+        REPORT_MISSING(renderer.current_backend);
+        break;
+    }
+
+    if (previous_flip_y != record.viewport_flip[1]) {
         switch (renderer.current_backend) {
         case Backend::OpenGL:
             // We need to sync again state that uses the flip
-            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), render_context->record);
+            gl::sync_cull(*static_cast<gl::GLContext *>(render_context), record);
             break;
 
         case Backend::Vulkan:

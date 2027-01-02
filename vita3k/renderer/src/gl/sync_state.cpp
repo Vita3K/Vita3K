@@ -138,37 +138,12 @@ void sync_mask(const GLState &state, GLContext &context, const MemState &mem) {
     }
 }
 
-void sync_viewport_flat(const GLState &state, GLContext &context) {
-    const GLsizei display_w = context.record.color_surface.width;
-    const GLsizei display_h = context.record.color_surface.height;
-
-    const GLint vx = 0;
-    const GLint vy = 0;
-    const GLsizei vw = static_cast<GLsizei>(display_w * state.res_multiplier);
-    const GLsizei vh = static_cast<GLsizei>(display_h * state.res_multiplier);
-
-    auto &cache = context.state_cache;
-    if (!cache.viewport_valid || cache.viewport_is_float || cache.viewport[0] != vx || cache.viewport[1] != vy || cache.viewport[2] != vw || cache.viewport[3] != vh) {
-        glViewport(vx, vy, vw, vh);
-        cache.viewport[0] = vx;
-        cache.viewport[1] = vy;
-        cache.viewport[2] = vw;
-        cache.viewport[3] = vh;
-        cache.viewport_is_float = false;
-        cache.viewport_valid = true;
-    }
-    if (!cache.depth_range_valid) {
-        glDepthRangef(0.0f, 1.0f);
-        cache.depth_range_valid = true;
-    }
-}
-
-void sync_viewport_real(const GLState &state, GLContext &context, const float xOffset, const float yOffset, const float zOffset,
-    const float xScale, const float yScale, const float zScale) {
-    const GLfloat w = std::abs(2 * xScale);
-    const GLfloat h = std::abs(2 * yScale);
-    const GLfloat x = xOffset - std::abs(xScale);
-    const GLfloat y = yOffset - std::abs(yScale);
+void sync_viewport(const GLState &state, GLContext &context) {
+    const auto [x_offset, y_offset, x_scale, y_scale] = context.record.viewport_xy;
+    const GLfloat w = std::abs(2 * x_scale);
+    const GLfloat h = std::abs(2 * y_scale);
+    const GLfloat x = x_offset - std::abs(x_scale);
+    const GLfloat y = y_offset - std::abs(y_scale);
 
     auto &cache = context.state_cache;
 #ifndef __ANDROID__

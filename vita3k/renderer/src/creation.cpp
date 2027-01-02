@@ -219,13 +219,13 @@ bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProg
     return true;
 }
 
-float get_host_guard_band(const GxmRecordState &record, float units_per_pixel, float scale, float screen_width, float screen_height, const HostViewportLimits &limits) {
+float get_host_guard_band(const GxmRecordState &record, const RenderTarget &target, float units_per_pixel, float scale, const HostViewportLimits &limits) {
     if (record.viewport_flat)
         return 1.0f;
 
     float guard_band = HOST_GUARD_BAND;
     const float smaller = std::min(std::abs(record.viewport_xy[2]), std::abs(record.viewport_xy[3])) / units_per_pixel;
-    const bool measured = screen_width / units_per_pixel == 960.0f && screen_height / units_per_pixel == 544.0f;
+    const bool measured = target.guest_width == 960 && target.guest_height == 544;
     // a viewport of less than a pixel would be many times larger
     if (measured && smaller >= 1.0f)
         guard_band += 1.0f / smaller;
