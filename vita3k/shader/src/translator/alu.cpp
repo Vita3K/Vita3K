@@ -48,7 +48,8 @@ static void clear_missing_components(Operand &op) {
         return;
 
     for (auto &channel : op.swizzle) {
-        if (channel == SwizzleChannel::C_Z || channel == SwizzleChannel::C_W)
+        // The bits of an immediate are not converted to a float: as a 32-bit float they are a denormal, which reads as 0
+        if (channel == SwizzleChannel::C_Z || channel == SwizzleChannel::C_W || (op.bank == RegisterBank::IMMEDIATE && channel <= SwizzleChannel::C_W))
             channel = SwizzleChannel::C_0;
     }
 }
