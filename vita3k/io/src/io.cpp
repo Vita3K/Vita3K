@@ -176,7 +176,11 @@ void io_deinit(IOState &io) {
     io.title_id.clear();
     io.app_path.clear();
 
-    io.cachemap.clear();
+    {
+        std::lock_guard<std::mutex> lock(io.cachemap_mutex);
+        io.cachemap.clear();
+        io.scanned_case_roots.clear();
+    }
 
     {
         std::lock_guard<std::mutex> lock(io.overlay_mutex);
@@ -240,14 +244,32 @@ bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &tra
     if (!fs::exists(final_path, error))
         return false;
 
+    // Games probe for loose files that only exist in their archives, so a miss is common. Walking the directory
+    // again for each miss takes seconds on Android's FUSE storage, so that waits until forget_case_scans.
+    std::lock_guard<std::mutex> lock(io.cachemap_mutex);
+    if (io.scanned_case_roots.contains(final_path))
+        return true;
+
     for (fs::recursive_directory_iterator file(final_path, error), end; !error && file != end; file.increment(error)) {
         io.cachemap.emplace(string_utils::tolower(file->path().string()), file->path().string());
     }
+    if (!error)
+        io.scanned_case_roots.insert(final_path);
 
     return true;
 }
 
+// Has the scanned directories above a new entry walked again at the next miss
+static void forget_case_scans(IOState &io, const fs::path &host_path) {
+    const std::string path = host_path.generic_string();
+    std::lock_guard<std::mutex> lock(io.cachemap_mutex);
+    std::erase_if(io.scanned_case_roots, [&](const std::string &root) {
+        return path.starts_with(root + '/');
+    });
+}
+
 fs::path find_in_cache(IOState &io, const std::string &system_path) {
+    std::lock_guard<std::mutex> lock(io.cachemap_mutex);
     const auto find_path = io.cachemap.find(system_path);
 
     if (find_path != io.cachemap.end()) {
@@ -876,6 +898,7 @@ SceUID open_file(IOState &io, const char *path, const int flags, const SceMode m
         const int error = create_new_file(system_path);
         if (error != 0 && (error != EEXIST || exclusive))
             return IO_ERROR(host_open_error(error));
+        forget_case_scans(io, system_path);
         if (error == 0 && *read_only) {
             if (const int mode_error = set_read_only_with_open_files(io, system_path, true); mode_error != 0)
                 return IO_ERROR(mode_error);
@@ -1848,6 +1871,7 @@ int rename(IOState &io, const char *old_name, const char *new_name, const fs::pa
         LOG_ERROR("Error code: {} ({})", error_code.value(), error_code.message());
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
+    forget_case_scans(io, emulated_new_path);
 
     return 0;
 }
@@ -1995,6 +2019,8 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
         std::error_code error;
         fs::create_directories(emulated_path, error);
+        // Some of the directories may be new even when the last one isn't
+        forget_case_scans(io, emulated_path);
         if (error)
             return IO_ERROR(host_open_error(error.default_error_condition().value()));
         return 0;
@@ -2023,6 +2049,7 @@ int create_dir(IOState &io, const char *dir, int mode, const fs::path &vita_fs_p
         LOG_ERROR("Failed to create directory at {} (target path: {}): {}", emulated_path, dir, create_error.message());
         return IO_ERROR(create_error ? host_open_error(create_error.default_error_condition().value()) : SCE_ERROR_ERRNO_ENOENT);
     }
+    forget_case_scans(io, emulated_path);
     if (*read_only) {
         if (const int error = set_read_only(emulated_path, true); error != 0)
             return IO_ERROR(error);
