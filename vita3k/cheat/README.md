@@ -87,6 +87,7 @@ line below it. The line itself holds the current value, which is the only thing 
 - The value is a signed integer when the minimum is negative, and a float with `, float` after the
   maximum: `# Value: Speed = 2 (0.5..4, float)`.
 - Values with the same name in one cheat are one value, for a cheat that needs it in several lines.
+- A code line holds a single value, a second one above the same line is ignored and logged.
 - It works for the lines that write or compare a value: `$0`, `$4`, `$A`, `$D`, and the line that
   closes a `$3` or a `$7` block. Anywhere else the comment is ignored and logged.
 

@@ -333,6 +333,12 @@ void add_values(Cheat &cheat, const std::vector<PendingValue> &pending, const fs
             continue;
         }
 
+        // Two of them would undo each other.
+        if (std::ranges::any_of(cheat.values, [line](const CheatValue &value) { return std::ranges::find(value.lines, line) != value.lines.end(); })) {
+            LOG_WARN("Ignoring the value at line {} of cheat file {}, the code line below already holds another one", line_number, path);
+            continue;
+        }
+
         const uint32_t bits = cheat.lines[line].second;
         const auto same_name = [name = value_name(text)](const CheatValue &value) { return value.name == name; };
         if (const auto it = std::ranges::find_if(cheat.values, same_name); it != cheat.values.end()) {

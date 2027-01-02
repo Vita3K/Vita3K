@@ -1047,6 +1047,20 @@ TEST_F(CheatTest, a_value_is_saved_to_each_line_that_differs_from_it) {
     EXPECT_EQ(lines(), std::pair(1u, 1u));
 }
 
+TEST_F(CheatTest, a_code_line_holds_a_single_value) {
+    write_file(title_id, "_V0 First\n# Value: Amount = 1 (1..99)\n# Value: Alias = 1 (1..99)\n$0200 81000000 00000001\n# Value: Alias = 1 (1..99)\n$0200 81000004 00000001\n");
+    ASSERT_TRUE(cheat::load(state, directory, title_id));
+    cheat::set_cheat_value(state, 0, 0, 7);
+    ASSERT_TRUE(cheat::reload_keeping_changes(state, directory, title_id, mem, {}));
+
+    const auto file = cheat::snapshot(state);
+    ASSERT_EQ(file.cheats[0].values.size(), 2u);
+    EXPECT_EQ(file.cheats[0].values[0].lines, std::vector<size_t>{ 0 });
+    EXPECT_EQ(file.cheats[0].values[1].lines, std::vector<size_t>{ 1 });
+    EXPECT_EQ(file.cheats[0].lines[0].second, 7u);
+    EXPECT_EQ(file.cheats[0].lines[1].second, 1u);
+}
+
 TEST_F(CheatTest, the_values_of_an_edited_cheat_are_those_of_the_file) {
     const std::string contents = "_V0 First\n# Value: Amount = 10 (1..99)\n$0200 81000000 000000{}\n_V0 Second\n# Value: Amount = 10 (1..99)\n$0200 81000004 0000000A\n";
     const auto path = write_file(title_id, fmt::format(fmt::runtime(contents), "0A"));
