@@ -303,8 +303,13 @@ void create(SceGxmSyncObject *sync, State &state) {
     sync->being_deleted = false;
 }
 
-void destroy(SceGxmSyncObject *sync, State &state) {
-    // nothing to do right now
+void destroy_sync_object(State &state, std::function<void()> &&free) {
+    Command *cmd = make_command(generic_command_allocate, generic_command_free, CommandOpcode::DestroySyncObject, nullptr, new std::function<void()>(std::move(free)));
+    if (!state.command_buffer_queue.push_unbounded({ cmd, cmd, nullptr })) {
+        // The renderer has stopped, the object goes with the memory of the app
+        destroy_command_payload(*cmd);
+        generic_command_free(cmd);
+    }
 }
 
 bool init(FrameHost &frame, std::unique_ptr<State> &state, Backend backend, const Config &config, const Root &root_paths) {

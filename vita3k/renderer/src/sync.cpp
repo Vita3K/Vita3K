@@ -65,6 +65,14 @@ COMMAND(handle_wait_sync_object) {
     }
 }
 
+COMMAND(handle_destroy_sync_object) {
+    TRACY_FUNC_COMMANDS(handle_destroy_sync_object);
+    const std::unique_ptr<std::function<void()>> free(helper.pop<std::function<void()> *>());
+
+    // The queued work may still signal it
+    renderer.completions.push(HostWork{ std::move(*free) });
+}
+
 COMMAND(handle_notification) {
     TRACY_FUNC_COMMANDS(handle_notification);
     SceGxmNotification notif = helper.pop<SceGxmNotification>();

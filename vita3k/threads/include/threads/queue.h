@@ -94,6 +94,19 @@ public:
         return true;
     }
 
+    // Like push, but adds the item right away if the queue is full
+    bool push_unbounded(const T &item) {
+        {
+            std::unique_lock<std::mutex> mlock(mutex_);
+            if (aborted) {
+                return false;
+            }
+            queue_.push(item);
+        }
+        condempty_.notify_one();
+        return true;
+    }
+
     bool wait_space() {
         std::unique_lock<std::mutex> mlock(mutex_);
         cond_.wait(mlock, [&]() { return aborted || queue_.size() < maxPendingCount_; });

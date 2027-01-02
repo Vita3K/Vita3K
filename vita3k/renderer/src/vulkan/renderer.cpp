@@ -1038,7 +1038,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         LOG_WARN("Failed to initialize Vulkan overlay renderer, overlays will be disabled");
     }
 
-    support_fsr &= static_cast<bool>(screen_renderer.surface_capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage);
+    // The swapchain checks whether the surface can be used as storage, once its capabilities are known.
     // The FSR storage shaders write rgba8; BGRA8 swapchain views are not format-compatible.
     support_fsr &= screen_renderer.surface_format.format == vk::Format::eR8G8B8A8Unorm;
     support_fsr &= static_cast<bool>(physical_device.getFormatProperties(screen_renderer.surface_format.format).optimalTilingFeatures & vk::FormatFeatureFlagBits::eStorageImage);
@@ -1422,13 +1422,13 @@ uint32_t VKState::get_features_mask() {
 
 int VKState::get_supported_filters() {
     int filters = static_cast<int>(Filter::NEAREST) | static_cast<int>(Filter::BILINEAR) | static_cast<int>(Filter::BICUBIC) | static_cast<int>(Filter::FXAA) | static_cast<int>(Filter::SMAA);
-    if (support_fsr)
+    if (support_fsr && screen_renderer.surface_supports_storage)
         filters |= static_cast<int>(Filter::FSR);
     return filters;
 }
 
 void VKState::set_screen_filter(const std::string_view &filter) {
-    if (filter == "FSR" && !support_fsr) {
+    if (filter == "FSR" && !(support_fsr && screen_renderer.surface_supports_storage)) {
         LOG_WARN("Trying to enable FSR but the GPU does not support it");
         renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string());
         return;

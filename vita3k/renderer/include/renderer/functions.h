@@ -21,6 +21,7 @@
 #include <renderer/types.h>
 
 #include <array>
+#include <functional>
 #include <string>
 
 struct MemState;
@@ -41,7 +42,9 @@ struct YUVConversionCache;
 bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend, GXPPtrMap &gxp_ptr_map);
 bool create(std::unique_ptr<VertexProgram> &vp, State &state, const SceGxmProgram &program, GXPPtrMap &gxp_ptr_map, const std::vector<SceGxmVertexAttribute> &attributes);
 void create(SceGxmSyncObject *sync, State &state);
-void destroy(SceGxmSyncObject *sync, State &state);
+// Calls free, on a thread of the renderer, once the work sent so far no longer uses the sync object. It never waits, as the
+// renderer may be waiting for the calling thread to signal another sync object.
+void destroy_sync_object(State &state, std::function<void()> &&free);
 void finish(State &state, Context *context);
 
 enum class SyncWaitResult {

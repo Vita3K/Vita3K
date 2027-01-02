@@ -1004,8 +1004,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     const uint32_t surface_width = cached_info.guest_width * samples_x;
     const uint32_t surface_height = cached_info.guest_height * samples_y;
 
-    // the image must have the start and all rows of the texture
-    if (source.column >= surface_width || source.row + memory_height > surface_height)
+    // the image must have the start and all rows of the texture, except the ones that pad the last tiles, which games also sample
+    if (source.column >= surface_width || source.row >= surface_height || source.row + memory_height > align(surface_height, SCE_GXM_TILE_SIZEY))
         return std::nullopt;
 
     const vk::ImageAspectFlags aspect = is_stencil ? vk::ImageAspectFlagBits::eStencil : vk::ImageAspectFlagBits::eDepth;

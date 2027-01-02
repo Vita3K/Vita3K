@@ -89,6 +89,7 @@ static bool can_run_before_completions(CommandOpcode opcode) {
     case CommandOpcode::SyncSurfaceData:
     case CommandOpcode::WaitSyncObject:
     case CommandOpcode::NewFrame:
+    case CommandOpcode::DestroySyncObject:
         return true;
     default:
         return false;
@@ -129,7 +130,8 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
         { CommandOpcode::SetScreenFilter, cmd_handle_set_screen_filter },
         { CommandOpcode::NewFrame, cmd_new_frame },
         { CommandOpcode::DestroyRenderTarget, cmd_handle_destroy_render_target },
-        { CommandOpcode::DestroyContext, cmd_handle_destroy_context }
+        { CommandOpcode::DestroyContext, cmd_handle_destroy_context },
+        { CommandOpcode::DestroySyncObject, cmd_handle_destroy_sync_object }
     };
 
     // the guest may have written textures since the previous command list
@@ -466,11 +468,6 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
     state.render_abort = false;
-    {
-        // The frames of the last run that were dropped are never read
-        const std::lock_guard<std::mutex> lock(state.notification_mutex);
-        state.frames_read = state.frames_ended;
-    }
     state.render_thread = std::make_unique<std::thread>(render_loop, std::ref(state), std::ref(display), std::ref(gxm), std::ref(mem), std::ref(config));
 }
 
