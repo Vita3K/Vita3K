@@ -1105,8 +1105,13 @@ spv::Id load(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunc
     if (op.bank == RegisterBank::IMMEDIATE || !get_reg_bank(params, op.bank)) {
         if (op.bank != RegisterBank::INDEXED1 && op.bank != RegisterBank::INDEXED2) {
             if (dest_comp_count == 1) {
-                if (static_cast<int>(op.swizzle[0]) >= static_cast<int>(SwizzleChannel::C_0)) {
-                    return get_correspond_constant_with_channel(b, op.swizzle[0]);
+                // The only component that is loaded, not always the first one
+                const SwizzleChannel channel = op.swizzle[std::countr_zero(static_cast<unsigned>(dest_mask))];
+                if (static_cast<int>(channel) >= static_cast<int>(SwizzleChannel::C_0)) {
+                    const spv::Id channel_constant = get_correspond_constant_with_channel(b, channel);
+                    if (channel_constant == spv::NoResult)
+                        return spv::NoResult;
+                    return apply_modifiers(b, utils, op.flags, channel_constant);
                 }
             }
 
