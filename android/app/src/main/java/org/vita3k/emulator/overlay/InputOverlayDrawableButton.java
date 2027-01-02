@@ -82,6 +82,11 @@ public final class InputOverlayDrawableButton
 
   public boolean getPressed() { return mPressedState; }
 
+  void setTouchSwitchState(boolean rear)
+  {
+    mPressedState = rear;
+  }
+
   public void onConfigureTouch(MotionEvent event)
   {
     switch (event.getAction())
