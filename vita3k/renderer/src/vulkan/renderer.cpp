@@ -676,7 +676,6 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_buffer_device_address = false;
         bool support_external_memory = false;
         bool support_shader_interlock = false;
-        bool support_image_view_usage = false;
         bool support_depth_clip_enable = false;
         bool support_depth_range_unrestricted = false;
         bool support_depth_clamp_zero_one = false;
@@ -690,7 +689,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // can be used to specify which format will be used by mutable images
             { vk::KHRImageFormatListExtensionName, &surface_cache.support_image_format_specifier },
             // allows sRGB views to exclude storage usage inherited from UNORM images
-            { vk::KHRMaintenance2ExtensionName, &support_image_view_usage },
+            { vk::KHRMaintenance2ExtensionName, &surface_cache.support_image_view_usage },
             // textures that are mirrored once and then clamped
             { vk::KHRSamplerMirrorClampToEdgeExtensionName, &temp_bool },
             { vk::KHRExternalMemoryExtensionName, &temp_bool },
@@ -845,7 +844,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         }
 
         support_shader_interlock &= static_cast<bool>(physical_device_features.fragmentStoresAndAtomics);
-        if (support_shader_interlock && !support_image_view_usage) {
+        if (support_shader_interlock && !surface_cache.support_image_view_usage) {
             LOG_WARN("Shader interlock disabled: VK_KHR_maintenance2 is required for separate sRGB attachment and UNORM storage views");
             support_shader_interlock = false;
         }

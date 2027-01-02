@@ -98,6 +98,7 @@ struct ColorSurfaceCacheInfo {
     vk::ImageView gamma_view = nullptr;
     vk::DescriptorPool a1rgb5_pool;
     vk::DescriptorSet a1rgb5_set;
+    std::unique_ptr<vkutil::Image> a1rgb5_copy;
     // upscaled surfaces are sampled through all their mip levels to keep the Vita filtering footprint
     uint32_t mip_levels = 1;
     vk::ImageView mip_view = nullptr;
@@ -233,6 +234,7 @@ public:
     // when creating a mutable image, can we pass as an argument
     // the possible format used for an image view to improve performance ?
     bool support_image_format_specifier = false;
+    bool support_image_view_usage = false;
 
     explicit VKSurfaceCache(VKState &state);
     void cleanup();
