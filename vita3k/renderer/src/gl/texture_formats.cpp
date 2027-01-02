@@ -154,43 +154,6 @@ static const GLint *translate_swizzle(SceGxmTextureSwizzle4Mode mode) {
     return swizzle_abgr;
 }
 
-// U4U4U4U4 is uploaded as GL_UNSIGNED_SHORT_4_4_4_4 (red read from bits 12-15) and GXM names
-// its fields from the most significant bit, so U4U4U4U4_RGBA needs no swizzle.
-static const GLint *translate_swizzle_4444(SceGxmTextureSwizzle4Mode mode) {
-    switch (mode) {
-    case SCE_GXM_TEXTURE_SWIZZLE4_ABGR:
-        return swizzle_rgba;
-    case SCE_GXM_TEXTURE_SWIZZLE4_ARGB:
-        return swizzle_bgra;
-    case SCE_GXM_TEXTURE_SWIZZLE4_RGBA:
-        return swizzle_abgr;
-    case SCE_GXM_TEXTURE_SWIZZLE4_BGRA:
-        return swizzle_argb;
-    case SCE_GXM_TEXTURE_SWIZZLE4_1BGR:
-        return swizzle_1gba;
-    case SCE_GXM_TEXTURE_SWIZZLE4_1RGB:
-        return swizzle_1abg;
-    case SCE_GXM_TEXTURE_SWIZZLE4_RGB1:
-        return swizzle_1bgr;
-    case SCE_GXM_TEXTURE_SWIZZLE4_BGR1:
-        return swizzle_1rgb;
-    }
-
-    return swizzle_rgba;
-}
-
-// GL_UNSIGNED_SHORT_5_6_5 reads the first component from the top bits, but it is in the bottom bits of a BGR texel
-static const GLint *translate_swizzle_565(SceGxmTextureSwizzle3Mode mode) {
-    switch (mode) {
-    case SCE_GXM_TEXTURE_SWIZZLE3_BGR:
-        return swizzle_rgb;
-    case SCE_GXM_TEXTURE_SWIZZLE3_RGB:
-        return swizzle_bgr;
-    }
-
-    return swizzle_rgb;
-}
-
 // U1U5U5U5 is uploaded as GL_UNSIGNED_SHORT_5_5_5_1 (red read from bits 11-15, alpha from bit 0).
 // GXM names the fields from the most significant bit: U5U5U5U1_RGBA is R5G5B5A1 and
 // U5U5U5U1_BGRA is B5G5R5A1. The variants keeping their 1-bit field in bit 15 (ABGR, ARGB,
@@ -290,10 +253,7 @@ GLenum translate_internal_format(SceGxmTextureBaseFormat base_format) {
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
         return GL_RGB565;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
-        return GL_RGB8;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
         return GL_RGB8;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8:
@@ -411,8 +371,6 @@ GLenum translate_format(SceGxmTextureBaseFormat base_format) {
 
     // 3 components.
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8:
@@ -505,9 +463,6 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
         return GL_UNSIGNED_SHORT_5_5_5_1;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
         return GL_UNSIGNED_SHORT_5_6_5;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
-        LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6");
-        return GL_UNSIGNED_SHORT_5_6_5;
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8:
         return GL_UNSIGNED_BYTE;
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8:
@@ -536,9 +491,6 @@ GLenum translate_type(SceGxmTextureBaseFormat base_format) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_U32:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S32:
         return GL_FLOAT;
-    case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
-        LOG_WARN("Unhandled base format SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8");
-        return GL_UNSIGNED_INT_8_8_8_8_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
         return GL_UNSIGNED_INT_5_9_9_9_REV;
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
@@ -611,6 +563,7 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
         return swizzle_depth;
 
     // 3 components.
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S5S5U6:
     case SCE_GXM_TEXTURE_BASE_FORMAT_X8S8S8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
@@ -623,16 +576,11 @@ const GLint *translate_swizzle(SceGxmTextureFormat fmt) {
     case SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10:
         return translate_swizzle(SCE_GXM_TEXTURE_SWIZZLE3_BGR);
 
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5:
-        return translate_swizzle_565(static_cast<SceGxmTextureSwizzle3Mode>(swizzle));
-
     case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5:
         return translate_swizzle_1555(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
 
-    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
-        return translate_swizzle_4444(static_cast<SceGxmTextureSwizzle4Mode>(swizzle));
-
     // 4 components.
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
     case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8:
     case SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8:

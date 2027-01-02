@@ -547,6 +547,15 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     return { info_added.texture.view, &info_added.texture };
 }
 
+// The first column or row of a texture for its viewport. Where draws start this one in the middle of a host pixel,
+// rounding would decide if a draw of the same size shows that host pixel or the next one, so the texture starts a
+// little earlier. The settings have multipliers in steps of 0.25, so the product is exact.
+static float get_viewport_start(const uint32_t start, const float res_multiplier) {
+    const float host_start = start * res_multiplier;
+    const bool in_middle = host_start - std::floor(host_start) == 0.5f;
+    return in_middle ? start - 0.01f / res_multiplier : start;
+}
+
 std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_texture(Address surface, const SceGxmTexture &gxm_texture, const SceGxmColorBaseFormat base_format, TextureViewport *texture_viewport, bool base_level_only) {
     const auto ite = color_address_lookup.find(surface);
     if (ite == color_address_lookup.end())
@@ -646,7 +655,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         const float rows = static_cast<float>(drawn.height * image_height) / state.scale_size(drawn.height);
         *texture_viewport = {
             .ratio = { gxm::get_width(gxm_texture) / columns, gxm::get_height(gxm_texture) / rows },
-            .offset = { start->first / columns, start->second / rows }
+            .offset = { get_viewport_start(start->first, state.res_multiplier) / columns, get_viewport_start(start->second, state.res_multiplier) / rows }
         };
 
         // use the other view with the correct swizzle / gamma correction if anything differs
@@ -1036,7 +1045,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
             const float rows = static_cast<float>(drawn.height * cached_info.texture.height) / state.scale_size(drawn.height / samples_y);
             *texture_viewport = {
                 .ratio = { memory_width / columns, memory_height / rows },
-                .offset = { source.column / columns, source.row / rows }
+                .offset = { get_viewport_start(source.column, state.res_multiplier) / columns, get_viewport_start(source.row, state.res_multiplier) / rows }
             };
         }
 

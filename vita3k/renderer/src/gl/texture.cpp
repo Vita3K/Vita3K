@@ -88,14 +88,6 @@ bool GLTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
         }
     }
 
-    for (int i = 0; i < total_extensions; i++) {
-        const auto ext_name = reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, i));
-        if (strcmp(ext_name, "GL_EXT_texture_sRGB_R8") == 0)
-            support_srgb_r8 = true;
-        else if (strcmp(ext_name, "GL_EXT_texture_sRGB_RG8") == 0)
-            support_srgb_rg8 = true;
-    }
-
     return textures.init(glGenTextures, glDeleteTextures) && upload_pbo.init(glGenBuffers, glDeleteBuffers);
 }
 
@@ -132,27 +124,19 @@ void GLTextureCache::select(size_t index, const SceGxmTexture &texture) {
     current_index = index;
 }
 
-// from EXT_texture_sRGB, EXT_texture_sRGB_R8 and EXT_texture_sRGB_RG8
+// from EXT_texture_sRGB
 #ifndef GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT
 #define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT 0x8C4D
 #define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT 0x8C4E
 #define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT 0x8C4F
 #endif
-#ifndef GL_SR8_EXT
-#define GL_SR8_EXT 0x8FBD
-#define GL_SRG8_EXT 0x8FBE
-#endif
 
-GLenum GLTextureCache::linear_to_srgb(const GLenum format) const {
+static GLenum linear_to_srgb(const GLenum format) {
     switch (format) {
-    case GL_R8:
-        if (support_srgb_r8)
-            return GL_SR8_EXT;
-        break;
-    case GL_RG8:
-        if (support_srgb_rg8)
-            return GL_SRG8_EXT;
-        break;
+    case GL_R16F:
+    case GL_RG16F:
+        // The upload decodes these
+        return format;
     case GL_RGBA:
     case GL_RGBA8:
         return GL_SRGB8_ALPHA8;
@@ -200,7 +184,7 @@ static GLenum bcn_to_rgba8(const SceGxmTextureBaseFormat format) {
 void GLTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     R_PROFILE(__func__);
 
-    const SceGxmTextureFormat fmt = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
+    const SceGxmTextureFormat fmt = renderer::texture::get_upload_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
     const GLint *const swizzle = translate_swizzle(fmt);
     const renderer::texture::TextureLayout texture_layout = renderer::texture::get_texture_layout(gxm_texture);

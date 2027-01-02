@@ -79,7 +79,8 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         return;
     }
 
-    if (texture::translate_format(base_format) == vk::Format::eUndefined)
+    const SceGxmTextureBaseFormat upload_format = gxm::get_base_format(renderer::texture::get_upload_format(texture));
+    if (texture::translate_format(upload_format) == vk::Format::eUndefined)
         return;
 
     SceGxmTextureFormat new_hint = format;
@@ -322,10 +323,10 @@ void VKTextureCache::select(size_t index, const SceGxmTexture &texture) {
 
 static vk::Format linear_to_srgb(const vk::Format format) {
     switch (format) {
-    case vk::Format::eR8Unorm:
-        return vk::Format::eR8Srgb;
-    case vk::Format::eR8G8Unorm:
-        return vk::Format::eR8G8Srgb;
+    case vk::Format::eR16Sfloat:
+    case vk::Format::eR16G16Sfloat:
+        // The upload decodes these
+        return format;
     case vk::Format::eR8G8B8A8Unorm:
         return vk::Format::eR8G8B8A8Srgb;
     case vk::Format::eBc1RgbaUnormBlock:
@@ -362,7 +363,7 @@ static vk::Format bcn_to_rgba8(const vk::Format format) {
 }
 
 void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
-    const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm::get_format(gxm_texture));
+    const SceGxmTextureFormat format = renderer::texture::get_upload_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
 
     const vk::ComponentMapping swizzle = texture::translate_swizzle(format);

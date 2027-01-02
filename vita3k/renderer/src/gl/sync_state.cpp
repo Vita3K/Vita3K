@@ -585,13 +585,7 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
 
-        // a surface keeps the components apart, unlike the packed upload of a U4U4U4U4 or U5U6U5 texture
-        SceGxmTextureFormat swizzle_format = format;
-        if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4)
-            swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
-        else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5)
-            swizzle_format = static_cast<SceGxmTextureFormat>(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 | (format & SCE_GXM_TEXTURE_SWIZZLE_MASK));
-        const GLint *swizzle = texture::translate_swizzle(swizzle_format);
+        const GLint *swizzle = texture::translate_swizzle(format);
 
         if (swizzle) {
             GLint desired_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };

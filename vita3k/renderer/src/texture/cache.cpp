@@ -467,7 +467,8 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
 
         const bool is_etc = gxm::is_etc_format(base_format);
-        if (gxm::is_pvrt_format(base_format) || (is_etc && !support_etc) || (gxm::is_bcn_format(base_format) && !support_dxt)) {
+        const SceGxmTextureFormat host_format = get_upload_format(gxm_texture);
+        if (gxm::is_pvrt_format(base_format) || (is_etc && !support_etc) || (gxm::is_bcn_format(base_format) && !support_dxt && host_format == fmt)) {
             // decompress the texture
             const int num_comp = is_etc ? 4 : gxm::get_num_components(base_format);
             texture_data_decompressed.resize(pixels_per_stride * memory_height * num_comp);
@@ -476,25 +477,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             upload_format = get_matching_decompressed_format(base_format);
         }
 
-        const void *upload_pixels = pixels;
-        SceGxmTextureBaseFormat gpu_format = upload_format;
-        if (is_expanded_to_u8u8u8u8(base_format)) {
-            // Only the upload is converted, exports keep the guest layout.
-            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * 4);
-            convert_to_u8u8u8u8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
-            upload_pixels = texture_data_decompressed.data();
-            gpu_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
-        } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10 && has_low_alpha(fmt)) {
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
-            convert_u10u10u10u2_to_u2u10u10u10(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            upload_pixels = texture_data_decompressed.data();
-        } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10 && (fmt & SCE_GXM_TEXTURE_SWIZZLE_MASK) == SCE_GXM_TEXTURE_SWIZZLE3_RGB) {
-            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
-            convert_f11f11f10_to_f10f11f11(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            upload_pixels = texture_data_decompressed.data();
-        }
-
-        upload_texture_impl(gpu_format, width, height, mip_index, upload_pixels, upload_type, pixels_per_stride);
+        // Exports keep the guest layout, only the upload is converted
         if (export_textures) {
             if (is_etc && support_etc) {
                 // DDS has no ETC format, export the decoded texture
@@ -505,6 +488,23 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
                 export_texture_impl(upload_format, width, height, mip_index, pixels, upload_type, pixels_per_stride);
             }
         }
+
+        if (host_format != fmt) {
+            upload_format = gxm::get_base_format(host_format);
+            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * gxm::bits_per_pixel(upload_format) / 8);
+            convert_to_upload_format(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, gxm_texture);
+            pixels = texture_data_decompressed.data();
+        } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U2U10U10U10 && has_low_alpha(fmt)) {
+            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
+            convert_u10u10u10u2_to_u2u10u10u10(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
+            pixels = texture_data_decompressed.data();
+        } else if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_F11F11F10 && (fmt & SCE_GXM_TEXTURE_SWIZZLE_MASK) == SCE_GXM_TEXTURE_SWIZZLE3_RGB) {
+            texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
+            convert_f11f11f10_to_f10f11f11(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
+            pixels = texture_data_decompressed.data();
+        }
+
+        upload_texture_impl(upload_format, width, height, mip_index, pixels, upload_type, pixels_per_stride);
     }
 }
 

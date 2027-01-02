@@ -252,23 +252,23 @@ void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t w
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
-// The alpha of U1U5U5U5, U2U10U10U10 and U2F10F10F10 is in the highest bits (ABGR, ARGB, 1BGR, 1RGB) or in the lowest
-// ones (RGBA, BGRA, RGB1, BGR1, for which this returns true).
-// Uploads of the first two rotate the texels so that each backend sees a single layout.
+// The alpha of a texel is in the highest bits (ABGR, ARGB, 1BGR, 1RGB) or in the lowest ones (RGBA, BGRA, RGB1, BGR1).
+// This returns true for the second kind, in the formats whose uploads move the alpha to the highest bits.
 bool has_low_alpha(SceGxmTextureFormat format);
 // The order after the alpha of the lowest bits has moved to the highest ones. Another order stays as it is.
 SceGxmTextureSwizzle4Mode with_high_alpha(SceGxmTextureSwizzle4Mode order);
 void convert_f11f11f10_to_f10f11f11(void *dest, const void *data, uint32_t width, uint32_t height);
 void convert_u10u10u10u2_to_u2u10u10u10(void *dest, const void *data, uint32_t width, uint32_t height);
 
-// A Vita widens the 5 and 6 bit fields of U5U6U5 and U1U5U5U5 textures to 8 bits by repeating their high
-// bits, where a GPU divides, which gives 230 instead of 231 for 28 of 31. So these are uploaded as U8U8U8U8,
-// with the swizzle of get_upload_format: the fields of a texel, from the least significant one, become the
-// bytes of the U8U8U8U8 texel. An alpha in the lowest bit moves to the last byte, the one sRGB does not decode.
-bool is_expanded_to_u8u8u8u8(const SceGxmTextureBaseFormat base_format);
-// the format a texture is uploaded and sampled as
-SceGxmTextureFormat get_upload_format(const SceGxmTextureFormat format);
-void convert_to_u8u8u8u8(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
+// The format a texture is uploaded and sampled as:
+// - Fields of 4, 5 and 6 bits become the bytes of a U8U8U8U8 texel, in the same order. Repeating the high bits of a
+//   field in the low ones gives 231 for 28 of 31, a host GPU divides and gets 230. Not every GPU has 4 bit fields.
+// - With gamma, a GPU decodes the first three bytes of a U8U8U8U8 texel, but not alpha. An alpha in the lowest bits
+//   moves to the last byte. Textures with one or two components become half floats that are decoded already.
+// - S5S5U6 and X8S8S8U8 become half floats too, as no GPU has a format with signed and unsigned components.
+SceGxmTextureFormat get_upload_format(const SceGxmTexture &texture);
+// Converts texels to that format when it is another one than the texture has. A palette was already applied.
+void convert_to_upload_format(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTexture &texture);
 
 // Waits until guest memory holds what the scenes and transfers before wrote to the texture and its palette
 void finish_writes_to_texture(State &state, MemState &mem, const SceGxmTexture &texture);
