@@ -108,8 +108,9 @@ struct State {
     uint32_t scale_size(uint32_t size) const { return std::max(static_cast<uint32_t>(size * res_multiplier), 1u); }
     // The first host pixel of a pixel of a surface of this size, and the one after its last one
     std::pair<uint32_t, uint32_t> scale_pixel(uint32_t pixel, uint32_t size) const;
-    // The start and the size in the image for a texture that is a part of a surface of this size
-    std::pair<uint32_t, uint32_t> scale_part(uint32_t first, uint32_t length, uint32_t size) const;
+    // The start and the size in the image for a texture that is a part of a surface of this size.
+    // With several samples in a pixel, the part and the result are in samples.
+    std::pair<uint32_t, uint32_t> scale_part(uint32_t first, uint32_t length, uint32_t size, uint32_t samples = 1) const;
     // Where a texture is in the image of a color surface, in pixels of the texture. It starts at this column and row.
     layout::Rect scale_texture(const SurfaceDesc &surface, const SceGxmTexture &texture, std::pair<uint32_t, uint32_t> start) const;
     bool disable_surface_sync;

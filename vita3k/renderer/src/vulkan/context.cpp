@@ -42,11 +42,6 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const S
     if (store)
         color_store = surface_cache.prepare_color_store(surface);
     context.stop_recording(true, color_store ? &*color_store : nullptr);
-    if (context.render_target->multisample_mode && !context.record.color_surface.downscale) {
-        // revert changes made in set_context
-        context.render_target->width /= 2;
-        context.render_target->height /= 2;
-    }
     if (color_store) {
         color_store->watch_reads = watch_reads;
         completions.push(std::move(*color_store));
@@ -161,12 +156,6 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
         context.record.color_base_format = SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
     }
     context.current_color_format = vk_format;
-
-    if (rt->multisample_mode && !context.record.color_surface.downscale) {
-        // using MSAA without downscaling, emulate this as best as we can by multiplying the width and height of the render target by 2
-        rt->width *= 2;
-        rt->height *= 2;
-    }
 
     SceGxmDepthStencilSurface *ds_surface_fin = &context.record.depth_stencil_surface;
     if (!ds_surface_fin->depth_data && !ds_surface_fin->stencil_data) {
@@ -384,8 +373,8 @@ void VKContext::start_render_pass(bool create_descriptor_set, bool maskupdate) {
         const bool own_framebuffer = !maskupdate && current_framebuffer_extent.width;
         // and a smaller scene leaves the rest of its images as it is
         const auto [drawn_width, drawn_height] = get_drawn_size();
-        const uint32_t width = std::min<uint32_t>(render_target->width, state.scale_size(drawn_width));
-        const uint32_t height = std::min<uint32_t>(render_target->height, state.scale_size(drawn_height));
+        const uint32_t width = state.scale_size(drawn_width);
+        const uint32_t height = state.scale_size(drawn_height);
         curr_renderpass_info.renderArea = vk::Rect2D{
             .offset = { 0, 0 },
             .extent = {

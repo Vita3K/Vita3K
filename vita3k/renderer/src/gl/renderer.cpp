@@ -450,7 +450,7 @@ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRende
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // A color surface without downscale has a pixel for each sample, and the framebuffer is as large as its smallest attachment
+    // Without downscale the color has a pixel for each sample. The framebuffer is as large as its smallest attachment.
     const int sample_scale = params.multisampleMode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
     const GLsizei samples_width = state.scale_size(params.width * sample_scale);
     const GLsizei samples_height = state.scale_size(params.height * sample_scale);

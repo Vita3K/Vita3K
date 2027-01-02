@@ -66,9 +66,10 @@ void sync_depth_bias(VKContext &context) {
     context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope));
 }
 
-// clears must stay inside the render area, which the framebuffer can make smaller than the render target
+// clears must stay inside the render area, which the framebuffer can make smaller than what the scene draws to
 static vk::Rect2D framebuffer_rect(const VKContext &context) {
-    vk::Extent2D extent{ context.render_target->width, context.render_target->height };
+    const auto [width, height] = context.get_drawn_size();
+    vk::Extent2D extent{ context.state.scale_size(width), context.state.scale_size(height) };
     if (context.current_framebuffer_extent.width) {
         extent.width = std::min(extent.width, context.current_framebuffer_extent.width);
         extent.height = std::min(extent.height, context.current_framebuffer_extent.height);

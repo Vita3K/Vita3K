@@ -173,17 +173,10 @@ VKContext::~VKContext() {
 VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params)
     : device(state.device)
     , state(state)
-    , color(state.scale_size(params.width), state.scale_size(params.height), vk::Format::eR8G8B8A8Unorm)
-    , depthstencil(state.scale_size(params.width), state.scale_size(params.height), state.deep_stencil_use) {
-    width = state.scale_size(params.width);
-    height = state.scale_size(params.height);
-
-    if (params.multisampleMode == SCE_GXM_MULTISAMPLE_4X) {
-        // the depth buffer may need to be 4x bigger if we use a texture without downscale
-        depthstencil.width *= 2;
-        depthstencil.height *= 2;
-    }
-
+    , color(state.scale_size(params.width), state.scale_size(params.height), vk::Format::eR8G8B8A8Unorm) {
+    // Without downscale the color has a pixel for each sample. The framebuffer is as large as its smallest attachment.
+    const uint32_t scale = params.multisampleMode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+    depthstencil = vkutil::Image(state.scale_size(params.width * scale), state.scale_size(params.height * scale), state.deep_stencil_use);
     depthstencil.init_image(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment);
 
     // transition images to their right state

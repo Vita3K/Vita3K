@@ -886,7 +886,7 @@ void VKSurfaceCache::set_stencil_address(MemState &mem, DepthStencilSurfaceCache
     owner = &info;
 }
 
-SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t width, const uint32_t height) {
+SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(MemState &mem, SceGxmDepthStencilSurface *depth_stencil, const uint32_t guest_width, const uint32_t guest_height) {
     const bool is_stencil_only = depth_stencil->depth_data.address() == 0;
     DepthStencilSurfaceCacheInfo *cached_info = nullptr;
 
@@ -904,12 +904,15 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Mem
         // this the most recently used depth-stencil surface
         ds_surface_queue.set_as_mru(cached_info);
 
-        bool need_remake = cached_info->texture.width < width
-            || cached_info->texture.height < height
+        bool need_remake = cached_info->texture.width < state.scale_size(guest_width)
+            || cached_info->texture.height < state.scale_size(guest_height)
             || cached_info->surface.get_stride() != depth_stencil->get_stride()
             || cached_info->surface.get_type() != depth_stencil->get_type();
 
         if (!need_remake) {
+            // Below 1x, a larger surface can have an image of the same size
+            cached_info->guest_width = std::max(cached_info->guest_width, guest_width);
+            cached_info->guest_height = std::max(cached_info->guest_height, guest_height);
             if (!is_stencil_only) {
                 // The same depth can come with stencil at another address
                 set_stencil_address(mem, *cached_info, depth_stencil->stencil_data);
@@ -948,6 +951,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Mem
     set_stencil_address(mem, *cached_info, depth_stencil->stencil_data);
 
     cached_info->surface = *depth_stencil;
+    cached_info->guest_width = guest_width;
+    cached_info->guest_height = guest_height;
 
     vkutil::Image &image = cached_info->texture;
 
@@ -955,8 +960,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Mem
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
     vk::CommandBuffer cmd_buffer = context->prerender_cmd;
 
-    image.width = width;
-    image.height = height;
+    image.width = state.scale_size(guest_width);
+    image.height = state.scale_size(guest_height);
     image.format = state.deep_stencil_use;
     image.layout = vkutil::ImageLayout::Undefined;
     image.init_image(vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled);
@@ -987,14 +992,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
         return std::nullopt;
     DepthStencilSurfaceCacheInfo &cached_info = *it->second;
 
-    // The image has the size of an upscaled render target, rounded down, and memory has every sample of its pixels
+    // Memory has every sample of the pixels of the image
     const SceGxmMultisampleMode multisample_mode = state.surface_writes.get_multisample_mode(surface_address, kind);
     const uint32_t samples_x = multisample_mode == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
     const uint32_t samples_y = multisample_mode == SCE_GXM_MULTISAMPLE_NONE ? 1 : 2;
-    const uint32_t surface_width = static_cast<uint32_t>(std::ceil(cached_info.texture.width / state.res_multiplier)) * samples_x;
-    const uint32_t surface_height = static_cast<uint32_t>(std::ceil(cached_info.texture.height / state.res_multiplier)) * samples_y;
-    const uint32_t width = std::max(state.scale_size(memory_width) / samples_x, 1U);
-    const uint32_t height = std::max(state.scale_size(memory_height) / samples_y, 1U);
+    const uint32_t surface_width = cached_info.guest_width * samples_x;
+    const uint32_t surface_height = cached_info.guest_height * samples_y;
 
     // the image must have the start and all rows of the texture
     if (source.column >= surface_width || source.row + memory_height > surface_height)
@@ -1040,6 +1043,14 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
             state.deep_stencil_use
         };
     }
+
+    // The copy has every host pixel with one of the samples
+    const auto [first_column, columns] = state.scale_part(source.column, memory_width, cached_info.guest_width, samples_x);
+    const auto [first_row, rows] = state.scale_part(source.row, memory_height, cached_info.guest_height, samples_y);
+    const uint32_t column = first_column / samples_x;
+    const uint32_t row = first_row / samples_y;
+    const uint32_t width = align(first_column + columns, samples_x) / samples_x - column;
+    const uint32_t height = align(first_row + rows, samples_y) / samples_y - row;
 
     const uint64_t scene_timestamp = reinterpret_cast<VKContext *>(state.context)->scene_timestamp;
 
@@ -1090,10 +1101,6 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     // use prerender cmd as we can't copy an image or use pipeline barriers in a render pass
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
     vk::CommandBuffer cmd_buffer = context->prerender_cmd;
-
-    // The size of the image is rounded down, so its last samples can be past its end
-    const uint32_t column = std::min(static_cast<uint32_t>(source.column * state.res_multiplier) / samples_x, cached_info.texture.width - 1);
-    const uint32_t row = std::min(static_cast<uint32_t>(source.row * state.res_multiplier) / samples_y, cached_info.texture.height - 1);
 
     read_only.image.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, vkutil::ds_subresource_range);
 
@@ -1154,7 +1161,8 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
     }
 
     if (depth_stencil) {
-        ds_result = retrieve_depth_stencil_for_framebuffer(mem, depth_stencil, target->width, target->height);
+        const uint32_t scale = state.context->get_surface_scale();
+        ds_result = retrieve_depth_stencil_for_framebuffer(mem, depth_stencil, target->guest_width * scale, target->guest_height * scale);
     } else {
         ds_result.view = target->depthstencil.view;
         ds_result.base_image = &target->depthstencil;

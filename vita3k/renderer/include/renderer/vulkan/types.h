@@ -351,8 +351,6 @@ struct VKContext : public renderer::Context {
 struct VKRenderTarget : public renderer::RenderTarget {
     vk::Device device;
     VKState &state;
-    uint16_t width;
-    uint16_t height;
     vkutil::Image color;
     vkutil::Image depthstencil;
     vkutil::Image mask;
