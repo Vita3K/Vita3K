@@ -38,6 +38,9 @@ void VKState::end_scene(renderer::Context &scene_context, MemState &mem, const S
     if (!context.is_recording)
         return;
 
+    if (context.scene_has_draws && surface.address && surface.base_format() == SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5)
+        surface_cache.resolve_a1rgb5(context);
+
     std::optional<SurfaceStore> color_store;
     if (store)
         color_store = surface_cache.prepare_color_store(surface);

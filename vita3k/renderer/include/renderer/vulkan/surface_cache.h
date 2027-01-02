@@ -33,6 +33,7 @@ struct TextureSource;
 
 namespace renderer::vulkan {
 
+struct VKContext;
 struct VKRenderTarget;
 struct VKState;
 struct Viewport;
@@ -93,8 +94,11 @@ struct ColorSurfaceCacheInfo {
     };
     std::vector<AlternateView> alternate_views;
 
-    // sRGB attachment view of the UNORM image used for interlock storage access
+    // sRGB attachment view of a UNORM storage image
     vk::ImageView gamma_view = nullptr;
+    vk::DescriptorPool a1rgb5_pool;
+    vk::DescriptorSet a1rgb5_set;
+    std::unique_ptr<vkutil::Image> a1rgb5_copy;
     // upscaled surfaces are sampled through all their mip levels to keep the Vita filtering footprint
     uint32_t mip_levels = 1;
     vk::ImageView mip_view = nullptr;
@@ -175,6 +179,10 @@ private:
     // addresses of the color surfaces drawn with shader interlock, which need the storage usage
     std::set<Address> storage_surfaces;
 
+    vk::DescriptorSetLayout a1rgb5_set_layout;
+    vk::PipelineLayout a1rgb5_pipeline_layout;
+    vk::Pipeline a1rgb5_pipeline;
+
     // area drawn by the scene since the last flush_scene_writes (surface coordinates)
     int32_t written_x0 = INT32_MAX;
     int32_t written_y0 = INT32_MAX;
@@ -216,6 +224,7 @@ public:
     }
     // the draws noted so far changed the color surface, the copies made of it must be updated
     void flush_scene_writes();
+    void resolve_a1rgb5(VKContext &context);
 
     // Color surfaces are created without the storage usage as it prevents some GPUs from compressing them.
     // Replace the color surface of the current scene by a copy with it, outside of a render pass.
@@ -225,6 +234,7 @@ public:
     // when creating a mutable image, can we pass as an argument
     // the possible format used for an image view to improve performance ?
     bool support_image_format_specifier = false;
+    bool support_image_view_usage = false;
 
     explicit VKSurfaceCache(VKState &state);
     void cleanup();
