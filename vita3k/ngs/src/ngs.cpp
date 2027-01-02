@@ -26,9 +26,20 @@
 #include <util/vector_utils.h>
 
 namespace ngs {
-Rack::Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size)
-    : MempoolObject(memspace, memspace_size)
+Rack::Rack(MemState &mem, System *mama, Ptr<void> objects, uint32_t objects_size)
+    : MempoolObject(objects, objects_size)
+    , memory(mem)
     , system(mama) {}
+
+Rack::~Rack() {
+    deallocate(memory, memspace.address());
+}
+
+bool Rack::owns_voice(Ptr<Voice> voice) const {
+    // Voices are allocated consecutively before the first patch.
+    const uint32_t offset = voice.address() - memspace.address();
+    return offset % sizeof(Voice) == 0 && offset / sizeof(Voice) < voices.size();
+}
 
 System::System(const Ptr<void> memspace, const uint32_t memspace_size)
     : MempoolObject(memspace, memspace_size)
@@ -117,11 +128,11 @@ ModuleData::ModuleData()
 SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
     const std::lock_guard<std::mutex> guard(*parent->voice_mutex);
 
-    // Save a copy of previous set of data
-    if (flags & PARAMS_LOCK) {
+    if ((flags & PARAMS_LOCK) || !info.data || info.size < sizeof(SceNgsParamsDescriptor)) {
         return nullptr;
     }
 
+    // Save a copy of previous set of data
     const uint8_t *current_data = info.data.cast<const uint8_t>().get(mem);
     last_info.resize(info.size);
     memcpy(last_info.data(), current_data, info.size);
@@ -169,7 +180,7 @@ void Voice::init(Rack *mama) {
 Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subindex, int32_t dest_index, Ptr<Voice> source, Ptr<Voice> dest) {
     const std::lock_guard<std::mutex> guard(*voice_mutex);
 
-    if (index >= MAX_OUTPUT_PORT) {
+    if (index < 0 || index >= MAX_OUTPUT_PORT || index >= rack->vdef->output_count) {
         // We don't have enough port for you!
         return {};
     }
@@ -195,7 +206,11 @@ Ptr<Patch> Voice::patch(const MemState &mem, const int32_t index, int32_t subind
 
     if (!patches[index][subindex]) {
         // Create the patch incase it's not yet existed
-        patches[index][subindex] = rack->alloc_and_init<Patch>(mem);
+        auto handle = rack->alloc<Patch>();
+        if (!handle)
+            return {};
+        new (handle.get(mem)) Patch();
+        patches[index][subindex] = handle;
     }
 
     Patch *patch = patches[index][subindex].get(mem);
@@ -342,13 +357,15 @@ uint32_t System::get_required_memspace_size(SceNgsSystemInitParams *parameters) 
     return sizeof(System);
 }
 
-uint32_t Rack::get_required_memspace_size(MemState &mem, SceNgsRackDescription *description) {
-    uint32_t buffer_size = 0;
-    if (description->definition)
-        // multiply by 2 because there are 2 copies of each buffer
-        buffer_size = 2 * get_voice_definition_size(description->definition.get(mem));
+uint32_t Rack::get_required_memspace_size(MemState &mem, const SceNgsRackDescription *description) {
+    if (!description->definition || description->voice_count <= 0)
+        return 0;
 
-    return sizeof(ngs::Rack) + description->voice_count * (sizeof(ngs::Voice) + buffer_size + description->patches_per_output * description->definition.get(mem)->output_count * sizeof(ngs::Patch));
+    // Only the rack handle and the two copies of each parameter buffer belong
+    // in the caller's workspace. Games may reserve a fixed area for all racks.
+    const uint64_t buffers = 2ULL * get_voice_definition_size(description->definition.get(mem));
+    const uint64_t size = sizeof(Rack) + description->voice_count * buffers;
+    return size <= UINT32_MAX ? static_cast<uint32_t>(size) : 0;
 }
 
 bool init(State &ngs, MemState &mem) {
@@ -405,19 +422,29 @@ void release_system(State &ngs, const MemState &mem, System *system) {
     system->~System();
 }
 
-bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
-    Rack *rack = init_info->data.cast<Rack>().get(mem);
-    rack = new (rack) Rack(system, init_info->data, init_info->size);
-
-    // Alloc first block for Rack
-    if (!rack->alloc<Rack>()) {
+bool init_rack(State &ngs, MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description) {
+    const uint32_t required = Rack::get_required_memspace_size(mem, description);
+    if (!init_info->data || !required || init_info->size < required || description->patches_per_output < 0)
         return false;
-    }
 
-    if (description->definition)
-        apply_voice_definition(description->definition.get(mem), rack->modules);
-    else
-        rack->modules.clear();
+    // Voice and patch handles must still be guest addresses. Give their native
+    // objects a separate allocation so their ABI cannot inflate the workspace.
+    auto *definition = description->definition.get(mem);
+    const uint64_t patches = static_cast<uint64_t>(description->patches_per_output) * definition->output_count;
+    if (patches > (UINT32_MAX - sizeof(Voice)) / sizeof(Patch))
+        return false;
+    const uint64_t bytes = description->voice_count * (sizeof(Voice) + patches * sizeof(Patch));
+    if (bytes > UINT32_MAX)
+        return false;
+    const auto objects_size = static_cast<uint32_t>(bytes);
+    const Ptr<void> objects(alloc(mem, objects_size, "NGS voices and patches"));
+    if (!objects)
+        return false;
+
+    auto *rack = new (init_info->data.get(mem)) Rack(mem, system, objects, objects_size);
+    MempoolObject parameters(init_info->data, required);
+    parameters.alloc<Rack>();
+    apply_voice_definition(definition, rack->modules);
 
     // Initialize voice definition
     rack->channels_per_voice = description->channels_per_voice;
@@ -425,15 +452,16 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
     rack->patches_per_output = description->patches_per_output;
 
     // Alloc spaces for voice
-    rack->voices.resize(description->voice_count);
-    rack->vdef = description->definition.get(mem);
+    rack->voices.reserve(description->voice_count);
+    rack->vdef = definition;
 
-    for (auto &voice : rack->voices) {
-        voice = rack->alloc<Voice>();
-
+    for (int32_t n = 0; n < description->voice_count; n++) {
+        const auto voice = rack->alloc<Voice>();
         if (!voice) {
+            release_rack(ngs, mem, system, rack);
             return false;
         }
+        rack->voices.push_back(voice);
 
         Voice *v = voice.get(mem);
         new (v) Voice();
@@ -441,11 +469,16 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
 
         // Allocate parameter buffer info for each voice
         for (size_t i = 0; i < rack->modules.size(); i++) {
-            v->datas[i].info.size = rack->modules[i]->get_buffer_parameter_size();
-            v->datas[i].info.data = rack->alloc_raw(v->datas[i].info.size);
-            // from the behavior of games, it looks like the other info buffer (there are two copies because of VoiceLock) is located right after the first
-            // one, so copy this behavior, to avoid a game overwriting some important ngs struct
-            rack->alloc_raw(v->datas[i].info.size);
+            auto &info = v->datas[i].info;
+            info.size = rack->modules[i]->get_buffer_parameter_size();
+            // VoiceLock expects both copies to be adjacent.
+            if (info.size) {
+                info.data = parameters.alloc_raw(2 * info.size);
+                if (!info.data) {
+                    release_rack(ngs, mem, system, rack);
+                    return false;
+                }
+            }
 
             v->datas[i].parent = v;
             v->datas[i].index = static_cast<uint32_t>(i);
@@ -453,15 +486,40 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
         }
     }
 
+    const std::lock_guard<std::recursive_mutex> guard(system->voice_scheduler.mutex);
     system->racks.push_back(rack);
 
     return true;
 }
 
+static void disconnect_from_rack(const MemState &mem, Voice &source, const Rack &dest) {
+    const std::lock_guard<std::mutex> guard(*source.voice_mutex);
+    for (const auto &output : source.patches) {
+        for (const auto slot : output) {
+            Patch *patch = slot.get(mem);
+            if (patch && dest.owns_voice(patch->dest)) {
+                patch->output_sub_index = -1;
+                patch->dest = Ptr<Voice>();
+            }
+        }
+    }
+}
+
 void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
-    // this function should only be called outside of ngs update and with the scheduler mutex acquired (except when releasing the system)
     if (!rack)
         return;
+
+    // Patches belong to the source rack. Include unscheduled voices, but skip
+    // unregistered racks being rolled back after a failed initialization.
+    const std::lock_guard<std::recursive_mutex> scheduler_guard(system->voice_scheduler.mutex);
+    if (vector_utils::erase_first(system->racks, rack)) {
+        for (Rack *other : system->racks) {
+            if (!other)
+                continue;
+            for (const auto handle : other->voices)
+                disconnect_from_rack(mem, *handle.get(mem), *rack);
+        }
+    }
 
     // remove all queued voices
     for (const auto &voice : rack->voices) {
@@ -475,9 +533,6 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
         // no need to free the voice from the rack
         v->~Voice();
     }
-
-    // remove from system
-    vector_utils::erase_first(system->racks, rack);
 
     // free pointer memory
     rack->~Rack();
