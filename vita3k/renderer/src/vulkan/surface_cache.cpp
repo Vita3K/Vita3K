@@ -428,7 +428,7 @@ bool VKSurfaceCache::add_storage_to_rendered_surface() {
 SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(MemState &mem, SceGxmColorSurface *color) {
     const SurfaceDesc surface = describe_color_surface(*color);
     vk::Format vk_format = color::translate_surface_format(surface.format,
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.native_surface_formats, state.features.support_shader_interlock);
 
     const bool is_srgb = color->gamma != 0;
     if (is_srgb) {
@@ -520,7 +520,9 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     // must do a first transition to draw the placeholder color
     image.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
 
-    vk::ClearColorValue clear_color{ std::array<float, 4>({ 0.0f, 0.0f, 0.0f, 0.0f }) };
+    // Blending reads 1 as the alpha of a format without one, also when its image has an alpha
+    const float clear_alpha = surface.base_format() == SCE_GXM_COLOR_BASE_FORMAT_U5U6U5 ? 1.0f : 0.0f;
+    vk::ClearColorValue clear_color{ std::array<float, 4>({ 0.0f, 0.0f, 0.0f, clear_alpha }) };
     cmd_buffer.clearColorImage(image.image, vk::ImageLayout::eTransferDstOptimal, clear_color, vkutil::color_subresource_range);
     image.transition_to(cmd_buffer, vkutil::ImageLayout::ColorAttachmentReadWrite);
     if (info_added.mip_levels > 1)
@@ -553,7 +555,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     ColorSurfaceCacheInfo &info = *ite->second;
     const bool same_format = base_format == info.surface.base_format();
     vk::Format vk_format = color::translate_surface_format(same_format ? info.surface.format : static_cast<SceGxmColorFormat>(base_format),
-        state.support_native_rgba4_surface, state.features.support_shader_interlock);
+        state.native_surface_formats, state.features.support_shader_interlock);
 
     const bool is_srgb = gxm_texture.gamma_mode != 0;
     if (is_srgb) {

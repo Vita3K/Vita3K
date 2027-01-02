@@ -144,7 +144,7 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.record.color_base_format = get_image_format(color_surface_fin->colorFormat);
     context.record.is_gamma_corrected = static_cast<bool>(color_surface_fin->gamma);
     vk::Format vk_format = color::translate_surface_format(color_surface_fin->colorFormat,
-        context.state.support_native_rgba4_surface, features.support_shader_interlock);
+        context.state.native_surface_formats, features.support_shader_interlock);
 
     if (color_surface_fin->gamma && vk_format == vk::Format::eR8G8B8A8Unorm) {
         vk_format = vk::Format::eR8G8B8A8Srgb;

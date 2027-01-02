@@ -523,24 +523,25 @@ vk::Format translate_format(SceGxmColorBaseFormat format) {
     }
 }
 
-vk::Format translate_surface_format(SceGxmColorFormat format, bool support_native_rgba4, bool use_shader_interlock) {
+vk::Format translate_surface_format(SceGxmColorFormat format, const NativeSurfaceFormats &native, bool use_shader_interlock) {
     const SceGxmColorBaseFormat base_format = get_image_format(format);
+    bool is_native;
     switch (base_format) {
     case SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4:
-        if (!support_native_rgba4)
-            return vk::Format::eR8G8B8A8Unorm;
-        [[fallthrough]];
+        is_native = native.rgba4;
+        break;
     case SCE_GXM_COLOR_BASE_FORMAT_U5U6U5:
+        is_native = native.rgb565;
+        break;
     case SCE_GXM_COLOR_BASE_FORMAT_U1U5U5U5:
-        // Interlock uses a typed storage image, and SPIR-V has no image format for these
-        if (use_shader_interlock)
-            return vk::Format::eR8G8B8A8Unorm;
+        is_native = native.a1rgb5;
         break;
     default:
-        break;
+        return translate_format(base_format);
     }
 
-    return translate_format(base_format);
+    // Interlock uses a typed storage image, and SPIR-V has no image format for these
+    return is_native && !use_shader_interlock ? translate_format(base_format) : vk::Format::eR8G8B8A8Unorm;
 }
 } // namespace color
 
